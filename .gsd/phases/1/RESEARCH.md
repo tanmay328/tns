@@ -1,45 +1,37 @@
-# Phase 1 Research: Cross-Platform Core & Native Portability
+# Phase 1 Research: Backend TNS Rebrand & Cross-Platform Portability
 
-> **Phase:** 1 — Cross-Platform Core & Native Portability
-> **Discovery Level:** 2 (Codebase audit + platform compatibility mapping)
+> **Phase:** 1 — Backend TNS Rebrand & Cross-Platform Core Portability
+> **Discovery Level:** 2 (Codebase audit + branding & platform compatibility mapping)
 > **Date:** 2026-12-03
 
 ## Objective
-Identify every Docker/Linux/POSIX-specific assumption in `viseron/viseron/` that prevents Viseron from importing, initializing, spawning workers, and shutting down natively on Windows 10/11 while keeping Ubuntu Linux behavior intact.
+1. Inventory all backend `viseron`/`Viseron`/`VISERON` references across `viseron/` (`232` files in `viseron/viseron/`, plus `pyproject.toml`, `setup.py`, `tests/`, `scripts/`) for clean rebranding to `tns`/`TNS`/`TNS_`.
+2. Identify every Docker/Linux/POSIX-specific assumption preventing native Windows & Ubuntu execution.
 
-## Findings (Exact File & Symbol Inventory)
+## Branding Inventory (`viseron` -> `tns` / `TNS`)
+- **Python Package & Build Config:**
+  - `viseron/viseron/` -> rename directory to `viseron/tns/`
+  - `viseron/setup.py`: `name="tns"`, `description="TNS - Self-hosted, local only NVR with object detection"`, `packages=["tns"]`
+  - `viseron/pyproject.toml`: `src = ["tns", "tests", "scripts"]`, `include = ["tns/**/*.py", ...]`, `known-first-party = ["tns", "tests", "manager"]`
+- **Python Symbols, Imports & Identifiers:**
+  - Imports: `from viseron ...` / `import viseron...` -> `from tns ...` / `import tns...`
+  - Core class & types: `class Viseron` -> `class TNS`, `ViseronError` -> `TNSError`, `ViseronData` -> `TNSData`, `VISERON_SIGNAL_*` -> `TNS_SIGNAL_*`, `VISERON_LOG_PATH` -> `TNS_LOG_PATH`
+  - Env vars: `VISERON_*` -> `TNS_*` (`TNS_CONFIG_DIR`, `TNS_TEMP_DIR`, `TNS_SEGMENTS_DIR`, `TNS_LOG_FD`, `TNS_CUDA_SUPPORTED`, etc.)
+  - Loggers & process names: `logging.getLogger("tns...")`, `tns.log`, `.tns`, `tns_` process prefixes in `kill_zombie_processes()`
+  - Database & Integrations: `viseron` default PostgreSQL DB name -> `tns`; user-facing strings, MQTT/Home Assistant manufacturer/app identifiers -> `TNS`
+  - Tests: `viseron/tests/` imports & fixtures updated to `tns` / `TNS`.
+- **Frontend Inventory (targeted for Phase 4):**
+  - `72` files in `viseron/frontend/` reference `Viseron` / `viseron-logo.svg` (including `index.html`, `manifest.json`, `UseTitle.tsx`, `Header.tsx`, `Drawer.tsx`, `Login.tsx`, `Onboarding.tsx`, `Loading.tsx`, `ErrorMessage.tsx`, `NoCamerasConfigured.tsx`, `Timelapse.tsx`).
 
-### 1. Entrypoint & Signal Handling (`viseron/viseron/__main__.py`)
-- Line 67: `signal.signal(signal.SIGHUP, signal_hup)` — `AttributeError` on Windows (`SIGHUP` does not exist).
-- Line 77: `signal.pause()` — `AttributeError` on Windows (`signal.pause` does not exist). Replace with `viseron.shutdown_event.wait(timeout=1.0)` loop (or `threading.Event` wait) which handles `SIGINT`/`SIGTERM` cleanly on both Windows and POSIX.
-- Line 87: `os.kill(os.getpid(), signal.SIGKILL)` — `SIGKILL` does not exist on Windows. Use `signal.SIGTERM` or `os._exit(viseron.exit_code if viseron else 1)` fallback after timeout.
-
-### 2. Hardcoded POSIX Paths (`viseron/viseron/const.py` + component `const.py`)
-- `viseron/const.py`:
-  - `CONFIG_DIR = os.getenv("VISERON_CONFIG_DIR", "/config")` (line 9) -> On Windows/native non-Docker runs without `/config`, default should resolve to OS app data directory (`%LOCALAPPDATA%\Viseron\config` or `%PROGRAMDATA%\Viseron\config` on Windows, `~/.config/viseron` or `/var/lib/viseron/config` on non-container Linux, preserving `/config` if it exists or inside containers).
-  - `TEMP_DIR = "/tmp/viseron"` (line 14) -> Use `os.getenv("VISERON_TEMP_DIR", os.path.join(tempfile.gettempdir(), "viseron"))`.
-- `viseron/components/go2rtc/const.py`: `GO2RTC_CONFIG = "/tmp/go2rtc.yaml"` (line 7) -> Use `TEMP_DIR` or `os.path.join(tempfile.gettempdir(), "viseron", "go2rtc.yaml")`.
-- `viseron/components/storage/const.py`: `TIMELAPSE_SEGMENT_CACHE_PATH = "/tmp/timelapse_segments"` (line 79) -> Use `os.path.join(TEMP_DIR, "timelapse_segments")`.
-- `viseron/components/webserver/const.py`: `DOWNLOAD_PATH = "/tmp/downloads"` (line 17) -> Use `os.path.join(TEMP_DIR, "downloads")`.
-- `viseron/components/ffmpeg/const.py`:
-  - `DEFAULT_SEGMENTS_FOLDER = "/segments"` (line 173) -> Default to `os.getenv("VISERON_SEGMENTS_DIR", os.path.join(CONFIG_DIR, "segments"))` (preserving `/segments` if `/segments` exists or env var set).
-  - `HWACCEL_VAAPI = ["-hwaccel", "vaapi", "-vaapi_device", "/dev/dri/renderD128"]` (line 62) -> Linux-only constant; keep defined for config schema compatibility, guard hardware probing on Windows.
-
-### 3. Multiprocessing & Watchdog (`child_process_*`, `process_watchdog.py`)
-- `viseron/helpers/child_process_context.py`:
-  - `CHILD_PROCESS_START_METHOD = "forkserver"` (line 18) -> Windows only supports `"spawn"`. Set `"spawn" if sys.platform == "win32" else "forkserver"` and guard `context.set_forkserver_preload(...)` for `"forkserver"` only.
-  - Note: `ChildProcessWork` already enforces picklable payloads for `forkserver`, so `"spawn"` is structurally compatible!
-- `viseron/helpers/child_process_worker.py` (line 281) & `viseron/watchdog/process_watchdog.py` (lines 60, 232, 234, 245, 286):
-  - `os.setsid()`, `os.getpgid()`, `os.killpg()` and `signal.SIGKILL` do not exist on Windows.
-  - On Windows: skip `os.setsid()` in child wrapper, and in `RestartableProcess` use `psutil.Process(pid).children(recursive=True)` to terminate/kill child tree alongside `self._process.terminate()` / `self._process.kill()`.
-
-### 4. POSIX-Only Imports & Utilities
-- `viseron/helpers/__init__.py`:
-  - Line 13: `import resource` fails with `ModuleNotFoundError` on Windows. Guard import (`try: import resource except ImportError: resource = None`) and return early in `check_fd_usage()` when `resource is None` or `/proc/self/fd` is absent.
-- `viseron/components/darknet/__init__.py`:
-  - Line 9: `import pwd` fails with `ModuleNotFoundError` on Windows. Guard `import pwd` (or inspect usage and replace with cross-platform user lookup / `getpass.getuser()`).
-- `viseron/components/ffmpeg/frame_reader.py`:
-  - Line 127: `os.kill(os.getpid(), signal.SIGKILL)` -> Use `signal.SIGTERM` or `os._exit(1)` on Windows.
+## POSIX / Docker Blocker Inventory (Targeted in Plans 1.2–1.4)
+1. **`tns/__main__.py`:** `signal.SIGHUP`, `signal.pause()`, `signal.SIGKILL` -> Windows `AttributeError`.
+2. **`tns/const.py` & component `const.py`:** `/config`, `/tmp/viseron` (`/tmp/tns`), `/tmp/go2rtc.yaml`, `/tmp/timelapse_segments`, `/tmp/downloads`, `/segments`, `/dev/dri/renderD128`.
+3. **`tns/helpers/child_process_context.py`:** Hardcoded `CHILD_PROCESS_START_METHOD = "forkserver"` -> Windows requires `"spawn"`.
+4. **`tns/helpers/child_process_worker.py` & `tns/watchdog/process_watchdog.py`:** `os.setsid()`, `os.getpgid()`, `os.killpg()`, `signal.SIGKILL`.
+5. **`tns/helpers/__init__.py`:** Top-level `import resource` & `/proc/self/fd`.
+6. **`tns/components/darknet/__init__.py`:** Top-level `import pwd`.
+7. **`tns/components/ffmpeg/frame_reader.py`:** `signal.SIGKILL`.
 
 ## Verification Strategy
-- Install/use Python test runner with `pytest` and `ruff` to verify syntax, imports on Windows (`python -c "import viseron"`), Ruff compliance (`viseron/pyproject.toml`), and targeted cross-platform unit tests (`tests/test_cross_platform_native.py`) exercising path defaults, signal-safe shutdown loop, `get_child_process_context()` (`spawn` vs `forkserver`), and `RestartableProcess` termination on Windows.
+- Wave 1 (Plan 1.1) validates that `tns` imports cleanly, `viseron` no longer exists as the package name, and `ruff check tns tests` has zero import/syntax errors.
+- Wave 2–3 (Plans 1.2–1.4) verify Windows native import/startup/multiprocessing/path resolution via `pytest viseron/tests/test_cross_platform_native.py -v`.

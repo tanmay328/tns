@@ -1,12 +1,15 @@
-<!-- GSD Project Profile: VISERON-NATIVE (Windows + Ubuntu Linux, Python + React/TS) -->
+<!-- GSD Project Profile: TNS-SURVEILLANCE-NATIVE (Windows + Ubuntu Linux, Python + React/TS) -->
 
-## Viseron Native Project Overrides
+## TNS Surveillance Native Project Overrides
 
-1. **Workspace & Dual-Repo Layout**: Root (`c:\Users\ACER\Desktop\tns`) owns GSD governance (`.gsd/`, `.agent/`, `.agents/`, `.gemini/`, `PROJECT_RULES.md`), `native/`, and `installers/`. `viseron/` holds the upstream `roflcoopter/viseron` source; commit GSD/installer files at root and Viseron code changes inside `viseron/`.
-2. **Zero-Docker Native Parity**: Viseron must run natively on **Windows 10/11 (x64)** and **Ubuntu Linux (22.04/24.04)** without Docker, s6-overlay, or Nginx. Never introduce unguarded POSIX imports (`pwd`, `grp`, `fcntl`, `resource`), POSIX signals (`SIGHUP`, `SIGKILL`, `signal.pause()`), `os.setsid()`/`os.getpgid()`/`os.killpg()`, `forkserver`-only code, or hardcoded `/config`, `/tmp`, `/segments`, `/dev/` paths.
-3. **Full Component & UI Parity**: Preserve all 26 upstream components and 8 domains (graceful degradation if host hardware lacks an accelerator). Serve built frontend assets and authenticated `/live` WS proxy natively from Tornado on port `8888`.
-4. **Dual-Installer Sync**: Every dependency, service, env var, or binary change must update both `installers/windows/` and `installers/ubuntu/`.
-5. **See also**: `.gemini/rules/viseron-native.md` for session enforcement.
+1. **Workspace & Dual-Repo Layout**: Root (`c:\Users\ACER\Desktop\tns`) owns GSD governance (`.gsd/`, `.agent/`, `.agents/`, `.gemini/`, `PROJECT_RULES.md`), branding assets (`assets/tns-logo.png`), `native/`, and `installers/`. `viseron/` holds the upstream `roflcoopter/viseron` source; commit GSD/installer/asset files at root and TNS backend/frontend code changes inside `viseron/`.
+2. **Branding & Naming Parity (`TNS` Backend / `TNS Surveillance` Frontend)**:
+   - **Frontend (`viseron/frontend/`)**: Software MUST be branded **"TNS Surveillance"** everywhere (page titles, `index.html`, `manifest.json`, header, drawer, login, onboarding, loading, error screens, footer) using the TNS logo from `assets/tns-logo.png` (replacing `viseron-logo.svg` and Viseron favicons/icons).
+   - **Backend (`viseron/tns/` after Phase 1.1 rename)**: Replace `Viseron` / `viseron` with `TNS` / `tns` across package name, CLI entrypoint, `TNS` core class, logger names (`tns.*`), env vars (`TNS_*`), config/log/DB paths (`TNS`, `tns.log`, `.tns`, `tns` PostgreSQL DB), API/UI messages, MQTT/HA identifiers, and OS service names (`tns`).
+3. **Zero-Docker Native Parity**: TNS must run natively on **Windows 10/11 (x64)** and **Ubuntu Linux (22.04/24.04)** without Docker, s6-overlay, or Nginx. Never introduce unguarded POSIX imports (`pwd`, `grp`, `fcntl`, `resource`), POSIX signals (`SIGHUP`, `SIGKILL`, `signal.pause()`), `os.setsid()`/`os.getpgid()`/`os.killpg()`, `forkserver`-only code, or hardcoded `/config`, `/tmp`, `/segments`, `/dev/` paths.
+4. **Full Component & UI Parity**: Preserve all 26 upstream components and 8 domains (graceful degradation if host hardware lacks an accelerator). Serve built frontend assets and authenticated `/live` WS proxy natively from Tornado on port `8888`.
+5. **Dual-Installer Sync**: Every dependency, service, env var, or binary change must update both `installers/windows/` and `installers/ubuntu/`.
+6. **See also**: `.gemini/rules/viseron-native.md` for session enforcement.
 # PROJECT_RULES.md — GSD Canonical Rules
 
 > **Single Source of Truth** for the Get Shit Done methodology.

@@ -11,16 +11,16 @@
 **Status**: Accepted
 
 ### Context
-The workspace `c:\Users\ACER\Desktop\tns` contains the GSD 1.6.0 governance framework, while upstream Viseron (`https://github.com/roflcoopter/viseron.git`) must be pulled and modified for native Windows/Ubuntu execution, UI customization, and OS installers.
+The workspace `c:\Users\ACER\Desktop\tns` contains the GSD 1.6.0 governance framework, while upstream Viseron (`https://github.com/roflcoopter/viseron.git`) must be pulled and modified for native Windows/Ubuntu execution, TNS branding, UI customization, and OS installers.
 
 ### Decision
-Keep `viseron/` as a cloned git repository tracking `roflcoopter/viseron`, while tracking `.gsd/`, `PROJECT_RULES.md`, `.gemini/`, `native/`, and `installers/` in the root repository (with `viseron/` ignored in root `.gitignore`).
+Keep `viseron/` as a cloned git repository tracking `roflcoopter/viseron`, while tracking `.gsd/`, `PROJECT_RULES.md`, `.gemini/`, `assets/`, `native/`, and `installers/` in the root repository (with `viseron/` ignored in root `.gitignore`).
 
 ### Rationale
-Preserves clean upstream git history for `git fetch`/`git merge` from `roflcoopter/viseron` without mixing GSD governance files into upstream commits.
+Preserves clean upstream git history while keeping GSD governance, brand assets, and installers cleanly versioned at the workspace root.
 
 ### Consequences
-Code changes inside `viseron/` are committed in `viseron/`, while GSD docs and installers are committed at the workspace root.
+Code changes inside `viseron/` are committed in `viseron/`, while GSD docs, brand assets, and installers are committed at the workspace root.
 
 ---
 
@@ -57,6 +57,24 @@ Viseron's `ChildProcessWork` architecture already enforces picklable payloads fo
 
 ### Consequences
 Windows child process startup is slightly slower than Linux `forkserver`, and Windows `SharedMemory` handle lifetime must be verified under `spawn`.
+
+---
+
+## [DECISION-004] Full TNS Backend & "TNS Surveillance" Frontend Rebrand
+**Date**: 2026-12-03
+**Status**: Accepted
+
+### Context
+The user specified that the software will be called **"TNS Surveillance"** everywhere in the frontend with the custom TNS logo (`assets/tns-logo.png`), and requested replacing `viseron` with `TNS` everywhere in the backend.
+
+### Decision
+Execute the backend `viseron` -> `tns` / `TNS` package, symbol, env var, logger, DB, and path rename as **Plan 1.1 (Wave 1)** before writing new cross-platform runtime modules, so all new native modules (`tns.helpers.platform`, `TNS_CONFIG_DIR`, `tns.log`, `tns` DB/services) are born with `TNS` naming. Frontend rebranding (**"TNS Surveillance"** + `assets/tns-logo.png` SVG/PNG/ICO assets) is scoped in **Phase 4** alongside UI customizations.
+
+### Rationale
+Renaming the backend package first prevents churn and double-edits across Phase 1–3 plans. Note: using standard English spelling `"TNS Surveillance"` (confirming against user's quick-typed `"TNS survilliance"`).
+
+### Consequences
+Future upstream `roflcoopter/viseron` pulls will require mechanical namespace mapping (`viseron` -> `tns`), which is automated/predictable once Plan 1.1 completes.
 
 ---
 

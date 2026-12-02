@@ -4,97 +4,99 @@ plan: 1
 wave: 1
 depends_on: []
 files_modified:
-  - viseron/viseron/helpers/platform.py
-  - viseron/viseron/const.py
-  - viseron/viseron/__main__.py
-  - viseron/viseron/helpers/__init__.py
+  - viseron/tns/
+  - viseron/setup.py
+  - viseron/pyproject.toml
+  - viseron/tests/
+  - viseron/scripts/
 autonomous: true
 must_haves:
   truths:
-    - "viseron.__main__ and viseron.helpers import cleanly on Windows and Ubuntu without ModuleNotFoundError or AttributeError"
-    - "Default CONFIG_DIR and TEMP_DIR resolve to writable OS-appropriate native paths when not running in Docker"
-    - "VISERON_CONFIG_DIR and VISERON_TEMP_DIR environment overrides continue to take precedence"
+    - "Python package directory is viseron/tns/ and setup.py / pyproject.toml declare package name tns"
+    - "All imports, core class Viseron -> TNS, signals VISERON_SIGNAL_* -> TNS_SIGNAL_*, env vars VISERON_* -> TNS_*, loggers, and test references use tns / TNS"
+    - "Zero broken imports or syntax errors under ruff check tns tests"
   artifacts:
-    - "viseron/viseron/helpers/platform.py exists with OS path, signal, and process helpers"
-    - "viseron/viseron/__main__.py runs shutdown/reload event loop without SIGHUP, signal.pause, or SIGKILL on Windows"
+    - "viseron/tns/__init__.py and viseron/tns/__main__.py exist (viseron/viseron/ removed via git mv)"
+    - "viseron/setup.py and viseron/pyproject.toml reference tns"
 ---
 
-# Plan 1.1: Cross-Platform Paths, Entrypoint Signals, and OS Helpers
+# Plan 1.1: Backend Rebrand (viseron -> tns / TNS)
 
 ## Objective
-Create a central cross-platform compatibility module (`viseron/helpers/platform.py`) and update Viseron's core constants, main entrypoint, and helper utilities so Viseron starts, handles shutdown/reload events, and shuts down cleanly on both Windows and Ubuntu Linux without POSIX-only APIs or hardcoded `/config`/`/tmp` paths.
+Rename the Python backend package, core symbols, environment variables, logger namespaces, database/storage identifiers, and test references from `viseron` / `Viseron` / `VISERON_` to `tns` / `TNS` / `TNS_` inside `viseron/` before cross-platform portability changes are layered on top.
 
 ## Context
 Load these files for context:
 - `.gsd/SPEC.md`
+- `.gsd/DECISIONS.md` (`DECISION-004`)
 - `.gsd/phases/1/RESEARCH.md`
-- `viseron/viseron/const.py`
-- `viseron/viseron/__main__.py`
-- `viseron/viseron/helpers/__init__.py`
+- `viseron/setup.py`
+- `viseron/pyproject.toml`
 
 ## Tasks
 
 <task type="auto">
-  <name>Create cross-platform helpers and native path resolution</name>
+  <name>Rename Python package directory and update packaging metadata</name>
   <files>
-    viseron/viseron/helpers/platform.py
-    viseron/viseron/const.py
+    viseron/tns/
+    viseron/setup.py
+    viseron/pyproject.toml
+    viseron/.mypy.ini
+    viseron/.pylintrc
+    viseron/tox.ini
   </files>
   <action>
-    Create `viseron/viseron/helpers/platform.py` providing:
-    1. `is_windows() -> bool` (`sys.platform == "win32"`) and `is_container() -> bool` (checks `/.dockerenv` or `VISERON_DOCKER` env).
-    2. `get_default_config_dir() -> str`: returns `VISERON_CONFIG_DIR` if set, else `"/config"` if `os.path.isdir("/config")` or `is_container()`, else on Windows `os.path.join(os.getenv("LOCALAPPDATA", os.path.expanduser("~")), "Viseron", "config")`, else on non-container Linux `os.path.join(os.getenv("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "viseron")`.
-    3. `get_default_temp_dir() -> str`: returns `VISERON_TEMP_DIR` if set, else `os.path.join(tempfile.gettempdir(), "viseron")`.
-    4. `force_exit_process(pid: int | None = None, exit_code: int = 1) -> None`: uses `os.kill(pid, signal.SIGKILL)` on POSIX and `psutil.Process(pid).kill()` (or `os._exit(exit_code)` for self) on Windows.
+    Inside `viseron/`:
+    1. Rename `viseron/viseron/` to `viseron/tns/` using `git mv viseron tns` so git tracks file renames cleanly.
+    2. Update `setup.py` (`name="tns"`, `description="TNS - Self-hosted, local only NVR with object detection"`, `packages=["tns"]`).
+    3. Update `pyproject.toml` (`src = ["tns", "tests", "scripts"]`, `include = ["tns/**/*.py", ...]`, `known-first-party = ["tns", "tests", "manager"]`), plus `.mypy.ini`, `.pylintrc`, `.coveragerc`, and `tox.ini` module references from `viseron` to `tns`.
 
-    Update `viseron/viseron/const.py` to derive `CONFIG_DIR` and `TEMP_DIR` from `get_default_config_dir()` and `get_default_temp_dir()` using `os.path.join(...)` for `CONFIG_PATH`, `SECRETS_PATH`, `STORAGE_PATH`, and `VISERON_LOG_PATH`.
-
-    AVOID: Using `pathlib.Path` because `viseron/pyproject.toml` ignores `PTH` and standardizes on `os.path`.
-    USE: `os.path` and `tempfile.gettempdir()` with Ruff-compliant Google docstrings and type annotations.
+    AVOID: Deleting and recreating files manually without `git mv` because git rename history would be lost.
+    AVOID: Renaming the outer repository folder `c:\Users\ACER\Desktop\tns\viseron` right now because root `.gitignore` expects it; only rename the Python package inside it (`viseron/tns/`).
   </action>
-  <verify>python -c "import sys; sys.path.insert(0, 'viseron'); from viseron import const; print(const.CONFIG_DIR, const.TEMP_DIR)"</verify>
-  <done>`viseron.const` imports without error on Windows and prints valid native `CONFIG_DIR` and `TEMP_DIR` paths.</done>
+  <verify>python -c "import os; assert os.path.isdir('viseron/tns') and not os.path.exists('viseron/viseron'); print('OK')"</verify>
+  <done>`viseron/tns/` exists with intact module tree and `setup.py` / `pyproject.toml` point to `tns`.</done>
 </task>
 
 <task type="auto">
-  <name>Make viseron.__main__ signal handling and wait loop cross-platform</name>
+  <name>Rebrand backend imports, classes, env vars, loggers, and identifiers to TNS</name>
   <files>
-    viseron/viseron/__main__.py
+    viseron/tns/
+    viseron/scripts/
   </files>
   <action>
-    Update `viseron/viseron/__main__.py`:
-    1. Guard `signal.SIGHUP` registration with `if hasattr(signal, "SIGHUP"): signal.signal(signal.SIGHUP, signal_hup)`.
-    2. Replace `while shutdown_thread is None and not viseron.shutdown_event.is_set(): signal.pause()` with a cross-platform wait loop (`viseron.shutdown_event.wait(timeout=1.0)`) so `SIGINT` / `SIGTERM` and programmatic `viseron.shutdown_event` wakes work identically on Windows and Linux.
-    3. Replace `os.kill(os.getpid(), signal.SIGKILL)` in `shutdown_failed()` with `force_exit_process(exit_code=viseron.exit_code if viseron else 1)` (which falls back to `os._exit` on Windows and `SIGKILL` on POSIX).
+    Perform a structured, token-safe codebase refactor across `viseron/tns/` and `viseron/scripts/` (via a deterministic Python refactoring script run once and deleted, or AST/word-boundary replacements):
+    1. Replace package imports `from viseron` / `import viseron` -> `from tns` / `import tns` (and string module paths like `"viseron.helpers.child_process_preload"` -> `"tns.helpers.child_process_preload"`).
+    2. Rename core identifiers: `Viseron` class -> `TNS`, `ViseronError` -> `TNSError`, `ViseronConfig` -> `TNSConfig` (if present), `VISERON_SIGNAL_*` -> `TNS_SIGNAL_*`, `VISERON_LOG_PATH` -> `TNS_LOG_PATH`, `VISERON_*` env vars -> `TNS_*`, `.viseron` storage folder -> `.tns`, `viseron.log` -> `tns.log`, logger prefixes `viseron.` -> `tns.`, `viseron_` process name prefixes -> `tns_`, and user-facing strings `"Viseron"` -> `"TNS"`.
+    3. Update Alembic/PostgreSQL references (`viseron` DB name/descriptions -> `tns`) and MQTT/Home Assistant manufacturer/origin strings (`Viseron` -> `TNS`).
 
-    AVOID: Busy-waiting without timeout in `while` loop because it burns CPU; use `viseron.shutdown_event.wait(timeout=1.0)`.
+    AVOID: Blind substring replacement inside external URLs or third-party identifiers (e.g. don't corrupt upstream git links if kept in comments, or Python keywords). Verify with Python `ast.parse` on every `.py` file after replacement!
   </action>
-  <verify>python -c "import sys; sys.path.insert(0, 'viseron'); import viseron.__main__; print('OK')"</verify>
-  <done>`viseron.__main__` imports cleanly on Windows without `SIGHUP`, `signal.pause`, or `SIGKILL` AttributeErrors.</done>
+  <verify>python -c "import ast, glob; [ast.parse(open(f, encoding='utf-8').read()) for f in glob.glob('viseron/tns/**/*.py', recursive=True)]; print('AST OK')"</verify>
+  <done>All `.py` files in `viseron/tns/` parse cleanly with `ast.parse` and zero `from viseron` / `import viseron` statements remain.</done>
 </task>
 
 <task type="auto">
-  <name>Guard POSIX-only resource module in viseron.helpers</name>
+  <name>Update test suite imports and fixtures to tns / TNS</name>
   <files>
-    viseron/viseron/helpers/__init__.py
+    viseron/tests/
   </files>
   <action>
-    Update `viseron/viseron/helpers/__init__.py`:
-    1. Replace top-level `import resource` with a guarded import (`try: import resource except ImportError: resource = None`).
-    2. In `check_fd_usage(logger)`, check `if resource is None: return` before inspecting `/proc/self/fd` and calling `resource.getrlimit(resource.RLIMIT_NOFILE)`.
+    Update all test files, `conftest.py`, mocks, and patch paths (`patch("viseron...")` -> `patch("tns...")`, `from viseron...` -> `from tns...`, `Viseron` -> `TNS`, `VISERON_*` -> `TNS_*`) across `viseron/tests/`.
+    Verify zero remaining `viseron` package references in `viseron/tns/` and `viseron/tests/` via `git grep`, and run `ast.parse` across all `viseron/tests/**/*.py`.
 
-    AVOID: Swallowing real exceptions inside `check_fd_usage`; return early cleanly when `resource is None`.
+    AVOID: Leaving stale string-based `mock.patch("viseron...")` targets, which silently fail or patch non-existent modules.
   </action>
-  <verify>python -c "import sys, logging; sys.path.insert(0, 'viseron'); from viseron.helpers import check_fd_usage; check_fd_usage(logging.getLogger('test')); print('OK')"</verify>
-  <done>`viseron.helpers` imports cleanly and `check_fd_usage()` returns gracefully on Windows.</done>
+  <verify>git -C viseron grep -n -E "(from|import) viseron|patch\([\"']viseron" -- tns/ tests/</verify>
+  <done>`git grep` returns zero matches for old `viseron` imports or patch targets in `tns/` and `tests/`, and all test files parse cleanly.</done>
 </task>
 
 ## Must-Haves
-- [ ] `viseron/viseron/helpers/platform.py` created and Ruff-clean
-- [ ] `viseron.const`, `viseron.__main__`, and `viseron.helpers` import and execute cleanly on Windows without POSIX errors
-- [ ] `VISERON_CONFIG_DIR` and `VISERON_TEMP_DIR` env overrides verified
+- [ ] `viseron/tns/` package exists and `viseron/viseron/` is gone
+- [ ] `pyproject.toml`, `setup.py`, `tns/`, `scripts/`, and `tests/` reference `tns` / `TNS` consistently
+- [ ] Zero syntax errors (`ast.parse`) and zero stale `viseron` imports or `mock.patch("viseron...")` targets
 
 ## Success Criteria
 - [ ] All tasks verified passing
 - [ ] Must-haves confirmed
-- [ ] No regressions in Linux POSIX behavior
+- [ ] Ready for Wave 2 (Plans 1.2 and 1.3)

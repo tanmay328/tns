@@ -1,42 +1,44 @@
 ---
 milestone: v1.0-native
 version: 1.0.0
-updated: 2026-12-03T00:40:00+05:30
+updated: 2026-12-03T00:48:00+05:30
 ---
 
 # Roadmap
 
-> **Current Phase:** 1 - Cross-Platform Core & Native Portability
+> **Current Phase:** 1 - Backend TNS Rebrand & Cross-Platform Core Portability
 > **Status:** planning
 
 ## Must-Haves (from SPEC)
 
-- [ ] Viseron runs natively on Windows 10/11 and Ubuntu Linux without Docker, s6-overlay, or Nginx
-- [ ] All 26 upstream Viseron components and 8 domains remain functional or gracefully degrade per hardware
+- [ ] Backend completely rebranded from `Viseron`/`viseron` to `TNS`/`tns` (package, CLI, symbols, env vars, logs, DB, services)
+- [ ] Frontend completely rebranded to **"TNS Surveillance"** with `assets/tns-logo.png` replacing all Viseron logos/icons
+- [ ] TNS runs natively on Windows 10/11 and Ubuntu Linux without Docker, s6-overlay, or Nginx
+- [ ] All 26 upstream components and 8 domains remain functional or gracefully degrade per hardware
 - [ ] Native Tornado webserver serves built React UI and authenticated `/live` WebSocket proxy to `go2rtc` on port `8888`
 - [ ] Native PostgreSQL & `go2rtc` lifecycle management works cleanly on Windows and Ubuntu
-- [ ] User-specified frontend UI customizations are implemented, tested, and bundled
-- [ ] Turnkey installers built for Windows and Ubuntu Linux
+- [ ] Turnkey installers built for Windows and Ubuntu Linux (`TNS Surveillance`)
 
 ---
 
 ## Phases
 
-### Phase 1: Cross-Platform Core & Native Portability
+### Phase 1: Backend TNS Rebrand & Cross-Platform Core Portability
 **Status:** 🔄 In Progress (Planned)
-**Objective:** Eliminate all POSIX-only locks, hardcoded `/config` / `/tmp` / `/segments` paths, and `forkserver`-only multiprocessing so Viseron's core engine imports, configures, spawns workers, and shuts down cleanly on both Windows and Ubuntu Linux.
-**Requirements:** REQ-01, REQ-02, REQ-03, REQ-04
+**Objective:** Rebrand the Python backend package, symbols, env vars, and identifiers from `viseron`/`Viseron` to `tns`/`TNS`, and eliminate all POSIX-only locks, hardcoded `/config` / `/tmp` / `/segments` paths, and `forkserver`-only multiprocessing so TNS starts, spawns workers, and shuts down cleanly on both Windows and Ubuntu Linux.
+**Requirements:** REQ-00, REQ-01, REQ-02, REQ-03, REQ-04
 
 **Plans:**
-- [ ] Plan 1.1: Cross-platform paths, constants, and OS signal/resource abstractions (Wave 1)
-- [ ] Plan 1.2: Cross-platform multiprocessing (`spawn`/`forkserver`) and watchdog process termination (Wave 1)
-- [ ] Plan 1.3: Component POSIX import/path guards and cross-platform test verification (Wave 2)
+- [ ] Plan 1.1: Backend rebrand (`viseron` -> `tns` / `TNS` package, imports, symbols, env vars, `pyproject.toml`, `setup.py`, `tests/`) (Wave 1)
+- [ ] Plan 1.2: Cross-platform paths, `TNS` constants, and OS signal/resource abstractions (Wave 2)
+- [ ] Plan 1.3: Cross-platform multiprocessing (`spawn`/`forkserver`) and watchdog process termination (Wave 2)
+- [ ] Plan 1.4: Component POSIX import/path guards and cross-platform `pytest` verification (Wave 3)
 
 ---
 
 ### Phase 2: Native Service Runtime (Replacing Docker, s6 & Nginx)
 **Status:** ⬜ Not Started
-**Objective:** Replace Docker's s6-overlay and Nginx container with native process supervision for `go2rtc` and PostgreSQL, plus native Tornado static UI serving and authenticated `/live` WebSocket proxying on port `8888`.
+**Objective:** Replace Docker's s6-overlay and Nginx container with native process supervision for `go2rtc` and PostgreSQL (`tns` database), plus native Tornado static UI serving and authenticated `/live` WebSocket proxying on port `8888`.
 **Depends on:** Phase 1
 **Requirements:** REQ-05, REQ-06, REQ-07, REQ-08
 
@@ -60,22 +62,22 @@ updated: 2026-12-03T00:40:00+05:30
 
 ---
 
-### Phase 4: Frontend UI Customization & Native UX
+### Phase 4: Frontend UI Rebrand ("TNS Surveillance") & Custom UX
 **Status:** ⬜ Not Started
-**Objective:** Implement user-specified UI customizations in `viseron/frontend/`, add native runtime/service status indicators where helpful, and verify with Vitest, ESLint, TypeScript, and Vite production bundling.
-**Depends on:** Phase 2 (can run in parallel with late Phase 3 once UI specs are confirmed)
+**Objective:** Rebrand the entire React frontend (`viseron/frontend/`) to **"TNS Surveillance"**, replace all Viseron logos/favicons/PWA icons using `assets/tns-logo.png`, apply any additional layout/theme customizations, and verify with ESLint, TypeScript, Vitest, and Vite production bundling.
+**Depends on:** Phase 2 (can overlap with late Phase 3)
 **Requirements:** REQ-12
 
 **Plans:**
-- [ ] Plan 4.1: Confirm UI customization scope & design tokens (checkpoint with user)
-- [ ] Plan 4.2: Implement UI customizations in `viseron/frontend/src/` & verify lint/tests
-- [ ] Plan 4.3: Build production `frontend/dist` and verify live rendering via native Tornado server
+- [ ] Plan 4.1: Generate TNS SVG/PNG/ICO brand assets from `assets/tns-logo.png` & replace `viseron-logo.svg` across all 8 UI components + `manifest.json` + `index.html`
+- [ ] Plan 4.2: Replace all frontend `"Viseron"` text/titles/API client names with `"TNS Surveillance"` + apply custom UI layout/theme edits
+- [ ] Plan 4.3: Verify `npm run lint`, `npm run test`, `npm run build`, and live rendering via native Tornado server
 
 ---
 
 ### Phase 5: Windows & Ubuntu Linux Installers
 **Status:** ⬜ Not Started
-**Objective:** Build reproducible, turnkey native installers for Windows (Inno Setup `.exe` + PowerShell bootstrapper + Windows Service/launcher) and Ubuntu Linux (`.deb` / `install.sh` + `systemd` units + `viseron` system user), bundling or provisioning Python runtime, PostgreSQL, FFmpeg, go2rtc, and built UI.
+**Objective:** Build reproducible, turnkey native installers for Windows (`TNS-Surveillance-Setup.exe` via Inno Setup + PowerShell bootstrapper + `TNS` Windows Service/launcher) and Ubuntu Linux (`tns-surveillance.deb` / `install.sh` + `tns.service` `systemd` units + `tns` system user), bundling or provisioning Python runtime, PostgreSQL, FFmpeg, go2rtc, and built UI.
 **Depends on:** Phase 3, Phase 4
 **Requirements:** REQ-13, REQ-14
 
@@ -90,7 +92,7 @@ updated: 2026-12-03T00:40:00+05:30
 
 | Phase | Status | Plans | Complete |
 |-------|--------|-------|----------|
-| 1 | 🔄 | 0/3 | 0% |
+| 1 | 🔄 | 0/4 | 0% |
 | 2 | ⬜ | 0/3 | 0% |
 | 3 | ⬜ | 0/3 | 0% |
 | 4 | ⬜ | 0/3 | 0% |

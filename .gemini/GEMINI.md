@@ -10,7 +10,7 @@
 
 **All canonical rules are in [PROJECT_RULES.md](../PROJECT_RULES.md) and [.gemini/rules/viseron-native.md](rules/viseron-native.md).**
 
-This file provides Gemini-specific integration for the **Viseron Native (Windows & Ubuntu Linux)** project. For the complete methodology and cross-platform engineering rules, see `PROJECT_RULES.md`.
+This file provides Gemini-specific integration for the **TNS Surveillance (Native Windows & Ubuntu Linux)** project. For the complete methodology, TNS branding rules, and cross-platform engineering rules, see `PROJECT_RULES.md`.
 
 ---
 
