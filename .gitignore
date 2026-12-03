@@ -1,6 +1,3 @@
-# Keep cloned upstream Viseron repo independent
-viseron/
-
 # Local Python / Node / OS artifacts
 __pycache__/
 *.pyc
