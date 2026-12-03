@@ -15,7 +15,7 @@ updated: 2026-12-03T00:48:00+05:30
 
 - Completed Phase 1 (`1-1`, `1-2`, `1-3`, `1-4`) and Phase 2 (`2-1`, `2-2`, `2-3`, `2-4`).
 - Replaced Nginx & s6 with native Tornado `:8888` static serving + `/live` WebSocket proxy, native `go2rtc` `RestartablePopen` supervision, and native PostgreSQL 16 bootstrap/Alembic lifecycle.
-- Verified with `pytest` (`86 passed`) and `ruff check` (`All checks passed!`).
+- Verified combined Phase 1 + Phase 2 native suite with `pytest` (`102 passed` in 45.27s).
 
 ## Next Steps
 
