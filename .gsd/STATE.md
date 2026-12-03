@@ -8,20 +8,19 @@ updated: 2026-12-03T00:48:00+05:30
 
 **Milestone:** v1.0-native
 **Phase:** 3 - Full Component, Hardware Acceleration & AI Pipeline Parity
-**Status:** ready to plan
-**Plan:** None (run `/plan 3` next)
+**Status:** executing
+**Plan:** 3.1 (Wave 1)
 
 ## Last Action
 
-- Completed Phase 1 (`1-1`, `1-2`, `1-3`, `1-4`) and Phase 2 (`2-1`, `2-2`, `2-3`, `2-4`).
-- Replaced Nginx & s6 with native Tornado `:8888` static serving + `/live` WebSocket proxy, native `go2rtc` `RestartablePopen` supervision, and native PostgreSQL 16 bootstrap/Alembic lifecycle.
-- Verified combined Phase 1 + Phase 2 native suite with `pytest` (`102 passed` in 45.27s).
+- Completed Phase 1 (`1-1`–`1-4`) and Phase 2 (`2-1`–`2-4`), verified with `102 passed`.
+- Researched and planned Phase 3 (`3-1`–`3-7` across 3 waves, passed `plan-checker` in 1 iteration).
 
 ## Next Steps
 
-1. Run `/plan 3` (or ask to execute Phase 3) for full component & hardware acceleration parity.
-2. Run `/plan 4` for the **TNS Surveillance** frontend UI rebrand & logo replacement (`assets/tns-logo.png`).
-3. Run `/plan 5` for the Windows and Ubuntu Linux installers.
+1. Execute Phase 3 Wave 1 (`3-1`–`3-4`), Wave 2 (`3-5`–`3-6`), and Wave 3 (`3-7`: `/api/v1/components`).
+2. Plan and execute Phase 4 (**TNS Surveillance** frontend UI rebrand, logo, and Components page).
+3. Plan and execute Phase 5 (Windows & Ubuntu Linux installers).
 
 ## Active Decisions
 

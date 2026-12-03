@@ -7,7 +7,7 @@ updated: 2026-12-03T00:48:00+05:30
 # Roadmap
 
 > **Current Phase:** 3 - Full Component, Hardware Acceleration & AI Pipeline Parity
-> **Status:** ready to plan
+> **Status:** executing
 
 ## Must-Haves (from SPEC)
 
@@ -51,16 +51,19 @@ updated: 2026-12-03T00:48:00+05:30
 ---
 
 ### Phase 3: Full Component, Hardware Acceleration & AI Pipeline Parity
-**Status:** ⬜ Not Started
+**Status:** 🔄 In Progress
 **Objective:** Verify and adapt all 25 backend components (24 user-facing + `data_stream`) and 8 domains on native Windows and Ubuntu — including FFmpeg hardware acceleration (NVDEC/CUDA, D3D11VA, VA-API), GStreamer, YOLO/Darknet, FastALPR, dlib, EdgeTPU, Hailo, CompreFace, CodeProject.AI, DeepStack, ONVIF, MQTT, notifications, tiered storage — and expose a `/api/v1/components` registry, live status, and schema API for the frontend.
 **Depends on:** Phase 2
 **Requirements:** REQ-09, REQ-10, REQ-11
 
 **Plans:**
-- [ ] Plan 3.1: Camera & hardware acceleration parity (FFmpeg Windows D3D11VA/CUDA & Ubuntu VA-API/CUDA, GStreamer)
-- [ ] Plan 3.2: AI detectors & post-processors parity (Darknet, YOLO, FastALPR, dlib, EdgeTPU, Hailo, CompreFace, CodeProject.AI, DeepStack)
-- [ ] Plan 3.3: Protocols, notifications & tiered storage parity (`onvif`/PTZ, `mqtt`, `discord`, `telegram`, `gotify`, `webhook`, `logger`, `background_subtractor`, `mog2`, `nvr`, `storage`)
-- [ ] Plan 3.4: Backend `/api/v1/components` Registry, Live Status & Config Schema API (powers the Frontend Components UI)
+- [ ] Plan 3.1: Platform media/data helpers and camera/fragmenter/recorder Windows & Ubuntu parity (Wave 1)
+- [ ] Plan 3.2: Subprocess and accelerator AI detectors parity for `darknet`, `edgetpu`, and `hailo` (Wave 1)
+- [ ] Plan 3.3: Optional-dependency guards for `codeprojectai`, `deepstack`, `compreface`, `dlib`, `fastalpr`, `yolo`, and tuning APIs (Wave 1)
+- [ ] Plan 3.4: Native parity and optional-dependency guards for `onvif`, `mqtt`, `telegram`, and `gotify` (Wave 1)
+- [ ] Plan 3.5: FFmpeg and GStreamer executable discovery, Windows `strftime` fix, hwaccel profiles, and `gi` import guards (Wave 2)
+- [ ] Plan 3.6: Storage default tier paths, Windows separator/reserved-path normalization, and timelapse FFmpeg parity (Wave 2)
+- [ ] Plan 3.7: Runtime schema serializer, 25-component registry, and `/api/v1/components` status and config API (Wave 3)
 
 ---
 
@@ -97,7 +100,7 @@ updated: 2026-12-03T00:48:00+05:30
 |-------|--------|-------|----------|
 | 1 | ✅ | 4/4 | 100% |
 | 2 | ✅ | 4/4 | 100% |
-| 3 | ⬜ | 0/4 | 0% |
+| 3 | 🔄 | 0/7 | 0% |
 | 4 | ⬜ | 0/4 | 0% |
 | 5 | ⬜ | 0/3 | 0% |
 
@@ -109,6 +112,6 @@ updated: 2026-12-03T00:48:00+05:30
 |-------|---------|-----------|----------|
 | 1 | 2026-12-03 | 2026-12-03 | — |
 | 2 | 2026-12-03 | 2026-12-03 | — |
-| 3 | — | — | — |
+| 3 | 2026-12-03 | — | — |
 | 4 | — | — | — |
 | 5 | — | — | — |
