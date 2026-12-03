@@ -10,7 +10,7 @@ Transform the upstream **Viseron** NVR and AI computer vision platform (`roflcoo
 ## Goals
 1. **Complete TNS Rebrand (Backend & Frontend)** — Replace `Viseron`/`viseron` with `TNS`/`tns` across the Python backend (package, CLI, core class, loggers, env vars, DB, logs, paths, services) and rebrand the entire React frontend to **"TNS Surveillance"** with the custom TNS logo (`assets/tns-logo.png`) replacing all Viseron logos and icons.
 2. **Zero-Docker Native Core** — Eliminate all hard dependencies on Docker, s6-overlay, Nginx, and POSIX-only Python APIs so TNS runs natively on Windows and Ubuntu Linux.
-3. **Full Component & AI Parity** — Preserve all 26 upstream components and 8 domains (FFmpeg/GStreamer, go2rtc, Darknet/YOLO, FastALPR, dlib, EdgeTPU, Hailo, CompreFace, CodeProject.AI, DeepStack, MOG2, Background Subtractor, ONVIF, MQTT, Discord/Telegram/Gotify/Webhook, Tiered Storage, Webserver).
+3. **Full Component & AI Parity** — Preserve and natively support all **25 backend components** (all 24 documented components on `viseron.netlify.app` plus internal `data_stream`) and **8 domains**, plus expose component discovery, live status, and visual configuration in the Web UI.
 4. **Native Service & Web Runtime** — Replace Docker's s6 + Nginx + external service scripts with native supervision of PostgreSQL, `go2rtc`, and Tornado serving the built React UI and authenticated `/live` WebSocket stream proxy directly on port `8888`.
 5. **Native OS Installers** — Deliver turnkey installers for **Windows** (Inno Setup `.exe` + PowerShell bootstrapper + Windows Service/launcher) and **Ubuntu Linux** (`.deb` / `install.sh` + `systemd` service units) branded for **TNS Surveillance**.
 
@@ -32,7 +32,7 @@ Transform the upstream **Viseron** NVR and AI computer vision platform (`roflcoo
 - [ ] Backend has `viseron` replaced with `TNS`/`tns` across package, symbols, env vars, logs, DB, and services, and passes `pytest` + `ruff`.
 - [ ] `tns` starts natively on Windows and Ubuntu Linux without Docker, s6, or Nginx, serving the **TNS Surveillance** Web UI on `http://localhost:8888`.
 - [ ] Internal/local PostgreSQL (with Alembic migrations) and `go2rtc` (`1984`) launch, reload, and shut down cleanly under native supervision on both OSes.
-- [ ] All core domains (`camera`, `motion_detector`, `object_detector`, `post_processor`, `nvr`, `storage`, `webserver`) and integrations (`onvif`, `mqtt`, notifications) pass unit/integration verification on both platforms.
+- [ ] All 25 components (24 user-facing + `data_stream`) and 8 domains pass native verification and appear visually in the **TNS Surveillance** Web UI (`Components` page) with live status and configuration support.
 - [ ] Frontend displays **"TNS Surveillance"** and the TNS logo (`assets/tns-logo.png`) everywhere, and passes Vitest, lint, and `vite build`.
 - [ ] Windows and Ubuntu installers install, configure, start, and uninstall **TNS Surveillance** reliably on fresh machines.
 

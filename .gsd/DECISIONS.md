@@ -78,4 +78,22 @@ Future upstream `roflcoopter/viseron` pulls will require mechanical namespace ma
 
 ---
 
+## [DECISION-005] Native Frontend Components Page & `/api/v1/components` Registry
+**Date**: 2026-12-03
+**Status**: Accepted
+
+### Context
+Upstream Viseron exposes a Components Explorer on its external documentation website (`viseron.netlify.app/components-explorer/`), whereas the actual NVR frontend (`viseron/frontend/src/`) only exposes camera/AI tuning (`Tuning.tsx`), entity states (`Entities.tsx`), and raw YAML (`Configuration.tsx`), leaving components like notifications (`discord`, `telegram`, `gotify`, `webhook`), `mqtt`, `logger`, `go2rtc`, `gstreamer`, `edgetpu`, `hailo`, `yolo`, `darknet`, `fastalpr`, `dlib`, `compreface`, `deepstack`, and `codeprojectai` invisible in a dedicated UI catalog.
+
+### Decision
+Add `/api/v1/components` in Phase 3 (`Plan 3.4`) exposing all 24 user-facing components (+ `data_stream`), their domains, live setup status (`loaded`/`failed`/`disabled`), missing runtime dependency diagnostics, and schema/config templates. Build a dedicated **Components** page (`Components.tsx`) in Phase 4 (`Plan 4.3`) so all components appear and can be inspected/configured directly inside the **TNS Surveillance** Web UI.
+
+### Rationale
+Matches the user's requirement that all Viseron components are implemented natively and appear directly in the frontend UI without forcing users to memorize raw YAML keys.
+
+### Consequences
+Adds Plan `3.4` to Phase 3 and Plan `4.3` to Phase 4.
+
+---
+
 *Last updated: 2026-12-03*

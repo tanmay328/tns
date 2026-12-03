@@ -14,7 +14,7 @@ updated: 2026-12-03T00:48:00+05:30
 - [ ] Backend completely rebranded from `Viseron`/`viseron` to `TNS`/`tns` (package, CLI, symbols, env vars, logs, DB, services)
 - [ ] Frontend completely rebranded to **"TNS Surveillance"** with `assets/tns-logo.png` replacing all Viseron logos/icons
 - [ ] TNS runs natively on Windows 10/11 and Ubuntu Linux without Docker, s6-overlay, or Nginx
-- [ ] All 26 upstream components and 8 domains remain functional or gracefully degrade per hardware
+- [ ] All 25 backend components (24 user-facing + `data_stream`) and 8 domains remain functional natively and appear in the **TNS Surveillance** Web UI (`Components` page)
 - [ ] Native Tornado webserver serves built React UI and authenticated `/live` WebSocket proxy to `go2rtc` on port `8888`
 - [ ] Native PostgreSQL & `go2rtc` lifecycle management works cleanly on Windows and Ubuntu
 - [ ] Turnkey installers built for Windows and Ubuntu Linux (`TNS Surveillance`)
@@ -52,27 +52,29 @@ updated: 2026-12-03T00:48:00+05:30
 
 ### Phase 3: Full Component, Hardware Acceleration & AI Pipeline Parity
 **Status:** ⬜ Not Started
-**Objective:** Verify and adapt all 26 upstream components and 8 domains on native Windows and Ubuntu — including FFmpeg hardware acceleration (NVDEC/CUDA, D3D11VA, VA-API), GStreamer, YOLO/Darknet, FastALPR, dlib, EdgeTPU, Hailo, CompreFace, CodeProject.AI, DeepStack, ONVIF, MQTT, notifications, and tiered storage.
+**Objective:** Verify and adapt all 25 backend components (24 user-facing + `data_stream`) and 8 domains on native Windows and Ubuntu — including FFmpeg hardware acceleration (NVDEC/CUDA, D3D11VA, VA-API), GStreamer, YOLO/Darknet, FastALPR, dlib, EdgeTPU, Hailo, CompreFace, CodeProject.AI, DeepStack, ONVIF, MQTT, notifications, tiered storage — and expose a `/api/v1/components` registry, live status, and schema API for the frontend.
 **Depends on:** Phase 2
 **Requirements:** REQ-09, REQ-10, REQ-11
 
 **Plans:**
 - [ ] Plan 3.1: Camera & hardware acceleration parity (FFmpeg Windows D3D11VA/CUDA & Ubuntu VA-API/CUDA, GStreamer)
-- [ ] Plan 3.2: AI detectors & post-processors parity (Darknet, YOLO, FastALPR, dlib, EdgeTPU/Hailo/external AI graceful handling)
-- [ ] Plan 3.3: Protocols, notifications & tiered storage end-to-end verification (ONVIF/PTZ, MQTT, Discord/Telegram/Gotify/Webhook)
+- [ ] Plan 3.2: AI detectors & post-processors parity (Darknet, YOLO, FastALPR, dlib, EdgeTPU, Hailo, CompreFace, CodeProject.AI, DeepStack)
+- [ ] Plan 3.3: Protocols, notifications & tiered storage parity (`onvif`/PTZ, `mqtt`, `discord`, `telegram`, `gotify`, `webhook`, `logger`, `background_subtractor`, `mog2`, `nvr`, `storage`)
+- [ ] Plan 3.4: Backend `/api/v1/components` Registry, Live Status & Config Schema API (powers the Frontend Components UI)
 
 ---
 
-### Phase 4: Frontend UI Rebrand ("TNS Surveillance") & Custom UX
+### Phase 4: Frontend UI Rebrand ("TNS Surveillance"), Components UI & Custom UX
 **Status:** ⬜ Not Started
-**Objective:** Rebrand the entire React frontend (`viseron/frontend/`) to **"TNS Surveillance"**, replace all Viseron logos/favicons/PWA icons using `assets/tns-logo.png`, apply any additional layout/theme customizations, and verify with ESLint, TypeScript, Vitest, and Vite production bundling.
-**Depends on:** Phase 2 (can overlap with late Phase 3)
+**Objective:** Rebrand the entire React frontend (`viseron/frontend/`) to **"TNS Surveillance"**, replace all Viseron logos/favicons/PWA icons using `assets/tns-logo.png`, build a dedicated **Components** page (`Components.tsx`) displaying all 24 user-facing components with live status, domain tags, and visual configuration/enablement, and verify with ESLint, TypeScript, Vitest, and Vite production bundling.
+**Depends on:** Phase 2, Plan 3.4 (for live component registry integration)
 **Requirements:** REQ-12
 
 **Plans:**
 - [ ] Plan 4.1: Generate TNS SVG/PNG/ICO brand assets from `assets/tns-logo.png` & replace `viseron-logo.svg` across all 8 UI components + `manifest.json` + `index.html`
-- [ ] Plan 4.2: Replace all frontend `"Viseron"` text/titles/API client names with `"TNS Surveillance"` + apply custom UI layout/theme edits
-- [ ] Plan 4.3: Verify `npm run lint`, `npm run test`, `npm run build`, and live rendering via native Tornado server
+- [ ] Plan 4.2: Replace all frontend `"Viseron"` text/titles/API client names with `"TNS Surveillance"` + custom theme/branding edits
+- [ ] Plan 4.3: Build dedicated **Components** UI page (`Components.tsx` + Drawer route) showing all 24 components, live status, domains, and guided YAML/form configuration
+- [ ] Plan 4.4: Verify `npm run lint`, `npm run test`, `npm run build`, and live rendering via native Tornado server
 
 ---
 
@@ -95,8 +97,8 @@ updated: 2026-12-03T00:48:00+05:30
 |-------|--------|-------|----------|
 | 1 | ✅ | 4/4 | 100% |
 | 2 | ✅ | 4/4 | 100% |
-| 3 | ⬜ | 0/3 | 0% |
-| 4 | ⬜ | 0/3 | 0% |
+| 3 | ⬜ | 0/4 | 0% |
+| 4 | ⬜ | 0/4 | 0% |
 | 5 | ⬜ | 0/3 | 0% |
 
 ---
