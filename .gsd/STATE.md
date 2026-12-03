@@ -7,20 +7,19 @@ updated: 2026-12-03T00:48:00+05:30
 ## Current Position
 
 **Milestone:** v1.0-native
-**Phase:** 1 - Backend TNS Rebrand & Cross-Platform Core Portability
-**Status:** planning (Phase 1 plans updated & ready for `/execute 1`)
-**Plan:** 1.1 (next up)
+**Phase:** 2 - Native Service Runtime (Replacing Docker, s6 & Nginx)
+**Status:** executing
+**Plan:** 2.1 (Wave 1)
 
 ## Last Action
 
-- Saved user-uploaded TNS brand logo to `assets/tns-logo.png`.
-- Updated `PROJECT_RULES.md`, `.gemini/rules/viseron-native.md`, `.gemini/GEMINI.md`, `.gsd/SPEC.md`, `.gsd/REQUIREMENTS.md`, `.gsd/ROADMAP.md`, `.gsd/DECISIONS.md`, and `.gsd/phases/1/` plans to include full backend `viseron` -> `TNS`/`tns` rebrand (Plan 1.1) and frontend `"TNS Surveillance"` + logo rebrand (Phase 4).
+- Completed Phase 1 (`1-1`, `1-2`, `1-3`, `1-4`) — backend rebranded from `viseron` to `tns`/`TNS` and cross-platform Windows/Linux core portability implemented.
+- Phase 2 plans (`2-1`, `2-2`, `2-3`, `2-4`) created and passed `plan-checker`.
 
 ## Next Steps
 
-1. Run `/execute 1` to execute Phase 1 (Plan 1.1 Wave 1 backend TNS rebrand -> Plans 1.2 & 1.3 Wave 2 cross-platform portability -> Plan 1.4 Wave 3 component guards & tests).
-2. Confirm spelling preference (`"TNS Surveillance"` vs literal `"TNS survilliance"`) and whether any extra frontend UI layout/feature changes beyond rebranding are wanted for Phase 4.
-3. Confirm Python 3.11/3.12 venv target for native ML dependencies (`torch`, `dlib`, `fast-alpr`).
+1. Execute Phase 2 Wave 1 (`2-1-PLAN.md`, `2-3-PLAN.md`, `2-4-PLAN.md`) and Wave 2 (`2-2-PLAN.md`).
+2. Proceed to Phase 3 (full component & accelerator parity) or Phase 4 (TNS Surveillance frontend rebrand).
 
 ## Active Decisions
 

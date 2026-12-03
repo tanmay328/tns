@@ -6,8 +6,8 @@ updated: 2026-12-03T00:48:00+05:30
 
 # Roadmap
 
-> **Current Phase:** 1 - Backend TNS Rebrand & Cross-Platform Core Portability
-> **Status:** planning
+> **Current Phase:** 2 - Native Service Runtime (Replacing Docker, s6 & Nginx)
+> **Status:** executing
 
 ## Must-Haves (from SPEC)
 
@@ -24,28 +24,29 @@ updated: 2026-12-03T00:48:00+05:30
 ## Phases
 
 ### Phase 1: Backend TNS Rebrand & Cross-Platform Core Portability
-**Status:** 🔄 In Progress (Planned)
+**Status:** ✅ Complete
 **Objective:** Rebrand the Python backend package, symbols, env vars, and identifiers from `viseron`/`Viseron` to `tns`/`TNS`, and eliminate all POSIX-only locks, hardcoded `/config` / `/tmp` / `/segments` paths, and `forkserver`-only multiprocessing so TNS starts, spawns workers, and shuts down cleanly on both Windows and Ubuntu Linux.
 **Requirements:** REQ-00, REQ-01, REQ-02, REQ-03, REQ-04
 
 **Plans:**
-- [ ] Plan 1.1: Backend rebrand (`viseron` -> `tns` / `TNS` package, imports, symbols, env vars, `pyproject.toml`, `setup.py`, `tests/`) (Wave 1)
-- [ ] Plan 1.2: Cross-platform paths, `TNS` constants, and OS signal/resource abstractions (Wave 2)
-- [ ] Plan 1.3: Cross-platform multiprocessing (`spawn`/`forkserver`) and watchdog process termination (Wave 2)
-- [ ] Plan 1.4: Component POSIX import/path guards and cross-platform `pytest` verification (Wave 3)
+- [x] Plan 1.1: Backend rebrand (`viseron` -> `tns` / `TNS` package, imports, symbols, env vars, `pyproject.toml`, `setup.py`, `tests/`) (Wave 1)
+- [x] Plan 1.2: Cross-platform paths, `TNS` constants, and OS signal/resource abstractions (Wave 2)
+- [x] Plan 1.3: Cross-platform multiprocessing (`spawn`/`forkserver`) and watchdog process termination (Wave 2)
+- [x] Plan 1.4: Component POSIX import/path guards and cross-platform `pytest` verification (Wave 3)
 
 ---
 
 ### Phase 2: Native Service Runtime (Replacing Docker, s6 & Nginx)
-**Status:** ⬜ Not Started
+**Status:** 🔄 In Progress
 **Objective:** Replace Docker's s6-overlay and Nginx container with native process supervision for `go2rtc` and PostgreSQL (`tns` database), plus native Tornado static UI serving and authenticated `/live` WebSocket proxying on port `8888`.
 **Depends on:** Phase 1
 **Requirements:** REQ-05, REQ-06, REQ-07, REQ-08
 
 **Plans:**
-- [ ] Plan 2.1: Native Tornado static frontend serving, SPA fallback, and Ingress baseUrl injection
-- [ ] Plan 2.2: Native authenticated `/live` WebSocket proxy to `go2rtc` (`localhost:1984`)
-- [ ] Plan 2.3: Native `go2rtc` binary manager & PostgreSQL cluster bootstrap/migration runner
+- [ ] Plan 2.1: Native Tornado port 8888, static frontend serving, TieredFileHandler-safe SPA fallback, and sanitized Ingress baseUrl injection (Wave 1)
+- [ ] Plan 2.2: Authenticated Tornado `/live` WebSocket proxy bridging text and binary frames to `go2rtc` (Wave 2)
+- [ ] Plan 2.3: Native `go2rtc` binary discovery and `RestartablePopen` supervision with reload and shutdown cleanup (Wave 1)
+- [ ] Plan 2.4: Native PostgreSQL 16 bootstrap/lifecycle, Alembic migration runner, external `POSTGRES_DATABASE_URL` bypass, and `sys.executable` subprocess fix (Wave 1)
 
 ---
 
@@ -92,8 +93,8 @@ updated: 2026-12-03T00:48:00+05:30
 
 | Phase | Status | Plans | Complete |
 |-------|--------|-------|----------|
-| 1 | 🔄 | 0/4 | 0% |
-| 2 | ⬜ | 0/3 | 0% |
+| 1 | ✅ | 4/4 | 100% |
+| 2 | 🔄 | 0/4 | 0% |
 | 3 | ⬜ | 0/3 | 0% |
 | 4 | ⬜ | 0/3 | 0% |
 | 5 | ⬜ | 0/3 | 0% |
@@ -104,8 +105,8 @@ updated: 2026-12-03T00:48:00+05:30
 
 | Phase | Started | Completed | Duration |
 |-------|---------|-----------|----------|
-| 1 | 2026-12-03 | — | — |
-| 2 | — | — | — |
+| 1 | 2026-12-03 | 2026-12-03 | — |
+| 2 | 2026-12-03 | — | — |
 | 3 | — | — | — |
 | 4 | — | — | — |
 | 5 | — | — | — |
