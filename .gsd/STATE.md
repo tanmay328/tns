@@ -7,19 +7,18 @@ updated: 2026-12-03T00:48:00+05:30
 ## Current Position
 
 **Milestone:** v1.0-native
-**Phase:** 4 - Frontend UI Rebrand ("TNS Surveillance"), Components UI & Custom UX
-**Status:** executing
-**Plan:** 4.1 (Wave 1)
+**Phase:** 5 - Windows & Ubuntu Linux Installers
+**Status:** planning (Phase 4 complete)
+**Plan:** None (starting Phase 5 research & planning)
 
 ## Last Action
 
-- Completed all 7 plans of Phase 3 (`3-1` through `3-7`, including `/api/v1/components` tested with `9 passed` and `ruff check` clean).
-- Researched and planned Phase 4 (`4-1` through `4-5` across 3 waves, passed `plan-checker`).
+- Completed all 5 plans of Phase 4 (`4-1` through `4-5`): generated TNS SVG/PNG/ICO brand assets from `assets/tns-logo.png`, rebranded all UI surfaces to **"TNS Surveillance"**, aligned `restart_tns` WS command, built the **Components** UI page (`Components.tsx`) displaying all 24 user-facing + 1 internal component, built `viseron/frontend/dist`, and verified Vitest, ESLint, `tsc`, and Tornado `TestFrontendHandler`.
 
 ## Next Steps
 
-1. Execute Phase 4 Wave 1 (`4-1`, `4-2`, `4-3`), Wave 2 (`4-4`), and Wave 3 (`4-5`: `Components.tsx`, Vitest, `npm run build`, Tornado serving verification).
-2. Plan and execute Phase 5 (Windows & Ubuntu Linux installers).
+1. Research & plan **Phase 5** (`installers/windows/` and `installers/ubuntu/`).
+2. Build and test the Windows installer (`TNS-Surveillance-Setup.exe` / Inno Setup + PowerShell bootstrapper + Windows service/launcher) and Ubuntu installer (`.deb` / `install.sh` + `systemd` units).
 
 ## Active Decisions
 

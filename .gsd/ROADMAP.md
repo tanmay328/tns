@@ -6,8 +6,8 @@ updated: 2026-12-03T00:48:00+05:30
 
 # Roadmap
 
-> **Current Phase:** 4 - Frontend UI Rebrand ("TNS Surveillance"), Components UI & Custom UX
-> **Status:** executing
+> **Current Phase:** 5 - Windows & Ubuntu Linux Installers
+> **Status:** planning
 
 ## Must-Haves (from SPEC)
 
@@ -68,22 +68,22 @@ updated: 2026-12-03T00:48:00+05:30
 ---
 
 ### Phase 4: Frontend UI Rebrand ("TNS Surveillance"), Components UI & Custom UX
-**Status:** 🔄 In Progress
+**Status:** ✅ Complete
 **Objective:** Rebrand the entire React frontend (`viseron/frontend/`) to **"TNS Surveillance"**, replace all Viseron logos/favicons/PWA icons using `assets/tns-logo.png`, build a dedicated **Components** page (`Components.tsx`) displaying all 24 user-facing components with live status, domain tags, and visual configuration/enablement, and verify with ESLint, TypeScript, Vitest, and Vite production bundling.
 **Depends on:** Phase 2, Phase 3 (Plan 3.7 `/api/v1/components` registry API)
 **Requirements:** REQ-12
 
 **Plans:**
-- [ ] Plan 4.1: Generate TNS vector SVGs, padded favicons, and PWA icons from `assets/tns-logo.png` (Wave 1)
-- [ ] Plan 4.2: Rebrand page titles/dialogs/tooltips to `"TNS Surveillance"` and align `restart_tns` WS command (Wave 1)
-- [ ] Plan 4.3: Build Components API types, React Query hooks, card/detail dialog UI, and 25-component MSW mocks (Wave 1)
-- [ ] Plan 4.4: Rebrand HTML/manifests, Header/Drawer/Footer, and 6 UI views for landscape TNS logo and copy (Wave 2)
-- [ ] Plan 4.5: Assemble `Components.tsx`, wire admin route/navigation, add tests, build `dist`, and verify Tornado serving (Wave 3)
+- [x] Plan 4.1: Generate TNS vector SVGs, padded favicons, and PWA icons from `assets/tns-logo.png` (Wave 1)
+- [x] Plan 4.2: Rebrand page titles/dialogs/tooltips to `"TNS Surveillance"` and align `restart_tns` WS command (Wave 1)
+- [x] Plan 4.3: Build Components API types, React Query hooks, card/detail dialog UI, and 25-component MSW mocks (Wave 1)
+- [x] Plan 4.4: Rebrand HTML/manifests, Header/Drawer/Footer, and 6 UI views for landscape TNS logo and copy (Wave 2)
+- [x] Plan 4.5: Assemble `Components.tsx`, wire admin route/navigation, add tests, build `dist`, and verify Tornado serving (Wave 3)
 
 ---
 
 ### Phase 5: Windows & Ubuntu Linux Installers
-**Status:** ⬜ Not Started
+**Status:** 🔄 In Progress
 **Objective:** Build reproducible, turnkey native installers for Windows (`TNS-Surveillance-Setup.exe` via Inno Setup + PowerShell bootstrapper + `TNS` Windows Service/launcher) and Ubuntu Linux (`tns-surveillance.deb` / `install.sh` + `tns.service` `systemd` units + `tns` system user), bundling or provisioning Python runtime, PostgreSQL, FFmpeg, go2rtc, and built UI.
 **Depends on:** Phase 3, Phase 4
 **Requirements:** REQ-13, REQ-14
@@ -102,8 +102,8 @@ updated: 2026-12-03T00:48:00+05:30
 | 1 | ✅ | 4/4 | 100% |
 | 2 | ✅ | 4/4 | 100% |
 | 3 | ✅ | 7/7 | 100% |
-| 4 | 🔄 | 0/5 | 0% |
-| 5 | ⬜ | 0/3 | 0% |
+| 4 | ✅ | 5/5 | 100% |
+| 5 | 🔄 | 0/3 | 0% |
 
 ---
 
@@ -114,5 +114,5 @@ updated: 2026-12-03T00:48:00+05:30
 | 1 | 2026-12-03 | 2026-12-03 | — |
 | 2 | 2026-12-03 | 2026-12-03 | — |
 | 3 | 2026-12-03 | 2026-12-03 | — |
-| 4 | 2026-12-03 | — | — |
-| 5 | — | — | — |
+| 4 | 2026-12-03 | 2026-12-03 | — |
+| 5 | 2026-12-03 | — | — |
