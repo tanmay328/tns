@@ -8,8 +8,8 @@ updated: 2026-12-03T00:48:00+05:30
 
 **Milestone:** v1.0-native
 **Phase:** 5 - Windows & Ubuntu Linux Installers
-**Status:** planning (Phase 4 complete)
-**Plan:** None (starting Phase 5 research & planning)
+**Status:** paused (Phases 1–4 complete; Phase 5 research paused before writing RESEARCH.md)
+**Plan:** None (resume with Phase 5 research & planning)
 
 ## Last Action
 
