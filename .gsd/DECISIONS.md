@@ -96,4 +96,26 @@ Adds Plan `3.4` to Phase 3 and Plan `4.3` to Phase 4.
 
 ---
 
-*Last updated: 2026-12-03*
+## [DECISION-006] Port `viseron_old` UI & Monitoring Options Over Native TNS Logic (Phase 5)
+**Date**: 2026-12-04
+**Status**: Accepted
+
+### Context
+The user requested porting 4 UI/operational features from `viseron_old` (`Grid Layout UI`, `3-tier User Role Access`, `Enhanced Logs`, and `System & Camera Health Monitoring`) while explicitly preserving our newly built native TNS backend logic (no Docker, no separate Node gateway on 9999, native Tornado `:8888`, native `PostgresManager`, native `go2rtc`, and existing JWT/camera-token auth).
+
+### Decision
+Insert **Phase 5** for these 4 features (and shift Windows/Ubuntu Installers to **Phase 6**):
+- **Grid Layout UI:** Port `SurveillanceGridMatrix.tsx` (`4, 8, 16, 32, 48, 64` presets) into `Live.tsx` over existing `LivePlayer`/`VideoRTC`/`/live` proxy.
+- **3-Tier User Roles:** Map existing `Role.ADMIN` (`Super Admin`), `Role.WRITE` (`Live View + Playback`), and `Role.READ` (`Live View Only`), enforce playback vs live-only gates in routes & backend APIs, and add additive `access_requests` + Approval UI.
+- **Logs:** Enhance `Logs.tsx` with Live Refresh, All/Camera Only toggle, and friendly Camera dropdown over existing `/api/v1/logger/logs`.
+- **Health Monitoring:** Implement `/api/v1/system/health` & `/api/v1/health` probing our native TNS services (`Web Server :8888`, `go2rtc :1984`, `PostgreSQL :<active_port>`), host CPU/RAM/Disk, and camera streams, plus `Health.tsx` & `Header.tsx` offline counter.
+
+### Rationale
+Reuses upstream Viseron's proven auth/streaming/logging/storage core while matching the exact UI & operational experience from `viseron_old`.
+
+### Consequences
+Installers move to Phase 6 so they package the complete feature set.
+
+---
+
+*Last updated: 2026-12-04*

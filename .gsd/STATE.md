@@ -7,18 +7,19 @@ updated: 2026-12-03T00:48:00+05:30
 ## Current Position
 
 **Milestone:** v1.0-native
-**Phase:** 5 - Windows & Ubuntu Linux Installers
-**Status:** paused (Phases 1–4 complete; Phase 5 research paused before writing RESEARCH.md)
-**Plan:** None (resume with Phase 5 research & planning)
+**Phase:** 5 - Surveillance UX Reference Port (Grid UI, 3-Tier RBAC, Enhanced Logs & Health Monitoring)
+**Status:** planned (Phase 5 plans 5.1–5.5 ready for `/execute 5`)
+**Plan:** 5.1 (next up)
 
 ## Last Action
 
-- Completed all 5 plans of Phase 4 (`4-1` through `4-5`): generated TNS SVG/PNG/ICO brand assets from `assets/tns-logo.png`, rebranded all UI surfaces to **"TNS Surveillance"**, aligned `restart_tns` WS command, built the **Components** UI page (`Components.tsx`) displaying all 24 user-facing + 1 internal component, built `viseron/frontend/dist`, and verified Vitest, ESLint, `tsc`, and Tornado `TestFrontendHandler`.
+- Added `4/8/16/32/48/64` grid layout selector to `Cameras.tsx` and rebuilt `frontend/dist`.
+- Audited `viseron_old` against current `viseron/` codebase, inserted Phase 5 (`5-1` through `5-4`), and moved Windows/Ubuntu Installers to Phase 6.
 
 ## Next Steps
 
-1. Research & plan **Phase 5** (`installers/windows/` and `installers/ubuntu/`).
-2. Build and test the Windows installer (`TNS-Surveillance-Setup.exe` / Inno Setup + PowerShell bootstrapper + Windows service/launcher) and Ubuntu installer (`.deb` / `install.sh` + `systemd` units).
+1. Run `/execute 5` to execute Phase 5 Wave 1 (`5-1` Live Grid Matrix, `5-2` Backend RBAC & Access Requests, `5-3` Enhanced Logs), Wave 2 (`5-4` Frontend 3-Tier Role UI & Guards), and Wave 3 (`5-5` System & Camera Health Monitoring + Header offline counter).
+2. Proceed to **Phase 6** (Windows & Ubuntu Linux Installers).
 
 ## Active Decisions
 
