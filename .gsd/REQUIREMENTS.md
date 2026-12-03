@@ -75,7 +75,7 @@ Requirements derived from `SPEC.md` to rebrand Viseron to **TNS** (backend) / **
 | REQ-12 | 4 | 4.1–4.5 | Complete |
 | REQ-13 | 6 | TBD (Phase 6) | Pending |
 | REQ-14 | 6 | TBD (Phase 6) | Pending |
-| REQ-15 | 5 | 5.1 | Planned |
-| REQ-16 | 5 | 5.2, 5.4 | Planned |
-| REQ-17 | 5 | 5.3 | Planned |
+| REQ-15 | 5 | 5.1 | Complete |
+| REQ-16 | 5 | 5.2, 5.4 | In Progress |
+| REQ-17 | 5 | 5.3 | Complete |
 | REQ-18 | 5 | 5.5 | Planned |
