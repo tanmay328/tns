@@ -7,20 +7,18 @@ updated: 2026-12-03T00:48:00+05:30
 ## Current Position
 
 **Milestone:** v1.0-native
-**Phase:** 3 - Full Component, Hardware Acceleration & AI Pipeline Parity
-**Status:** Active (resumed 2026-12-03T16:51:04+05:30)
-**Plan:** 3.3 (Wave 1 — Task 1 committed, resuming Tasks 2-3)
+**Phase:** 4 - Frontend UI Rebrand ("TNS Surveillance"), Components UI & Custom UX
+**Status:** planning (Phase 3 complete)
+**Plan:** None (starting Phase 4 planning)
 
 ## Last Action
 
-- Completed Phase 1 (`1-1`–`1-4`) and Phase 2 (`2-1`–`2-4`), verified with `102 passed`.
-- Researched and planned Phase 3 (`3-1`–`3-7` across 3 waves, passed `plan-checker` in 1 iteration).
+- Completed all 7 plans of Phase 3 (`3-1` through `3-7`): cross-platform media/camera/fragmenter/storage parity, all 25 backend components guarded/adapted for Windows & Ubuntu, `PostgresManager` Windows pipe/password fixes, and `/api/v1/components` registry + config/reload API (`9 passed` in `test_components.py`, `ruff check` clean).
 
 ## Next Steps
 
-1. Execute Phase 3 Wave 1 (`3-1`–`3-4`), Wave 2 (`3-5`–`3-6`), and Wave 3 (`3-7`: `/api/v1/components`).
-2. Plan and execute Phase 4 (**TNS Surveillance** frontend UI rebrand, logo, and Components page).
-3. Plan and execute Phase 5 (Windows & Ubuntu Linux installers).
+1. Research & plan **Phase 4** (`4-1`–`4-4`: TNS Surveillance rebrand, `assets/tns-logo.png` icon generation, **Components** UI page wired to `/api/v1/components`, and `npm run lint`/`test`/`build`).
+2. Execute Phase 4 and then proceed to **Phase 5** (Windows & Ubuntu Linux installers).
 
 ## Active Decisions
 

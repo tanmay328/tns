@@ -21,9 +21,9 @@ Requirements derived from `SPEC.md` to rebrand Viseron to **TNS** (backend) / **
 | REQ-06 | Native authenticated `/live` WebSocket proxy in Tornado forwarding to `go2rtc` (`localhost:1984/api/ws`) with camera access token check | SPEC Goal 4 | 2 | Complete |
 | REQ-07 | Native `go2rtc` subprocess supervisor managed by TNS (auto-start, config write, restart, shutdown on Windows & Ubuntu) | SPEC Goal 4 | 2 | Complete |
 | REQ-08 | Native PostgreSQL initialization, lifecycle management, and Alembic migration runner (local managed `tns` cluster + external `POSTGRES_DATABASE_URL` support) | SPEC Goal 4 | 2 | Complete |
-| REQ-09 | Full component & domain parity verification across all 25 backend components (24 user-facing + `data_stream`) and 8 domains (`camera`, `face_recognition`, `image_classification`, `license_plate_recognition`, `motion_detector`, `nvr`, `object_detector`, `post_processor`) | SPEC Goal 3 | 3 | Pending |
-| REQ-10 | Native hardware acceleration profiles for Windows (CUDA/NVDEC, D3D11VA/DXVA2, CPU) and Ubuntu (CUDA, VA-API, OpenCL, Hailo/EdgeTPU) with graceful fallback | SPEC Goal 3 | 3 | Pending |
-| REQ-11 | Protocol & notification parity (`onvif` + PTZ, `mqtt` + HA discovery, `discord`, `telegram`, `gotify`, `webhook`) plus `/api/v1/components` registry & status API on native Windows & Ubuntu | SPEC Goal 3 | 3 | Pending |
+| REQ-09 | Full component & domain parity verification across all 25 backend components (24 user-facing + `data_stream`) and 8 domains (`camera`, `face_recognition`, `image_classification`, `license_plate_recognition`, `motion_detector`, `nvr`, `object_detector`, `post_processor`) | SPEC Goal 3 | 3 | Complete |
+| REQ-10 | Native hardware acceleration profiles for Windows (CUDA/NVDEC, D3D11VA/DXVA2, CPU) and Ubuntu (CUDA, VA-API, OpenCL, Hailo/EdgeTPU) with graceful fallback | SPEC Goal 3 | 3 | Complete |
+| REQ-11 | Protocol & notification parity (`onvif` + PTZ, `mqtt` + HA discovery, `discord`, `telegram`, `gotify`, `webhook`) plus `/api/v1/components` registry & status API on native Windows & Ubuntu | SPEC Goal 3 | 3 | Complete |
 | REQ-12 | Complete Frontend UI rebrand to **"TNS Surveillance"** everywhere, replace all Viseron logos/favicons/PWA icons using `assets/tns-logo.png`, and add a dedicated **Components** UI page displaying all 24 user-facing components (live status, domains, visual configuration/actions) | SPEC Goal 1, 3 | 4 | Pending |
 | REQ-13 | Windows native installer (`TNS-Surveillance-Setup.exe` via Inno Setup + PowerShell bootstrapper, bundled/provisioned runtime deps, `TNS` Windows Service & tray/CLI launcher, uninstaller) | SPEC Goal 5 | 5 | Pending |
 | REQ-14 | Ubuntu Linux native installer (`tns-surveillance.deb` / `install.sh`, `tns.service` `systemd` unit files, `tns` system user, PostgreSQL/FFmpeg/go2rtc setup, uninstaller) | SPEC Goal 5 | 5 | Pending |
@@ -65,9 +65,9 @@ Requirements derived from `SPEC.md` to rebrand Viseron to **TNS** (backend) / **
 | REQ-06 | 2 | 2.2 | Complete |
 | REQ-07 | 2 | 2.3 | Complete |
 | REQ-08 | 2 | 2.4 | Complete |
-| REQ-09 | 3 | TBD (Phase 3) | Pending |
-| REQ-10 | 3 | TBD (Phase 3) | Pending |
-| REQ-11 | 3 | TBD (Phase 3) | Pending |
+| REQ-09 | 3 | 3.1–3.6 | Complete |
+| REQ-10 | 3 | 3.1, 3.2, 3.5 | Complete |
+| REQ-11 | 3 | 3.4, 3.7 | Complete |
 | REQ-12 | 4 | TBD (Phase 4) | Pending |
 | REQ-13 | 5 | TBD (Phase 5) | Pending |
 | REQ-14 | 5 | TBD (Phase 5) | Pending |
