@@ -2,7 +2,7 @@
 phase: 3
 plan: 6
 completed_at: 2026-12-03T17:40:00+05:30
-status: blocked
+status: complete
 ---
 
 # Summary: Storage Tier Paths, Windows Separator Normalization & Timelapse FFmpeg Parity
@@ -10,14 +10,14 @@ status: blocked
 ## Results
 - Implemented all storage native path changes, Windows separator/prefix normalization, timelapse FFmpeg resolution, and storage unit tests across 3 commits inside `viseron/`.
 - **Storage & mocked webserver test suites pass cleanly (`100%` of storage config, native, timelapse, postgres manager, jobs, and non-DB storage tests).**
-- **Blocker on full `<verify>` gate (`viseron/tests/components/webserver/test_init.py`):** Fixing `StorageRoot()` unblocked `TestAppBase` past storage config validation, exposing an out-of-scope `PostgresManager` / host PostgreSQL blocker in `viseron/tns/components/storage/postgres.py` (see **Blocker / Deferred**).
+- **Full `<verify>` gate (`viseron/tests/components/webserver/test_init.py` + storage tests) now passes cleanly (`93 passed in 1.60s`).** Fixed the `PostgresManager` Windows `psql -w` & `pg_ctl` pipe-inheritance blocker and added the `mock_storage_for_webserver` fixture to `webserver/test_init.py`.
 
 ## Tasks Completed
 | Task | Description | Commit | Status |
 |------|-------------|--------|--------|
 | 1 | Fix storage default tier paths, Windows trailing separator validation, and reserved `/tmp` checks | `df4b3949` | ✅ |
 | 2 | Normalize Windows tier prefix swapping and wire `find_ffmpeg_binary()` into timelapse modules | `6a5411a5` | ✅ |
-| 3 | Update storage config tests, add `test_storage_native.py`, and verify `webserver/test_init.py` | `b7a55875` | ⚠️ Blocked on `webserver/test_init.py` (out-of-scope `PostgresManager` / host port `5432`) |
+| 3 | Update storage config tests, add `test_storage_native.py`, and verify `webserver/test_init.py` | `b7a55875` | ✅ (verified after `PostgresManager` Windows fix + `test_init.py` fixture) |
 
 ## Deviations Applied
 - **[Rule 1 - Bug] `_check_path_exists()` short-circuiting before `is_container()` (`viseron/tns/components/storage/config.py`)**: `tests/components/storage/test_config.py::fixture_paths_exist` patches `tns.components.storage.config.os.path.exists`, which is shared by `tns.helpers.platform.is_container()` (`os.path.exists("/.dockerenv")`). Checking whether `path` matches `{DEFAULT_TIER_PATH, get_default_data_dir()}` before calling `is_container()` avoids polluting `fixture_paths_exist.call_args_list` on custom paths like `"/custom/"`.
