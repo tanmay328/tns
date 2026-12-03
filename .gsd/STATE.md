@@ -1,5 +1,5 @@
 ---
-updated: 2026-12-03T00:48:00+05:30
+updated: 2026-12-04T02:55:00+05:30
 ---
 
 # Project State
@@ -7,18 +7,20 @@ updated: 2026-12-03T00:48:00+05:30
 ## Current Position
 
 **Milestone:** v1.0-native
-**Phase:** 5 - Surveillance UX Reference Port (Grid UI, 3-Tier RBAC, Enhanced Logs & Health Monitoring)
-**Status:** executing (Wave 2 complete: 5.4 committed; Wave 3 Plan 5.5 starting)
-**Plan:** 5.5 (in progress)
+**Phase:** 6 - Windows & Ubuntu Linux Installers (Phase 5 complete & verified)
+**Status:** ready for `/plan 6` (Windows & Ubuntu native installers)
+**Plan:** 6.1 (next up)
 
 ## Last Action
 
-- Wave 2 completed & committed inside `viseron/` (`bf658705`, `46e44a29`, `f9ccd2f0`): Plan 5.4 (Frontend 3-tier role labels `Super Admin` / `Live View + Playback` / `Live View Only`, `RequestAccessDialog`, `ApproveRequestDialog`, `Users` Access Requests tab, `Drawer` & `App` playback route guards).
+- Phase 5 (`5-1` through `5-5`) completed and independently verified (`gsd-verifier`: `10/10` must-haves PASS in `.gsd/phases/5/VERIFICATION.md`):
+  - Wave 1 (`bf01c77`, `c743fac5`, `e463c636`): `SurveillanceGridMatrix` `4/8/16/32/48/64` in `Live.tsx`, backend `[Role.ADMIN, Role.WRITE]` playback RBAC + `access_requests` APIs, enhanced `Logs.tsx` filters & Live Refresh.
+  - Wave 2 (`bf658705`, `46e44a29`, `f9ccd2f0`): Frontend `Super Admin` / `Live View + Playback` / `Live View Only` labels, `RequestAccessDialog`, `ApproveRequestDialog`, `Users` Access Requests tab, `Drawer` & `App` playback guards.
+  - Wave 3 (`c7936d13`, `5605cf37`, `89eb9ad8`): Native `/api/v1/system/health` & `/api/v1/health`, `Health.tsx` dashboard, `Header.tsx` offline camera counter, full backend/frontend verification + `viseron/frontend/dist` build.
 
 ## Next Steps
 
-1. Execute Phase 5 Wave 3 (`5-5` Native System & Camera Health Monitoring `/api/v1/system/health`, `Health.tsx`, numeric `Header.tsx` offline counter, full Phase 5 verification & `frontend/dist` build).
-2. Run Phase 5 verification (`gsd-verifier`), then proceed to **Phase 6** (Windows & Ubuntu Linux Installers).
+1. Run `/plan 6` (or `/research-phase 6`) to plan **Phase 6: Windows & Ubuntu Linux Installers** (`TNS-Surveillance-Setup.exe` and `tns-surveillance.deb` / `install.sh` + `systemd`).
 
 ## Active Decisions
 

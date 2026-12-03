@@ -83,7 +83,7 @@ updated: 2026-12-03T00:48:00+05:30
 ---
 
 ### Phase 5: Surveillance UX Reference Port (Grid UI, 3-Tier RBAC, Enhanced Logs & Health Monitoring)
-**Status:** 🔄 In Progress (Executing Wave 3)
+**Status:** ✅ Complete
 **Objective:** Port UI and operational options from `viseron_old` without altering our native TNS backend/streaming/database logic: (1) `4/8/16/32/48/64` Live Surveillance Grid Matrix (`SurveillanceGridMatrix.tsx` in `Live.tsx`), (2) 3-tier Role-Based Access Control (`Super Admin` full access, `Live View + Playback`, `Live View Only`) with Login Access Requests & Approval UI, (3) Enhanced `Logs.tsx` (Live Refresh, All/Camera Only toggle, Camera display-name & event filters), and (4) Real-time System & Camera Health Monitoring (`/api/v1/system/health`, `Health.tsx`, and numeric Header offline counter).
 **Depends on:** Phase 2, Phase 3, Phase 4
 **Requirements:** REQ-15, REQ-16, REQ-17, REQ-18
@@ -93,7 +93,7 @@ updated: 2026-12-03T00:48:00+05:30
 - [x] Plan 5.2: Backend 3-Tier Role Enforcement (`Super Admin`, `Live View + Playback`, `Live View Only`) & Access Requests APIs (Wave 1)
 - [x] Plan 5.3: Enhanced Surveillance Logs UI (`Logs.tsx` Live Refresh, All/Camera toggle, Camera & Level filters) (Wave 1)
 - [x] Plan 5.4: Frontend 3-Tier Role Labels, Login Access Requests, Super Admin Approval UI & Route/Drawer Guards (Wave 2)
-- [ ] Plan 5.5: System & Camera Health Monitoring (`/api/v1/system/health`, `Health.tsx`, numeric `Header.tsx` offline badge & full verification) (Wave 3)
+- [x] Plan 5.5: System & Camera Health Monitoring (`/api/v1/system/health`, `Health.tsx`, numeric `Header.tsx` offline badge & full verification) (Wave 3)
 
 ---
 
@@ -118,7 +118,7 @@ updated: 2026-12-03T00:48:00+05:30
 | 2 | ✅ | 4/4 | 100% |
 | 3 | ✅ | 7/7 | 100% |
 | 4 | ✅ | 5/5 | 100% |
-| 5 | 🔄 | 4/5 | 80% |
+| 5 | ✅ | 5/5 | 100% |
 | 6 | ⬜ | 0/3 | 0% |
 
 ---
@@ -131,5 +131,5 @@ updated: 2026-12-03T00:48:00+05:30
 | 2 | 2026-12-03 | 2026-12-03 | — |
 | 3 | 2026-12-03 | 2026-12-03 | — |
 | 4 | 2026-12-03 | 2026-12-03 | — |
-| 5 | 2026-12-04 | — | — |
+| 5 | 2026-12-04 | 2026-12-04 | — |
 | 6 | — | — | — |
