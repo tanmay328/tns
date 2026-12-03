@@ -7,19 +7,21 @@ updated: 2026-12-03T00:48:00+05:30
 ## Current Position
 
 **Milestone:** v1.0-native
-**Phase:** 2 - Native Service Runtime (Replacing Docker, s6 & Nginx)
-**Status:** executing
-**Plan:** 2.1 (Wave 1)
+**Phase:** 3 - Full Component, Hardware Acceleration & AI Pipeline Parity
+**Status:** ready to plan
+**Plan:** None (run `/plan 3` next)
 
 ## Last Action
 
-- Completed Phase 1 (`1-1`, `1-2`, `1-3`, `1-4`) — backend rebranded from `viseron` to `tns`/`TNS` and cross-platform Windows/Linux core portability implemented.
-- Phase 2 plans (`2-1`, `2-2`, `2-3`, `2-4`) created and passed `plan-checker`.
+- Completed Phase 1 (`1-1`, `1-2`, `1-3`, `1-4`) and Phase 2 (`2-1`, `2-2`, `2-3`, `2-4`).
+- Replaced Nginx & s6 with native Tornado `:8888` static serving + `/live` WebSocket proxy, native `go2rtc` `RestartablePopen` supervision, and native PostgreSQL 16 bootstrap/Alembic lifecycle.
+- Verified with `pytest` (`86 passed`) and `ruff check` (`All checks passed!`).
 
 ## Next Steps
 
-1. Execute Phase 2 Wave 1 (`2-1-PLAN.md`, `2-3-PLAN.md`, `2-4-PLAN.md`) and Wave 2 (`2-2-PLAN.md`).
-2. Proceed to Phase 3 (full component & accelerator parity) or Phase 4 (TNS Surveillance frontend rebrand).
+1. Run `/plan 3` (or ask to execute Phase 3) for full component & hardware acceleration parity.
+2. Run `/plan 4` for the **TNS Surveillance** frontend UI rebrand & logo replacement (`assets/tns-logo.png`).
+3. Run `/plan 5` for the Windows and Ubuntu Linux installers.
 
 ## Active Decisions
 

@@ -6,8 +6,8 @@ updated: 2026-12-03T00:48:00+05:30
 
 # Roadmap
 
-> **Current Phase:** 2 - Native Service Runtime (Replacing Docker, s6 & Nginx)
-> **Status:** executing
+> **Current Phase:** 3 - Full Component, Hardware Acceleration & AI Pipeline Parity
+> **Status:** ready to plan
 
 ## Must-Haves (from SPEC)
 
@@ -37,16 +37,16 @@ updated: 2026-12-03T00:48:00+05:30
 ---
 
 ### Phase 2: Native Service Runtime (Replacing Docker, s6 & Nginx)
-**Status:** 🔄 In Progress
+**Status:** ✅ Complete
 **Objective:** Replace Docker's s6-overlay and Nginx container with native process supervision for `go2rtc` and PostgreSQL (`tns` database), plus native Tornado static UI serving and authenticated `/live` WebSocket proxying on port `8888`.
 **Depends on:** Phase 1
 **Requirements:** REQ-05, REQ-06, REQ-07, REQ-08
 
 **Plans:**
-- [ ] Plan 2.1: Native Tornado port 8888, static frontend serving, TieredFileHandler-safe SPA fallback, and sanitized Ingress baseUrl injection (Wave 1)
-- [ ] Plan 2.2: Authenticated Tornado `/live` WebSocket proxy bridging text and binary frames to `go2rtc` (Wave 2)
-- [ ] Plan 2.3: Native `go2rtc` binary discovery and `RestartablePopen` supervision with reload and shutdown cleanup (Wave 1)
-- [ ] Plan 2.4: Native PostgreSQL 16 bootstrap/lifecycle, Alembic migration runner, external `POSTGRES_DATABASE_URL` bypass, and `sys.executable` subprocess fix (Wave 1)
+- [x] Plan 2.1: Native Tornado port 8888, static frontend serving, TieredFileHandler-safe SPA fallback, and sanitized Ingress baseUrl injection (Wave 1)
+- [x] Plan 2.2: Authenticated Tornado `/live` WebSocket proxy bridging text and binary frames to `go2rtc` (Wave 2)
+- [x] Plan 2.3: Native `go2rtc` binary discovery and `RestartablePopen` supervision with reload and shutdown cleanup (Wave 1)
+- [x] Plan 2.4: Native PostgreSQL 16 bootstrap/lifecycle, Alembic migration runner, external `POSTGRES_DATABASE_URL` bypass, and `sys.executable` subprocess fix (Wave 1)
 
 ---
 
@@ -94,7 +94,7 @@ updated: 2026-12-03T00:48:00+05:30
 | Phase | Status | Plans | Complete |
 |-------|--------|-------|----------|
 | 1 | ✅ | 4/4 | 100% |
-| 2 | 🔄 | 0/4 | 0% |
+| 2 | ✅ | 4/4 | 100% |
 | 3 | ⬜ | 0/3 | 0% |
 | 4 | ⬜ | 0/3 | 0% |
 | 5 | ⬜ | 0/3 | 0% |
@@ -106,7 +106,7 @@ updated: 2026-12-03T00:48:00+05:30
 | Phase | Started | Completed | Duration |
 |-------|---------|-----------|----------|
 | 1 | 2026-12-03 | 2026-12-03 | — |
-| 2 | 2026-12-03 | — | — |
+| 2 | 2026-12-03 | 2026-12-03 | — |
 | 3 | — | — | — |
 | 4 | — | — | — |
 | 5 | — | — | — |

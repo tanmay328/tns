@@ -12,15 +12,15 @@ Requirements derived from `SPEC.md` to rebrand Viseron to **TNS** (backend) / **
 
 | ID | Requirement | Source | Phase | Status |
 |----|-------------|--------|-------|--------|
-| REQ-00 | Complete backend rebrand: rename Python package `viseron/viseron/` -> `viseron/tns/`, update `pyproject.toml`, `setup.py`, core class `TNS`, loggers (`tns.*`), env vars (`TNS_*`), `tns.log`, `.tns` storage, `tns` DB/service identifiers, and all `tests/` imports & references | SPEC Goal 1 | 1 | Pending |
-| REQ-01 | Cross-platform path & temp directory resolution (`TNS_CONFIG_DIR`, `TNS_TEMP_DIR`, `TNS_DATA_DIR`, `TNS_SEGMENTS_DIR`, OS app-data defaults e.g. `%LOCALAPPDATA%\TNS\config` and `~/.config/tns`) replacing `/config`, `/tmp/*`, `/segments` | SPEC Goal 2 | 1 | Pending |
-| REQ-02 | Cross-platform process entrypoint & signal handling (`SIGINT`/`SIGTERM` + cross-platform reload/shutdown events without `SIGHUP`/`SIGKILL`/`signal.pause()`) | SPEC Goal 2 | 1 | Pending |
-| REQ-03 | Cross-platform multiprocessing (`spawn` on Windows, `forkserver` on Linux) and `psutil`-based process tree termination replacing `os.setsid`/`os.killpg` | SPEC Goal 2 | 1 | Pending |
-| REQ-04 | Guarded OS-specific imports & helpers (`resource`, `pwd`, `/proc/self/fd`, `/dev/dri`) across core and components | SPEC Goal 2 | 1 | Pending |
-| REQ-05 | Native Tornado static frontend serving (`frontend/dist`), SPA fallback, and Ingress/baseUrl handling on port `8888` without Nginx | SPEC Goal 4 | 2 | Pending |
-| REQ-06 | Native authenticated `/live` WebSocket proxy in Tornado forwarding to `go2rtc` (`localhost:1984/api/ws`) with camera access token check | SPEC Goal 4 | 2 | Pending |
-| REQ-07 | Native `go2rtc` subprocess supervisor managed by TNS (auto-start, config write, restart, shutdown on Windows & Ubuntu) | SPEC Goal 4 | 2 | Pending |
-| REQ-08 | Native PostgreSQL initialization, lifecycle management, and Alembic migration runner (local managed `tns` cluster + external `POSTGRES_DATABASE_URL` support) | SPEC Goal 4 | 2 | Pending |
+| REQ-00 | Complete backend rebrand: rename Python package `viseron/viseron/` -> `viseron/tns/`, update `pyproject.toml`, `setup.py`, core class `TNS`, loggers (`tns.*`), env vars (`TNS_*`), `tns.log`, `.tns` storage, `tns` DB/service identifiers, and all `tests/` imports & references | SPEC Goal 1 | 1 | Complete |
+| REQ-01 | Cross-platform path & temp directory resolution (`TNS_CONFIG_DIR`, `TNS_TEMP_DIR`, `TNS_DATA_DIR`, `TNS_SEGMENTS_DIR`, OS app-data defaults e.g. `%LOCALAPPDATA%\TNS\config` and `~/.config/tns`) replacing `/config`, `/tmp/*`, `/segments` | SPEC Goal 2 | 1 | Complete |
+| REQ-02 | Cross-platform process entrypoint & signal handling (`SIGINT`/`SIGTERM` + cross-platform reload/shutdown events without `SIGHUP`/`SIGKILL`/`signal.pause()`) | SPEC Goal 2 | 1 | Complete |
+| REQ-03 | Cross-platform multiprocessing (`spawn` on Windows, `forkserver` on Linux) and `psutil`-based process tree termination replacing `os.setsid`/`os.killpg` | SPEC Goal 2 | 1 | Complete |
+| REQ-04 | Guarded OS-specific imports & helpers (`resource`, `pwd`, `/proc/self/fd`, `/dev/dri`) across core and components | SPEC Goal 2 | 1 | Complete |
+| REQ-05 | Native Tornado static frontend serving (`frontend/dist`), SPA fallback, and Ingress/baseUrl handling on port `8888` without Nginx | SPEC Goal 4 | 2 | Complete |
+| REQ-06 | Native authenticated `/live` WebSocket proxy in Tornado forwarding to `go2rtc` (`localhost:1984/api/ws`) with camera access token check | SPEC Goal 4 | 2 | Complete |
+| REQ-07 | Native `go2rtc` subprocess supervisor managed by TNS (auto-start, config write, restart, shutdown on Windows & Ubuntu) | SPEC Goal 4 | 2 | Complete |
+| REQ-08 | Native PostgreSQL initialization, lifecycle management, and Alembic migration runner (local managed `tns` cluster + external `POSTGRES_DATABASE_URL` support) | SPEC Goal 4 | 2 | Complete |
 | REQ-09 | Full component & domain parity verification across cameras (`ffmpeg`, `gstreamer`), motion (`mog2`, `background_subtractor`), object detectors (`darknet`, `yolo`, `edgetpu`, `hailo`, `deepstack`, `codeprojectai`), and post-processors (`fastalpr`, `dlib`, `compreface`) | SPEC Goal 3 | 3 | Pending |
 | REQ-10 | Native hardware acceleration profiles for Windows (CUDA/NVDEC, D3D11VA/DXVA2, CPU) and Ubuntu (CUDA, VA-API, OpenCL, Hailo/EdgeTPU) with graceful fallback | SPEC Goal 3 | 3 | Pending |
 | REQ-11 | Protocol & notification parity (`onvif` + PTZ, `mqtt` + HA discovery, `discord`, `telegram`, `gotify`, `webhook`) on native Windows & Ubuntu | SPEC Goal 3 | 3 | Pending |
@@ -56,15 +56,15 @@ Requirements derived from `SPEC.md` to rebrand Viseron to **TNS** (backend) / **
 
 | Requirement | Phase | Plans | Status |
 |-------------|-------|-------|--------|
-| REQ-00 | 1 | 1.1 | Planned |
-| REQ-01 | 1 | 1.2, 1.4 | Planned |
-| REQ-02 | 1 | 1.2 | Planned |
-| REQ-03 | 1 | 1.3 | Planned |
-| REQ-04 | 1 | 1.2, 1.4 | Planned |
-| REQ-05 | 2 | TBD (Phase 2) | Pending |
-| REQ-06 | 2 | TBD (Phase 2) | Pending |
-| REQ-07 | 2 | TBD (Phase 2) | Pending |
-| REQ-08 | 2 | TBD (Phase 2) | Pending |
+| REQ-00 | 1 | 1.1 | Complete |
+| REQ-01 | 1 | 1.2, 1.4 | Complete |
+| REQ-02 | 1 | 1.2 | Complete |
+| REQ-03 | 1 | 1.3 | Complete |
+| REQ-04 | 1 | 1.2, 1.4 | Complete |
+| REQ-05 | 2 | 2.1 | Complete |
+| REQ-06 | 2 | 2.2 | Complete |
+| REQ-07 | 2 | 2.3 | Complete |
+| REQ-08 | 2 | 2.4 | Complete |
 | REQ-09 | 3 | TBD (Phase 3) | Pending |
 | REQ-10 | 3 | TBD (Phase 3) | Pending |
 | REQ-11 | 3 | TBD (Phase 3) | Pending |
