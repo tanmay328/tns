@@ -401,6 +401,91 @@ def write_svg_assets(cleaned: Image.Image, paths: dict[str, str]) -> None:
         os.remove(paths["legacy_static_svg"])
 
 
+TRANSPARENT_BG = (0, 0, 0, 0)
+WHITE_BG = (255, 255, 255, 255)
+
+
+def _render_centered_icon(
+    cleaned: Image.Image,
+    canvas_size: tuple[int, int],
+    logo_width: int,
+    bg_color: tuple[int, int, int, int],
+) -> Image.Image:
+    """Scale cleaned wordmark proportionally and center it onto a padded canvas."""
+    src_w, src_h = cleaned.size
+    target_w = max(1, logo_width)
+    target_h = max(1, round(target_w * src_h / src_w))
+
+    # Scale the alpha mask cleanly and fill uniform brand RGB so transparent edges
+    # never pick up dark pre-multiplied RGB halos during LANCZOS downsampling.
+    scaled_alpha = cleaned.getchannel("A").resize(
+        (target_w, target_h),
+        Image.Resampling.LANCZOS,
+    )
+    scaled_logo = Image.new("RGBA", (target_w, target_h), (*BRAND_RGB, 0))
+    scaled_logo.putalpha(scaled_alpha)
+
+    canvas_w, canvas_h = canvas_size
+    offset_x = (canvas_w - target_w) // 2
+    offset_y = (canvas_h - target_h) // 2
+
+    canvas = Image.new("RGBA", canvas_size, bg_color)
+    layer = Image.new("RGBA", canvas_size, TRANSPARENT_BG)
+    layer.paste(scaled_logo, (offset_x, offset_y))
+    return Image.alpha_composite(canvas, layer)
+
+
+def write_core_raster_assets(cleaned: Image.Image, static_dir: str) -> None:
+    """Write favicon PNGs, multi-size favicon.ico, and Apple/Android PWA icons."""
+    os.makedirs(static_dir, exist_ok=True)
+
+    favicon_16 = _render_centered_icon(cleaned, (16, 16), 14, TRANSPARENT_BG)
+    favicon_32 = _render_centered_icon(cleaned, (32, 32), 28, TRANSPARENT_BG)
+    favicon_48 = _render_centered_icon(cleaned, (48, 48), 44, TRANSPARENT_BG)
+
+    favicon_16.save(os.path.join(static_dir, "favicon-16x16.png"), format="PNG")
+    favicon_32.save(os.path.join(static_dir, "favicon-32x32.png"), format="PNG")
+    favicon_48.save(
+        os.path.join(static_dir, "favicon.ico"),
+        format="ICO",
+        sizes=[(16, 16), (32, 32), (48, 48)],
+        append_images=[favicon_32, favicon_16],
+    )
+
+    apple_touch = _render_centered_icon(
+        cleaned, (180, 180), round(180 * 0.78), WHITE_BG
+    )
+    android_192 = _render_centered_icon(
+        cleaned, (192, 192), round(192 * 0.72), WHITE_BG
+    )
+    android_512 = _render_centered_icon(
+        cleaned, (512, 512), int(512 * 0.72), WHITE_BG
+    )
+
+    apple_touch.save(os.path.join(static_dir, "apple-touch-icon.png"), format="PNG")
+    android_192.save(
+        os.path.join(static_dir, "android-chrome-192x192.png"), format="PNG"
+    )
+    android_512.save(
+        os.path.join(static_dir, "android-chrome-512x512.png"), format="PNG"
+    )
+
+
+def write_tile_raster_assets(cleaned: Image.Image, static_dir: str) -> None:
+    """Write Windows/Edge browserconfig mstile PNG assets."""
+    os.makedirs(static_dir, exist_ok=True)
+    tile_specs: tuple[tuple[str, tuple[int, int], int], ...] = (
+        ("mstile-70x70.png", (70, 70), round(70 * 0.78)),
+        ("mstile-144x144.png", (144, 144), round(144 * 0.76)),
+        ("mstile-150x150.png", (150, 150), round(150 * 0.76)),
+        ("mstile-310x150.png", (310, 150), round(310 * 0.78)),
+        ("mstile-310x310.png", (310, 310), round(310 * 0.76)),
+    )
+    for filename, canvas_size, logo_width in tile_specs:
+        tile = _render_centered_icon(cleaned, canvas_size, logo_width, WHITE_BG)
+        tile.save(os.path.join(static_dir, filename), format="PNG")
+
+
 def generate_assets(groups: Iterable[str]) -> None:
     """Generate requested asset groups ('core', 'tiles')."""
     selected = set(groups)
@@ -409,6 +494,9 @@ def generate_assets(groups: Iterable[str]) -> None:
 
     if "core" in selected:
         write_svg_assets(cleaned, paths)
+        write_core_raster_assets(cleaned, paths["static_dir"])
+    if "tiles" in selected:
+        write_tile_raster_assets(cleaned, paths["static_dir"])
 
 
 def main() -> None:
