@@ -8,17 +8,18 @@ updated: 2026-12-03T00:48:00+05:30
 
 **Milestone:** v1.0-native
 **Phase:** 4 - Frontend UI Rebrand ("TNS Surveillance"), Components UI & Custom UX
-**Status:** planning (Phase 3 complete)
-**Plan:** None (starting Phase 4 planning)
+**Status:** executing
+**Plan:** 4.1 (Wave 1)
 
 ## Last Action
 
-- Completed all 7 plans of Phase 3 (`3-1` through `3-7`): cross-platform media/camera/fragmenter/storage parity, all 25 backend components guarded/adapted for Windows & Ubuntu, `PostgresManager` Windows pipe/password fixes, and `/api/v1/components` registry + config/reload API (`9 passed` in `test_components.py`, `ruff check` clean).
+- Completed all 7 plans of Phase 3 (`3-1` through `3-7`, including `/api/v1/components` tested with `9 passed` and `ruff check` clean).
+- Researched and planned Phase 4 (`4-1` through `4-5` across 3 waves, passed `plan-checker`).
 
 ## Next Steps
 
-1. Research & plan **Phase 4** (`4-1`–`4-4`: TNS Surveillance rebrand, `assets/tns-logo.png` icon generation, **Components** UI page wired to `/api/v1/components`, and `npm run lint`/`test`/`build`).
-2. Execute Phase 4 and then proceed to **Phase 5** (Windows & Ubuntu Linux installers).
+1. Execute Phase 4 Wave 1 (`4-1`, `4-2`, `4-3`), Wave 2 (`4-4`), and Wave 3 (`4-5`: `Components.tsx`, Vitest, `npm run build`, Tornado serving verification).
+2. Plan and execute Phase 5 (Windows & Ubuntu Linux installers).
 
 ## Active Decisions
 

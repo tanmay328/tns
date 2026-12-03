@@ -7,7 +7,7 @@ updated: 2026-12-03T00:48:00+05:30
 # Roadmap
 
 > **Current Phase:** 4 - Frontend UI Rebrand ("TNS Surveillance"), Components UI & Custom UX
-> **Status:** planning
+> **Status:** executing
 
 ## Must-Haves (from SPEC)
 
@@ -68,16 +68,17 @@ updated: 2026-12-03T00:48:00+05:30
 ---
 
 ### Phase 4: Frontend UI Rebrand ("TNS Surveillance"), Components UI & Custom UX
-**Status:** ⬜ Not Started
+**Status:** 🔄 In Progress
 **Objective:** Rebrand the entire React frontend (`viseron/frontend/`) to **"TNS Surveillance"**, replace all Viseron logos/favicons/PWA icons using `assets/tns-logo.png`, build a dedicated **Components** page (`Components.tsx`) displaying all 24 user-facing components with live status, domain tags, and visual configuration/enablement, and verify with ESLint, TypeScript, Vitest, and Vite production bundling.
-**Depends on:** Phase 2, Plan 3.4 (for live component registry integration)
+**Depends on:** Phase 2, Phase 3 (Plan 3.7 `/api/v1/components` registry API)
 **Requirements:** REQ-12
 
 **Plans:**
-- [ ] Plan 4.1: Generate TNS SVG/PNG/ICO brand assets from `assets/tns-logo.png` & replace `viseron-logo.svg` across all 8 UI components + `manifest.json` + `index.html`
-- [ ] Plan 4.2: Replace all frontend `"Viseron"` text/titles/API client names with `"TNS Surveillance"` + custom theme/branding edits
-- [ ] Plan 4.3: Build dedicated **Components** UI page (`Components.tsx` + Drawer route) showing all 24 components, live status, domains, and guided YAML/form configuration
-- [ ] Plan 4.4: Verify `npm run lint`, `npm run test`, `npm run build`, and live rendering via native Tornado server
+- [ ] Plan 4.1: Generate TNS vector SVGs, padded favicons, and PWA icons from `assets/tns-logo.png` (Wave 1)
+- [ ] Plan 4.2: Rebrand page titles/dialogs/tooltips to `"TNS Surveillance"` and align `restart_tns` WS command (Wave 1)
+- [ ] Plan 4.3: Build Components API types, React Query hooks, card/detail dialog UI, and 25-component MSW mocks (Wave 1)
+- [ ] Plan 4.4: Rebrand HTML/manifests, Header/Drawer/Footer, and 6 UI views for landscape TNS logo and copy (Wave 2)
+- [ ] Plan 4.5: Assemble `Components.tsx`, wire admin route/navigation, add tests, build `dist`, and verify Tornado serving (Wave 3)
 
 ---
 
@@ -101,7 +102,7 @@ updated: 2026-12-03T00:48:00+05:30
 | 1 | ✅ | 4/4 | 100% |
 | 2 | ✅ | 4/4 | 100% |
 | 3 | ✅ | 7/7 | 100% |
-| 4 | 🔄 | 0/4 | 0% |
+| 4 | 🔄 | 0/5 | 0% |
 | 5 | ⬜ | 0/3 | 0% |
 
 ---
