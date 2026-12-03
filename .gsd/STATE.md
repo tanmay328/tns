@@ -8,21 +8,17 @@ updated: 2026-12-03T00:48:00+05:30
 
 **Milestone:** v1.0-native
 **Phase:** 5 - Surveillance UX Reference Port (Grid UI, 3-Tier RBAC, Enhanced Logs & Health Monitoring)
-**Status:** executing (Wave 1 complete: 5.1–5.3 committed; Wave 2 Plan 5.4 starting)
-**Plan:** 5.4 (in progress)
+**Status:** executing (Wave 2 complete: 5.4 committed; Wave 3 Plan 5.5 starting)
+**Plan:** 5.5 (in progress)
 
 ## Last Action
 
-- Wave 1 completed & committed inside `viseron/`:
-  - `bf01c77`: Plan 5.1 (`SurveillanceGridMatrix.tsx` 4/8/16/32/48/64 matrix in `Live.tsx`, `LiveGrid.test.tsx` 10/10 passed).
-  - `c743fac5`: Plan 5.2 (backend playback `[Role.ADMIN, Role.WRITE]` gates + `access_requests` APIs, `test_auth_roles_and_requests.py` 9/9 passed).
-  - `e463c636`: Plan 5.3 (`Logs.tsx` Live Refresh, Camera Only toggle, Camera dropdown, Event Category filters + `Logs.test.tsx` 3/3 passed).
+- Wave 2 completed & committed inside `viseron/` (`bf658705`, `46e44a29`, `f9ccd2f0`): Plan 5.4 (Frontend 3-tier role labels `Super Admin` / `Live View + Playback` / `Live View Only`, `RequestAccessDialog`, `ApproveRequestDialog`, `Users` Access Requests tab, `Drawer` & `App` playback route guards).
 
 ## Next Steps
 
-1. Execute Phase 5 Wave 2 (`5-4` Frontend 3-Tier Role Labels, Login Access Requests, Super Admin Approval UI & Route/Drawer Guards).
-2. Execute Phase 5 Wave 3 (`5-5` System & Camera Health Monitoring + Header offline badge + `frontend/dist` build).
-3. Proceed to **Phase 6** (Windows & Ubuntu Linux Installers).
+1. Execute Phase 5 Wave 3 (`5-5` Native System & Camera Health Monitoring `/api/v1/system/health`, `Health.tsx`, numeric `Header.tsx` offline counter, full Phase 5 verification & `frontend/dist` build).
+2. Run Phase 5 verification (`gsd-verifier`), then proceed to **Phase 6** (Windows & Ubuntu Linux Installers).
 
 ## Active Decisions
 
