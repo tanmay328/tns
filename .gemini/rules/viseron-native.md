@@ -33,3 +33,7 @@
 - **Default Native Object Detector (`yolo` over `darknet`)**: Keep `darknet` supported for legacy `.weights`/`.cfg`/OpenVINO parity, but default native configs, starter templates, and installer examples to **`yolo` (Ultralytics `yolov8n.pt`, auto-downloading)** rather than `darknet` (which previously relied on Docker-bundled `/detectors/models/darknet/default.weights` and blocks `nvr` startup when weights are absent).
 - **RTSP Special Characters in `go2rtc`**: When generating or documenting `go2rtc: streams:` RTSP URLs, percent-encode reserved characters in credentials (e.g., `@` -> `%40`).
 - **FFmpeg 8/9+ Compatibility**: Never pass the removed `-vsync` flag in `CAMERA_INPUT_ARGS` (breaks FFmpeg 8/9+ on Windows with `Unrecognized option 'vsync'`). Keep default FFmpeg arguments compatible across Ubuntu 22.04 (FFmpeg 4.4), Ubuntu 24.04 (FFmpeg 6.1), and Windows FFmpeg 7–9+.
+
+## Changelog rule (MANDATORY)
+
+Every code/config change made after Phase 5 (fixes, UI tweaks, new endpoints, behavior changes) MUST be appended to `.gsd/POST_PHASE_5_CHANGES.md` in the same turn it is committed: commit hash, files, why, and any Phase 6 installer implications. Phase 6 reads this file. Never finish a change without updating it.
