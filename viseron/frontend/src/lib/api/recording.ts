@@ -1,0 +1,462 @@
+import { useMutation, useQuery } from "@tanstack/react-query";
+
+import { useToast } from "hooks/UseToast";
+import queryClient, { viseronAPI } from "lib/api/client";
+import * as types from "lib/types";
+
+export type RecordingModeId =
+  | "off"
+  | "motion_only"
+  | "continuous_only"
+  | "continuous_motion"
+  | "ai_yolo"
+  | "continuous_ai"
+  | "motion_ai_hybrid"
+  | "custom";
+
+export interface RecordingModeOption {
+  id: RecordingModeId;
+  label: string;
+  description: string;
+  continuous_recording: boolean;
+  motion_trigger: boolean;
+  yolo_enabled: boolean;
+}
+
+export interface DiskMetrics {
+  total_gb: number;
+  used_gb: number;
+  free_gb: number;
+  percent: number;
+}
+
+export interface DirectoryEntry {
+  name: string;
+  path: string;
+}
+
+export interface QuickPathEntry {
+  label: string;
+  path: string;
+  browse_path: string;
+  exists: boolean;
+  writable: boolean;
+}
+
+export interface RootLocationEntry extends DiskMetrics {
+  name: string;
+  path: string;
+  writable: boolean;
+}
+
+export interface BrowseDirectoriesResponse {
+  is_root: boolean;
+  current_path: string;
+  parent_path: string | null;
+  writable: boolean;
+  is_reserved: boolean;
+  disk: DiskMetrics | null;
+  directories: DirectoryEntry[];
+  quick_paths: QuickPathEntry[];
+  roots: RootLocationEntry[];
+}
+
+export interface CreateDirectoryPayload {
+  parent_path: string;
+  folder_name: string;
+}
+
+export interface CreateDirectoryResponse {
+  created: boolean;
+  name: string;
+  path: string;
+  writable: boolean;
+  disk: DiskMetrics;
+}
+
+export interface StorageContinuousRetentionConfig {
+  enabled: boolean;
+  max_age_days: number;
+  max_age_hours: number;
+  max_size_gb: number;
+}
+
+export interface StorageEventsRetentionConfig {
+  max_age_days: number;
+  max_age_hours: number;
+  max_size_gb: number;
+}
+
+export interface StorageSnapshotsRetentionConfig {
+  max_age_days: number;
+  max_size_gb: number;
+}
+
+export interface StorageRetentionConfig {
+  recorder_path: string;
+  snapshots_path: string;
+  sync_snapshots_path: boolean;
+  continuous: StorageContinuousRetentionConfig;
+  events: StorageEventsRetentionConfig;
+  snapshots: StorageSnapshotsRetentionConfig;
+  tier_count: number;
+  exists: boolean;
+  writable: boolean;
+  disk: DiskMetrics;
+}
+
+export type MotionDetectorEngine = "background_subtractor" | "mog2" | "none";
+
+export interface MotionDetectorConfig {
+  engine: MotionDetectorEngine;
+  fps: number;
+  area: number;
+  trigger_event_recording: boolean;
+  recorder_keepalive: boolean;
+  max_recorder_keepalive: number;
+}
+
+export interface YoloLabelConfig {
+  label: string;
+  confidence: number;
+  trigger_event_recording: boolean;
+  require_motion: boolean;
+  store: boolean;
+}
+
+export interface YoloConfig {
+  enabled: boolean;
+  model_path: string;
+  min_confidence: number;
+  iou: number;
+  device: string | null;
+  fps: number;
+  scan_on_motion_only: boolean;
+  labels: YoloLabelConfig[];
+}
+
+export interface ScheduleEntry {
+  start: string;
+  end: string;
+}
+
+export interface RecordingScheduleConfig {
+  enabled: boolean;
+  timezone: string | null;
+  events: ScheduleEntry[];
+  continuous: ScheduleEntry[];
+}
+
+export interface RecorderSettingsConfig {
+  continuous_recording: boolean;
+  lookback: number;
+  idle_timeout: number;
+  max_recording_time: number;
+  create_event_clip: boolean;
+  save_thumbnail: boolean;
+}
+
+export interface CameraRecordingConfig {
+  identifier: string;
+  name: string;
+  mode: RecordingModeId;
+  mode_label: string;
+  continuous_recording: boolean;
+  effective_continuous_recording: boolean;
+  lookback: number;
+  idle_timeout: number;
+  max_recording_time: number;
+  create_event_clip: boolean;
+  save_thumbnail: boolean;
+  nvr_enabled: boolean;
+  motion_detector: MotionDetectorConfig;
+  yolo: YoloConfig;
+  schedule: RecordingScheduleConfig;
+}
+
+export type PlaybackTab = "events" | "timeline";
+export type PlaybackSpeed = 0.5 | 1 | 2 | 5 | 10;
+
+export interface PlaybackSettings {
+  default_tab: PlaybackTab;
+  default_playback_speed: PlaybackSpeed;
+  lookback_adjust: boolean;
+  group_cameras: boolean;
+  show_mode_banner: boolean;
+}
+
+export interface PlaybackCameraModeSummary {
+  name: string;
+  mode: RecordingModeId;
+  mode_label: string;
+  continuous_recording: boolean;
+}
+
+export interface PlaybackSummary {
+  mode: RecordingModeId;
+  mode_label: string;
+  continuous_enabled: boolean;
+  events_enabled: boolean;
+  events_retention_days: number;
+  events_retention_label: string;
+  continuous_retention_days: number;
+  continuous_retention_label: string;
+  camera_count: number;
+  camera_modes: Record<string, PlaybackCameraModeSummary>;
+}
+
+export interface RecordingPlaybackResponse {
+  playback: PlaybackSettings;
+  summary: PlaybackSummary;
+}
+
+export interface UpdatePlaybackSettingsResponse extends RecordingPlaybackResponse {
+  success: boolean;
+  restart_required: boolean;
+}
+
+export interface RecordingSettingsResponse {
+  modes: RecordingModeOption[];
+  mode: RecordingModeId;
+  mode_label: string;
+  storage: StorageRetentionConfig;
+  recorder: RecorderSettingsConfig;
+  motion_detector: MotionDetectorConfig;
+  yolo: YoloConfig;
+  schedule: RecordingScheduleConfig;
+  playback: PlaybackSettings;
+  cameras: Record<string, CameraRecordingConfig>;
+}
+
+export interface UpdateStoragePayload {
+  recorder_path?: string;
+  snapshots_path?: string;
+  sync_snapshots_path?: boolean;
+  continuous?: Partial<StorageContinuousRetentionConfig>;
+  events?: Partial<StorageEventsRetentionConfig>;
+  snapshots?: Partial<StorageSnapshotsRetentionConfig>;
+}
+
+export interface CommonRecordingProfilePayload {
+  mode?: RecordingModeId | null;
+  mode_label?: string | null;
+  recorder?: Partial<RecorderSettingsConfig>;
+  continuous_recording?: boolean | null;
+  lookback?: number | null;
+  idle_timeout?: number | null;
+  max_recording_time?: number | null;
+  create_event_clip?: boolean | null;
+  save_thumbnail?: boolean | null;
+  motion_detector?: Partial<MotionDetectorConfig>;
+  yolo?: Partial<YoloConfig>;
+  schedule?: Partial<RecordingScheduleConfig>;
+}
+
+export interface UpdateRecordingSettingsPayload extends CommonRecordingProfilePayload {
+  apply_to_all_cameras?: boolean;
+  storage?: UpdateStoragePayload;
+  recorder_path?: string;
+  snapshots_path?: string;
+  sync_snapshots_path?: boolean;
+  playback?: Partial<PlaybackSettings>;
+}
+
+export interface UpdateRecordingSettingsResponse {
+  success: boolean;
+  restart_required: boolean;
+  storage_changed: boolean;
+  settings: RecordingSettingsResponse;
+  errors: Array<Record<string, unknown>>;
+  error?: string;
+}
+
+export interface UpdateCameraRecordingPayload extends CommonRecordingProfilePayload {
+  reset_to_defaults?: boolean;
+}
+
+export interface UpdateCameraRecordingResponse {
+  success: boolean;
+  camera_identifier: string;
+  camera: CameraRecordingConfig;
+  restart_required: boolean;
+  storage_continuous_enabled: boolean;
+  settings: RecordingSettingsResponse;
+  errors: Array<Record<string, unknown>>;
+  error?: string;
+}
+
+function getApiErrorMessage(
+  error: types.APIErrorResponse,
+  fallbackPrefix: string,
+): string {
+  const apiError = error.response?.data?.error;
+  return apiError
+    ? `${fallbackPrefix}: ${apiError}`
+    : `${fallbackPrefix}: ${error.message}`;
+}
+
+export const useRecordingSettings = (enabled = true) =>
+  useQuery<RecordingSettingsResponse, types.APIErrorResponse>({
+    queryKey: ["recording", "settings"],
+    queryFn: async () => {
+      const response = await viseronAPI.get<RecordingSettingsResponse>(
+        "/recording/settings",
+      );
+      return response.data;
+    },
+    enabled,
+  });
+
+export const useRecordingPlayback = (enabled = true) =>
+  useQuery<RecordingPlaybackResponse, types.APIErrorResponse>({
+    queryKey: ["recording", "playback"],
+    queryFn: async () => {
+      const response = await viseronAPI.get<RecordingPlaybackResponse>(
+        "/recording/playback",
+      );
+      return response.data;
+    },
+    enabled,
+  });
+
+export const useBrowseDirectories = (path: string, enabled = true) =>
+  useQuery<BrowseDirectoriesResponse, types.APIErrorResponse>({
+    queryKey: ["recording", "directories", path],
+    queryFn: async () => {
+      const response = await viseronAPI.get<BrowseDirectoriesResponse>(
+        "/recording/directories",
+        {
+          params: path ? { path } : undefined,
+        },
+      );
+      return response.data;
+    },
+    enabled,
+  });
+
+export const useCreateDirectory = () => {
+  const toast = useToast();
+  return useMutation<
+    CreateDirectoryResponse,
+    types.APIErrorResponse,
+    CreateDirectoryPayload
+  >({
+    mutationFn: async (body) => {
+      const response = await viseronAPI.post<CreateDirectoryResponse>(
+        "/recording/directories/create",
+        body,
+      );
+      return response.data;
+    },
+    onSuccess: async (data) => {
+      toast.success(`Created folder "${data.name}"`);
+      await queryClient.invalidateQueries({
+        queryKey: ["recording", "directories"],
+      });
+    },
+    onError: (error) => {
+      toast.error(getApiErrorMessage(error, "Failed to create folder"));
+    },
+  });
+};
+
+export const useUpdateRecordingSettings = () => {
+  const toast = useToast();
+  return useMutation<
+    UpdateRecordingSettingsResponse,
+    types.APIErrorResponse,
+    UpdateRecordingSettingsPayload
+  >({
+    mutationFn: async (body) => {
+      const response = await viseronAPI.put<UpdateRecordingSettingsResponse>(
+        "/recording/settings",
+        body,
+      );
+      return response.data;
+    },
+    onSuccess: async (data) => {
+      toast.success(
+        data.restart_required
+          ? "Recording settings saved. Restart TNS to apply storage directory changes."
+          : "Recording settings saved",
+      );
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["recording", "settings"] }),
+        queryClient.invalidateQueries({ queryKey: ["recording", "playback"] }),
+        queryClient.invalidateQueries({ queryKey: ["cameras"] }),
+        queryClient.invalidateQueries({ queryKey: ["config"] }),
+      ]);
+    },
+    onError: (error) => {
+      toast.error(
+        getApiErrorMessage(error, "Failed to update recording settings"),
+      );
+    },
+  });
+};
+
+export const useUpdateCameraRecording = (cameraIdentifier: string) => {
+  const toast = useToast();
+  return useMutation<
+    UpdateCameraRecordingResponse,
+    types.APIErrorResponse,
+    UpdateCameraRecordingPayload
+  >({
+    mutationFn: async (body) => {
+      const response = await viseronAPI.put<UpdateCameraRecordingResponse>(
+        `/recording/cameras/${cameraIdentifier}`,
+        body,
+      );
+      return response.data;
+    },
+    onSuccess: async (data) => {
+      toast.success(
+        data.restart_required
+          ? `Saved recording settings for ${data.camera.name}. Restart required to apply all changes.`
+          : `Saved recording settings for ${data.camera.name}`,
+      );
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["recording", "settings"] }),
+        queryClient.invalidateQueries({ queryKey: ["recording", "playback"] }),
+        queryClient.invalidateQueries({ queryKey: ["cameras"] }),
+      ]);
+    },
+    onError: (error) => {
+      toast.error(
+        getApiErrorMessage(
+          error,
+          `Failed to update recording settings for ${cameraIdentifier}`,
+        ),
+      );
+    },
+  });
+};
+
+export const useUpdatePlaybackSettings = () => {
+  const toast = useToast();
+  return useMutation<
+    UpdatePlaybackSettingsResponse,
+    types.APIErrorResponse,
+    Partial<PlaybackSettings>
+  >({
+    mutationFn: async (body) => {
+      const response = await viseronAPI.put<UpdatePlaybackSettingsResponse>(
+        "/recording/playback",
+        body,
+      );
+      return response.data;
+    },
+    onSuccess: async () => {
+      toast.success("Playback preferences saved");
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["recording", "playback"] }),
+        queryClient.invalidateQueries({ queryKey: ["recording", "settings"] }),
+      ]);
+    },
+    onError: (error) => {
+      toast.error(
+        getApiErrorMessage(error, "Failed to update playback preferences"),
+      );
+    },
+  });
+};
