@@ -43,6 +43,7 @@ const usePlayerCardCallbacks = (
     setIsMuted,
     playbackSpeed,
     setPlaybackSpeed,
+    requestedTimestamp,
   } = useReferencePlayerStore(
     useShallow((state) => ({
       isPlaying: state.isPlaying,
@@ -52,6 +53,7 @@ const usePlayerCardCallbacks = (
       setIsMuted: state.setIsMuted,
       playbackSpeed: state.playbackSpeed,
       setPlaybackSpeed: state.setPlaybackSpeed,
+      requestedTimestamp: state.requestedTimestamp,
     })),
   );
 
@@ -179,6 +181,36 @@ const usePlayerCardCallbacks = (
       screenfull.exit();
     }
   }, [isFullscreen, paperRef]);
+
+  useEffect(() => {
+    const cleanups: Array<() => void> = [];
+
+    hlsRefs.forEach((player) => {
+      const media = player.current?.media;
+      if (!media) {
+        return;
+      }
+      media.playbackRate = playbackSpeed;
+
+      if (typeof media.addEventListener === "function") {
+        const applyPlaybackRate = () => {
+          if (media.playbackRate !== playbackSpeed) {
+            media.playbackRate = playbackSpeed;
+          }
+        };
+        media.addEventListener("loadedmetadata", applyPlaybackRate);
+        media.addEventListener("play", applyPlaybackRate);
+        cleanups.push(() => {
+          media.removeEventListener("loadedmetadata", applyPlaybackRate);
+          media.removeEventListener("play", applyPlaybackRate);
+        });
+      }
+    });
+
+    return () => {
+      cleanups.forEach((cleanup) => cleanup());
+    };
+  }, [hlsRefs, playbackSpeed, requestedTimestamp]);
 
   useEffect(() => {
     const handleFullscreenChange = () => {
