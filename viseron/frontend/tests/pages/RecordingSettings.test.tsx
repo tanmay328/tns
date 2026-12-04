@@ -1,0 +1,338 @@
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { createHandlers } from "tests/mocks/handlers";
+import { nodeSnapshotLoader } from "tests/mocks/nodeSnapshotLoader";
+import { nodeVideoLoader } from "tests/mocks/nodeVideoLoader";
+import { server } from "tests/mocks/server";
+import { renderWithContext } from "tests/utils/renderWithContext";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+
+import queryClient, { viseronAPI } from "lib/api/client";
+import * as types from "lib/types";
+import type { Connection } from "lib/websockets";
+import RecordingSettings from "pages/settings/RecordingSettings";
+
+const adminUser: types.AuthUserResponse = {
+  id: "admin-1",
+  name: "Super Admin",
+  username: "admin",
+  role: "admin",
+  assigned_cameras: null,
+  preferences: null,
+};
+
+describe("RecordingSettings page", () => {
+  beforeEach(() => {
+    queryClient.clear();
+    server.use(...createHandlers(nodeSnapshotLoader, nodeVideoLoader));
+  });
+
+  afterEach(() => {
+    queryClient.clear();
+    vi.restoreAllMocks();
+  });
+
+  test("switches Recording Mode preset cards (24/7 Continuous + AI and Motion Only) and saves via PUT /api/v1/recording/settings", async () => {
+    const putSpy = vi.spyOn(viseronAPI, "put");
+
+    renderWithContext(<RecordingSettings />, {
+      user: adminUser,
+      queryClient,
+    });
+
+    expect(
+      await screen.findByRole("heading", { name: /Recording & Storage/i }),
+    ).toBeInTheDocument();
+
+    const continuousSwitch = screen.getByLabelText(
+      "24/7 Continuous Recording",
+    ) as HTMLInputElement;
+    const motionTriggerSwitch = screen.getByLabelText(
+      "Trigger Event Recording on Motion",
+    ) as HTMLInputElement;
+    const yoloSwitch = screen.getByLabelText(
+      /YOLO (Enabled|Disabled)/i,
+    ) as HTMLInputElement;
+
+    // Initial state from MSW mock is "Motion Only"
+    expect(continuousSwitch.checked).toBe(false);
+    expect(motionTriggerSwitch.checked).toBe(true);
+    expect(yoloSwitch.checked).toBe(false);
+
+    // Switch to "24/7 Continuous + AI (YOLO)" preset card
+    fireEvent.click(
+      screen.getByRole("button", { name: /24\/7 Continuous \+ AI \(YOLO\)/i }),
+    );
+
+    expect(continuousSwitch.checked).toBe(true);
+    expect(motionTriggerSwitch.checked).toBe(false);
+    expect(yoloSwitch.checked).toBe(true);
+    expect(
+      screen.getByText("Active Mode: 24/7 Continuous + AI (YOLO)"),
+    ).toBeInTheDocument();
+
+    // Switch back to "Motion Only" preset card
+    fireEvent.click(screen.getByRole("button", { name: /Motion Only/i }));
+
+    expect(continuousSwitch.checked).toBe(false);
+    expect(motionTriggerSwitch.checked).toBe(true);
+    expect(yoloSwitch.checked).toBe(false);
+
+    // Select "24/7 Continuous + AI (YOLO)" again and save
+    fireEvent.click(
+      screen.getByRole("button", { name: /24\/7 Continuous \+ AI \(YOLO\)/i }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Save Recording Settings" }),
+    );
+
+    await waitFor(() => {
+      expect(putSpy).toHaveBeenCalledWith(
+        "/recording/settings",
+        expect.objectContaining({
+          mode: "continuous_ai",
+          apply_to_all_cameras: true,
+          recorder: expect.objectContaining({ continuous_recording: true }),
+          motion_detector: expect.objectContaining({
+            trigger_event_recording: false,
+          }),
+          yolo: expect.objectContaining({ enabled: true }),
+        }),
+      );
+    });
+
+    // Enabling 24/7 continuous automatically enables the continuous storage tier -> restart required
+    expect(await screen.findByText("Restart Required")).toBeInTheDocument();
+  });
+
+  test("browses D:\\ in DirectoryPickerDialog, creates a folder, saves storage settings, and shows Restart Required + Restart TNS Now", async () => {
+    const postSpy = vi.spyOn(viseronAPI, "post");
+    const putSpy = vi.spyOn(viseronAPI, "put");
+    const sendMessagePromise = vi.fn().mockResolvedValue(undefined);
+    const mockConnection = { sendMessagePromise } as unknown as Connection;
+
+    renderWithContext(<RecordingSettings />, {
+      user: adminUser,
+      queryClient,
+      connection: mockConnection,
+    });
+
+    expect(
+      await screen.findByRole("heading", { name: /Recording & Storage/i }),
+    ).toBeInTheDocument();
+
+    // Switch to Storage Directory & Retention tab
+    fireEvent.click(
+      screen.getByRole("tab", { name: /Storage Directory & Retention/i }),
+    );
+
+    expect(
+      await screen.findByDisplayValue("D:\\TNS-Recordings"),
+    ).toBeInTheDocument();
+
+    // Open DirectoryPickerDialog
+    fireEvent.click(
+      screen.getByRole("button", { name: /Browse Server Folders/i }),
+    );
+
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByText("Select Storage Folder"),
+    ).toBeInTheDocument();
+
+    // Navigate to root drives and click D:\
+    fireEvent.click(
+      within(dialog).getAllByRole("button", { name: "This PC / Drives" })[0],
+    );
+    const driveDButton = await within(dialog).findByRole("button", {
+      name: /750\.0 GB free of 1000\.0 GB/i,
+    });
+    expect(driveDButton).toHaveTextContent("D:\\");
+    fireEvent.click(driveDButton);
+
+    expect(
+      await within(dialog).findByText("TNS-Recordings"),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText("Archives")).toBeInTheDocument();
+
+    // Create a new subfolder inside D:\
+    fireEvent.change(within(dialog).getByLabelText("New Folder"), {
+      target: { value: "CCTV-2026" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create" }));
+
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith("/recording/directories/create", {
+        parent_path: "D:\\",
+        folder_name: "CCTV-2026",
+      });
+    });
+
+    expect(
+      await within(dialog).findByText("Selected: D:\\CCTV-2026"),
+    ).toBeInTheDocument();
+
+    const selectFolderButton = within(dialog).getByRole("button", {
+      name: "Select This Folder",
+    });
+    await waitFor(() => {
+      expect(selectFolderButton).toBeEnabled();
+    });
+
+    // Select the newly created folder
+    fireEvent.click(selectFolderButton);
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    expect(screen.getByLabelText("Active Recording Directory")).toHaveValue(
+      "D:\\CCTV-2026",
+    );
+    expect(
+      screen.getByText("D:\\CCTV-2026\\recorder\\segments"),
+    ).toBeInTheDocument();
+
+    // Adjust Event Recordings Retention (second Max Age (Days) input)
+    const maxAgeDaysInputs = screen.getAllByLabelText("Max Age (Days)");
+    fireEvent.change(maxAgeDaysInputs[1], { target: { value: "14" } });
+
+    // Save Storage & Retention
+    fireEvent.click(
+      screen.getByRole("button", { name: "Save Storage & Retention" }),
+    );
+
+    await waitFor(() => {
+      expect(putSpy).toHaveBeenCalledWith(
+        "/recording/settings",
+        expect.objectContaining({
+          storage: expect.objectContaining({
+            recorder_path: "D:\\CCTV-2026",
+            snapshots_path: "D:\\CCTV-2026",
+            sync_snapshots_path: true,
+            events: expect.objectContaining({ max_age_days: 14 }),
+          }),
+        }),
+      );
+    });
+
+    // Verify Restart Required banner and Restart TNS Now action
+    expect(await screen.findByText("Restart Required")).toBeInTheDocument();
+    const restartButton = screen.getByRole("button", {
+      name: "Restart TNS Now",
+    });
+    expect(restartButton).toBeEnabled();
+
+    fireEvent.click(restartButton);
+
+    await waitFor(() => {
+      expect(sendMessagePromise).toHaveBeenCalledWith({
+        type: "restart_tns",
+      });
+    });
+  });
+
+  test("saves and resets a Per-Camera Override via PUT /api/v1/recording/cameras/camera1", async () => {
+    const putSpy = vi.spyOn(viseronAPI, "put");
+
+    renderWithContext(<RecordingSettings />, {
+      user: adminUser,
+      queryClient,
+    });
+
+    expect(
+      await screen.findByRole("heading", { name: /Recording & Storage/i }),
+    ).toBeInTheDocument();
+
+    // Switch to Per-Camera Overrides tab
+    fireEvent.click(screen.getByRole("tab", { name: /Per-Camera Overrides/i }));
+
+    expect(await screen.findByText("(camera1)")).toBeInTheDocument();
+    expect(screen.getByText("Zero-restart hot reload")).toBeInTheDocument();
+
+    // Pick "AI Object Detection (YOLO)" quick camera mode preset
+    fireEvent.click(
+      screen.getByRole("button", { name: "AI Object Detection (YOLO)" }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Save Camera Override" }),
+    );
+
+    await waitFor(() => {
+      expect(putSpy).toHaveBeenCalledWith(
+        "/recording/cameras/camera1",
+        expect.objectContaining({
+          mode: "ai_yolo",
+          continuous_recording: false,
+          motion_detector: expect.objectContaining({
+            trigger_event_recording: false,
+          }),
+          yolo: expect.objectContaining({ enabled: true }),
+        }),
+      );
+    });
+
+    expect(
+      await screen.findByText("Camera 1: AI Object Detection (YOLO)"),
+    ).toBeInTheDocument();
+
+    // Reset camera back to global defaults
+    fireEvent.click(
+      screen.getByRole("button", { name: "Reset to Global Defaults" }),
+    );
+
+    await waitFor(() => {
+      expect(putSpy).toHaveBeenCalledWith("/recording/cameras/camera1", {
+        reset_to_defaults: true,
+      });
+    });
+
+    expect(
+      await screen.findByText("Camera 1: Motion Only"),
+    ).toBeInTheDocument();
+  });
+
+  test("saves Playback Window settings via PUT /api/v1/recording/playback", async () => {
+    const putSpy = vi.spyOn(viseronAPI, "put");
+
+    renderWithContext(<RecordingSettings />, {
+      user: adminUser,
+      queryClient,
+    });
+
+    expect(
+      await screen.findByRole("heading", { name: /Recording & Storage/i }),
+    ).toBeInTheDocument();
+
+    // Switch to Playback Window Settings tab
+    fireEvent.click(
+      screen.getByRole("tab", { name: /Playback Window Settings/i }),
+    );
+
+    // Select Default Events Window Tab -> timeline
+    fireEvent.mouseDown(screen.getByLabelText("Default Events Window Tab"));
+    fireEvent.click(
+      within(screen.getByRole("listbox")).getByText("24h Timeline"),
+    );
+
+    // Select Default Playback Speed -> 2x
+    fireEvent.mouseDown(screen.getByLabelText("Default Playback Speed"));
+    fireEvent.click(within(screen.getByRole("listbox")).getByText("2x"));
+
+    fireEvent.click(screen.getByLabelText("Adjust for Lookback by Default"));
+    fireEvent.click(screen.getByLabelText("Group Nearby Cameras by Default"));
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Save Playback Settings" }),
+    );
+
+    await waitFor(() => {
+      expect(putSpy).toHaveBeenCalledWith("/recording/playback", {
+        default_tab: "timeline",
+        default_playback_speed: 2,
+        lookback_adjust: false,
+        group_cameras: true,
+        show_mode_banner: true,
+      });
+    });
+  });
+});
