@@ -288,6 +288,65 @@ class Go2RTC:
         cameras = response.json()
         return list(cameras)
 
+    def sync_streams_live(self, new_go2rtc_config: dict[str, Any]) -> bool:
+        """Hot-sync go2rtc streams via HTTP API without restarting the process."""
+        old_cfg = self._config.get(COMPONENT) or {}
+        old_streams = (
+            old_cfg.get("streams")
+            if isinstance(old_cfg, dict) and isinstance(old_cfg.get("streams"), dict)
+            else {}
+        )
+        new_streams = (
+            new_go2rtc_config.get("streams")
+            if isinstance(new_go2rtc_config.get("streams"), dict)
+            else {}
+        )
+
+        self._config[COMPONENT] = new_go2rtc_config
+        self._create_config()
+
+        with self._lock:
+            if self._stopping:
+                return True
+            proc = self._process
+
+        if proc is None or proc.poll() is not None:
+            return False
+
+        try:
+            for name, sources in new_streams.items():
+                if old_streams.get(name) == sources:
+                    continue
+                src_list = sources if isinstance(sources, list) else [sources]
+                params: list[tuple[str, str]] = [("name", str(name))]
+                params.extend(("src", str(src)) for src in src_list if src)
+                response = requests.put(
+                    f"{GO2RTC_API_URL}/api/streams",
+                    params=params,
+                    timeout=5,
+                )
+                response.raise_for_status()
+
+            for name in set(old_streams) - set(new_streams):
+                response = requests.delete(
+                    f"{GO2RTC_API_URL}/api/streams",
+                    params={"src": str(name)},
+                    timeout=5,
+                )
+                if response.status_code not in (
+                    HTTPStatus.OK,
+                    HTTPStatus.NO_CONTENT,
+                    HTTPStatus.NOT_FOUND,
+                ):
+                    response.raise_for_status()
+        except requests.RequestException as err:
+            LOGGER.warning(
+                "Live go2rtc stream sync failed (%s); falling back to restart", err
+            )
+            return False
+
+        return True
+
     def restart(self) -> None:
         """Start go2rtc if stopped, otherwise reload via HTTP API or subprocess."""
         with self._lock:

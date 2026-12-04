@@ -161,8 +161,8 @@ class DomainChange:
         if self.old_config is None or self.new_config is None:
             return False
 
-        if self.domain == "camera":
-            # For the camera domain, the identifiers are directly under the domain key,
+        if self.domain in ("camera", "nvr"):
+            # For camera and nvr domains, the identifiers are directly under the key,
             # and there are no domain-level settings.
             return False
 
@@ -198,7 +198,7 @@ class DomainChange:
         new_identifiers: dict[str, Any] = {}
 
         if self.old_config is not None:
-            if self.domain == "camera":
+            if self.domain in ("camera", "nvr"):
                 cameras = self.old_config
             else:
                 cameras = self.old_config.get("cameras", {})
@@ -206,7 +206,7 @@ class DomainChange:
                 old_identifiers[identifier] = cameras[identifier]
 
         if self.new_config is not None:
-            if self.domain == "camera":
+            if self.domain in ("camera", "nvr"):
                 cameras = self.new_config
             else:
                 cameras = self.new_config.get("cameras", {})
@@ -244,6 +244,10 @@ class ComponentChange:
         if self.old_config is None or self.new_config is None:
             return False
 
+        if self.component_name == Domain.NVR.value:
+            # The nvr component maps camera identifiers directly under the nvr key.
+            return False
+
         old_non_domain_config = copy.deepcopy(self.old_config)
         new_non_domain_config = copy.deepcopy(self.new_config)
         for domain in Domain:
@@ -257,6 +261,13 @@ class ComponentChange:
         """Return old and new domain configurations as dictionaries."""
         old_domains: dict[SupportedDomains, Any] = {}
         new_domains: dict[SupportedDomains, Any] = {}
+
+        if self.component_name == Domain.NVR.value:
+            if self.old_config is not None:
+                old_domains[Domain.NVR.value] = self.old_config
+            if self.new_config is not None:
+                new_domains[Domain.NVR.value] = self.new_config
+            return old_domains, new_domains
 
         if self.old_config is not None:
             for domain in Domain:

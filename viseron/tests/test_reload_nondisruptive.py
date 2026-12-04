@@ -1,0 +1,123 @@
+"""Tests for non-disruptive camera/NVR hot-add reload (nvr + go2rtc)."""
+
+from __future__ import annotations
+
+from http import HTTPStatus
+from unittest.mock import MagicMock, patch
+
+from tns.components.go2rtc import Go2RTC
+from tns.components.go2rtc.const import COMPONENT as GO2RTC_COMPONENT
+from tns.config import diff_config
+from tns.reload import SetupPlan, _get_changes, _handle_modified_components
+
+
+def test_adding_nvr_camera_produces_identifier_change_not_component_reload() -> None:
+    """Adding camera_3 to nvr must NOT trigger a component-level nvr reload."""
+    old_config = {
+        "ffmpeg": {
+            "camera": {
+                "camera_1": {"host": "1.1.1.1"},
+                "camera_2": {"host": "1.1.1.2"},
+            }
+        },
+        "nvr": {"camera_1": {}, "camera_2": {}},
+    }
+    new_config = {
+        "ffmpeg": {
+            "camera": {
+                "camera_1": {"host": "1.1.1.1"},
+                "camera_2": {"host": "1.1.1.2"},
+                "camera_3": {"host": "1.1.1.3"},
+            }
+        },
+        "nvr": {"camera_1": {}, "camera_2": {}, "camera_3": {}},
+    }
+
+    diff = diff_config(old_config, new_config)
+    changes = _get_changes(diff)
+
+    assert changes.components_to_reload == []
+    assert changes.domains_to_reload == []
+    id_tuples = {
+        (c.component_name, c.domain, c.identifier)
+        for c in changes.identifiers_to_reload
+    }
+    assert id_tuples == {
+        ("ffmpeg", "camera", "camera_3"),
+        ("nvr", "nvr", "camera_3"),
+    }
+
+
+def test_go2rtc_streams_change_hot_syncs_without_unload() -> None:
+    """Adding a go2rtc stream calls sync_streams_live and skips unload_component."""
+    old_config = {
+        "go2rtc": {"streams": {"camera_1": ["rtsp://1.1.1.1/s1"]}},
+    }
+    new_config = {
+        "go2rtc": {
+            "streams": {
+                "camera_1": ["rtsp://1.1.1.1/s1"],
+                "camera_2": ["rtsp://1.1.1.2/s1"],
+            }
+        },
+    }
+
+    diff = diff_config(old_config, new_config)
+    changes = _get_changes(diff)
+    assert len(changes.components_to_reload) == 1
+
+    fake_vis = MagicMock()
+    fake_go2rtc = MagicMock()
+    fake_go2rtc.sync_streams_live.return_value = True
+    fake_vis.data = {GO2RTC_COMPONENT: fake_go2rtc}
+    plan = SetupPlan()
+
+    with patch("tns.reload.unload_component") as mock_unload:
+        _handle_modified_components(fake_vis, changes, plan)
+
+    fake_go2rtc.sync_streams_live.assert_called_once_with(new_config["go2rtc"])
+    mock_unload.assert_not_called()
+    assert GO2RTC_COMPONENT not in plan.components
+
+
+def test_go2rtc_sync_streams_live_only_puts_new_and_deletes_removed() -> None:
+    """Go2RTC.sync_streams_live updates only changed streams via HTTP API."""
+    go2rtc = object.__new__(Go2RTC)
+    go2rtc._config = {
+        GO2RTC_COMPONENT: {
+            "streams": {
+                "cam_keep": ["rtsp://keep"],
+                "cam_drop": ["rtsp://drop"],
+            }
+        }
+    }
+    go2rtc._lock = MagicMock()
+    go2rtc._stopping = False
+    proc = MagicMock()
+    proc.poll.return_value = None
+    go2rtc._process = proc
+
+    ok_resp = MagicMock(status_code=HTTPStatus.OK)
+    with (
+        patch.object(go2rtc, "_create_config") as mock_create_cfg,
+        patch("tns.components.go2rtc.requests.put", return_value=ok_resp) as mock_put,
+        patch(
+            "tns.components.go2rtc.requests.delete", return_value=ok_resp
+        ) as mock_del,
+    ):
+        result = go2rtc.sync_streams_live(
+            {
+                "streams": {
+                    "cam_keep": ["rtsp://keep"],
+                    "cam_new": ["rtsp://new"],
+                }
+            }
+        )
+
+    assert result is True
+    mock_create_cfg.assert_called_once()
+    mock_put.assert_called_once()
+    assert ("name", "cam_new") in mock_put.call_args.kwargs["params"]
+    assert ("src", "rtsp://new") in mock_put.call_args.kwargs["params"]
+    mock_del.assert_called_once()
+    assert mock_del.call_args.kwargs["params"] == {"src": "cam_drop"}

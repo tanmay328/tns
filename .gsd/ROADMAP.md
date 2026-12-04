@@ -97,6 +97,18 @@ updated: 2026-12-03T00:48:00+05:30
 
 ---
 
+### Phase 5.5: Multi-Vendor NVR / DVR Bulk Import & Non-Disruptive Hot-Add
+**Status:** ✅ Complete
+**Objective:** Support onboarding multi-channel NVRs/DVRs from 14+ brands (Hikvision, Dahua, CP Plus, Uniview, TVT/Matrix, Reolink, Tiandy, Hanwha, Xiongmai, TP-Link VIGI, Axis, Bosch, Custom) via concurrent channel probing and atomic bulk import, while making camera/NVR hot-add non-disruptive to existing running cameras (`nvr` per-identifier reload + `go2rtc` REST live stream sync).
+**Depends on:** Phase 5
+
+**Plans:**
+- [x] Plan 5.5.1: Non-disruptive hot-add reload (`nvr` per-identifier diff + `go2rtc` live stream sync) (Wave 1)
+- [x] Plan 5.5.2: Multi-vendor NVR/DVR presets, concurrent `ffprobe` channel probe & `/api/v1/nvr/bulk` API (Wave 1)
+- [x] Plan 5.5.3: "+ Add NVR / DVR" frontend UI (`AddNvrDialog.tsx`), `Cameras.tsx` integration, Vitest tests & build (Wave 2)
+
+---
+
 ### Phase 6: Windows & Ubuntu Linux Installers
 **Status:** ⬜ Not Started
 **Objective:** Build reproducible, turnkey native installers for Windows (`TNS-Surveillance-Setup.exe` via Inno Setup + PowerShell bootstrapper + `TNS` Windows Service/launcher) and Ubuntu Linux (`tns-surveillance.deb` / `install.sh` + `tns.service` `systemd` units + `tns` system user), bundling or provisioning Python runtime, PostgreSQL, FFmpeg, go2rtc, and built UI.

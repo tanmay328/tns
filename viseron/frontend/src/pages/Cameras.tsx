@@ -1,4 +1,4 @@
-import { Add } from "@carbon/icons-react";
+import { Add, DataBase } from "@carbon/icons-react";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import Container from "@mui/material/Container";
@@ -7,6 +7,7 @@ import Grow from "@mui/material/Grow";
 import { useMemo, useState } from "react";
 
 import { AddCameraDialog } from "components/camera/AddCameraDialog";
+import { AddNvrDialog } from "components/camera/AddNvrDialog";
 import { CameraCard } from "components/camera/CameraCard";
 import { FailedCameraCard } from "components/camera/FailedCameraCard";
 import { NoCamerasConfigured } from "components/camera/NoCamerasConfigured";
@@ -25,6 +26,7 @@ function Cameras() {
   const hasCamerasConfigured = useHasCamerasConfigured();
   const { auth, user } = useAuthContext();
   const [addDialogOpen, setAddDialogOpen] = useState(false);
+  const [addNvrDialogOpen, setAddNvrDialogOpen] = useState(false);
 
   const canManageCameras = !auth.enabled || user?.role === "admin";
   const existingCameraIds = useMemo(
@@ -54,9 +56,18 @@ function Cameras() {
             sx={{
               display: "flex",
               justifyContent: "flex-end",
+              gap: 1,
               marginBottom: 1,
             }}
           >
+            <Button
+              variant="outlined"
+              size="small"
+              startIcon={<DataBase size={16} />}
+              onClick={() => setAddNvrDialogOpen(true)}
+            >
+              Add NVR / DVR
+            </Button>
             <Button
               variant="contained"
               size="small"
@@ -71,6 +82,11 @@ function Cameras() {
         <AddCameraDialog
           open={addDialogOpen}
           onClose={() => setAddDialogOpen(false)}
+          existingCameraIds={existingCameraIds}
+        />
+        <AddNvrDialog
+          open={addNvrDialogOpen}
+          onClose={() => setAddNvrDialogOpen(false)}
           existingCameraIds={existingCameraIds}
         />
       </Container>
@@ -98,20 +114,35 @@ function Cameras() {
         >
           {showNotificationsButton ? <AllCamerasNotificationsButton /> : null}
           {canManageCameras ? (
-            <Button
-              variant="contained"
-              size="small"
-              startIcon={<Add size={16} />}
-              onClick={() => setAddDialogOpen(true)}
-            >
-              Add Camera
-            </Button>
+            <>
+              <Button
+                variant="outlined"
+                size="small"
+                startIcon={<DataBase size={16} />}
+                onClick={() => setAddNvrDialogOpen(true)}
+              >
+                Add NVR / DVR
+              </Button>
+              <Button
+                variant="contained"
+                size="small"
+                startIcon={<Add size={16} />}
+                onClick={() => setAddDialogOpen(true)}
+              >
+                Add Camera
+              </Button>
+            </>
           ) : null}
         </Box>
       )}
       <AddCameraDialog
         open={addDialogOpen}
         onClose={() => setAddDialogOpen(false)}
+        existingCameraIds={existingCameraIds}
+      />
+      <AddNvrDialog
+        open={addNvrDialogOpen}
+        onClose={() => setAddNvrDialogOpen(false)}
         existingCameraIds={existingCameraIds}
       />
       <Grid container direction="row" spacing={1}>

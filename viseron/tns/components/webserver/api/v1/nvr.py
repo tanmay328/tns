@@ -1,0 +1,343 @@
+"""NVR / DVR Bulk Import & Channel Probe API Handler."""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+from http import HTTPStatus
+from typing import Any
+
+import voluptuous as vol
+from ruamel.yaml import YAML
+from ruamel.yaml.comments import CommentedMap
+
+from tns.components.webserver.api.handlers import BaseAPIHandler
+from tns.components.webserver.auth import Role
+from tns.const import CONFIG_PATH
+from tns.helpers.go2rtc_streams import build_stream_url
+from tns.helpers.nvr_presets import (
+    NVR_BRAND_PRESETS,
+    make_channel_identifier,
+    probe_nvr_channels,
+    render_channel_path,
+)
+from tns.reload import reload_config
+
+LOGGER = logging.getLogger(__name__)
+
+_CAMERA_ID_RE = re.compile(r"^[a-z0-9_]+$")
+
+PROBE_NVR_SCHEMA = vol.Schema(
+    {
+        vol.Required("host"): vol.All(str, vol.Length(min=1, max=255)),
+        vol.Optional("port", default=554): vol.All(
+            vol.Coerce(int), vol.Range(min=1, max=65535)
+        ),
+        vol.Optional("stream_format", default="rtsp"): vol.In(
+            ["rtsp", "rtmp", "mjpeg"]
+        ),
+        vol.Required("path_template"): vol.All(str, vol.Length(min=1, max=512)),
+        vol.Optional("username", default=""): str,
+        vol.Optional("password", default=""): str,
+        vol.Required("channels"): vol.All(
+            [vol.All(vol.Coerce(int), vol.Range(min=1, max=64))],
+            vol.Length(min=1, max=32),
+        ),
+        vol.Optional("timeout_seconds", default=5.0): vol.All(
+            vol.Coerce(float), vol.Range(min=1.0, max=15.0)
+        ),
+    }
+)
+
+BULK_NVR_CHANNEL_SCHEMA = vol.Schema(
+    {
+        vol.Required("channel"): vol.All(vol.Coerce(int), vol.Range(min=1, max=64)),
+        vol.Optional("name", default=""): str,
+        vol.Optional("identifier", default=""): str,
+    }
+)
+
+BULK_NVR_SCHEMA = vol.Schema(
+    {
+        vol.Required("nvr_name"): vol.All(str, vol.Length(min=1, max=96)),
+        vol.Optional("identifier_prefix", default=""): str,
+        vol.Optional("brand", default="custom"): str,
+        vol.Required("host"): vol.All(str, vol.Length(min=1, max=255)),
+        vol.Optional("port", default=554): vol.All(
+            vol.Coerce(int), vol.Range(min=1, max=65535)
+        ),
+        vol.Optional("stream_format", default="rtsp"): vol.In(
+            ["rtsp", "rtmp", "mjpeg"]
+        ),
+        vol.Required("path_template"): vol.All(str, vol.Length(min=1, max=512)),
+        vol.Optional("substream_path_template", default=""): str,
+        vol.Optional("use_substream", default=False): bool,
+        vol.Optional("username", default=""): str,
+        vol.Optional("password", default=""): str,
+        vol.Required("channels"): vol.All(
+            [BULK_NVR_CHANNEL_SCHEMA],
+            vol.Length(min=1, max=64),
+        ),
+        vol.Optional("enable_go2rtc", default=True): bool,
+        vol.Optional("motion_detector", default="background_subtractor"): vol.In(
+            ["background_subtractor", "mog2", "none"]
+        ),
+        vol.Optional("enable_yolo", default=False): bool,
+    }
+)
+
+
+def _ensure_map(parent: CommentedMap, key: str) -> CommentedMap:
+    """Ensure parent[key] is a mutable mapping and return it."""
+    existing = parent.get(key)
+    if not isinstance(existing, dict):
+        new_map = CommentedMap()
+        parent[key] = new_map
+        return new_map
+    return existing
+
+
+def _add_nvr_channels_to_config(
+    config_path: str, payload: dict[str, Any]
+) -> dict[str, Any]:
+    """Write multiple NVR/DVR channels into config.yaml in a single atomic save."""
+    yaml_rt = YAML(typ="rt")
+    yaml_rt.preserve_quotes = True
+
+    if os.path.isfile(config_path):
+        with open(config_path, encoding="utf-8") as cfg_file:
+            raw = yaml_rt.load(cfg_file)
+        data = raw if isinstance(raw, CommentedMap) else CommentedMap(raw or {})
+    else:
+        data = CommentedMap()
+
+    ffmpeg_cfg = _ensure_map(data, "ffmpeg")
+    cameras_cfg = _ensure_map(ffmpeg_cfg, "camera")
+    nvr_cfg = _ensure_map(data, "nvr")
+
+    nvr_name = payload["nvr_name"].strip()
+    prefix = (payload.get("identifier_prefix") or nvr_name).strip()
+    host = payload["host"].strip()
+    port = int(payload.get("port", 554))
+    stream_format = payload.get("stream_format", "rtsp")
+    path_template = payload["path_template"].strip()
+    sub_template = (payload.get("substream_path_template") or "").strip()
+    use_substream = bool(payload.get("use_substream", False)) and bool(sub_template)
+    username = (payload.get("username") or "").strip()
+    password = payload.get("password") or ""
+    motion_detector = payload.get("motion_detector", "background_subtractor")
+    enable_yolo = bool(payload.get("enable_yolo", False))
+    enable_go2rtc = bool(payload.get("enable_go2rtc", True))
+
+    md_cams = None
+    if motion_detector in ("background_subtractor", "mog2"):
+        md_root = _ensure_map(data, motion_detector)
+        md_domain = _ensure_map(md_root, "motion_detector")
+        md_cams = _ensure_map(md_domain, "cameras")
+
+    yolo_cams = None
+    if enable_yolo:
+        yolo_root = _ensure_map(data, "yolo")
+        yolo_domain = _ensure_map(yolo_root, "object_detector")
+        if "model_path" not in yolo_domain:
+            yolo_domain["model_path"] = "yolov8n.pt"
+        yolo_cams = _ensure_map(yolo_domain, "cameras")
+
+    streams_cfg = None
+    if enable_go2rtc:
+        go2rtc_root = _ensure_map(data, "go2rtc")
+        streams_cfg = _ensure_map(go2rtc_root, "streams")
+
+    added: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+
+    for ch_spec in payload["channels"]:
+        channel_num = int(ch_spec["channel"])
+        raw_id = (ch_spec.get("identifier") or "").strip().lower()
+        identifier = (
+            raw_id if raw_id else make_channel_identifier(prefix, channel_num)
+        )
+        if not _CAMERA_ID_RE.match(identifier):
+            skipped.append(
+                {
+                    "channel": channel_num,
+                    "identifier": identifier,
+                    "reason": "Invalid identifier format",
+                }
+            )
+            continue
+
+        if identifier in cameras_cfg:
+            skipped.append(
+                {
+                    "channel": channel_num,
+                    "identifier": identifier,
+                    "reason": f"Camera '{identifier}' already exists",
+                }
+            )
+            continue
+
+        display_name = (ch_spec.get("name") or "").strip() or (
+            f"{nvr_name} Ch {channel_num}"
+        )
+        main_path = render_channel_path(path_template, channel_num)
+
+        cam_entry = CommentedMap()
+        cam_entry["name"] = display_name
+        cam_entry["host"] = host
+        cam_entry["port"] = port
+        cam_entry["path"] = main_path
+        if username:
+            cam_entry["username"] = username
+        if password:
+            cam_entry["password"] = password
+        cam_entry["stream_format"] = stream_format
+
+        if use_substream:
+            sub_path = render_channel_path(sub_template, channel_num)
+            if sub_path:
+                sub_entry = CommentedMap()
+                sub_entry["path"] = sub_path
+                sub_entry["port"] = port
+                sub_entry["stream_format"] = stream_format
+                cam_entry["substream"] = sub_entry
+
+        cameras_cfg[identifier] = cam_entry
+        nvr_cfg[identifier] = CommentedMap()
+
+        if md_cams is not None:
+            md_cam = CommentedMap()
+            md_cam["fps"] = 1
+            md_cams[identifier] = md_cam
+
+        if yolo_cams is not None:
+            yolo_cam = CommentedMap()
+            yolo_cam["fps"] = 1
+            yolo_cam["scan_on_motion_only"] = motion_detector != "none"
+            label_entry = CommentedMap()
+            label_entry["label"] = "person"
+            label_entry["confidence"] = 0.75
+            label_entry["trigger_event_recording"] = True
+            yolo_cam["labels"] = [label_entry]
+            yolo_cams[identifier] = yolo_cam
+
+        if streams_cfg is not None:
+            streams_cfg[identifier] = [
+                build_stream_url(
+                    stream_format, host, port, main_path, username, password
+                )
+            ]
+
+        added.append(
+            {
+                "channel": channel_num,
+                "identifier": identifier,
+                "name": display_name,
+                "path": main_path,
+            }
+        )
+
+    if not added:
+        raise FileExistsError(
+            "No new NVR channels were added (all selected camera IDs already exist)"
+        )
+
+    config_dir = os.path.dirname(config_path)
+    if config_dir:
+        os.makedirs(config_dir, exist_ok=True)
+    with open(config_path, "w", encoding="utf-8") as cfg_file:
+        yaml_rt.dump(data, cfg_file)
+
+    return {
+        "nvr_name": nvr_name,
+        "added": added,
+        "skipped": skipped,
+    }
+
+
+class NvrAPIHandler(BaseAPIHandler):
+    """Handler for multi-vendor NVR/DVR presets, probing, and bulk channel import."""
+
+    routes = [
+        {
+            "path_pattern": r"/nvr/presets",
+            "supported_methods": ["GET"],
+            "method": "get_presets_endpoint",
+            "requires_role": [Role.ADMIN],
+        },
+        {
+            "path_pattern": r"/nvr/probe",
+            "supported_methods": ["POST"],
+            "method": "post_probe_endpoint",
+            "requires_role": [Role.ADMIN],
+            "json_body_schema": PROBE_NVR_SCHEMA,
+        },
+        {
+            "path_pattern": r"/nvr/bulk",
+            "supported_methods": ["POST"],
+            "method": "post_bulk_endpoint",
+            "requires_role": [Role.ADMIN],
+            "json_body_schema": BULK_NVR_SCHEMA,
+        },
+    ]
+
+    async def get_presets_endpoint(self) -> None:
+        """Return multi-vendor NVR/DVR stream templates."""
+        await self.response_success(response={"presets": NVR_BRAND_PRESETS})
+
+    async def post_probe_endpoint(self) -> None:
+        """Concurrently probe selected NVR channels via ffprobe."""
+        body = self.json_body
+        result = await self.run_in_executor(
+            lambda: probe_nvr_channels(
+                host=body["host"].strip(),
+                port=int(body.get("port", 554)),
+                stream_format=body.get("stream_format", "rtsp"),
+                path_template=body["path_template"],
+                username=(body.get("username") or "").strip(),
+                password=body.get("password") or "",
+                channels=body["channels"],
+                timeout_seconds=float(body.get("timeout_seconds", 5.0)),
+            )
+        )
+        await self.response_success(response=result)
+
+    async def post_bulk_endpoint(self) -> None:
+        """Bulk-add NVR/DVR channels to config.yaml and hot-reload cleanly."""
+        try:
+            result = await self.run_in_executor(
+                _add_nvr_channels_to_config, CONFIG_PATH, self.json_body
+            )
+        except ValueError as error:
+            self.response_error(HTTPStatus.BAD_REQUEST, reason=str(error))
+            return
+        except FileExistsError as error:
+            self.response_error(HTTPStatus.CONFLICT, reason=str(error))
+            return
+        except OSError as error:
+            LOGGER.error("Failed saving NVR bulk config: %s", error, exc_info=True)
+            self.response_error(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                reason="Failed writing NVR configuration",
+            )
+            return
+
+        try:
+            await self.run_in_executor(reload_config, self._vis)
+        except Exception as error:  # pylint: disable=broad-except
+            LOGGER.warning("NVR channels saved, but config reload failed: %s", error)
+
+        count = len(result["added"])
+        skipped_count = len(result["skipped"])
+        suffix = f" ({skipped_count} skipped)" if skipped_count else ""
+        await self.response_success(
+            status=HTTPStatus.CREATED,
+            response={
+                **result,
+                "message": (
+                    f"Added {count} channel{'s' if count != 1 else ''} from "
+                    f"'{result['nvr_name']}'{suffix}"
+                ),
+            },
+        )

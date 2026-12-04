@@ -18,7 +18,7 @@ updated: 2026-12-04T13:40:00+05:30
   - Wave 2 (`bf658705`, `46e44a29`, `f9ccd2f0`): Frontend `Super Admin` / `Live View + Playback` / `Live View Only` labels, `RequestAccessDialog`, `ApproveRequestDialog`, `Users` Access Requests tab, `Drawer` & `App` playback guards.
   - Wave 3 (`c7936d13`, `5605cf37`, `89eb9ad8`): Native `/api/v1/system/health` & `/api/v1/health`, `Health.tsx` dashboard, `Header.tsx` offline camera counter, full backend/frontend verification + `viseron/frontend/dist` build.
 
-- **Post-Phase 5 Live Testing & Refinements (`298a7f35`..`5303feec` in `viseron/`):** Documented in `.gsd/POST_PHASE_5_CHANGES.md` (Windows native PostgreSQL `55432` / FFmpeg 9+ / HLS `init.mp4` / `fragmenter_process` fixes, restored default `Cameras.tsx`, `+ Add Camera` modal & API, `Edit Credentials` button/dialog & API, removed `Latest Lines` filter from `Logs.tsx`).
+- **Post-Phase 5 Live Testing & Phase 5.5 Refinements:** Documented in `.gsd/POST_PHASE_5_CHANGES.md` (Windows native PostgreSQL `55432` / FFmpeg 9+ / HLS `init.mp4` / `fragmenter_process` fixes, restored default `Cameras.tsx`, `+ Add Camera` modal, `Edit Credentials` dialog, single-source `go2rtc` stream sync, native self-restart supervisor, unified single repo `[DECISION-008]`, single root `.gitignore`, and **Phase 5.5** multi-vendor **+ Add NVR / DVR** bulk import + channel probe + non-disruptive `nvr`/`go2rtc` hot-add).
 
 ## Next Steps
 

@@ -71,7 +71,7 @@ This document tracks all changes made in `viseron/` **after Phase 5 (`89eb9ad8`)
 
 ## 3. Known Open Items / Notes for Upcoming Edits & Phase 6
 
-- **Non-disruptive Camera Hot-Add (pending if requested):** `POST /api/v1/cameras` currently calls `go2rtc.restart()` and `reload_config()` (which reloads existing `nvr` domains for ~5â€“6s). Replacing `go2rtc.restart()` with `PUT /api/streams` and scoping `nvr` reload per identifier will eliminate the brief disconnect on existing cameras.
+- **Non-disruptive Camera Hot-Add (RESOLVED in item 14 below):** `nvr` config diffing is now per-identifier and `go2rtc` hot-syncs streams via HTTP REST API without restarting.
 - **Default AI Detector (`[DECISION-007]`):** Native configs/installers should default to `yolo` (`yolov8n.pt`) rather than `darknet` unless `.weights`/`.cfg` are explicitly supplied.
 - **Frontend Build:** `viseron/frontend/dist/` is served directly by Tornado `:8888` (no Nginx). Every frontend change requires running `npm run build` in `viseron/frontend` before packaging in Phase 6.
 
@@ -90,4 +90,14 @@ This document tracks all changes made in `viseron/` **after Phase 5 (`89eb9ad8`)
    - **Why:** Upstream Viseron used a 140-line `*` + `!` whitelist `.gitignore` inside `viseron/` alongside separate `.gitignore` files in root, `config/`, and `docs/`, and stale untracked GSD/reference folders caused IDE Source Control clutter.
    - **Change:** Replaced all nested `.gitignore` files with a single standard blacklist `.gitignore` at the workspace root specifying only ignored build/cache/runtime/local paths.
    - **Installer Note (Phase 6):** New top-level folders (such as `installers/` or new modules inside `viseron/`) are now tracked automatically without needing whitelist entries.
+
+14. **Multi-Vendor NVR / DVR Bulk Import, Channel Probing & Non-Disruptive Hot-Add (Phase 5.5)**
+   - **Plans:** `.gsd/phases/5.5/5.5-1-PLAN.md`, `5.5-2-PLAN.md`, `5.5-3-PLAN.md`
+   - **Backend Files:** `viseron/tns/config.py`, `viseron/tns/reload.py`, `viseron/tns/components/go2rtc/__init__.py`, `viseron/tns/components/webserver/api/v1/cameras.py`, `viseron/tns/helpers/nvr_presets.py`, `viseron/tns/components/webserver/api/v1/nvr.py`, `viseron/tns/components/webserver/api/v1/__init__.py`, `viseron/tests/test_reload_nondisruptive.py`, `viseron/tests/components/webserver/api/v1/test_nvr_api.py`
+   - **Frontend Files:** `viseron/frontend/src/lib/api/nvr.ts`, `viseron/frontend/src/components/camera/AddNvrDialog.tsx`, `viseron/frontend/src/pages/Cameras.tsx`, `viseron/frontend/tests/pages/AddNvrDialog.test.tsx`
+   - **Changes:**
+     - **Non-disruptive hot-add:** Scoped `ComponentChange`/`DomainChange` for flat `nvr:` config to per-camera identifiers (`config.py`), added `Go2RTC.sync_streams_live()` (`PUT`/`DELETE /api/streams` without process restart) wired into `reload.py`, and removed `go2rtc.restart()` from `POST /api/v1/cameras`. Adding a camera or bulk NVR channels no longer disconnects existing cameras.
+     - **14+ NVR/DVR Brand Presets & Concurrent Probe:** Added `GET /api/v1/nvr/presets` (Hikvision/HiLook/Prama/Ezviz, Dahua/Lorex/Amcrest, CP Plus Video Live, CP Plus/Godrej/Secureye/Trueview Dahua OEM, Uniview/Honeywell, TVT/Matrix/Provision-ISR, Reolink, Tiandy, Hanwha/Wisenet, Xiongmai/NETIP/Generic DVR, TP-Link VIGI, Axis, Bosch DIVAR, Custom `{ch}`/`{ch:02d}`), `POST /api/v1/nvr/probe` (concurrent `ffprobe` online/401/offline detection with credential masking), and `POST /api/v1/nvr/bulk` (atomic YAML write with optional substream + single hot-reload).
+     - **UI:** Added admin-only **Add NVR / DVR** button & `AddNvrDialog` next to **Add Camera** on `/#/` with brand dropdown, 4/8/16/32-ch quick selectors, live Channel Probe status badges, per-channel checkboxes/names, substream detection toggle, and go2rtc/YOLO switches.
+   - **Installer Note (Phase 6):** Ensure `ffprobe` is on `PATH` (bundled alongside `ffmpeg`) so `/api/v1/nvr/probe` works out of the box on Windows & Ubuntu.
 

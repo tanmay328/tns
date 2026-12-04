@@ -397,22 +397,6 @@ class CamerasAPIHandler(BaseAPIHandler):
             )
             return
 
-        go2rtc_cfg = result.get("go2rtc_config")
-        if go2rtc_cfg is not None:
-            go2rtc = self._vis.data.get(GO2RTC_COMPONENT)
-            if go2rtc is not None and hasattr(go2rtc, "_config"):
-                def _refresh_go2rtc() -> None:
-                    go2rtc._config[GO2RTC_COMPONENT] = go2rtc_cfg
-                    go2rtc._create_config()
-                    go2rtc.restart()
-
-                try:
-                    await self.run_in_executor(_refresh_go2rtc)
-                except Exception as error:  # pylint: disable=broad-except
-                    LOGGER.warning(
-                        "Camera saved, but go2rtc refresh failed: %s", error
-                    )
-
         try:
             await self.run_in_executor(reload_config, self._vis)
         except Exception as error:  # pylint: disable=broad-except

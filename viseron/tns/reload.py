@@ -227,6 +227,24 @@ def _handle_added_components(diff: ConfigDiff, plan: SetupPlan) -> None:
         plan.components.add(component_name)
 
 
+def _try_hot_sync_go2rtc(vis: TNS, component_change: ComponentChange) -> bool:
+    """Hot-sync go2rtc when only its streams map changed."""
+    if component_change.component_name != "go2rtc":
+        return False
+    old_cfg = component_change.old_config
+    new_cfg = component_change.new_config
+    if not isinstance(old_cfg, dict) or not isinstance(new_cfg, dict):
+        return False
+    old_non_streams = {k: v for k, v in old_cfg.items() if k != "streams"}
+    new_non_streams = {k: v for k, v in new_cfg.items() if k != "streams"}
+    if old_non_streams != new_non_streams:
+        return False
+    go2rtc = vis.data.get("go2rtc")
+    if go2rtc is None or not hasattr(go2rtc, "sync_streams_live"):
+        return False
+    return bool(go2rtc.sync_streams_live(new_cfg))
+
+
 def _handle_modified_components(
     vis: TNS, changes: ReloadChanges, plan: SetupPlan
 ) -> None:
@@ -235,6 +253,9 @@ def _handle_modified_components(
     Also tracks domains to reload for affected components.
     """
     for component_change in changes.components_to_reload:
+        if _try_hot_sync_go2rtc(vis, component_change):
+            LOGGER.info("Hot-synced go2rtc streams without restarting go2rtc")
+            continue
         plan.components.add(component_change.component_name)
         affected_components = unload_component(vis, component_change.component_name)
         if affected_components:

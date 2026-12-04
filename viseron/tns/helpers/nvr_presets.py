@@ -1,0 +1,368 @@
+"""Multi-vendor NVR/DVR stream presets, path rendering, and channel probing."""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import shutil
+import subprocess
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Any
+
+from tns.helpers.go2rtc_streams import build_stream_url
+
+LOGGER = logging.getLogger(__name__)
+
+_CH_PLACEHOLDER_RE = re.compile(r"\{ch(?::0(\d+)d)?\}")
+_NON_ID_RE = re.compile(r"[^a-z0-9]+")
+_CRED_MASK_RE = re.compile(r"(rtsp|rtsps|rtmp|http|https)://[^@\s/]+@")
+
+NVR_BRAND_PRESETS: list[dict[str, Any]] = [
+    {
+        "id": "cpplus_live",
+        "label": "CP Plus / Generic RTSP (Video Live)",
+        "vendor_group": "CP Plus / Generic",
+        "main_path_template": "/video/live?channel={ch}&subtype=0",
+        "sub_path_template": "/video/live?channel={ch}&subtype=1",
+        "default_port": 554,
+        "default_stream_format": "rtsp",
+        "notes": "Uses channel=1, 2, 3... with subtype=0 (main) / subtype=1 (sub).",
+    },
+    {
+        "id": "hikvision",
+        "label": "Hikvision / HiLook / Prama / Ezviz",
+        "vendor_group": "Hikvision OEM",
+        "main_path_template": "/Streaming/Channels/{ch}01",
+        "sub_path_template": "/Streaming/Channels/{ch}02",
+        "default_port": 554,
+        "default_stream_format": "rtsp",
+        "notes": "Channel 1 = 101/102, Channel 2 = 201/202, Channel 16 = 1601/1602.",
+    },
+    {
+        "id": "dahua",
+        "label": "Dahua / Lorex / Amcrest",
+        "vendor_group": "Dahua OEM",
+        "main_path_template": "/cam/realmonitor?channel={ch}&subtype=0",
+        "sub_path_template": "/cam/realmonitor?channel={ch}&subtype=1",
+        "default_port": 554,
+        "default_stream_format": "rtsp",
+        "notes": "Standard Dahua NVR/XVR/DVR RTSP URL.",
+    },
+    {
+        "id": "cpplus_dahua",
+        "label": "CP Plus / Godrej / Secureye / Trueview (Dahua OEM)",
+        "vendor_group": "Indian OEM (Dahua)",
+        "main_path_template": "/cam/realmonitor?channel={ch}&subtype=0",
+        "sub_path_template": "/cam/realmonitor?channel={ch}&subtype=1",
+        "default_port": 554,
+        "default_stream_format": "rtsp",
+        "notes": "Most CP Plus Orange/Indigo, Godrej, and Secureye DVRs/NVRs.",
+    },
+    {
+        "id": "uniview",
+        "label": "Uniview (UNV) / Honeywell (UNV OEM)",
+        "vendor_group": "Uniview / Honeywell",
+        "main_path_template": "/unicast/c{ch}/s0/live",
+        "sub_path_template": "/unicast/c{ch}/s1/live",
+        "default_port": 554,
+        "default_stream_format": "rtsp",
+        "notes": "UNV NVR301/NVR302/NVR304 and Honeywell 35-series NVRs.",
+    },
+    {
+        "id": "tvt",
+        "label": "TVT / Matrix / Provision-ISR",
+        "vendor_group": "TVT / Matrix",
+        "main_path_template": "/chID={ch}&streamType=main",
+        "sub_path_template": "/chID={ch}&streamType=sub",
+        "default_port": 554,
+        "default_stream_format": "rtsp",
+        "notes": "TVT, Matrix SATATYA, and Provision-ISR NVRs/DVRs.",
+    },
+    {
+        "id": "reolink",
+        "label": "Reolink NVR (RLN8 / RLN16 / RLN36)",
+        "vendor_group": "Reolink",
+        "main_path_template": "/h264Preview_{ch:02d}_main",
+        "sub_path_template": "/h264Preview_{ch:02d}_sub",
+        "default_port": 554,
+        "default_stream_format": "rtsp",
+        "notes": (
+            "Zero-padded channels (01, 02, ...). Enable RTSP in NVR Network Settings."
+        ),
+    },
+    {
+        "id": "tiandy",
+        "label": "Tiandy NVR",
+        "vendor_group": "Tiandy",
+        "main_path_template": "/ch{ch}/main/av_stream",
+        "sub_path_template": "/ch{ch}/sub/av_stream",
+        "default_port": 554,
+        "default_stream_format": "rtsp",
+        "notes": "Tiandy NVR series main and substreams.",
+    },
+    {
+        "id": "hanwha",
+        "label": "Hanwha / Samsung Wisenet NVR",
+        "vendor_group": "Hanwha / Wisenet",
+        "main_path_template": "/Live/Channel/{ch}/Main",
+        "sub_path_template": "/Live/Channel/{ch}/Sub",
+        "default_port": 554,
+        "default_stream_format": "rtsp",
+        "notes": "Hanwha Vision / Wisenet XRN/QRN/PRN NVRs.",
+    },
+    {
+        "id": "xiongmai",
+        "label": "Xiongmai / NETIP / Generic H.264/H.265 DVR",
+        "vendor_group": "Generic Chinese DVR",
+        "main_path_template": "/ch{ch:02d}/0",
+        "sub_path_template": "/ch{ch:02d}/1",
+        "default_port": 554,
+        "default_stream_format": "rtsp",
+        "notes": "Common white-label XMeye / NETIP / AHD DVRs and NVRs.",
+    },
+    {
+        "id": "vigi",
+        "label": "TP-Link VIGI NVR",
+        "vendor_group": "TP-Link VIGI",
+        "main_path_template": "/stream1?channel={ch}",
+        "sub_path_template": "/stream2?channel={ch}",
+        "default_port": 554,
+        "default_stream_format": "rtsp",
+        "notes": "TP-Link VIGI NVR1004H / NVR1008H / NVR1016H.",
+    },
+    {
+        "id": "axis",
+        "label": "Axis (VAPIX Multi-Channel / Encoder)",
+        "vendor_group": "Axis",
+        "main_path_template": "/axis-media/media.amp?camera={ch}",
+        "sub_path_template": "/axis-media/media.amp?camera={ch}&resolution=640x360",
+        "default_port": 554,
+        "default_stream_format": "rtsp",
+        "notes": "Axis multi-sensor cameras and video encoders.",
+    },
+    {
+        "id": "bosch",
+        "label": "Bosch DIVAR / RTSP",
+        "vendor_group": "Bosch",
+        "main_path_template": "/rtsp_tunnel?h26x=4&line={ch}&inst=1",
+        "sub_path_template": "/rtsp_tunnel?h26x=4&line={ch}&inst=2",
+        "default_port": 554,
+        "default_stream_format": "rtsp",
+        "notes": "Bosch DIVAR IP / hybrid recorders.",
+    },
+    {
+        "id": "custom",
+        "label": "Custom NVR / DVR Template",
+        "vendor_group": "Custom",
+        "main_path_template": "/video/live?channel={ch}&subtype=0",
+        "sub_path_template": "",
+        "default_port": 554,
+        "default_stream_format": "rtsp",
+        "notes": "Use {ch} for 1, 2, 3... or {ch:02d} for 01, 02, 03...",
+    },
+]
+
+NVR_PRESETS_BY_ID: dict[str, dict[str, Any]] = {
+    preset["id"]: preset for preset in NVR_BRAND_PRESETS
+}
+
+
+def render_channel_path(template: str, channel: int) -> str:
+    """Safely expand {ch} and {ch:0Nd} placeholders in a stream path template."""
+    cleaned = template.strip()
+    if not cleaned:
+        return ""
+
+    def _replace(match: re.Match[str]) -> str:
+        width_str = match.group(1)
+        if width_str:
+            width = min(int(width_str), 4)
+            return f"{channel:0{width}d}"
+        return str(channel)
+
+    rendered = _CH_PLACEHOLDER_RE.sub(_replace, cleaned)
+    return rendered if rendered.startswith("/") else f"/{rendered}"
+
+
+def make_channel_identifier(prefix: str, channel: int) -> str:
+    """Build a valid lowercase camera identifier for an NVR channel."""
+    slug = _NON_ID_RE.sub("_", prefix.strip().lower()).strip("_")
+    if not slug:
+        slug = "nvr"
+    candidate = f"{slug}_ch{channel}"
+    return candidate[:64]
+
+
+def _mask_credentials(text: str) -> str:
+    """Redact credentials in URLs returned in probe errors."""
+    return _CRED_MASK_RE.sub(r"\1://*****:*****@", text)
+
+
+def _probe_single_channel(
+    channel: int,
+    stream_format: str,
+    host: str,
+    port: int,
+    path_template: str,
+    username: str,
+    password: str,
+    timeout_seconds: float,
+    ffprobe_bin: str,
+) -> dict[str, Any]:
+    """Probe a single NVR channel using ffprobe."""
+    path = render_channel_path(path_template, channel)
+    url = build_stream_url(stream_format, host, port, path, username, password)
+    cmd = [
+        ffprobe_bin,
+        "-v",
+        "error",
+        "-show_entries",
+        "stream=codec_type,codec_name,width,height",
+        "-of",
+        "json",
+    ]
+    if stream_format == "rtsp":
+        cmd.extend(["-rtsp_transport", "tcp"])
+    cmd.append(url)
+
+    try:
+        completed = subprocess.run(  # noqa: S603
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout_seconds,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return {
+            "channel": channel,
+            "path": path,
+            "status": "offline",
+            "codec": None,
+            "width": None,
+            "height": None,
+            "error": "Connection timed out",
+        }
+    except OSError as err:
+        return {
+            "channel": channel,
+            "path": path,
+            "status": "offline",
+            "codec": None,
+            "width": None,
+            "height": None,
+            "error": f"Failed to run ffprobe: {err}",
+        }
+
+    if completed.returncode == 0:
+        try:
+            parsed = json.loads(completed.stdout or "{}")
+            streams = parsed.get("streams") or []
+            video = next(
+                (s for s in streams if s.get("codec_type") == "video"),
+                streams[0] if streams else None,
+            )
+            if video:
+                return {
+                    "channel": channel,
+                    "path": path,
+                    "status": "online",
+                    "codec": video.get("codec_name"),
+                    "width": video.get("width"),
+                    "height": video.get("height"),
+                    "error": None,
+                }
+        except ValueError:
+            pass
+
+    stderr = _mask_credentials((completed.stderr or "").strip())
+    lower_err = stderr.lower()
+    if (
+        "401" in lower_err
+        or "unauthorized" in lower_err
+        or "403" in lower_err
+        or "forbidden" in lower_err
+    ):
+        status = "auth_error"
+        short_err = "401 Unauthorized (check username/password)"
+    elif "404" in lower_err or "not found" in lower_err:
+        status = "offline"
+        short_err = "Stream path not found (404)"
+    else:
+        status = "offline"
+        first_line = stderr.splitlines()[-1] if stderr else "No video stream"
+        short_err = first_line[:160]
+
+    return {
+        "channel": channel,
+        "path": path,
+        "status": status,
+        "codec": None,
+        "width": None,
+        "height": None,
+        "error": short_err,
+    }
+
+
+def probe_nvr_channels(
+    *,
+    host: str,
+    port: int,
+    stream_format: str,
+    path_template: str,
+    username: str,
+    password: str,
+    channels: list[int],
+    timeout_seconds: float = 5.0,
+    max_workers: int = 8,
+) -> dict[str, Any]:
+    """Concurrently probe multiple NVR channels and return sorted status list."""
+    ffprobe_bin = shutil.which("ffprobe") or "ffprobe"
+    unique_channels = sorted({int(ch) for ch in channels})
+    results: list[dict[str, Any]] = []
+
+    worker_count = max(1, min(max_workers, len(unique_channels)))
+    with ThreadPoolExecutor(max_workers=worker_count) as pool:
+        futures = {
+            pool.submit(
+                _probe_single_channel,
+                ch,
+                stream_format,
+                host,
+                port,
+                path_template,
+                username,
+                password,
+                timeout_seconds,
+                ffprobe_bin,
+            ): ch
+            for ch in unique_channels
+        }
+        for fut in as_completed(futures):
+            try:
+                results.append(fut.result())
+            except Exception as err:  # pylint: disable=broad-except
+                ch = futures[fut]
+                LOGGER.debug("Unexpected error probing channel %s: %s", ch, err)
+                results.append(
+                    {
+                        "channel": ch,
+                        "path": render_channel_path(path_template, ch),
+                        "status": "offline",
+                        "codec": None,
+                        "width": None,
+                        "height": None,
+                        "error": str(err)[:160],
+                    }
+                )
+
+    results.sort(key=lambda item: item["channel"])
+    online_count = sum(1 for r in results if r["status"] == "online")
+    auth_failed = any(r["status"] == "auth_error" for r in results)
+    return {
+        "channels": results,
+        "online_count": online_count,
+        "total_probed": len(results),
+        "auth_failed": auth_failed,
+    }
