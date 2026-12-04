@@ -209,6 +209,11 @@ export interface AddCameraPayload {
   enable_go2rtc: boolean;
   motion_detector: "background_subtractor" | "mog2" | "none";
   enable_yolo: boolean;
+  trigger_motion_recording?: boolean;
+  continuous_recording?: boolean;
+  lookback?: number;
+  idle_timeout?: number;
+  create_event_clip?: boolean;
 }
 
 export interface AddCameraResponse {
@@ -235,6 +240,8 @@ export const useAddCamera = () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["cameras"] }),
         queryClient.invalidateQueries({ queryKey: ["cameras", "failed"] }),
+        queryClient.invalidateQueries({ queryKey: ["recording", "settings"] }),
+        queryClient.invalidateQueries({ queryKey: ["recording", "playback"] }),
       ]);
     },
     onError: async (error) => {

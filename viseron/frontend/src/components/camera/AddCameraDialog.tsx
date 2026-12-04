@@ -1,6 +1,8 @@
 import { View, ViewOff } from "@carbon/icons-react";
+import Alert from "@mui/material/Alert";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
+import Chip from "@mui/material/Chip";
 import Dialog from "@mui/material/Dialog";
 import DialogActions from "@mui/material/DialogActions";
 import DialogContent from "@mui/material/DialogContent";
@@ -18,6 +20,7 @@ import Typography from "@mui/material/Typography";
 import { FormEvent, useMemo, useState } from "react";
 
 import { AddCameraPayload, useAddCamera } from "lib/api/cameras";
+import { useRecordingSettings } from "lib/api/recording";
 
 interface AddCameraDialogProps {
   open: boolean;
@@ -48,6 +51,7 @@ export function AddCameraDialog({
   existingCameraIds = [],
 }: AddCameraDialogProps) {
   const addCamera = useAddCamera();
+  const settingsQuery = useRecordingSettings(open);
   const suggestedId = useMemo(
     () => nextDefaultCameraId(existingCameraIds),
     [existingCameraIds],
@@ -66,9 +70,37 @@ export function AddCameraDialog({
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [enableGo2rtc, setEnableGo2rtc] = useState(true);
-  const [motionDetector, setMotionDetector] =
-    useState<AddCameraPayload["motion_detector"]>("background_subtractor");
-  const [enableYolo, setEnableYolo] = useState(false);
+  const [motionDetectorOverride, setMotionDetectorOverride] = useState<
+    AddCameraPayload["motion_detector"] | null
+  >(null);
+  const [enableYoloOverride, setEnableYoloOverride] = useState<boolean | null>(
+    null,
+  );
+  const [triggerMotionRecordingOverride, setTriggerMotionRecordingOverride] =
+    useState<boolean | null>(null);
+  const [continuousRecordingOverride, setContinuousRecordingOverride] =
+    useState<boolean | null>(null);
+
+  const recordingDefaults = settingsQuery.data;
+  const motionDetector =
+    motionDetectorOverride ??
+    recordingDefaults?.motion_detector.engine ??
+    "background_subtractor";
+  const enableYolo =
+    enableYoloOverride ?? recordingDefaults?.yolo.enabled ?? false;
+  const defaultTriggerMotionRecording = recordingDefaults
+    ? recordingDefaults.motion_detector.engine !== "none" &&
+      recordingDefaults.motion_detector.trigger_event_recording
+    : true;
+  const triggerMotionRecording =
+    motionDetector !== "none" &&
+    (triggerMotionRecordingOverride ?? defaultTriggerMotionRecording);
+  const continuousRecording =
+    continuousRecordingOverride ??
+    recordingDefaults?.recorder.continuous_recording ??
+    false;
+  const globalContinuousStorageEnabled =
+    recordingDefaults?.storage.continuous.enabled ?? false;
 
   const effectiveId = idEditedManually
     ? identifier
@@ -103,6 +135,13 @@ export function AddCameraDialog({
     return `${scheme}://${authPart}${host.trim()}:${isPortValid ? parsedPort : 554}${normPath}`;
   }, [host, isPortValid, parsedPort, password, path, streamFormat, username]);
 
+  const resetRecordingOverrides = () => {
+    setMotionDetectorOverride(null);
+    setEnableYoloOverride(null);
+    setTriggerMotionRecordingOverride(null);
+    setContinuousRecordingOverride(null);
+  };
+
   const resetForm = () => {
     setName("");
     setIdentifier("");
@@ -116,12 +155,12 @@ export function AddCameraDialog({
     setPassword("");
     setShowPassword(false);
     setEnableGo2rtc(true);
-    setMotionDetector("background_subtractor");
-    setEnableYolo(false);
+    resetRecordingOverrides();
   };
 
   const handleClose = () => {
     if (!addCamera.isPending) {
+      resetRecordingOverrides();
       onClose();
     }
   };
@@ -145,6 +184,9 @@ export function AddCameraDialog({
         enable_go2rtc: enableGo2rtc,
         motion_detector: motionDetector,
         enable_yolo: enableYolo,
+        trigger_motion_recording:
+          motionDetector !== "none" && triggerMotionRecording,
+        continuous_recording: continuousRecording,
       },
       {
         onSuccess: () => {
@@ -308,52 +350,113 @@ export function AddCameraDialog({
 
             <Divider />
 
-            <Grid container spacing={2} alignItems="center">
-              <Grid size={{ xs: 12, sm: 6 }}>
-                <TextField
-                  select
-                  label="Motion Detector"
-                  value={motionDetector}
-                  onChange={(e) =>
-                    setMotionDetector(
-                      e.target.value as AddCameraPayload["motion_detector"],
-                    )
-                  }
-                  fullWidth
+            <Stack spacing={1.5}>
+              <Stack
+                direction="row"
+                spacing={1}
+                alignItems="center"
+                flexWrap="wrap"
+              >
+                <Typography variant="subtitle2">
+                  Detection &amp; Recording
+                </Typography>
+                <Chip
                   size="small"
-                >
-                  <MenuItem value="background_subtractor">
-                    Background Subtractor
-                  </MenuItem>
-                  <MenuItem value="mog2">MOG2</MenuItem>
-                  <MenuItem value="none">None</MenuItem>
-                </TextField>
-              </Grid>
-              <Grid size={{ xs: 12, sm: 6 }}>
-                <Stack spacing={0.5}>
-                  <FormControlLabel
-                    control={
-                      <Switch
-                        checked={enableGo2rtc}
-                        onChange={(e) => setEnableGo2rtc(e.target.checked)}
-                        size="small"
-                      />
+                  variant="outlined"
+                  color="primary"
+                  label="Synced with Recording & Storage defaults"
+                />
+                {recordingDefaults?.mode_label ? (
+                  <Typography variant="caption" color="text.secondary">
+                    Default mode: {recordingDefaults.mode_label}
+                  </Typography>
+                ) : null}
+              </Stack>
+
+              <Grid container spacing={2} alignItems="center">
+                <Grid size={{ xs: 12, sm: 6 }}>
+                  <TextField
+                    select
+                    label="Motion Detector"
+                    value={motionDetector}
+                    onChange={(e) =>
+                      setMotionDetectorOverride(
+                        e.target.value as AddCameraPayload["motion_detector"],
+                      )
                     }
-                    label="Enable Live View (go2rtc)"
-                  />
-                  <FormControlLabel
-                    control={
-                      <Switch
-                        checked={enableYolo}
-                        onChange={(e) => setEnableYolo(e.target.checked)}
-                        size="small"
-                      />
-                    }
-                    label="Enable AI Detection (YOLO)"
-                  />
-                </Stack>
+                    fullWidth
+                    size="small"
+                  >
+                    <MenuItem value="background_subtractor">
+                      Background Subtractor
+                    </MenuItem>
+                    <MenuItem value="mog2">MOG2</MenuItem>
+                    <MenuItem value="none">None</MenuItem>
+                  </TextField>
+                </Grid>
+                <Grid size={{ xs: 12, sm: 6 }}>
+                  <Stack spacing={0.25}>
+                    <FormControlLabel
+                      control={
+                        <Switch
+                          checked={enableGo2rtc}
+                          onChange={(e) => setEnableGo2rtc(e.target.checked)}
+                          size="small"
+                        />
+                      }
+                      label="Enable Live View (go2rtc)"
+                    />
+                    <FormControlLabel
+                      control={
+                        <Switch
+                          checked={enableYolo}
+                          onChange={(e) =>
+                            setEnableYoloOverride(e.target.checked)
+                          }
+                          size="small"
+                        />
+                      }
+                      label="Enable AI Detection (YOLO)"
+                    />
+                    <FormControlLabel
+                      control={
+                        <Switch
+                          checked={triggerMotionRecording}
+                          disabled={motionDetector === "none"}
+                          onChange={(e) =>
+                            setTriggerMotionRecordingOverride(e.target.checked)
+                          }
+                          size="small"
+                        />
+                      }
+                      label="Record on Motion"
+                    />
+                    <FormControlLabel
+                      control={
+                        <Switch
+                          checked={continuousRecording}
+                          onChange={(e) =>
+                            setContinuousRecordingOverride(e.target.checked)
+                          }
+                          size="small"
+                        />
+                      }
+                      label="24/7 Continuous Recording"
+                    />
+                  </Stack>
+                </Grid>
               </Grid>
-            </Grid>
+
+              {continuousRecording &&
+              recordingDefaults &&
+              !globalContinuousStorageEnabled ? (
+                <Alert severity="info">
+                  Continuous Storage retention is currently off in Settings →
+                  Recording &amp; Storage. Enable it there (and restart TNS) for
+                  24/7 continuous footage to be retained.
+                </Alert>
+              ) : null}
+            </Stack>
 
             {previewUrl ? (
               <Box
