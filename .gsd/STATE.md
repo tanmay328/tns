@@ -29,7 +29,7 @@ updated: 2026-12-04T13:40:00+05:30
 
 | Decision | Choice | Made | Affects |
 |----------|--------|------|---------|
-| Workspace layout | Keep `viseron/` as upstream git repo; root `tns` holds `.gsd/`, rules, `assets/`, `native/`, `installers/` | 2026-12-03 | All phases |
+| Workspace layout | **Single unified repo** (`tanmay328/tns` at root) containing `.gsd/`, rules, `assets/`, `installers/`, and `viseron/` app code (`viseron_old/` gitignored; supersedes dual-repo split) | 2026-12-04 | All phases |
 | Replace Nginx natively | Serve `frontend/dist` and `/live` WS proxy directly from Tornado on port `8888` | 2026-12-03 | Phase 2, 4, 5 |
 | Windows multiprocessing | Use `spawn` on `win32` and `forkserver` on POSIX via `child_process_context.py` | 2026-12-03 | Phase 1 |
 | Native DB strategy | Support native local PostgreSQL 16 service (`tns` DB on dedicated default port `55432` to avoid host `5432` conflicts) + external `POSTGRES_DATABASE_URL` | 2026-12-04 | Phase 2, 5, 6 |

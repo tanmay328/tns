@@ -1,0 +1,70 @@
+"""Tests for camera credential read/update helpers."""
+
+from __future__ import annotations
+
+import pytest
+from ruamel.yaml import YAML
+
+from tns.components.webserver.api.v1.cameras import (
+    _get_camera_credentials,
+    _update_camera_credentials,
+)
+
+CONFIG = """\
+# keep me
+ffmpeg:
+  camera:
+    tns_3:
+      name: tns 3
+      host: 192.168.11.26
+      port: 554
+      path: /video/live?channel=1&subtype=0
+      username: admin
+      password: Tnslpl@2026
+      stream_format: rtsp
+go2rtc:
+  streams:
+    tns_3:
+      - rtsp://admin:Tnslpl%402026@192.168.11.26:554/video/live?channel=1&subtype=0
+"""
+
+
+def test_get_credentials_hides_password(tmp_path) -> None:
+    """Password is never returned, only whether one exists."""
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(CONFIG, encoding="utf-8")
+    details = _get_camera_credentials(str(cfg), "tns_3")
+    assert details["username"] == "admin"
+    assert details["has_password"] is True
+    assert "password" not in details
+    with pytest.raises(KeyError):
+        _get_camera_credentials(str(cfg), "missing")
+
+
+def test_update_credentials_fixes_password_in_camera_and_go2rtc(tmp_path) -> None:
+    """New password updates both ffmpeg camera and go2rtc stream URL."""
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(CONFIG, encoding="utf-8")
+    result = _update_camera_credentials(
+        str(cfg), "tns_3", {"username": "admin", "password": "Tnspl@2026"}
+    )
+    text = cfg.read_text(encoding="utf-8")
+    assert "# keep me" in text
+    loaded = YAML(typ="safe").load(text)
+    assert loaded["ffmpeg"]["camera"]["tns_3"]["password"] == "Tnspl@2026"
+    assert loaded["go2rtc"]["streams"]["tns_3"] == [
+        "rtsp://admin:Tnspl%402026@192.168.11.26:554/video/live?channel=1&subtype=0"
+    ]
+    assert result["go2rtc"]["identifier"] == "tns_3"
+
+
+def test_update_credentials_blank_password_keeps_existing(tmp_path) -> None:
+    """Blank password keeps the stored one while host can change."""
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(CONFIG, encoding="utf-8")
+    _update_camera_credentials(str(cfg), "tns_3", {"host": "10.0.0.5", "password": ""})
+    loaded = YAML(typ="safe").load(cfg.read_text(encoding="utf-8"))
+    assert loaded["ffmpeg"]["camera"]["tns_3"]["password"] == "Tnslpl@2026"
+    assert loaded["go2rtc"]["streams"]["tns_3"][0].startswith(
+        "rtsp://admin:Tnslpl%402026@10.0.0.5:554"
+    )

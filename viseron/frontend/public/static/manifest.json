@@ -1,0 +1,55 @@
+{
+  "short_name": "TNS",
+  "name": "TNS Surveillance",
+  "description": "Self-hosted, local only NVR and AI Computer Vision surveillance suite.",
+  "icons": [
+    {
+      "src": "tns-logo.svg",
+      "type": "image/svg+xml",
+      "sizes": "any"
+    },
+    {
+      "src": "android-chrome-192x192.png",
+      "type": "image/png",
+      "sizes": "192x192",
+      "purpose": "maskable"
+    },
+    {
+      "src": "android-chrome-512x512.png",
+      "type": "image/png",
+      "sizes": "512x512",
+      "purpose": "maskable"
+    }
+  ],
+  "screenshots": [
+    {
+      "src": "login-screen-desktop.png",
+      "type": "image/png",
+      "sizes": "900x720",
+      "form_factor": "wide"
+    },
+    {
+      "src": "settings-screen-desktop.png",
+      "type": "image/png",
+      "sizes": "900x720",
+      "form_factor": "wide"
+    },
+    {
+      "src": "login-screen-mobile.png",
+      "type": "image/png",
+      "sizes": "540x720",
+      "form_factor": "narrow"
+    },
+    {
+      "src": "settings-screen-mobile.png",
+      "type": "image/png",
+      "sizes": "540x720",
+      "form_factor": "narrow"
+    }
+  ],
+  "id": "/",
+  "start_url": "/",
+  "display": "standalone",
+  "theme_color": "#0A1929",
+  "background_color": "#EBEBEB"
+}

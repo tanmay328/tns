@@ -1,0 +1,188 @@
+[
+  {
+    "type": "map",
+    "value": [
+      {
+        "type": "string",
+        "name": "broker",
+        "description": "IP address or hostname of MQTT broker.",
+        "required": true,
+        "default": null
+      },
+      {
+        "type": "integer",
+        "name": "port",
+        "description": "Port the broker is listening on.",
+        "optional": true,
+        "default": 1883
+      },
+      {
+        "type": "string",
+        "name": "username",
+        "description": "Username for the broker.",
+        "inclusive": true,
+        "default": null
+      },
+      {
+        "type": "string",
+        "name": "password",
+        "description": "Password for the broker.",
+        "inclusive": true,
+        "default": null
+      },
+      {
+        "type": "string",
+        "name": "client_id",
+        "description": "Client ID used when connecting to broker.</br>Also used as the base for all topics, if <code>base_topic</code> is not set.",
+        "optional": true,
+        "default": "viseron"
+      },
+      {
+        "type": "string",
+        "name": "base_topic",
+        "description": "Base topic for all MQTT messages. If not set, client_id is used.",
+        "optional": true,
+        "default": null
+      },
+      {
+        "type": "string",
+        "name": "last_will_topic",
+        "description": "Last will topic.",
+        "optional": true,
+        "default": null
+      },
+      {
+        "type": "boolean",
+        "name": "publish_states_on_reconnect",
+        "description": "Publish states of all entities on broker reconnect.",
+        "optional": true,
+        "default": true
+      },
+      {
+        "type": "map",
+        "value": [
+          {
+            "type": "string",
+            "name": "discovery_prefix",
+            "description": "<a href=https://www.home-assistant.io/docs/mqtt/discovery/#discovery_prefix>Discovery prefix.</a>",
+            "optional": true,
+            "default": "homeassistant"
+          },
+          {
+            "type": "boolean",
+            "name": "retain_config",
+            "description": "Retain config topic messages.",
+            "optional": true,
+            "default": true
+          },
+          {
+            "type": "boolean",
+            "name": "publish_ha_config_on_reconnect",
+            "description": "Publish Home Assistant MQTT Discovery config of all entities on broker reconnect.",
+            "optional": true,
+            "default": false
+          }
+        ],
+        "name": "home_assistant",
+        "description": "See <a href=#home-assistant-mqtt-discovery>Home Assistant MQTT Discovery.</a>",
+        "optional": true,
+        "default": null
+      },
+      {
+        "type": "map",
+        "value": [
+          {
+            "type": "map",
+            "value": [
+              {
+                "type": "map",
+                "value": [
+                  {
+                    "type": "string",
+                    "name": "topic",
+                    "description": "MQTT topic to subscribe to for motion state messages.",
+                    "required": true,
+                    "default": null
+                  },
+                  {
+                    "type": "boolean",
+                    "name": {
+                      "type": "deprecated",
+                      "name": "trigger_recorder",
+                      "value": "Use <code>trigger_event_recording</code> instead."
+                    },
+                    "description": "If true, detected motion will start the recorder.",
+                    "deprecated": true,
+                    "default": null
+                  },
+                  {
+                    "type": "boolean",
+                    "name": "trigger_event_recording",
+                    "description": "If true, detected motion will trigger an event recording.",
+                    "optional": true,
+                    "default": false
+                  },
+                  {
+                    "type": "boolean",
+                    "name": "recorder_keepalive",
+                    "description": "If true, recording will continue until no motion is detected.",
+                    "optional": true,
+                    "default": true
+                  },
+                  {
+                    "type": "integer",
+                    "valueMin": 0,
+                    "name": "max_recorder_keepalive",
+                    "description": "Value in seconds for how long motion is allowed to keep the recorder going when no objects are detected.<br>Use this to prevent never-ending recordings.<br>Only applicable if <code>recorder_keepalive: true</code>.<br><b>A value of <code>0</code> disables this functionality.</b>",
+                    "optional": true,
+                    "default": 30
+                  },
+                  {
+                    "type": "integer",
+                    "valueMin": 0,
+                    "name": "max_motion_duration",
+                    "description": "Value in seconds for the maximum time motion is allowed to stay active before being automatically cleared.<br>Acts as a safety net for external motion sources that may fail to send an <code>off</code> signal.<br><b>A value of <code>0</code> disables this functionality.</b>",
+                    "optional": true,
+                    "default": 0
+                  },
+                  {
+                    "type": "string",
+                    "name": "payload_on",
+                    "description": "Payload that indicates motion has started. Ignored when the payload is JSON with a <code>detected</code> boolean field.",
+                    "optional": true,
+                    "default": "on"
+                  },
+                  {
+                    "type": "string",
+                    "name": "payload_off",
+                    "description": "Payload that indicates motion has stopped. Ignored when the payload is JSON with a <code>detected</code> boolean field.",
+                    "optional": true,
+                    "default": "off"
+                  }
+                ],
+                "name": {
+                  "type": "CAMERA_IDENTIFIER"
+                },
+                "description": "Camera identifier. Valid characters are lowercase a-z, numbers and underscores.",
+                "cameraidentifier": true,
+                "default": null
+              }
+            ],
+            "name": "cameras",
+            "description": "Camera-specific configuration. All subordinate keys corresponds to the <code>camera_identifier</code> of a configured camera.",
+            "required": true,
+            "default": null
+          }
+        ],
+        "name": "motion_detector",
+        "description": "Use MQTT messages as an external motion source for one or more cameras.",
+        "optional": true,
+        "default": null
+      }
+    ],
+    "name": "mqtt",
+    "description": "MQTT configuration.",
+    "required": true,
+    "default": null
+  }
+]

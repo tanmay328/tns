@@ -1,0 +1,108 @@
+ARG UBUNTU_VERSION
+ARG ARCH
+ARG DLIB_VERSION
+ARG BUILD_FROM
+FROM roflcoopter/${ARCH}-dlib:${DLIB_VERSION}-${UBUNTU_VERSION} as dlib
+FROM ${BUILD_FROM} as build
+
+COPY --from=dlib /wheels /wheels
+
+ARG ARCH
+ARG EXTRA_PIP_ARGS=""
+ARG MAKEFLAGS="-j2"
+
+ENV \
+  DEBIAN_FRONTEND=noninteractive \
+  PIP_IGNORE_INSTALLED=0 \
+  MAKEFLAGS=${MAKEFLAGS}
+
+ARG BUILDPLATFORM
+RUN \
+  echo "Build platform: $BUILDPLATFORM" && \
+  echo "Target architecture: $ARCH" && \
+  if [ "$BUILDPLATFORM" = "linux/amd64" ]; then \
+  case "$ARCH" in \
+  aarch64|rpi3) echo "Crossbuilding!" && cross-build-start;; \
+  esac \
+  fi
+
+RUN apt-get -yqq update && apt-get install -yq --no-install-recommends \
+  software-properties-common \
+  gnupg \
+  cmake \
+  curl \
+  python3 \
+  python3-dev \
+  python3-pip \
+  python3-setuptools \
+  python3-wheel \
+  libgirepository1.0-dev\
+  libcairo2-dev \
+  libgfortran5 \
+  libopenblas0-pthread \
+  # Install Python 3.9 if it doesn't exist
+  && if [ ! -f /usr/local/bin/python3.9 ]; then \
+  add-apt-repository ppa:deadsnakes/ppa -y && \
+  apt-get update && apt-get install -y --no-install-recommends \
+  python3.9 \
+  python3.9-dev \
+  python3.9-distutils ; \
+  else \
+  apt-get install -y --no-install-recommends python3.9-dev ; \
+  fi \
+  # Remove EXTERNALLY-MANAGED to allow pip to install packages since its safe to do so when building a container
+  && find /usr/lib/python3* -name EXTERNALLY-MANAGED -delete \
+  && python3 -m pip install --upgrade --ignore-installed pip \
+  && python3.9 -m pip install --upgrade --ignore-installed pip \
+  && apt-get autoremove -y && apt-get clean -y
+
+# Pip does not find our OpenCV built from source so we fake it here
+ARG OPENCV_VERSION
+COPY docker/opencv-python-headless-setup.py /opencv-python-headless/setup.py
+COPY requirements.txt requirements.txt
+# Set OpenCV Version
+RUN sed -i "s/OPENCV_VERSION = \"TBD\"/OPENCV_VERSION = \"$OPENCV_VERSION\"/" /opencv-python-headless/setup.py
+RUN echo "opencv-python-headless==$OPENCV_VERSION" >> /requirements.txt
+
+# onnxruntime-gpu only ships x86_64 wheels built against CUDA, so every image
+# except amd64-cuda uses the CPU extra.
+ARG FAST_ALPR_EXTRA="onnx"
+RUN grep -q '^fast-alpr\[' /requirements.txt \
+  && sed -i -E "s/^fast-alpr\[[^]]+\]/fast-alpr[${FAST_ALPR_EXTRA}]/" /requirements.txt
+
+# fast-alpr's onnx-gpu extra pulls in an unpinned onnxruntime-gpu>=1.19.2.
+# onnxruntime-gpu dropped CUDA 12 support as of 1.27.0 (it links against
+# libcublas.so.13/cuDNN-cu13 instead), but the amd64-cuda image ships CUDA
+# 12.x. Without this pin, pip resolves the newest onnxruntime-gpu at build
+# time, its CUDA/TensorRT execution providers fail to load at runtime, and
+# fast-alpr silently falls back to CPU inference. 1.26.0 is the last release
+# still built for CUDA 12.
+RUN if [ "$FAST_ALPR_EXTRA" = "onnx-gpu" ]; then \
+      echo "onnxruntime-gpu==1.26.0" >> /requirements.txt; \
+    fi
+
+# We need to setup Rust compiler for bcrypt
+# A tmpfs is needed: https://github.com/rust-lang/cargo/issues/8719
+COPY requirements_conflicts.txt requirements_conflicts.txt
+COPY requirements-3.9.txt requirements-3.9.txt
+RUN --mount=type=tmpfs,target=/root/.cargo curl https://sh.rustup.rs -sSf | bash -s -- -y \
+  && . $HOME/.cargo/env \
+  && mkdir -p /wheels /wheels-3.9 \
+  && if [ "$ARCH" = "amd64" ] || [ "$ARCH" = "amd64-cuda" ]; then export PLATFORM="x86_64"; \
+  elif [ "$ARCH" = "armhf" ] || [ "$ARCH" = "rpi3" ]; then export PLATFORM="armv7l"; \
+  else export PLATFORM="$ARCH"; fi \
+  \
+  && python3 -m pip wheel --wheel-dir=/wheels --find-links=/wheels ${EXTRA_PIP_ARGS} /opencv-python-headless -r /requirements.txt \
+  # Ignore conflicts for some abandoned packages
+  && python3 -m pip wheel --no-deps --wheel-dir=/wheels --find-links=/wheels ${EXTRA_PIP_ARGS} -r /requirements_conflicts.txt \
+  && python3.9 -m pip wheel \
+  --extra-index-url https://google-coral.github.io/py-repo/ \
+  --wheel-dir=/wheels-3.9 \
+  ${EXTRA_PIP_ARGS} -r /requirements-3.9.txt \
+  \
+  && ls -al /wheels/ /wheels-3.9/
+
+FROM scratch
+
+COPY --from=build /wheels /wheels
+COPY --from=build /wheels-3.9 /wheels-3.9

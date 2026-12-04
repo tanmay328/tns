@@ -1,0 +1,552 @@
+"""Cameras API Handler."""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+from http import HTTPStatus
+from typing import Any
+from urllib.parse import quote, unquote, urlsplit
+
+import requests
+import voluptuous as vol
+from ruamel.yaml import YAML
+from ruamel.yaml.comments import CommentedMap
+
+from tns.components.go2rtc.const import COMPONENT as GO2RTC_COMPONENT
+from tns.components.go2rtc.const import GO2RTC_API_URL
+from tns.components.storage.orphaned_cameras import (
+    OrphanedCameraError,
+    OrphanedCameraUnavailableError,
+    delete_orphaned_camera,
+    get_orphaned_cameras,
+)
+from tns.components.webserver.api.handlers import BaseAPIHandler
+from tns.components.webserver.auth import Role
+from tns.const import CONFIG_PATH
+from tns.helpers.notifications import (
+    NOTIFICATIONS_SCHEMA,
+    notifications_configured,
+    set_notifications_paused,
+)
+from tns.reload import reload_config
+
+LOGGER = logging.getLogger(__name__)
+
+_CAMERA_ID_RE = re.compile(r"^[a-z0-9_]+$")
+
+ADD_CAMERA_SCHEMA = vol.Schema(
+    {
+        vol.Required("identifier"): vol.All(str, vol.Length(min=1, max=64)),
+        vol.Required("name"): vol.All(str, vol.Length(min=1, max=128)),
+        vol.Required("host"): vol.All(str, vol.Length(min=1, max=255)),
+        vol.Optional("port", default=554): vol.All(
+            vol.Coerce(int), vol.Range(min=1, max=65535)
+        ),
+        vol.Required("path"): vol.All(str, vol.Length(min=1, max=512)),
+        vol.Optional("stream_format", default="rtsp"): vol.In(
+            ["rtsp", "rtmp", "mjpeg"]
+        ),
+        vol.Optional("username", default=""): str,
+        vol.Optional("password", default=""): str,
+        vol.Optional("substream_path", default=""): str,
+        vol.Optional("enable_go2rtc", default=True): bool,
+        vol.Optional("motion_detector", default="background_subtractor"): vol.In(
+            ["background_subtractor", "mog2", "none"]
+        ),
+        vol.Optional("enable_yolo", default=False): bool,
+    }
+)
+
+
+def _build_stream_url(
+    stream_format: str,
+    host: str,
+    port: int,
+    path: str,
+    username: str,
+    password: str,
+) -> str:
+    """Build a properly percent-encoded stream URL for go2rtc."""
+    scheme = "http" if stream_format == "mjpeg" else stream_format
+    norm_path = path if path.startswith("/") else f"/{path}"
+    auth = ""
+    if username:
+        enc_user = quote(username, safe="")
+        enc_pass = quote(password, safe="")
+        auth = f"{enc_user}:{enc_pass}@" if password else f"{enc_user}@"
+    return f"{scheme}://{auth}{host}:{port}{norm_path}"
+
+
+UPDATE_CREDENTIALS_SCHEMA = vol.Schema(
+    {
+        vol.Optional("host"): vol.All(str, vol.Length(min=1, max=255)),
+        vol.Optional("port"): vol.All(vol.Coerce(int), vol.Range(min=1, max=65535)),
+        vol.Optional("path"): vol.All(str, vol.Length(min=1, max=512)),
+        vol.Optional("stream_format"): vol.In(["rtsp", "rtmp", "mjpeg"]),
+        vol.Optional("username"): str,
+        # Empty/missing password keeps the stored one.
+        vol.Optional("password", default=""): str,
+    }
+)
+
+
+def _load_config(config_path: str) -> tuple[YAML, CommentedMap]:
+    yaml_rt = YAML(typ="rt")
+    yaml_rt.preserve_quotes = True
+    if os.path.isfile(config_path):
+        with open(config_path, encoding="utf-8") as cfg_file:
+            raw = yaml_rt.load(cfg_file)
+    else:
+        raw = None
+    return yaml_rt, (raw if isinstance(raw, CommentedMap) else CommentedMap(raw or {}))
+
+
+def _get_camera_credentials(config_path: str, identifier: str) -> dict[str, Any]:
+    """Return editable connection details (never the password)."""
+    _, data = _load_config(config_path)
+    cam = (data.get("ffmpeg") or {}).get("camera", {}).get(identifier)
+    if not isinstance(cam, dict):
+        raise KeyError(identifier)
+    return {
+        "identifier": identifier,
+        "name": str(cam.get("name", identifier)),
+        "host": str(cam.get("host", "")),
+        "port": int(cam.get("port", 554)),
+        "path": str(cam.get("path", "")),
+        "stream_format": str(cam.get("stream_format", "rtsp")),
+        "username": str(cam.get("username", "") or ""),
+        "has_password": bool(cam.get("password")),
+    }
+
+
+def _update_camera_credentials(
+    config_path: str, identifier: str, payload: dict[str, Any]
+) -> dict[str, Any]:
+    """Update camera connection details in config.yaml (comments preserved)."""
+    yaml_rt, data = _load_config(config_path)
+    cam = (data.get("ffmpeg") or {}).get("camera", {}).get(identifier)
+    if not isinstance(cam, dict):
+        raise KeyError(identifier)
+
+    for key in ("host", "port", "path", "stream_format"):
+        if key in payload:
+            value = payload[key]
+            if key == "path":
+                value = value.strip()
+                value = value if value.startswith("/") else f"/{value}"
+            elif key == "host":
+                value = value.strip()
+            cam[key] = value
+
+    streams = (data.get(GO2RTC_COMPONENT) or {}).get("streams") or {}
+    existing_url = None
+    if isinstance(streams.get(identifier), list) and streams[identifier]:
+        existing_url = str(streams[identifier][0])
+
+    if "username" in payload:
+        username = payload["username"].strip()
+        if username:
+            cam["username"] = username
+        else:
+            cam.pop("username", None)
+            cam.pop("password", None)
+    username = str(cam.get("username", "") or "")
+
+    new_password = payload.get("password", "")
+    if new_password:
+        cam["password"] = new_password
+        password = new_password
+    else:
+        stored = cam.get("password")
+        if isinstance(stored, str):
+            password = stored
+        elif existing_url:
+            password = unquote(urlsplit(existing_url).password or "")
+        else:
+            password = ""
+
+    go2rtc_cfg = None
+    if identifier in streams:
+        streams[identifier] = [
+            _build_stream_url(
+                str(cam.get("stream_format", "rtsp")),
+                str(cam["host"]),
+                int(cam.get("port", 554)),
+                str(cam["path"]),
+                username,
+                password,
+            )
+        ]
+        go2rtc_cfg = {
+            "identifier": identifier,
+            "url": streams[identifier][0],
+            "config": dict(data[GO2RTC_COMPONENT]),
+        }
+
+    with open(config_path, "w", encoding="utf-8") as cfg_file:
+        yaml_rt.dump(data, cfg_file)
+    return {
+        "identifier": identifier,
+        "name": str(cam.get("name", identifier)),
+        "go2rtc": go2rtc_cfg,
+    }
+
+
+def _ensure_map(parent: CommentedMap, key: str) -> CommentedMap:
+    """Ensure parent[key] is a mutable mapping and return it."""
+    existing = parent.get(key)
+    if not isinstance(existing, dict):
+        new_map = CommentedMap()
+        parent[key] = new_map
+        return new_map
+    return existing
+
+
+def _add_camera_to_config(
+    config_path: str, payload: dict[str, Any]
+) -> dict[str, Any]:
+    """Insert a new camera into config.yaml preserving comments and !secret tags."""
+    identifier = payload["identifier"].strip().lower()
+    if not _CAMERA_ID_RE.match(identifier):
+        raise ValueError(
+            "Camera identifier must contain only lowercase letters, digits, "
+            "and underscores"
+        )
+
+    yaml_rt = YAML(typ="rt")
+    yaml_rt.preserve_quotes = True
+
+    if os.path.isfile(config_path):
+        with open(config_path, encoding="utf-8") as cfg_file:
+            raw = yaml_rt.load(cfg_file)
+        data = raw if isinstance(raw, CommentedMap) else CommentedMap(raw or {})
+    else:
+        data = CommentedMap()
+
+    ffmpeg_cfg = _ensure_map(data, "ffmpeg")
+    cameras_cfg = _ensure_map(ffmpeg_cfg, "camera")
+    if identifier in cameras_cfg:
+        raise FileExistsError(f"Camera '{identifier}' already exists in configuration")
+
+    path = payload["path"].strip()
+    if not path.startswith("/"):
+        path = f"/{path}"
+
+    stream_format = payload.get("stream_format", "rtsp")
+    host = payload["host"].strip()
+    port = int(payload.get("port", 554))
+    username = payload.get("username", "").strip()
+    password = payload.get("password", "")
+    substream_path = payload.get("substream_path", "").strip()
+
+    cam_entry = CommentedMap()
+    cam_entry["name"] = payload["name"].strip()
+    cam_entry["host"] = host
+    cam_entry["port"] = port
+    cam_entry["path"] = path
+    if username:
+        cam_entry["username"] = username
+    if password:
+        cam_entry["password"] = password
+    cam_entry["stream_format"] = stream_format
+
+    if substream_path:
+        norm_sub = (
+            substream_path if substream_path.startswith("/") else f"/{substream_path}"
+        )
+        sub_entry = CommentedMap()
+        sub_entry["path"] = norm_sub
+        sub_entry["port"] = port
+        sub_entry["stream_format"] = stream_format
+        cam_entry["substream"] = sub_entry
+
+    cameras_cfg[identifier] = cam_entry
+
+    nvr_cfg = _ensure_map(data, "nvr")
+    nvr_cfg[identifier] = CommentedMap()
+
+    motion_detector = payload.get("motion_detector", "background_subtractor")
+    if motion_detector in ("background_subtractor", "mog2"):
+        md_root = _ensure_map(data, motion_detector)
+        md_domain = _ensure_map(md_root, "motion_detector")
+        md_cams = _ensure_map(md_domain, "cameras")
+        md_cam = CommentedMap()
+        md_cam["fps"] = 1
+        md_cams[identifier] = md_cam
+
+    if payload.get("enable_yolo", False):
+        yolo_root = _ensure_map(data, "yolo")
+        yolo_domain = _ensure_map(yolo_root, "object_detector")
+        if "model_path" not in yolo_domain:
+            yolo_domain["model_path"] = "yolov8n.pt"
+        yolo_cams = _ensure_map(yolo_domain, "cameras")
+        yolo_cam = CommentedMap()
+        yolo_cam["fps"] = 1
+        yolo_cam["scan_on_motion_only"] = motion_detector != "none"
+        label_entry = CommentedMap()
+        label_entry["label"] = "person"
+        label_entry["confidence"] = 0.75
+        label_entry["trigger_event_recording"] = True
+        yolo_cam["labels"] = [label_entry]
+        yolo_cams[identifier] = yolo_cam
+
+    go2rtc_streams_updated = None
+    if payload.get("enable_go2rtc", True):
+        go2rtc_root = _ensure_map(data, "go2rtc")
+        streams_cfg = _ensure_map(go2rtc_root, "streams")
+        streams_cfg[identifier] = [
+            _build_stream_url(stream_format, host, port, path, username, password)
+        ]
+        go2rtc_streams_updated = dict(go2rtc_root)
+
+    config_dir = os.path.dirname(config_path)
+    if config_dir:
+        os.makedirs(config_dir, exist_ok=True)
+    with open(config_path, "w", encoding="utf-8") as cfg_file:
+        yaml_rt.dump(data, cfg_file)
+
+    return {
+        "identifier": identifier,
+        "name": cam_entry["name"],
+        "go2rtc_config": go2rtc_streams_updated,
+    }
+
+
+class CamerasAPIHandler(BaseAPIHandler):
+    """Handler for API calls related to cameras."""
+
+    routes = [
+        {
+            "path_pattern": r"/cameras",
+            "supported_methods": ["GET"],
+            "method": "get_cameras_endpoint",
+        },
+        {
+            "path_pattern": r"/cameras",
+            "supported_methods": ["POST"],
+            "method": "post_cameras_endpoint",
+            "requires_role": [Role.ADMIN],
+            "json_body_schema": ADD_CAMERA_SCHEMA,
+        },
+        {
+            "path_pattern": (
+                r"/cameras/(?P<camera_identifier>[A-Za-z0-9_]+)/credentials"
+            ),
+            "supported_methods": ["GET"],
+            "method": "get_credentials_endpoint",
+            "requires_role": [Role.ADMIN],
+        },
+        {
+            "path_pattern": (
+                r"/cameras/(?P<camera_identifier>[A-Za-z0-9_]+)/credentials"
+            ),
+            "supported_methods": ["PUT"],
+            "method": "put_credentials_endpoint",
+            "requires_role": [Role.ADMIN],
+            "json_body_schema": UPDATE_CREDENTIALS_SCHEMA,
+        },
+        {
+            "path_pattern": r"/cameras/failed",
+            "supported_methods": ["GET"],
+            "method": "get_failed_cameras_endpoint",
+        },
+        {
+            "path_pattern": r"/cameras/orphaned",
+            "supported_methods": ["GET"],
+            "method": "get_orphaned_cameras_endpoint",
+            "requires_role": [Role.ADMIN],
+        },
+        {
+            "path_pattern": r"/cameras/orphaned/(?P<camera_identifier>[A-Za-z0-9_]+)",
+            "supported_methods": ["DELETE"],
+            "method": "delete_orphaned_camera_endpoint",
+            "requires_role": [Role.ADMIN],
+        },
+        {
+            "path_pattern": r"/cameras/notifications",
+            "supported_methods": ["POST"],
+            "method": "post_notifications_endpoint",
+            "requires_role": [Role.ADMIN],
+            "json_body_schema": NOTIFICATIONS_SCHEMA,
+        },
+    ]
+
+    async def get_cameras_endpoint(self) -> None:
+        """Return cameras."""
+        await self.response_success(response=self._get_cameras() or {})
+
+    async def post_cameras_endpoint(self) -> None:
+        """Add a new camera to config.yaml, refresh go2rtc, and reload config."""
+        try:
+            result = await self.run_in_executor(
+                _add_camera_to_config, CONFIG_PATH, self.json_body
+            )
+        except ValueError as error:
+            self.response_error(HTTPStatus.BAD_REQUEST, reason=str(error))
+            return
+        except FileExistsError as error:
+            self.response_error(HTTPStatus.CONFLICT, reason=str(error))
+            return
+        except OSError as error:
+            LOGGER.error("Failed saving camera config: %s", error, exc_info=True)
+            self.response_error(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                reason="Failed writing camera configuration",
+            )
+            return
+
+        go2rtc_cfg = result.get("go2rtc_config")
+        if go2rtc_cfg is not None:
+            go2rtc = self._vis.data.get(GO2RTC_COMPONENT)
+            if go2rtc is not None and hasattr(go2rtc, "_config"):
+                def _refresh_go2rtc() -> None:
+                    go2rtc._config[GO2RTC_COMPONENT] = go2rtc_cfg
+                    go2rtc._create_config()
+                    go2rtc.restart()
+
+                try:
+                    await self.run_in_executor(_refresh_go2rtc)
+                except Exception as error:  # pylint: disable=broad-except
+                    LOGGER.warning(
+                        "Camera saved, but go2rtc refresh failed: %s", error
+                    )
+
+        try:
+            await self.run_in_executor(reload_config, self._vis)
+        except Exception as error:  # pylint: disable=broad-except
+            LOGGER.warning("Camera saved, but config reload failed: %s", error)
+
+        await self.response_success(
+            status=HTTPStatus.CREATED,
+            response={
+                "identifier": result["identifier"],
+                "name": result["name"],
+                "message": f"Camera '{result['name']}' added successfully",
+            },
+        )
+
+    async def get_credentials_endpoint(self, camera_identifier: str) -> None:
+        """Return editable connection details for a camera."""
+        try:
+            details = await self.run_in_executor(
+                _get_camera_credentials, CONFIG_PATH, camera_identifier
+            )
+        except KeyError:
+            self.response_error(
+                HTTPStatus.NOT_FOUND,
+                reason=f"Camera '{camera_identifier}' not found in configuration",
+            )
+            return
+        await self.response_success(response=details)
+
+    async def put_credentials_endpoint(self, camera_identifier: str) -> None:
+        """Update camera credentials in config.yaml and apply them."""
+        try:
+            result = await self.run_in_executor(
+                _update_camera_credentials,
+                CONFIG_PATH,
+                camera_identifier,
+                self.json_body,
+            )
+        except KeyError:
+            self.response_error(
+                HTTPStatus.NOT_FOUND,
+                reason=f"Camera '{camera_identifier}' not found in configuration",
+            )
+            return
+        except OSError as error:
+            LOGGER.error("Failed saving camera config: %s", error, exc_info=True)
+            self.response_error(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                reason="Failed writing camera configuration",
+            )
+            return
+
+        go2rtc_info = result.get("go2rtc")
+        if go2rtc_info is not None:
+            go2rtc = self._vis.data.get(GO2RTC_COMPONENT)
+
+            def _refresh_go2rtc() -> None:
+                # Hot-replace only this stream; no go2rtc restart.
+                if go2rtc is not None and hasattr(go2rtc, "_config"):
+                    go2rtc._config[GO2RTC_COMPONENT] = go2rtc_info["config"]
+                    go2rtc._create_config()
+                requests.put(
+                    f"{GO2RTC_API_URL}/api/streams",
+                    params={
+                        "name": go2rtc_info["identifier"],
+                        "src": go2rtc_info["url"],
+                    },
+                    timeout=5,
+                )
+
+            try:
+                await self.run_in_executor(_refresh_go2rtc)
+            except Exception as error:  # pylint: disable=broad-except
+                LOGGER.warning("Credentials saved, but go2rtc update failed: %s", error)
+
+        try:
+            await self.run_in_executor(reload_config, self._vis)
+        except Exception as error:  # pylint: disable=broad-except
+            LOGGER.warning("Credentials saved, but config reload failed: %s", error)
+
+        await self.response_success(
+            response={
+                "identifier": result["identifier"],
+                "name": result["name"],
+                "message": f"Credentials for '{result['name']}' updated",
+            }
+        )
+
+    async def get_failed_cameras_endpoint(self) -> None:
+        """Return failed cameras."""
+        await self.response_success(response=self._get_failed_cameras() or {})
+
+    async def post_notifications_endpoint(self) -> None:
+        """Pause or resume notifications for the cameras the user can access."""
+        for camera in (self._get_cameras() or {}).values():
+            if not notifications_configured(self._vis, camera.identifier):
+                continue
+            await self.run_in_executor(set_notifications_paused, camera, self.json_body)
+        await self.response_success()
+
+    async def get_orphaned_cameras_endpoint(self) -> None:
+        """Return stored data for cameras that are no longer configured."""
+        try:
+            orphaned = await self.run_in_executor(
+                get_orphaned_cameras, self._vis, self._storage
+            )
+        except OrphanedCameraUnavailableError as error:
+            self.response_error(HTTPStatus.SERVICE_UNAVAILABLE, reason=str(error))
+            return
+
+        await self.response_success(
+            response={"cameras": [camera.as_dict() for camera in orphaned]}
+        )
+
+    async def delete_orphaned_camera_endpoint(self, camera_identifier: str) -> None:
+        """Delete all stored data for a camera that is no longer configured."""
+        try:
+            deleted = await self.run_in_executor(
+                delete_orphaned_camera, self._vis, self._storage, camera_identifier
+            )
+        except OrphanedCameraUnavailableError as error:
+            self.response_error(HTTPStatus.SERVICE_UNAVAILABLE, reason=str(error))
+            return
+        except OrphanedCameraError as error:
+            self.response_error(HTTPStatus.BAD_REQUEST, reason=str(error))
+            return
+        except OSError as error:
+            LOGGER.error(
+                f"Failed to delete orphaned camera {camera_identifier}: {error}",
+                exc_info=True,
+            )
+            self.response_error(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                reason=f"Failed to delete camera {camera_identifier}",
+            )
+            return
+
+        await self.response_success(response=deleted.as_dict())

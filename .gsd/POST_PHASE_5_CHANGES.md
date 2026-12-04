@@ -1,7 +1,7 @@
 ﻿---
-updated: 2026-12-04T13:40:00+05:30
+updated: 2026-12-04T15:27:00+05:30
 base_commit_viseron: 89eb9ad8
-latest_commit_viseron: 16b70fc1
+repo_layout: unified single repo (tanmay328/tns)
 ---
 
 # Post-Phase 5 Live Testing & UI/Backend Changes
@@ -78,4 +78,10 @@ This document tracks all changes made in `viseron/` **after Phase 5 (`89eb9ad8`)
 10. **`afbce3f0` - Single source of truth for go2rtc streams** (viseron: tns/helpers/go2rtc_streams.py, tns/config.py) - Live view spun forever for tns_3 because the password was fixed in ffmpeg.camera but go2rtc.streams still held the old typo. load_config() now regenerates plain rtsp/rtmp/http go2rtc streams from ffmpeg.camera (host/port/path/username/password) and adds streams for cameras lacking one; ffmpeg:/exec: custom sources are left untouched. Applies to startup, config-editor saves, Add Camera and Edit Credentials. Installer note: generated default configs only need ffmpeg.camera entries plus an empty go2rtc: section.
 
 11. **`16b70fc1` - Native self-restart supervisor** (viseron: tns/__main__.py, websocket_api/commands.py) - UI Restart exits with RESTART_EXIT_CODE=100 and relied on Docker/s6 to relaunch, so native 'python -m tns' just died and the UI said 'restarting' forever. On Windows os.kill(pid, SIGINT) also hard-killed the process (TerminateProcess, exit code 2). Now restart_tns uses signal.raise_signal and __main__ runs TNS as a child, relaunching on exit 100 (set TNS_NO_SUPERVISOR=1 to disable when an external supervisor like systemd/NSSM handles restarts). Installer note: services may run 'python -m tns' directly; no extra restart policy is required, but systemd units should still use Restart=on-failure.
+
+12. **Unified Single Git Repository (`[DECISION-008]`)**
+   - **Files:** `.gitignore`, `.gemini/rules/viseron-native.md`, `.gsd/STATE.md`, `.gsd/DECISIONS.md`, `.gsd/POST_PHASE_5_CHANGES.md`, `viseron/` (all 1,273 tracked source/test/frontend files folded directly into root `tanmay328/tns`)
+   - **Why:** `.gsd/` and `viseron/` were previously split across two separate repos (`tanmay328/tns` and `tanmay328/viseron`).
+   - **Change:** Removed stale gitlink and nested `viseron/.git` (231 MB upstream history) so `viseron/` and `.gsd/` live together in one single Git repository (`tanmay328/tns`), keeping `viseron/.gitignore` intact and ignoring `viseron_old/` and `init.mp4` in root `.gitignore`.
+   - **Installer Note (Phase 6):** A single `git clone https://github.com/tanmay328/tns.git` now contains both `.gsd/` and the full `viseron/` codebase cleanly.
 

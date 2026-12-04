@@ -1,0 +1,610 @@
+import TabItem from "@theme/TabItem";
+import Tabs from "@theme/Tabs";
+
+# Installation
+
+Viseron runs exclusively in Docker.<br />
+First of all, choose the appropriate Docker container for your machine. <br />
+
+Builds are published to [Docker Hub](https://hub.docker.com/u/roflcoopter?page=1&search=viseron).
+
+:::tip HOW DO I CHOOSE?
+
+Have a look at the [supported architectures](#supported-architectures) below.
+
+:::
+
+## Supported architectures
+
+Viserons images support multiple architectures such as `amd64`, `aarch64` and `armhf`. <br />
+Pulling `roflcoopter/viseron:latest` should automatically pull the correct image for you. <br />
+An exception to this is if you have the need for a specific container, eg the CUDA version.
+Then you will need to specify your desired image.
+
+The images available are:
+
+| Image                             | Architecture | Description                                                                                                                                                 |
+| --------------------------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `roflcoopter/viseron`             | multiarch    | Multiarch image                                                                                                                                             |
+| `roflcoopter/aarch64-viseron`     | `aarch64`    | Generic aarch64 image, with RPi4 hardware accelerated decoding/encoding                                                                                     |
+| `roflcoopter/amd64-viseron`       | `amd64`      | Generic image                                                                                                                                               |
+| `roflcoopter/amd64-cuda-viseron`  | `amd64`      | Image with CUDA support                                                                                                                                     |
+| `roflcoopter/rpi3-viseron`        | `armhf`      | Built specifically for the RPi3 with hardware accelerated decoding/encoding                                                                                 |
+| `roflcoopter/jetson-nano-viseron` | `aarch64`    | Built specifically for the Jetson Nano with:<br />- GStreamer hardware accelerated decoding<br />- FFmpeg hardware accelerated decoding<br />- CUDA support |
+
+## Running Viseron
+
+Below are a few examples on how to run Viseron. <br />
+Both `docker` and `docker-compose` examples are given.
+
+:::warning IMPORTANT
+
+You have to change the values between the brackets `{}` to match your setup.
+
+:::
+
+<details>
+<summary>64-bit Linux machine</summary>
+
+<Tabs groupId="docker-type">
+<TabItem value="docker" label="Docker">
+
+```shell
+docker run --rm \
+  -v {segments path}:/segments \
+  -v {snapshots path}:/snapshots \
+  -v {thumbnails path}:/thumbnails \
+  -v {event clips path}:/event_clips \
+  -v {timelapse path}:/timelapse \
+  -v {config path}:/config \
+  -v /etc/localtime:/etc/localtime:ro \
+  -p 8888:8888 \
+  --name viseron \
+  --shm-size=1024mb \
+  roflcoopter/viseron:latest
+```
+
+</TabItem>
+<TabItem value="docker-compose" label="Docker-Compose">
+
+```yaml
+services:
+  viseron:
+    image: roflcoopter/viseron:latest
+    container_name: viseron
+    shm_size: "1024mb"
+    volumes:
+      - {segments path}:/segments
+      - {snapshots path}:/snapshots
+      - {thumbnails path}:/thumbnails
+      - {event clips path}:/event_clips
+      - {timelapse path}:/timelapse
+      - {config path}:/config
+      - /etc/localtime:/etc/localtime:ro
+    ports:
+      - 8888:8888
+```
+
+</TabItem>
+</Tabs>
+
+</details>
+<details>
+<summary>64-bit Linux machine with VAAPI (Intel NUC for example)</summary>
+
+<Tabs groupId="docker-type">
+<TabItem value="docker" label="Docker">
+
+```shell
+docker run --rm \
+  -v {segments path}:/segments \
+  -v {snapshots path}:/snapshots \
+  -v {thumbnails path}:/thumbnails \
+  -v {event clips path}:/event_clips \
+  -v {timelapse path}:/timelapse \
+  -v {config path}:/config \
+  -v /etc/localtime:/etc/localtime:ro \
+  -p 8888:8888 \
+  --name viseron \
+  --shm-size=1024mb \
+  --device /dev/dri \
+  roflcoopter/viseron:latest
+```
+
+</TabItem>
+<TabItem value="docker-compose" label="Docker-Compose">
+
+```yaml
+services:
+  viseron:
+    image: roflcoopter/viseron:latest
+    container_name: viseron
+    shm_size: "1024mb"
+    volumes:
+      - {segments path}:/segments
+      - {snapshots path}:/snapshots
+      - {thumbnails path}:/thumbnails
+      - {event clips path}:/event_clips
+      - {timelapse path}:/timelapse
+      - {config path}:/config
+      - /etc/localtime:/etc/localtime:ro
+    ports:
+      - 8888:8888
+    devices:
+      - /dev/dri
+```
+
+</TabItem>
+</Tabs>
+</details>
+
+<details>
+  <summary>64-bit Linux machine with NVIDIA GPU</summary>
+
+<Tabs groupId="docker-type">
+<TabItem value="docker" label="Docker">
+
+```shell
+docker run --rm \
+  -v {segments path}:/segments \
+  -v {snapshots path}:/snapshots \
+  -v {thumbnails path}:/thumbnails \
+  -v {event clips path}:/event_clips \
+  -v {timelapse path}:/timelapse \
+  -v {config path}:/config \
+  -v /etc/localtime:/etc/localtime:ro \
+  -p 8888:8888 \
+  --name viseron \
+  --shm-size=1024mb \
+  --runtime=nvidia \
+  roflcoopter/amd64-cuda-viseron:latest
+```
+
+</TabItem>
+<TabItem value="docker-compose" label="Docker-Compose">
+
+```yaml
+services:
+  viseron:
+    image: roflcoopter/amd64-cuda-viseron:latest
+    container_name: viseron
+    shm_size: "1024mb"
+    volumes:
+      - {segments path}:/segments
+      - {snapshots path}:/snapshots
+      - {thumbnails path}:/thumbnails
+      - {event clips path}:/event_clips
+      - {timelapse path}:/timelapse
+      - {config path}:/config
+      - /etc/localtime:/etc/localtime:ro
+    ports:
+      - 8888:8888
+    runtime: nvidia
+```
+
+</TabItem>
+</Tabs>
+
+:::warning
+
+Make sure [NVIDIA Container Toolkit](https://github.com/NVIDIA/nvidia-container-toolkit) is installed.
+
+:::
+
+</details>
+
+<details>
+  <summary>On a Jetson Nano</summary>
+
+<Tabs groupId="docker-type">
+<TabItem value="docker" label="Docker">
+
+```shell
+docker run --rm \
+  -v {segments path}:/segments \
+  -v {snapshots path}:/snapshots \
+  -v {thumbnails path}:/thumbnails \
+  -v {event clips path}:/event_clips \
+  -v {timelapse path}:/timelapse \
+  -v {config path}:/config \
+  -v /etc/localtime:/etc/localtime:ro \
+  -p 8888:8888 \
+  --name viseron \
+  --shm-size=1024mb \
+  --runtime=nvidia \
+  --privileged \
+  roflcoopter/jetson-nano-viseron:latest
+```
+
+:::warning
+
+It is a must to run with `--privileged` so the container gets access to all the needed devices for hardware acceleration.<br />
+You can probably get around this by manually mounting all the needed devices but this is not something I have looked into.
+
+:::
+
+</TabItem>
+<TabItem value="docker-compose" label="Docker-Compose">
+
+```yaml
+services:
+  viseron:
+    image: roflcoopter/jetson-nano-viseron:latest
+    container_name: viseron
+    shm_size: "1024mb"
+    volumes:
+      - {segments path}:/segments
+      - {snapshots path}:/snapshots
+      - {thumbnails path}:/thumbnails
+      - {event clips path}:/event_clips
+      - {timelapse path}:/timelapse
+      - {config path}:/config
+      - /etc/localtime:/etc/localtime:ro
+    ports:
+      - 8888:8888
+    runtime: nvidia
+    privileged: true
+```
+
+:::warning
+
+It is a must to run with `privileged: true` so the container gets access to all the needed devices for hardware acceleration.<br />
+You can probably get around this by manually mounting all the needed devices but this is not something I have looked into.
+
+:::
+
+</TabItem>
+</Tabs>
+
+</details>
+
+<details>
+<summary>On a RaspberryPi 4</summary>
+<Tabs groupId="docker-type">
+<TabItem value="docker" label="Docker">
+
+```shell
+docker run --rm \
+  --privileged \
+  -v {segments path}:/segments \
+  -v {snapshots path}:/snapshots \
+  -v {thumbnails path}:/thumbnails \
+  -v {event clips path}:/event_clips \
+  -v {timelapse path}:/timelapse \
+  -v {config path}:/config \
+  -v /etc/localtime:/etc/localtime:ro \
+  -v /dev/bus/usb:/dev/bus/usb \
+  -v /opt/vc/lib:/opt/vc/lib \
+  -p 8888:8888 \
+  --name viseron \
+  --shm-size=1024mb \
+  --device=/dev/video10:/dev/video10 \
+  --device=/dev/video11:/dev/video11 \
+  --device=/dev/video12:/dev/video12 \
+  --device /dev/bus/usb:/dev/bus/usb \
+  roflcoopter/viseron:latest
+```
+
+</TabItem>
+<TabItem value="docker-compose" label="Docker-Compose">
+
+```yaml
+services:
+  viseron:
+    image: roflcoopter/viseron:latest
+    container_name: viseron
+    shm_size: "1024mb"
+    volumes:
+      - {segments path}:/segments
+      - {snapshots path}:/snapshots
+      - {thumbnails path}:/thumbnails
+      - {event clips path}:/event_clips
+      - {timelapse path}:/timelapse
+      - {config path}:/config
+      - /etc/localtime:/etc/localtime:ro
+    devices:
+      - /dev/video10:/dev/video10
+      - /dev/video11:/dev/video11
+      - /dev/video12:/dev/video12
+      - /dev/bus/usb:/dev/bus/usb
+    ports:
+      - 8888:8888
+    privileged: true
+```
+
+</TabItem>
+</Tabs>
+
+:::warning
+
+Viseron is quite RAM intensive, mostly because of the object detection.<br />
+I do not recommend using an RPi unless you have a Google Coral EdgeTPU.<br />
+The CPU is not fast enough and you might run out of memory.
+
+:::
+
+:::tip
+
+Configure a substream if you plan on running Viseron on an RPi.
+
+:::
+
+</details>
+
+<details>
+<summary>RaspberryPi 3b+</summary>
+<Tabs groupId="docker-type">
+<TabItem value="docker" label="Docker">
+
+```shell
+docker run --rm \
+  --privileged \
+  -v {segments path}:/segments \
+  -v {snapshots path}:/snapshots \
+  -v {thumbnails path}:/thumbnails \
+  -v {event clips path}:/event_clips \
+  -v {timelapse path}:/timelapse \
+  -v {config path}:/config \
+  -v /etc/localtime:/etc/localtime:ro \
+  -v /opt/vc/lib:/opt/vc/lib \
+  -p 8888:8888 \
+  --name viseron \
+  --shm-size=1024mb \
+  --device /dev/vchiq:/dev/vchiq \
+  --device /dev/vcsm:/dev/vcsm \
+  --device /dev/bus/usb:/dev/bus/usb \
+  roflcoopter/viseron:latest
+```
+
+</TabItem>
+<TabItem value="docker-compose" label="Docker-Compose">
+
+```yaml
+services:
+  viseron:
+    image: roflcoopter/viseron:latest
+    container_name: viseron
+    shm_size: "1024mb"
+    volumes:
+      - {segments path}:/segments
+      - {snapshots path}:/snapshots
+      - {thumbnails path}:/thumbnails
+      - {event clips path}:/event_clips
+      - {timelapse path}:/timelapse
+      - {config path}:/config
+      - /etc/localtime:/etc/localtime:ro
+      - /opt/vc/lib:/opt/vc/lib
+    devices:
+      - /dev/vchiq:/dev/vchiq
+      - /dev/vcsm:/dev/vcsm
+      - /dev/bus/usb:/dev/bus/usb
+    ports:
+      - 8888:8888
+    privileged: true
+```
+
+</TabItem>
+</Tabs>
+
+:::warning
+
+Viseron is quite RAM intensive, mostly because of the object detection.<br />
+I do not recommend using an RPi unless you have a Google Coral EdgeTPU.<br />
+The CPU is not fast enough and you might run out of memory.
+
+:::
+:::tip
+
+To make use of hardware accelerated decoding/encoding you might have to increase the allocated GPU memory.<br />
+To do this edit `/boot/config.txt` and set `gpu_mem=256` and then reboot.
+
+:::
+
+:::tip
+
+Configure a substream if you plan on running Viseron on an RPi.
+
+:::
+
+</details>
+
+Viseron will start up immediately and serve the Web UI on port `8888`.<br />
+Please proceed to the next chapter on [how to configure Viseron.](configuration)
+
+:::info Mounted Volumes
+
+- `/config` - Where the configuration file, database, etc is stored
+- `/segments` - Where the recordings (video segments) are stored
+- `/snapshots` - Where the snapshots from object detection, motion detection, etc are stored
+- `/thumbnails` - Where the thumbnails for recordings triggered by `trigger_event_recording` are stored
+- `/event_clips` - Where the event clips created by `create_event_clip` are stored
+
+:::
+
+:::tip VAAPI
+
+VAAPI hardware acceleration support is built into every `amd64` container.<br />
+To utilize it you need to add `--device /dev/dri` to your docker command.
+
+:::
+
+:::tip EdgeTPU
+
+EdgeTPU support is also included in all containers.<br />
+To use it, add `-v /dev/bus/usb:/dev/bus/usb --privileged` to your docker command.
+
+:::
+
+## Running Behind a Reverse Proxy
+
+You can run Viseron behind a reverse proxy (like Nginx, Traefik, Caddy, etc.) and you can also use a subpath (e.g., `https://yourdomain.com/viseron/`).
+
+### 1. Viseron Configuration
+
+Add the `subpath` configuration to your `config.yaml`:
+
+```yaml
+webserver:
+  subpath: "/viseron" # Must start with / and match your reverse proxy path
+```
+
+### 2. Reverse Proxy Configuration
+
+Configure your external reverse proxy to pass requests with the subpath to Viseron.
+
+Nginx example:
+
+```nginx
+location /viseron/ {
+    proxy_pass http://localhost:8888/;  # Note: trailing slash strips the /viseron prefix
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+
+    # WebSocket support (required for live updates)
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+}
+```
+
+:::warning IMPORTANT
+
+The `proxy_pass` URL must end with `/` and NOT include the subpath.
+
+- ✅ Correct: `proxy_pass http://localhost:8888/;`
+- ❌ Wrong: `proxy_pass http://localhost:8888/viseron/;`
+
+The trailing slash in `proxy_pass` tells Nginx to strip the `/viseron` prefix before forwarding.
+This way, a request to `/viseron/assets/main.js` becomes `/assets/main.js` when forwarded to the container.
+
+:::
+
+:::tip SIMPLE SETUP
+
+The subpath value only needs to be set in **two places**:
+
+1. `config.yaml`: `webserver: { subpath: "/viseron" }`
+2. External reverse proxy: `location /viseron/ { ... }`
+
+Both must:
+
+- Start with a forward slash `/`
+- Use the exact same path
+- Not end with a trailing slash (except in nginx location directives)
+
+:::
+
+## User and Group Identifiers
+
+When using volumes (`-v` flags) permissions issues can happen between the host and the container.
+To solve this, you can specify the user `PUID` and group `PGID` as environment variables to the container.
+
+<details>
+  <summary>Docker command</summary>
+
+```shell
+docker run --rm \
+  -v {segments path}:/segments \
+  -v {snapshots path}:/snapshots \
+  -v {thumbnails path}:/thumbnails \
+  -v {event clips path}:/event_clips \
+  -v {timelapse path}:/timelapse \
+  -v {config path}:/config \
+  -v /etc/localtime:/etc/localtime:ro \
+  -p 8888:8888 \
+  --name viseron \
+  --shm-size=1024mb \
+  -e PUID=1000 \
+  -e PGID=1000 \
+  roflcoopter/viseron:latest
+```
+
+</details>
+
+<details>
+  <summary>Docker Compose</summary>
+
+Example docker-compose
+
+```yaml
+services:
+  viseron:
+    image: roflcoopter/viseron:latest
+    container_name: viseron
+    shm_size: "1024mb"
+    volumes:
+      - {segments path}:/segments
+      - {snapshots path}:/snapshots
+      - {thumbnails path}:/thumbnails
+      - {event clips path}:/event_clips
+      - {timelapse path}:/timelapse
+      - {config path}:/config
+      - /etc/localtime:/etc/localtime:ro
+    ports:
+      - 8888:8888
+    environment:
+      - PUID=1000
+      - PGID=1000
+```
+
+</details>
+
+Ensure the volumes are owned on the host by the user you specify.
+In this example `PUID=1000` and `PGID=1000`.
+
+If you want to skip recursive `chown` operations on volume paths during startup,
+set `VISERON_DISABLE_CHOWN=true`.
+This can make startup faster on large mounts, but then ownership of your mounted
+paths must already be correct on the host.
+
+When enabled, Viseron skips recursive ownership changes for:
+
+- `/config`
+- `/recordings`
+- `/event_clips`
+- `/segments`
+- `/snapshots`
+- `/thumbnails`
+- `/data/*` (Home Assistant add-on data mount mode)
+
+:::tip
+
+To find the UID and GID of your current user you can run this command on the host:
+
+```
+id your_username_here
+```
+
+:::
+
+:::note
+
+Viseron runs as `root` (`PUID=0` and `PGID=0`) by default.<br />
+This is because it can be problematic to get hardware acceleration and/or EdgeTPUs to work properly for everyone.<br />
+The `s6-overlay` init scripts do a good job at fixing permissions for other users, but you may still face some issues if you choose to not run as `root`.<br />
+If you do have issues, please open an issue and i will do my best to fix them.
+
+:::
+
+## Database
+
+Viseron uses a PostgreSQL database to store all the data needed for the application.
+By default, the database runs within the container and is not exposed to the host machine.
+
+You can however point Viseron to an external database by setting the `POSTGRES_DATABASE_URL` environment variable.
+See the [storage component documentation](/components-explorer/components/storage#external-database) for more information.
+
+## Home Assistant App (Add-on)
+
+Viseron can be installed as an app for users running Home Assistant OS.
+
+In Home Assistant, perform the following actions:
+
+- Navigate to `Settings` > `Apps` > `App Store` > `Repositories`
+- Add `https://github.com/roflcoopter/viseron-hass-app`
+- Install the latest version of the Viseron app from the `App Store` and wait for it to finish
+- Start the App
+- Click `Open Web UI` button to access the frontend
+- Click `Settings` in the sidebar, then `Configuration` to access the configuration editor

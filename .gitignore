@@ -8,3 +8,7 @@ dist/
 build/
 .DS_Store
 Thumbs.db
+init.mp4
+
+# Local reference copy (never tracked)
+viseron_old/

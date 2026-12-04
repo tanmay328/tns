@@ -1,0 +1,108 @@
+import { useQuery } from "@tanstack/react-query";
+
+import { viseronAPI } from "lib/api/client";
+
+export interface MemoryMetrics {
+  total_gb: number;
+  used_gb: number;
+  available_gb?: number;
+  free_gb: number;
+  percent: number;
+}
+
+export interface HostMetrics {
+  cpu_percent: number;
+  cpu_count: number;
+  memory: MemoryMetrics;
+  uptime_seconds: number;
+  process_uptime_seconds?: number;
+  boot_time?: number;
+}
+
+export interface StorageMetrics {
+  path: string;
+  drive: string;
+  total_gb: number;
+  free_gb: number;
+  used_gb: number;
+  percent: number;
+  status: "healthy" | "warning" | "critical" | "unknown";
+}
+
+export interface ServiceStatus {
+  name?: string;
+  host?: string;
+  port?: number;
+  status: "online" | "offline" | "not_configured";
+  online?: boolean;
+  configured?: boolean;
+  external?: boolean;
+  latency_ms?: number | null;
+}
+
+export interface ServicesMap {
+  webserver?: ServiceStatus;
+  go2rtc?: ServiceStatus;
+  postgresql?: ServiceStatus;
+  [key: string]: ServiceStatus | undefined;
+}
+
+export interface CameraHealth {
+  identifier: string;
+  name: string;
+  status: "online" | "offline" | "degraded" | "unknown";
+  producer_status?: string;
+  active_producers: number;
+  configured_producers?: number;
+  consumers?: number;
+  active_consumers: number;
+  source_type: string;
+  component?: string | null;
+  connected?: boolean;
+  reconnecting?: boolean;
+  is_on?: boolean;
+  is_recording?: boolean;
+  live_stream_available?: boolean;
+  codec?: string | null;
+  codecs?: string[];
+  width?: number | null;
+  height?: number | null;
+  fps?: number | null;
+  error?: string | null;
+}
+
+export interface CameraSummary {
+  total: number;
+  online: number;
+  offline: number;
+  degraded?: number;
+  reconnecting?: number;
+  total_consumers?: number;
+  go2rtc_reachable?: boolean;
+  go2rtc_error?: string | null;
+}
+
+export interface SystemHealthResponse {
+  status: "healthy" | "degraded" | "critical" | "unknown";
+  host: HostMetrics;
+  storage: StorageMetrics;
+  services: ServicesMap;
+  cameras: CameraHealth[];
+  camera_summary: CameraSummary;
+  timestamp: number;
+}
+
+export async function getSystemHealth(): Promise<SystemHealthResponse> {
+  const response = await viseronAPI.get<SystemHealthResponse>("system/health");
+  return response.data;
+}
+
+export const useSystemHealth = (
+  liveRefresh = true,
+  refetchIntervalMs = 2000,
+) =>
+  useQuery({
+    queryKey: ["system", "health"],
+    queryFn: getSystemHealth,
+    refetchInterval: liveRefresh ? refetchIntervalMs : false,
+  });

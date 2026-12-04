@@ -5,7 +5,7 @@
 ## 1. Repository & GSD Discipline
 - Follow **SPEC -> PLAN -> EXECUTE -> VERIFY -> COMMIT** strictly.
 - Before modifying code, verify `.gsd/SPEC.md` is `FINALIZED` and check `.gsd/STATE.md` for active phase, blockers, and decisions.
-- Commit `.gsd/`, `PROJECT_RULES.md`, `.gemini/`, `assets/`, `native/`, and `installers/` changes in the workspace root git repository, and commit backend/frontend source edits inside `viseron/`.
+- Single unified Git repository at workspace root (`c:\Users\ACER\Desktop\tns` -> `tanmay328/tns`): commit `.gsd/`, `PROJECT_RULES.md`, `.gemini/`, `assets/`, `native/`, `installers/`, AND all backend/frontend source edits inside `viseron/` together in the root repository (`viseron/.git` was removed per `[DECISION-008]`; `viseron_old/` is ignored in `.gitignore`).
 - Always run separate shell commands (never chain with `&&` or `||` — Windows PowerShell 5.1 compatibility).
 
 ## 2. Branding & Naming Rules

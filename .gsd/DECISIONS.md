@@ -8,7 +8,7 @@
 
 ## [DECISION-001] Dual-Repository Workspace Layout
 **Date**: 2026-12-03
-**Status**: Accepted
+**Status**: Superseded by [DECISION-008]
 
 ### Context
 The workspace `c:\Users\ACER\Desktop\tns` contains the GSD 1.6.0 governance framework, while upstream Viseron (`https://github.com/roflcoopter/viseron.git`) must be pulled and modified for native Windows/Ubuntu execution, TNS branding, UI customization, and OS installers.
@@ -141,6 +141,27 @@ Prevents fresh-machine Windows/Ubuntu startup crashes, guarantees zero-env-var l
 
 ### Consequences
 Phase 6 installers (`REQ-13`, `REQ-14`) and `.gemini/rules/viseron-native.md` codify these invariants permanently for all future sessions and subagents.
+
+---
+
+## [DECISION-008] Single Unified Repository (`tanmay328/tns`)
+**Date**: 2026-12-04
+**Status**: Accepted (Supersedes [DECISION-001])
+
+### Context
+Keeping `viseron/` as a separate nested `.git` repository (`tanmay328/viseron`, 231 MB upstream history) separated `.gsd/` governance and future Phase 6 installers from the actual TNS Surveillance app codebase (`viseron/tns/`, `viseron/frontend/`, `viseron/tests/`), leaving two disconnected repositories to push and manage.
+
+### Decision
+Unify the entire project into **one single Git repository** at the workspace root (`c:\Users\ACER\Desktop\tns`, remote `tanmay328/tns`, branch `main`):
+- Remove the stale `160000` gitlink and nested `viseron/.git` directory so `viseron/` is tracked directly as regular files alongside `.gsd/`, `.gemini/`, `assets/`, and `installers/`.
+- Retain `viseron/.gitignore` so `node_modules/`, `frontend/dist/`, `__pycache__/`, and local binaries stay ignored.
+- Add `viseron_old/` and `init.mp4` to root `.gitignore` so the local reference copy is never committed.
+
+### Rationale
+Single source of truth for GitHub, atomic commits across app code and `.gsd/POST_PHASE_5_CHANGES.md`, zero broken relative paths, and a lightweight repo without 231 MB of unrelated upstream Docker history.
+
+### Consequences
+All future commits (backend, frontend, tests, `.gsd/`, rules, installers) happen directly in `c:\Users\ACER\Desktop\tns`.
 
 ---
 

@@ -1,0 +1,376 @@
+import { Login as LoginIcon, UserFollow } from "@carbon/icons-react";
+import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
+import Container from "@mui/material/Container";
+import Divider from "@mui/material/Divider";
+import Paper from "@mui/material/Paper";
+import Stack from "@mui/material/Stack";
+import Typography from "@mui/material/Typography";
+import { useTheme } from "@mui/material/styles";
+import { useEffect, useLayoutEffect, useReducer, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
+import TnsLogo from "svg/tns-logo.svg?react";
+
+import { TextFieldItem, TextFieldItemState } from "components/TextFieldItem";
+import { RequestAccessDialog } from "components/dialog/RequestAccessDialog";
+import { useAuthContext } from "context/AuthContext";
+import { useTitle } from "hooks/UseTitle";
+import { useAuthLogin } from "lib/api/auth";
+import { sessionExpired, setManualLogout } from "lib/tokens";
+
+type InputState = {
+  username: TextFieldItemState;
+  password: TextFieldItemState;
+};
+
+type InputAction = {
+  type: keyof InputState;
+  value: string;
+};
+
+const initialState: InputState = {
+  username: { label: "Username", value: "", error: null },
+  password: { label: "Password", value: "", error: null },
+};
+
+function reducer(state: InputState, action: InputAction): InputState {
+  let error = null;
+  if (!action.value) {
+    error = "Required.";
+  }
+
+  return {
+    ...state,
+    [action.type]: { ...state[action.type], value: action.value, error },
+  };
+}
+
+function FormFields({ login }: { login: ReturnType<typeof useAuthLogin> }) {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [inputState, dispatch] = useReducer(reducer, initialState);
+
+  return (
+    <Stack spacing={3} sx={{ mt: 2 }}>
+      <TextFieldItem<keyof InputState>
+        inputKind="username"
+        inputState={inputState}
+        dispatch={dispatch}
+        value={inputState.username.value}
+      />
+      <TextFieldItem<keyof InputState>
+        inputKind="password"
+        inputState={inputState}
+        dispatch={dispatch}
+        password
+      />
+
+      <Button
+        data-testid="login-submit-button"
+        type="submit"
+        fullWidth
+        variant="contained"
+        startIcon={<LoginIcon size={16} />}
+        size="large"
+        disabled={
+          !inputState.username.value ||
+          !inputState.password.value ||
+          !!inputState.username.error ||
+          !!inputState.password.error ||
+          login.isPending
+        }
+        onClick={() => {
+          login.mutate(
+            {
+              username: inputState.username.value,
+              password: inputState.password.value,
+            },
+            {
+              onSuccess: async (_data, _variables, _context) => {
+                // Wait for backend to set cookie
+                await new Promise((resolve) => {
+                  setTimeout(resolve, 100);
+                });
+
+                navigate(
+                  location.state &&
+                    location.state.from &&
+                    location.state.from !== "/login"
+                    ? location.state.from
+                    : "/",
+                  { replace: true },
+                );
+              },
+            },
+          );
+        }}
+        sx={{
+          py: 1.5,
+          borderRadius: 2,
+          textTransform: "none",
+          fontSize: "1rem",
+          fontWeight: 600,
+          mt: 2,
+          boxShadow: 2,
+          "&:hover": {
+            boxShadow: 4,
+          },
+          "&:disabled": {
+            boxShadow: 0,
+          },
+        }}
+      >
+        {login.isPending ? "SIGNING IN..." : "SIGN IN"}
+      </Button>
+    </Stack>
+  );
+}
+
+function Login() {
+  useTitle("Login");
+  const theme = useTheme();
+  const { auth, user } = useAuthContext();
+  const navigate = useNavigate();
+  const login = useAuthLogin();
+  const [requestAccessOpen, setRequestAccessOpen] = useState(false);
+
+  useLayoutEffect(() => {
+    if (auth.enabled && !auth.onboarding_complete) {
+      navigate("/onboarding", { replace: true });
+    }
+
+    if (!auth.enabled) {
+      navigate("/", { replace: true });
+    }
+
+    if (user && !sessionExpired()) {
+      navigate("/", { replace: true });
+    }
+  }, [auth.enabled, auth.onboarding_complete, navigate, user]);
+
+  useEffect(() => {
+    // Reset manual logout flag when entering login page
+    setManualLogout(false);
+  }, []);
+
+  return (
+    <Box
+      sx={{
+        minHeight: "100vh",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        pb: "8vh",
+        px: 2,
+        position: "relative",
+        overflow: "hidden",
+        background:
+          theme.palette.mode === "dark"
+            ? "linear-gradient(135deg, #0A1929 0%, #001E3C 50%, #0A1929 100%)"
+            : "linear-gradient(135deg, #E3F2FD 0%, #BBDEFB 50%, #E3F2FD 100%)",
+        "&::before": {
+          content: '""',
+          position: "absolute",
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: 0,
+          backgroundImage:
+            theme.palette.mode === "dark"
+              ? `radial-gradient(circle at 20% 50%, rgba(0, 127, 255, 0.1) 0%, transparent 50%),
+                 radial-gradient(circle at 80% 80%, rgba(0, 127, 255, 0.08) 0%, transparent 50%),
+                 radial-gradient(circle at 40% 20%, rgba(0, 127, 255, 0.06) 0%, transparent 50%)`
+              : `radial-gradient(circle at 20% 50%, rgba(0, 127, 255, 0.08) 0%, transparent 50%),
+                 radial-gradient(circle at 80% 80%, rgba(0, 127, 255, 0.06) 0%, transparent 50%),
+                 radial-gradient(circle at 40% 20%, rgba(0, 127, 255, 0.04) 0%, transparent 50%)`,
+          pointerEvents: "none",
+        },
+        "&::after": {
+          content: '""',
+          position: "absolute",
+          top: "-50%",
+          left: "-50%",
+          width: "200%",
+          height: "200%",
+          backgroundImage:
+            theme.palette.mode === "dark"
+              ? `repeating-linear-gradient(
+                  0deg,
+                  transparent,
+                  transparent 4px,
+                  rgba(0, 127, 255, 0.03) 4px,
+                  rgba(0, 127, 255, 0.03) 8px
+                ),
+                repeating-linear-gradient(
+                  90deg,
+                  transparent,
+                  transparent 4px,
+                  rgba(0, 127, 255, 0.03) 4px,
+                  rgba(0, 127, 255, 0.03) 8px
+                )`
+              : `repeating-linear-gradient(
+                  0deg,
+                  transparent,
+                  transparent 4px,
+                  rgba(0, 127, 255, 0.02) 4px,
+                  rgba(0, 127, 255, 0.02) 8px
+                ),
+                repeating-linear-gradient(
+                  90deg,
+                  transparent,
+                  transparent 4px,
+                  rgba(0, 127, 255, 0.02) 4px,
+                  rgba(0, 127, 255, 0.02) 8px
+                )`,
+          backgroundSize: "150px 150px",
+          opacity: 0.5,
+          pointerEvents: "none",
+        },
+      }}
+    >
+      <Container maxWidth="sm" sx={{ position: "relative", zIndex: 1 }}>
+        <Stack spacing={4} alignItems="center">
+          {/* Logo and Brand Section */}
+          <Box
+            sx={{
+              textAlign: "center",
+            }}
+          >
+            <Box
+              sx={{
+                display: "flex",
+                justifyContent: "center",
+                alignItems: "center",
+                width: 220,
+                maxWidth: "70vw",
+                margin: "0 auto",
+                mb: 1.5,
+                "& > *": {
+                  animation: "tns-glow 6s ease-in-out infinite",
+                  display: "block",
+                },
+                "@keyframes tns-glow": {
+                  "0%, 100%": { opacity: 1 },
+                  "50%": { opacity: 0.85 },
+                },
+              }}
+            >
+              <TnsLogo
+                width="100%"
+                style={{ height: "auto" }}
+                role="img"
+                aria-label="TNS Surveillance Logo"
+              />
+            </Box>
+            <Typography
+              variant="h4"
+              sx={{
+                color: "text.primary",
+              }}
+            >
+              TNS Surveillance Login
+            </Typography>
+          </Box>
+
+          {/* Login Form */}
+          <Paper
+            elevation={8}
+            sx={{
+              width: "100%",
+              maxWidth: 400,
+              borderRadius: 2,
+              overflow: "hidden",
+              border: `1px solid ${
+                theme.palette.mode === "dark"
+                  ? "rgba(255, 255, 255, 0.1)"
+                  : "rgba(255, 255, 255, 0.3)"
+              }`,
+              backgroundColor:
+                theme.palette.mode === "dark"
+                  ? "rgba(12, 30, 48, 0.7)"
+                  : "rgba(255, 255, 255, 0.7)",
+              backdropFilter: "blur(20px) saturate(50%)",
+              WebkitBackdropFilter: "blur(20px) saturate(180%)",
+              boxShadow:
+                theme.palette.mode === "dark"
+                  ? "0px 8px 32px rgba(0, 0, 0, 0.4), inset 0px 1px 0px rgba(255, 255, 255, 0.1)"
+                  : "0px 8px 32px rgba(0, 0, 0, 0.1), inset 0px 1px 0px rgba(255, 255, 255, 0.8)",
+            }}
+          >
+            <Box sx={{ p: 4 }}>
+              {login.error && (
+                <Box
+                  sx={{
+                    p: 2,
+                    mb: 3,
+                    borderRadius: 2,
+                    backgroundColor: `${theme.palette.error.main}10`,
+                    border: `1px solid ${theme.palette.error.main}30`,
+                  }}
+                >
+                  <Typography
+                    variant="body2"
+                    align="center"
+                    sx={{
+                      color: "error.main",
+                      fontWeight: 500,
+                    }}
+                  >
+                    {login.error.response &&
+                    login.error.response.data.status === 401
+                      ? "Incorrect username or password"
+                      : "An error occurred. Please try again."}
+                  </Typography>
+                </Box>
+              )}
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                }}
+              >
+                <FormFields login={login} />
+              </form>
+
+              <Divider sx={{ my: 3 }}>
+                <Typography
+                  variant="caption"
+                  color="text.secondary"
+                  sx={{
+                    textTransform: "uppercase",
+                    letterSpacing: "0.08em",
+                    fontWeight: 600,
+                  }}
+                >
+                  Need Access?
+                </Typography>
+              </Divider>
+
+              <Button
+                fullWidth
+                variant="outlined"
+                color="primary"
+                startIcon={<UserFollow size={18} />}
+                onClick={() => setRequestAccessOpen(true)}
+                sx={{
+                  py: 1.2,
+                  fontWeight: 600,
+                  borderRadius: 2,
+                  textTransform: "none",
+                }}
+              >
+                Request Access (Live View / Playback)
+              </Button>
+            </Box>
+          </Paper>
+        </Stack>
+      </Container>
+      <RequestAccessDialog
+        open={requestAccessOpen}
+        onClose={() => setRequestAccessOpen(false)}
+      />
+    </Box>
+  );
+}
+
+export default Login;

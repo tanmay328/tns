@@ -1,0 +1,125 @@
+"""dlib face recognition."""
+
+from __future__ import annotations
+
+import logging
+import threading
+from typing import TYPE_CHECKING, Any
+
+from tns.components.darknet.object_detector import SETUP_LOCK as DARKNET_SETUP_LOCK
+from tns.domains.face_recognition import AbstractFaceRecognition
+from tns.domains.face_recognition.const import CONFIG_FACE_RECOGNITION_PATH
+from tns.exceptions import DomainNotReady
+from tns.helpers import calculate_absolute_coords
+
+from .const import CLASSIFIER, COMPONENT, CONFIG_FACE_RECOGNITION, CONFIG_MODEL
+
+if TYPE_CHECKING:
+    from typing import NoReturn
+
+    import numpy as np
+    from sklearn.neighbors import KNeighborsClassifier
+
+    from tns import TNS
+    from tns.domains.object_detector.detected_object import DetectedObject
+    from tns.domains.post_processor import PostProcessorFrame
+
+LOGGER = logging.getLogger(__name__)
+
+TRAIN_LOCK = threading.Lock()
+
+
+def _raise_missing_dependency(err: ImportError) -> NoReturn:
+    """Raise DomainNotReady when dlib optional packages are missing."""
+    raise DomainNotReady(
+        f"Optional dependency missing for dlib ({err}); "
+        "install dlib, face-recognition, Pillow, and scikit-learn"
+    ) from err
+
+
+def setup(vis: TNS, config: dict[str, Any], identifier: str) -> bool:
+    """Set up the dlib face_recognition domain."""
+    # We have to train after darknet has been setup because of a race
+    # condition between darknet and dlib. Darknet has to be setup first.
+    with DARKNET_SETUP_LOCK, TRAIN_LOCK:
+        if not vis.data[COMPONENT].get(CLASSIFIER, None):
+            try:
+                from .train import train  # noqa: PLC0415
+            except ImportError as err:
+                _raise_missing_dependency(err)
+            classifier, _tracked_faces = train(
+                config[CONFIG_FACE_RECOGNITION][CONFIG_FACE_RECOGNITION_PATH],
+                model=config[CONFIG_FACE_RECOGNITION][CONFIG_MODEL],
+            )
+            vis.data[COMPONENT][CLASSIFIER] = classifier
+
+    FaceRecognition(vis, config, identifier, vis.data[COMPONENT][CLASSIFIER])
+
+    return True
+
+
+def unload(vis: TNS) -> None:
+    """Unload the dlib face_recognition domain."""
+    vis.data[COMPONENT].pop(CLASSIFIER, None)
+
+
+class FaceRecognition(AbstractFaceRecognition):
+    """dlib face recognition processor."""
+
+    def __init__(
+        self,
+        vis: TNS,
+        config: dict[str, Any],
+        camera_identifier: str,
+        classifier: KNeighborsClassifier,
+    ) -> None:
+        super().__init__(
+            vis, COMPONENT, config[CONFIG_FACE_RECOGNITION], camera_identifier
+        )
+        self._classifier = classifier
+
+    def preprocess(self, frame: np.ndarray) -> np.ndarray:
+        """Preprocess frame."""
+        return frame
+
+    def face_recognition(
+        self, post_processor_frame: PostProcessorFrame, detected_object: DetectedObject
+    ) -> None:
+        """Perform face recognition."""
+        if not self._classifier:
+            self._logger.error(
+                "Classifier has not been trained, "
+                "make sure the folder structure of faces is correct"
+            )
+            return
+
+        x1, y1, x2, y2 = calculate_absolute_coords(
+            (
+                detected_object.rel_x1,
+                detected_object.rel_y1,
+                detected_object.rel_x2,
+                detected_object.rel_y2,
+            ),
+            self._camera.resolution,
+        )
+        cropped_frame = post_processor_frame.frame[y1:y2, x1:x2].copy()
+
+        try:
+            from .predict import predict  # noqa: PLC0415
+        except ImportError as err:
+            _raise_missing_dependency(err)
+
+        faces = predict(
+            cropped_frame,
+            self._classifier,
+            model=self._config[CONFIG_MODEL],
+        )
+        self._logger.debug(f"Faces found: {faces}")
+
+        for face, coordinates in faces:
+            if face != "unknown":
+                self.known_face_found(
+                    face, coordinates, post_processor_frame.shared_frame
+                )
+            else:
+                self.unknown_face_found(coordinates, post_processor_frame.shared_frame)
