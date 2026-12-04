@@ -29,6 +29,7 @@ import {
   useNvrPresets,
   useProbeNvrChannels,
 } from "lib/api/nvr";
+import { useRecordingSettings } from "lib/api/recording";
 
 interface AddNvrDialogProps {
   open: boolean;
@@ -50,7 +51,9 @@ function renderTemplatePreview(template: string, channel: number): string {
   const trimmed = template.trim();
   if (!trimmed) return "";
   const rendered = trimmed.replace(/\{ch(?::0(\d+)d)?\}/g, (_match, width) =>
-    width ? String(channel).padStart(Number.parseInt(width, 10), "0") : String(channel),
+    width
+      ? String(channel).padStart(Number.parseInt(width, 10), "0")
+      : String(channel),
   );
   return rendered.startsWith("/") ? rendered : `/${rendered}`;
 }
@@ -62,6 +65,7 @@ export function AddNvrDialog({
 }: AddNvrDialogProps) {
   const presetsQuery = useNvrPresets(open);
   const presets = presetsQuery.data?.presets ?? FALLBACK_NVR_PRESETS;
+  const settingsQuery = useRecordingSettings(open);
   const probeMutation = useProbeNvrChannels();
   const addNvrMutation = useAddNvrBulk();
 
@@ -73,7 +77,9 @@ export function AddNvrDialog({
   const [port, setPort] = useState("554");
   const [streamFormat, setStreamFormat] =
     useState<BulkNvrPayload["stream_format"]>("rtsp");
-  const [pathTemplate, setPathTemplate] = useState("/Streaming/Channels/{ch}01");
+  const [pathTemplate, setPathTemplate] = useState(
+    "/Streaming/Channels/{ch}01",
+  );
   const [subPathTemplate, setSubPathTemplate] = useState(
     "/Streaming/Channels/{ch}02",
   );
@@ -93,10 +99,38 @@ export function AddNvrDialog({
   );
   const [authFailed, setAuthFailed] = useState(false);
 
-  const [motionDetector, setMotionDetector] =
-    useState<BulkNvrPayload["motion_detector"]>("background_subtractor");
+  const [motionDetectorOverride, setMotionDetectorOverride] = useState<
+    BulkNvrPayload["motion_detector"] | null
+  >(null);
   const [enableGo2rtc, setEnableGo2rtc] = useState(true);
-  const [enableYolo, setEnableYolo] = useState(false);
+  const [enableYoloOverride, setEnableYoloOverride] = useState<boolean | null>(
+    null,
+  );
+  const [triggerMotionRecordingOverride, setTriggerMotionRecordingOverride] =
+    useState<boolean | null>(null);
+  const [continuousRecordingOverride, setContinuousRecordingOverride] =
+    useState<boolean | null>(null);
+
+  const recordingDefaults = settingsQuery.data;
+  const motionDetector =
+    motionDetectorOverride ??
+    recordingDefaults?.motion_detector.engine ??
+    "background_subtractor";
+  const enableYolo =
+    enableYoloOverride ?? recordingDefaults?.yolo.enabled ?? false;
+  const defaultTriggerMotionRecording = recordingDefaults
+    ? recordingDefaults.motion_detector.engine !== "none" &&
+      recordingDefaults.motion_detector.trigger_event_recording
+    : true;
+  const triggerMotionRecording =
+    motionDetector !== "none" &&
+    (triggerMotionRecordingOverride ?? defaultTriggerMotionRecording);
+  const continuousRecording =
+    continuousRecordingOverride ??
+    recordingDefaults?.recorder.continuous_recording ??
+    false;
+  const globalContinuousStorageEnabled =
+    recordingDefaults?.storage.continuous.enabled ?? false;
 
   const activePreset = useMemo(
     () => presets.find((p) => p.id === brandId) ?? presets[0],
@@ -237,6 +271,13 @@ export function AddNvrDialog({
     );
   };
 
+  const resetRecordingOverrides = () => {
+    setMotionDetectorOverride(null);
+    setEnableYoloOverride(null);
+    setTriggerMotionRecordingOverride(null);
+    setContinuousRecordingOverride(null);
+  };
+
   const resetForm = () => {
     setNvrName("");
     setPrefix("");
@@ -247,6 +288,8 @@ export function AddNvrDialog({
     setChannelNames({});
     setProbeMap({});
     setAuthFailed(false);
+    setEnableGo2rtc(true);
+    resetRecordingOverrides();
     applyChannelRange(1, 4);
   };
 
@@ -284,6 +327,9 @@ export function AddNvrDialog({
         enable_go2rtc: enableGo2rtc,
         motion_detector: motionDetector,
         enable_yolo: enableYolo,
+        trigger_motion_recording:
+          motionDetector !== "none" && triggerMotionRecording,
+        continuous_recording: continuousRecording,
       },
       {
         onSuccess: () => {
@@ -296,6 +342,7 @@ export function AddNvrDialog({
 
   const handleClose = () => {
     if (!addNvrMutation.isPending && !probeMutation.isPending) {
+      resetRecordingOverrides();
       onClose();
     }
   };
@@ -492,7 +539,12 @@ export function AddNvrDialog({
                 alignItems={{ xs: "stretch", sm: "center" }}
                 justifyContent="space-between"
               >
-                <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
+                <Stack
+                  direction="row"
+                  spacing={1}
+                  alignItems="center"
+                  flexWrap="wrap"
+                >
                   <Typography variant="subtitle2">Channels:</Typography>
                   {CHANNEL_COUNT_PRESETS.map((count) => (
                     <Chip
@@ -562,8 +614,8 @@ export function AddNvrDialog({
 
               {authFailed ? (
                 <Alert severity="error">
-                  NVR returned 401 Unauthorized. Check your username and password
-                  before adding channels.
+                  NVR returned 401 Unauthorized. Check your username and
+                  password before adding channels.
                 </Alert>
               ) : null}
 
@@ -633,7 +685,9 @@ export function AddNvrDialog({
                           sx={{
                             p: 0.5,
                             borderRadius: 1,
-                            bgcolor: checked ? "action.selected" : "transparent",
+                            bgcolor: checked
+                              ? "action.selected"
+                              : "transparent",
                           }}
                         >
                           <Checkbox
@@ -684,7 +738,10 @@ export function AddNvrDialog({
                               }
                             />
                           ) : (
-                            <Typography variant="caption" color="text.secondary">
+                            <Typography
+                              variant="caption"
+                              color="text.secondary"
+                            >
                               Ch {ch}
                             </Typography>
                           )}
@@ -698,63 +755,126 @@ export function AddNvrDialog({
 
             <Divider />
 
-            <Grid container spacing={2} alignItems="center">
-              <Grid size={{ xs: 12, sm: 5 }}>
-                <TextField
-                  select
-                  label="Motion Detector"
-                  value={motionDetector}
-                  onChange={(e) =>
-                    setMotionDetector(
-                      e.target.value as BulkNvrPayload["motion_detector"],
-                    )
-                  }
-                  fullWidth
+            <Stack spacing={1.5}>
+              <Stack
+                direction="row"
+                spacing={1}
+                alignItems="center"
+                flexWrap="wrap"
+              >
+                <Typography variant="subtitle2">
+                  Detection &amp; Recording
+                </Typography>
+                <Chip
                   size="small"
-                >
-                  <MenuItem value="background_subtractor">
-                    Background Subtractor
-                  </MenuItem>
-                  <MenuItem value="mog2">MOG2</MenuItem>
-                  <MenuItem value="none">None</MenuItem>
-                </TextField>
+                  variant="outlined"
+                  color="primary"
+                  label="Synced with Recording & Storage defaults"
+                />
+                {recordingDefaults?.mode_label ? (
+                  <Typography variant="caption" color="text.secondary">
+                    Default mode: {recordingDefaults.mode_label}
+                  </Typography>
+                ) : null}
+              </Stack>
+
+              <Grid container spacing={2} alignItems="center">
+                <Grid size={{ xs: 12, sm: 5 }}>
+                  <TextField
+                    select
+                    label="Motion Detector"
+                    value={motionDetector}
+                    onChange={(e) =>
+                      setMotionDetectorOverride(
+                        e.target.value as BulkNvrPayload["motion_detector"],
+                      )
+                    }
+                    fullWidth
+                    size="small"
+                  >
+                    <MenuItem value="background_subtractor">
+                      Background Subtractor
+                    </MenuItem>
+                    <MenuItem value="mog2">MOG2</MenuItem>
+                    <MenuItem value="none">None</MenuItem>
+                  </TextField>
+                </Grid>
+                <Grid size={{ xs: 12, sm: 7 }}>
+                  <Stack spacing={0.25}>
+                    <FormControlLabel
+                      control={
+                        <Switch
+                          checked={
+                            useSubstream && subPathTemplate.trim().length > 0
+                          }
+                          disabled={subPathTemplate.trim().length === 0}
+                          onChange={(e) => setUseSubstream(e.target.checked)}
+                          size="small"
+                        />
+                      }
+                      label="Use Substream for Detection (recommended for multi-channel)"
+                    />
+                    <FormControlLabel
+                      control={
+                        <Switch
+                          checked={enableGo2rtc}
+                          onChange={(e) => setEnableGo2rtc(e.target.checked)}
+                          size="small"
+                        />
+                      }
+                      label="Enable Live View (go2rtc)"
+                    />
+                    <FormControlLabel
+                      control={
+                        <Switch
+                          checked={enableYolo}
+                          onChange={(e) =>
+                            setEnableYoloOverride(e.target.checked)
+                          }
+                          size="small"
+                        />
+                      }
+                      label="Enable AI Detection (YOLO)"
+                    />
+                    <FormControlLabel
+                      control={
+                        <Switch
+                          checked={triggerMotionRecording}
+                          disabled={motionDetector === "none"}
+                          onChange={(e) =>
+                            setTriggerMotionRecordingOverride(e.target.checked)
+                          }
+                          size="small"
+                        />
+                      }
+                      label="Record on Motion"
+                    />
+                    <FormControlLabel
+                      control={
+                        <Switch
+                          checked={continuousRecording}
+                          onChange={(e) =>
+                            setContinuousRecordingOverride(e.target.checked)
+                          }
+                          size="small"
+                        />
+                      }
+                      label="24/7 Continuous Recording"
+                    />
+                  </Stack>
+                </Grid>
               </Grid>
-              <Grid size={{ xs: 12, sm: 7 }}>
-                <Stack spacing={0.25}>
-                  <FormControlLabel
-                    control={
-                      <Switch
-                        checked={useSubstream && subPathTemplate.trim().length > 0}
-                        disabled={subPathTemplate.trim().length === 0}
-                        onChange={(e) => setUseSubstream(e.target.checked)}
-                        size="small"
-                      />
-                    }
-                    label="Use Substream for Detection (recommended for multi-channel)"
-                  />
-                  <FormControlLabel
-                    control={
-                      <Switch
-                        checked={enableGo2rtc}
-                        onChange={(e) => setEnableGo2rtc(e.target.checked)}
-                        size="small"
-                      />
-                    }
-                    label="Enable Live View (go2rtc)"
-                  />
-                  <FormControlLabel
-                    control={
-                      <Switch
-                        checked={enableYolo}
-                        onChange={(e) => setEnableYolo(e.target.checked)}
-                        size="small"
-                      />
-                    }
-                    label="Enable AI Detection (YOLO)"
-                  />
-                </Stack>
-              </Grid>
-            </Grid>
+
+              {continuousRecording &&
+              recordingDefaults &&
+              !globalContinuousStorageEnabled ? (
+                <Alert severity="info">
+                  Continuous Storage retention is currently off in Settings →
+                  Recording &amp; Storage. Enable it there (and restart TNS) for
+                  24/7 continuous footage to be retained.
+                </Alert>
+              ) : null}
+            </Stack>
           </Stack>
         </DialogContent>
         <DialogActions>

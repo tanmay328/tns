@@ -69,6 +69,11 @@ export interface BulkNvrPayload {
   enable_go2rtc: boolean;
   motion_detector: "background_subtractor" | "mog2" | "none";
   enable_yolo: boolean;
+  trigger_motion_recording?: boolean;
+  continuous_recording?: boolean;
+  lookback?: number;
+  idle_timeout?: number;
+  create_event_clip?: boolean;
 }
 
 export interface BulkNvrResponse {
@@ -183,22 +188,24 @@ export const useNvrPresets = (enabled: boolean) =>
 
 export const useProbeNvrChannels = () => {
   const toast = useToast();
-  return useMutation<ProbeNvrResponse, types.APIErrorResponse, ProbeNvrPayload>({
-    mutationFn: async (body) => {
-      const response = await viseronAPI.post<ProbeNvrResponse>(
-        "/nvr/probe",
-        body,
-      );
-      return response.data;
+  return useMutation<ProbeNvrResponse, types.APIErrorResponse, ProbeNvrPayload>(
+    {
+      mutationFn: async (body) => {
+        const response = await viseronAPI.post<ProbeNvrResponse>(
+          "/nvr/probe",
+          body,
+        );
+        return response.data;
+      },
+      onError: (error) => {
+        toast.error(
+          error.response && error.response.data.error
+            ? `Channel probe failed: ${error.response.data.error}`
+            : `Channel probe failed: ${error.message}`,
+        );
+      },
     },
-    onError: (error) => {
-      toast.error(
-        error.response && error.response.data.error
-          ? `Channel probe failed: ${error.response.data.error}`
-          : `Channel probe failed: ${error.message}`,
-      );
-    },
-  });
+  );
 };
 
 export const useAddNvrBulk = () => {
@@ -220,6 +227,8 @@ export const useAddNvrBulk = () => {
         queryClient.invalidateQueries({ queryKey: ["cameras"] }),
         queryClient.invalidateQueries({ queryKey: ["cameras", "failed"] }),
         queryClient.invalidateQueries({ queryKey: ["config"] }),
+        queryClient.invalidateQueries({ queryKey: ["recording", "settings"] }),
+        queryClient.invalidateQueries({ queryKey: ["recording", "playback"] }),
       ]);
     },
     onError: (error) => {
