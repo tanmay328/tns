@@ -112,9 +112,7 @@ class TestRecordingAPI(TestAppBaseAuth):
         with open(self.secrets_path, "w", encoding="utf-8") as secrets_file:
             secrets_file.write("cam_1_pass: secret_pw\n")
 
-    def _fetch_as_role(
-        self, role: Role, path: str, **kwargs: Any
-    ) -> HTTPResponse:
+    def _fetch_as_role(self, role: Role, path: str, **kwargs: Any) -> HTTPResponse:
         """Issue an authenticated API request impersonating a specific Role."""
         user = User(
             name=f"User {role.value}",
@@ -279,9 +277,7 @@ class TestRecordingAPI(TestAppBaseAuth):
             create_resp = self.fetch_with_auth(
                 "/api/v1/recording/directories/create",
                 method="POST",
-                body=json.dumps(
-                    {"parent_path": sub_dir, "folder_name": "nvr_clips"}
-                ),
+                body=json.dumps({"parent_path": sub_dir, "folder_name": "nvr_clips"}),
             )
             assert create_resp.code == HTTPStatus.CREATED
             created = json.loads(create_resp.body)
@@ -352,12 +348,11 @@ class TestRecordingAPI(TestAppBaseAuth):
             loaded = YAML(typ="safe").load(
                 after_storage_text.replace("!secret cam_1_pass", "secret_pw")
             )
-            assert (
+            assert loaded["storage"]["recorder"]["tiers"][0][
+                "path"
+            ] == self.alt_storage_root.replace("\\", "/") or os.path.normpath(
                 loaded["storage"]["recorder"]["tiers"][0]["path"]
-                == self.alt_storage_root.replace("\\", "/")
-                or os.path.normpath(loaded["storage"]["recorder"]["tiers"][0]["path"])
-                == os.path.normpath(self.alt_storage_root)
-            )
+            ) == os.path.normpath(self.alt_storage_root)
             assert (
                 loaded["storage"]["recorder"]["tiers"][0]["events"]["max_age"]["days"]
                 == 14

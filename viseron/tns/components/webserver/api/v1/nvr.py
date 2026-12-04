@@ -167,9 +167,7 @@ def _add_nvr_channels_to_config(
     for ch_spec in payload["channels"]:
         channel_num = int(ch_spec["channel"])
         raw_id = (ch_spec.get("identifier") or "").strip().lower()
-        identifier = (
-            raw_id if raw_id else make_channel_identifier(prefix, channel_num)
-        )
+        identifier = raw_id if raw_id else make_channel_identifier(prefix, channel_num)
         if not _CAMERA_ID_RE.match(identifier):
             skipped.append(
                 {

@@ -221,9 +221,7 @@ class RecordingAPIHandler(BaseAPIHandler):
         """Browse server directories and mounted drives/roots."""
         path = self.request_arguments.get("path")
         try:
-            result = await self.run_in_executor(
-                self._browse_with_current_storage, path
-            )
+            result = await self.run_in_executor(self._browse_with_current_storage, path)
         except (ValueError, NotADirectoryError) as error:
             self.response_error(HTTPStatus.BAD_REQUEST, reason=str(error))
             return
