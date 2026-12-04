@@ -1,0 +1,76 @@
+---
+updated: 2026-12-04T13:40:00+05:30
+base_commit_viseron: 89eb9ad8
+latest_commit_viseron: 5303feec
+---
+
+# Post-Phase 5 Live Testing & UI/Backend Changes
+
+This document tracks all changes made in `viseron/` **after Phase 5 (`89eb9ad8`)** during live Windows native testing and user-requested UI/UX refinements. **Phase 6 (Windows & Ubuntu Linux Installers)** must read this file alongside Phase 1–5 summaries before planning/building the installers.
+
+---
+
+## 1. Native Windows Runtime & Streaming Fixes
+
+1. **`298a7f35` — Dedicated Managed PostgreSQL Port (`55432`)**
+   - **Files:** `viseron/tns/components/storage/const.py`, `viseron/tns/components/webserver/api/v1/system.py`
+   - **Why:** Host machines often already run a PostgreSQL service on `5432`, causing `fe_sendauth: no password supplied` / `KeyError: 'storage'` collisions.
+   - **Change:** Set `DEFAULT_PG_PORT = 55432` for managed PostgreSQL (while keeping external `POSTGRES_DATABASE_URL` fallback at `5432`).
+   - **Installer Note (Phase 6):** Configure the bundled/managed PostgreSQL instance on port `55432` (not `5432`).
+
+2. **`4b23aaac` — Escape Windows Paths in Tornado `/files` Routes & Tier Rollback**
+   - **Files:** `viseron/tns/components/storage/tier_handler.py`, `viseron/tns/components/webserver/tiered_file_handler.py`, `viseron/tns/components/storage/__init__.py`
+   - **Why:** Unescaped Windows paths like `C:\Users\...` caused `re.error: incomplete escape \U` when registering Tornado `/files` regex routes, crashing `event_clips` setup.
+   - **Change:** Added `_normalize_file_handler_pattern()` to escape Windows paths properly, normalized redirect paths in `tiered_file_handler.py`, and added rollback in `Storage.create_tier_handlers`.
+
+3. **`6fa8b94a` — FFmpeg 8/9+ Compatibility (`-vsync 0` Removal)**
+   - **Files:** `viseron/tns/const.py`, `viseron/tns/components/ffmpeg/const.py`
+   - **Why:** Newer FFmpeg builds (8/9+, e.g. FFmpeg 9.0.1 on Windows) fail with `Unrecognized option 'vsync'`.
+   - **Change:** Removed deprecated `-vsync 0` from `CAMERA_INPUT_ARGS`.
+
+4. **`4729bab4` — HLS `init.mp4` Path, `/files` URL Normalization & Stale `go2rtc` Cleanup**
+   - **Files:** `viseron/tns/components/ffmpeg/stream.py`, `viseron/tns/helpers/platform.py`, `viseron/tns/components/webserver/api/v1/events.py`, `viseron/tns/components/webserver/api/v1/hls.py`, `viseron/tns/components/ffmpeg/recorder.py`, `viseron/tns/components/webserver/tiered_file_handler.py`, `viseron/tns/components/storage/fragmenter_process.py`, `viseron/tns/components/go2rtc/__init__.py`
+   - **Why:**
+     - FFmpeg wrote `init.mp4` into the working directory instead of `temp_segments_folder`, causing 404s (`Could not find init.mp4`) in Events playback.
+     - Windows backslashes produced broken `/filesC:\...` URLs for thumbnails and clips.
+     - Crashed/restarted runs left stale `go2rtc.exe` processes holding port `1984`.
+   - **Change:** Added `-hls_fmp4_init_filename <temp_segments_folder>/init.mp4`, introduced shared `to_files_url()`, guarded `FileNotFoundError` in `fragmenter_process.py`, and added `_terminate_stale_go2rtc_processes()` on `go2rtc` startup.
+   - **Installer Note (Phase 6):** Bundle `go2rtc` binary (`go2rtc.exe` on Windows, `go2rtc` on Linux) in `<app>/bin` or `<CONFIG_DIR>/bin`.
+
+5. **`08a6f1b3` — Fix ~55s Windows Event Fragmentation Stall**
+   - **Files:** `viseron/tns/components/storage/fragmenter_process.py`
+   - **Why:** `psutil.Process.open_files()` on Windows stalled ~55 seconds inspecting FFmpeg pipe handles, delaying event clips and thumbnails.
+   - **Change:** Added an `index.m3u8` fast path in `_get_mp4_files_to_fragment()` to identify completed `.m4s` segments directly without calling `open_files()`.
+
+---
+
+## 2. UI / Camera Management & Settings Refinements
+
+6. **`9df87944` — Restore Default Cameras Page Layout**
+   - **Files:** `viseron/frontend/src/pages/Cameras.tsx`
+   - **Why:** User requested the home Cameras page (`/#/`) keep the clean default Viseron card layout without the `4/8/16/32/48/64` grid selector bar.
+   - **Change:** Removed the grid layout bar from `Cameras.tsx` (kept `SurveillanceGridMatrix` `4/8/16/32/48/64` on `/#/live`).
+
+7. **`0f1eecad` — Top-Right "+ Add Camera" Modal & `POST /api/v1/cameras`**
+   - **Files:** `viseron/frontend/src/pages/Cameras.tsx`, `viseron/frontend/src/components/camera/AddCameraDialog.tsx`, `viseron/frontend/src/lib/api/cameras.ts`, `viseron/tns/components/webserver/api/v1/cameras.py`, `viseron/tests/components/webserver/api/v1/test_cameras_add.py`, `viseron/frontend/tests/components/camera/AddCamera.test.tsx`
+   - **Change:**
+     - Added an admin-only **+ Add Camera** button in the top-right of `/#/` opening `AddCameraDialog` (Camera Name, Camera ID, Host/IP, Port, Format RTSP/RTMP/MJPEG, Stream Path with NVR channel hint, Username, Password, Substream Path, Motion Detector, Live View `go2rtc` toggle, AI Detection `yolo` toggle).
+     - Added `POST /api/v1/cameras` (`_add_camera_to_config` using `ruamel.yaml` to preserve comments/`!secret`, percent-encoding credentials in `go2rtc` URLs, updating `ffmpeg.camera`, `nvr`, motion detector, `yolo`, and `go2rtc`).
+
+8. **`89551b34` — "Edit Credentials" Button/Dialog & `GET/PUT /api/v1/cameras/<id>/credentials`**
+   - **Files:** `viseron/frontend/src/components/camera/EditCredentialsDialog.tsx`, `viseron/frontend/src/components/camera/CameraCard.tsx`, `viseron/frontend/src/components/camera/FailedCameraCard.tsx`, `viseron/frontend/src/lib/api/cameras.ts`, `viseron/tns/components/webserver/api/v1/cameras.py`, `viseron/tests/components/webserver/api/v1/test_cameras_credentials.py`
+   - **Change:**
+     - Added an admin-only **Edit Credentials** key icon button to both `CameraCard` and `FailedCameraCard` (so misconfigured/401 cameras can be fixed directly from the UI without editing YAML manually).
+     - Added `GET /api/v1/cameras/<id>/credentials` (never exposes stored password; returns `has_password`) and `PUT /api/v1/cameras/<id>/credentials` (updates `config.yaml`, hot-replaces only that `go2rtc` stream via `PUT /api/streams` without restarting `go2rtc`, and reloads config).
+
+9. **`5303feec` — Remove "Latest Lines" Filter from System Logs**
+   - **Files:** `viseron/frontend/src/pages/settings/Logs.tsx`
+   - **Change:** Removed the `Latest Lines` dropdown (`LINE_OPTIONS` / `lines` state) from the Logs toolbar; requests use the backend default (`DEFAULT_LINES = 500` in `logger.py`).
+
+---
+
+## 3. Known Open Items / Notes for Upcoming Edits & Phase 6
+
+- **Non-disruptive Camera Hot-Add (pending if requested):** `POST /api/v1/cameras` currently calls `go2rtc.restart()` and `reload_config()` (which reloads existing `nvr` domains for ~5–6s). Replacing `go2rtc.restart()` with `PUT /api/streams` and scoping `nvr` reload per identifier will eliminate the brief disconnect on existing cameras.
+- **Default AI Detector (`[DECISION-007]`):** Native configs/installers should default to `yolo` (`yolov8n.pt`) rather than `darknet` unless `.weights`/`.cfg` are explicitly supplied.
+- **Frontend Build:** `viseron/frontend/dist/` is served directly by Tornado `:8888` (no Nginx). Every frontend change requires running `npm run build` in `viseron/frontend` before packaging in Phase 6.

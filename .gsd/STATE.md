@@ -1,5 +1,5 @@
 ---
-updated: 2026-12-04T02:55:00+05:30
+updated: 2026-12-04T13:40:00+05:30
 ---
 
 # Project State
@@ -8,7 +8,7 @@ updated: 2026-12-04T02:55:00+05:30
 
 **Milestone:** v1.0-native
 **Phase:** 6 - Windows & Ubuntu Linux Installers (Phase 5 complete & verified)
-**Status:** ready for `/plan 6` (Windows & Ubuntu native installers)
+**Status:** Post-Phase 5 live testing & refinements in progress (see `.gsd/POST_PHASE_5_CHANGES.md`) — `/plan 6` queued next
 **Plan:** 6.1 (next up)
 
 ## Last Action
@@ -18,9 +18,12 @@ updated: 2026-12-04T02:55:00+05:30
   - Wave 2 (`bf658705`, `46e44a29`, `f9ccd2f0`): Frontend `Super Admin` / `Live View + Playback` / `Live View Only` labels, `RequestAccessDialog`, `ApproveRequestDialog`, `Users` Access Requests tab, `Drawer` & `App` playback guards.
   - Wave 3 (`c7936d13`, `5605cf37`, `89eb9ad8`): Native `/api/v1/system/health` & `/api/v1/health`, `Health.tsx` dashboard, `Header.tsx` offline camera counter, full backend/frontend verification + `viseron/frontend/dist` build.
 
+- **Post-Phase 5 Live Testing & Refinements (`298a7f35`..`5303feec` in `viseron/`):** Documented in `.gsd/POST_PHASE_5_CHANGES.md` (Windows native PostgreSQL `55432` / FFmpeg 9+ / HLS `init.mp4` / `fragmenter_process` fixes, restored default `Cameras.tsx`, `+ Add Camera` modal & API, `Edit Credentials` button/dialog & API, removed `Latest Lines` filter from `Logs.tsx`).
+
 ## Next Steps
 
-1. Run `/plan 6` (or `/research-phase 6`) to plan **Phase 6: Windows & Ubuntu Linux Installers** (`TNS-Surveillance-Setup.exe` and `tns-surveillance.deb` / `install.sh` + `systemd`).
+1. Continue live testing & user refinements (keep updating `.gsd/POST_PHASE_5_CHANGES.md` as changes are made).
+2. When ready for packaging, run `/plan 6` (or `/research-phase 6`) — **must read `.gsd/POST_PHASE_5_CHANGES.md` alongside Phases 1–5** — to plan **Phase 6: Windows & Ubuntu Linux Installers** (`TNS-Surveillance-Setup.exe` and `tns-surveillance.deb` / `install.sh` + `systemd`).
 
 ## Active Decisions
 
