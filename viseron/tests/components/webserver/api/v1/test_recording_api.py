@@ -1,0 +1,628 @@
+"""Tornado API tests for /api/v1/recording/* endpoints and camera/NVR sync."""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+from http import HTTPStatus
+from typing import TYPE_CHECKING, Any
+from unittest.mock import MagicMock, PropertyMock, patch
+
+from urllib.parse import urlencode
+
+import pytest
+from ruamel.yaml import YAML
+
+from tests.components.webserver.common import TestAppBaseAuth
+
+from tns import TNS
+from tns.components import ComponentError, ComponentErrorSource
+from tns.components.storage import Storage
+from tns.components.storage.const import COMPONENT as STORAGE_COMPONENT
+from tns.components.webserver.auth import Role, User
+from tns.const import TEMP_DIR
+from tns.reload import ReloadResult
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from tornado.httpclient import HTTPResponse
+
+RECORDING_CONFIG_PATH_TARGET = "tns.components.webserver.api.v1.recording.CONFIG_PATH"
+RECORDING_RELOAD_TARGET = "tns.components.webserver.api.v1.recording.reload_config"
+CAMERAS_CONFIG_PATH_TARGET = "tns.components.webserver.api.v1.cameras.CONFIG_PATH"
+CAMERAS_RELOAD_TARGET = "tns.components.webserver.api.v1.cameras.reload_config"
+NVR_CONFIG_PATH_TARGET = "tns.components.webserver.api.v1.nvr.CONFIG_PATH"
+NVR_RELOAD_TARGET = "tns.components.webserver.api.v1.nvr.reload_config"
+
+
+@pytest.fixture(autouse=True)
+def mock_storage_for_recording_api() -> Iterator[None]:
+    """Avoid PostgreSQL and storage tier setup during recording API tests."""
+
+    def _fake_storage_setup(vis: TNS, _config: object) -> bool:
+        storage = MagicMock(spec=Storage)
+        storage.camera_requested_files_count = {}
+        vis.data[STORAGE_COMPONENT] = storage
+        return True
+
+    with (
+        patch("tns.components.storage.config._check_path_exists"),
+        patch("tns.components.storage.setup", side_effect=_fake_storage_setup),
+        patch.object(TNS, "start_event_writer"),
+    ):
+        yield
+
+
+class TestRecordingAPI(TestAppBaseAuth):
+    """Test suite for RecordingAPIHandler and camera/NVR recording defaults sync."""
+
+    def setUp(self) -> None:
+        """Create temporary config.yaml and storage directories per test."""
+        super().setUp()
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp_dir.cleanup)
+
+        self.storage_root = os.path.join(self.tmp_dir.name, "recordings_store")
+        os.makedirs(self.storage_root, exist_ok=True)
+        self.alt_storage_root = os.path.join(self.tmp_dir.name, "alt_recordings")
+        os.makedirs(self.alt_storage_root, exist_ok=True)
+
+        self.config_path = os.path.join(self.tmp_dir.name, "config.yaml")
+        self.initial_yaml = (
+            "# TNS recording test config\n"
+            "storage:\n"
+            "  recorder:\n"
+            "    tiers:\n"
+            f"      - path: {self.storage_root}\n"
+            "        events:\n"
+            "          max_age:\n"
+            "            days: 7\n"
+            "ffmpeg:\n"
+            "  camera:\n"
+            "    cam_1:\n"
+            "      name: Front Gate\n"
+            "      host: 192.168.1.10\n"
+            "      port: 554\n"
+            "      path: /stream1\n"
+            "      password: !secret cam_1_pass\n"
+            "    cam_2:\n"
+            "      name: Backyard\n"
+            "      host: 192.168.1.11\n"
+            "      port: 554\n"
+            "      path: /stream1\n"
+            "nvr:\n"
+            "  cam_1:\n"
+            "  cam_2:\n"
+            "background_subtractor:\n"
+            "  motion_detector:\n"
+            "    cameras:\n"
+            "      cam_1:\n"
+            "        fps: 1\n"
+            "        trigger_event_recording: true\n"
+            "      cam_2:\n"
+            "        fps: 1\n"
+            "        trigger_event_recording: true\n"
+        )
+        with open(self.config_path, "w", encoding="utf-8") as cfg_file:
+            cfg_file.write(self.initial_yaml)
+
+        self.secrets_path = os.path.join(self.tmp_dir.name, "secrets.yaml")
+        with open(self.secrets_path, "w", encoding="utf-8") as secrets_file:
+            secrets_file.write("cam_1_pass: secret_pw\n")
+
+    def _fetch_as_role(
+        self, role: Role, path: str, **kwargs: Any
+    ) -> HTTPResponse:
+        """Issue an authenticated API request impersonating a specific Role."""
+        user = User(
+            name=f"User {role.value}",
+            username=f"user_{role.value}",
+            password="pw",
+            role=role,
+        )
+        with (
+            patch(
+                "tns.components.webserver.request_handler.TNSRequestHandler.current_user",
+                new_callable=PropertyMock,
+                return_value=user,
+            ),
+            patch(
+                "tns.components.webserver.request_handler.TNSRequestHandler.validate_access_token",
+                return_value=True,
+            ),
+        ):
+            return self.fetch_with_auth(path, **kwargs)
+
+    def test_recording_endpoints_rbac(self) -> None:
+        """Verify READ/WRITE/ADMIN role enforcement across /api/v1/recording/*."""
+        with (
+            patch(RECORDING_CONFIG_PATH_TARGET, self.config_path),
+            patch(
+                RECORDING_RELOAD_TARGET,
+                return_value=ReloadResult(success=True, restart_required=False),
+            ),
+        ):
+            # Role.READ is forbidden on every recording endpoint, including playback.
+            assert (
+                self._fetch_as_role(
+                    Role.READ, "/api/v1/recording/settings", method="GET"
+                ).code
+                == HTTPStatus.FORBIDDEN
+            )
+            assert (
+                self._fetch_as_role(
+                    Role.READ, "/api/v1/recording/directories", method="GET"
+                ).code
+                == HTTPStatus.FORBIDDEN
+            )
+            assert (
+                self._fetch_as_role(
+                    Role.READ, "/api/v1/recording/playback", method="GET"
+                ).code
+                == HTTPStatus.FORBIDDEN
+            )
+            assert (
+                self._fetch_as_role(
+                    Role.READ,
+                    "/api/v1/recording/playback",
+                    method="PUT",
+                    body=json.dumps({"default_tab": "timeline"}),
+                ).code
+                == HTTPStatus.FORBIDDEN
+            )
+
+            # Role.WRITE can read playback summary, but cannot mutate or edit settings.
+            write_pb_get = self._fetch_as_role(
+                Role.WRITE, "/api/v1/recording/playback", method="GET"
+            )
+            assert write_pb_get.code == HTTPStatus.OK
+            pb_data = json.loads(write_pb_get.body)
+            assert pb_data["playback"]["default_tab"] == "events"
+            assert pb_data["summary"]["camera_count"] == 2
+
+            assert (
+                self._fetch_as_role(
+                    Role.WRITE,
+                    "/api/v1/recording/playback",
+                    method="PUT",
+                    body=json.dumps({"default_tab": "timeline"}),
+                ).code
+                == HTTPStatus.FORBIDDEN
+            )
+            assert (
+                self._fetch_as_role(
+                    Role.WRITE, "/api/v1/recording/settings", method="GET"
+                ).code
+                == HTTPStatus.FORBIDDEN
+            )
+            assert (
+                self._fetch_as_role(
+                    Role.WRITE,
+                    "/api/v1/recording/settings",
+                    method="PUT",
+                    body=json.dumps({"mode": "motion_only"}),
+                ).code
+                == HTTPStatus.FORBIDDEN
+            )
+            assert (
+                self._fetch_as_role(
+                    Role.WRITE, "/api/v1/recording/directories", method="GET"
+                ).code
+                == HTTPStatus.FORBIDDEN
+            )
+
+            # Role.ADMIN succeeds across all endpoints.
+            assert (
+                self.fetch_with_auth("/api/v1/recording/settings", method="GET").code
+                == HTTPStatus.OK
+            )
+            assert (
+                self.fetch_with_auth("/api/v1/recording/directories", method="GET").code
+                == HTTPStatus.OK
+            )
+            assert (
+                self.fetch_with_auth("/api/v1/recording/playback", method="GET").code
+                == HTTPStatus.OK
+            )
+            assert (
+                self.fetch_with_auth(
+                    "/api/v1/recording/playback",
+                    method="PUT",
+                    body=json.dumps({"default_playback_speed": 2}),
+                ).code
+                == HTTPStatus.OK
+            )
+
+    def test_directory_browser_and_safe_creation(self) -> None:
+        """Browse root/subpath, create folders safely, and reject reserved/traversal."""
+        sub_dir = os.path.join(self.tmp_dir.name, "browse_me")
+        child_dir = os.path.join(sub_dir, "camera_archive")
+        os.makedirs(child_dir, exist_ok=True)
+
+        with patch(RECORDING_CONFIG_PATH_TARGET, self.config_path):
+            root_resp = self.fetch_with_auth(
+                "/api/v1/recording/directories", method="GET"
+            )
+            assert root_resp.code == HTTPStatus.OK
+            root_data = json.loads(root_resp.body)
+            assert root_data["is_root"] is True
+            assert len(root_data["roots"]) >= 1
+            assert any(
+                qp["label"] == "Current Storage" for qp in root_data["quick_paths"]
+            )
+
+            sub_resp = self.fetch_with_auth(
+                f"/api/v1/recording/directories?{urlencode({'path': sub_dir})}",
+                method="GET",
+            )
+            assert sub_resp.code == HTTPStatus.OK
+            sub_data = json.loads(sub_resp.body)
+            assert sub_data["is_root"] is False
+            assert sub_data["writable"] is True
+            assert [d["name"] for d in sub_data["directories"]] == ["camera_archive"]
+
+            missing_path = os.path.join(sub_dir, "missing")
+            missing_resp = self.fetch_with_auth(
+                f"/api/v1/recording/directories?{urlencode({'path': missing_path})}",
+                method="GET",
+            )
+            assert missing_resp.code == HTTPStatus.NOT_FOUND
+
+            reserved_browse = self.fetch_with_auth(
+                f"/api/v1/recording/directories?{urlencode({'path': TEMP_DIR})}",
+                method="GET",
+            )
+            assert reserved_browse.code == HTTPStatus.BAD_REQUEST
+
+            create_resp = self.fetch_with_auth(
+                "/api/v1/recording/directories/create",
+                method="POST",
+                body=json.dumps(
+                    {"parent_path": sub_dir, "folder_name": "nvr_clips"}
+                ),
+            )
+            assert create_resp.code == HTTPStatus.CREATED
+            created = json.loads(create_resp.body)
+            assert created["created"] is True
+            assert os.path.isdir(os.path.join(sub_dir, "nvr_clips"))
+
+            traversal_resp = self.fetch_with_auth(
+                "/api/v1/recording/directories/create",
+                method="POST",
+                body=json.dumps({"parent_path": sub_dir, "folder_name": "../escape"}),
+            )
+            assert traversal_resp.code == HTTPStatus.BAD_REQUEST
+
+            reserved_create = self.fetch_with_auth(
+                "/api/v1/recording/directories/create",
+                method="POST",
+                body=json.dumps({"parent_path": "/tmp/tns", "folder_name": "bad"}),
+            )
+            assert reserved_create.code == HTTPStatus.BAD_REQUEST
+
+    def test_put_settings_storage_restart_vs_mode_hot_reload_and_validation(
+        self,
+    ) -> None:
+        """Storage changes require restart; mode changes hot-reload; errors are 400."""
+        with (
+            patch(RECORDING_CONFIG_PATH_TARGET, self.config_path),
+            patch(
+                RECORDING_RELOAD_TARGET,
+                return_value=ReloadResult(success=True, restart_required=False),
+            ) as mock_reload,
+        ):
+            # Validation failure must return 400 and leave config.yaml untouched.
+            bad_resp = self.fetch_with_auth(
+                "/api/v1/recording/settings",
+                method="PUT",
+                body=json.dumps({"storage": {"recorder_path": "/tmp/tns"}}),
+            )
+            assert bad_resp.code == HTTPStatus.BAD_REQUEST
+            mock_reload.assert_not_called()
+            with open(self.config_path, encoding="utf-8") as cfg_file:
+                assert cfg_file.read() == self.initial_yaml
+
+            # Changing storage path updates tier 0 and sets restart_required: true.
+            storage_resp = self.fetch_with_auth(
+                "/api/v1/recording/settings",
+                method="PUT",
+                body=json.dumps(
+                    {
+                        "storage": {
+                            "recorder_path": self.alt_storage_root,
+                            "sync_snapshots_path": True,
+                            "events": {"max_age_days": 14},
+                        }
+                    }
+                ),
+            )
+            assert storage_resp.code == HTTPStatus.OK
+            storage_body = json.loads(storage_resp.body)
+            assert storage_body["success"] is True
+            assert storage_body["storage_changed"] is True
+            assert storage_body["restart_required"] is True
+            mock_reload.assert_called_once_with(self.vis)
+
+            with open(self.config_path, encoding="utf-8") as cfg_file:
+                after_storage_text = cfg_file.read()
+            assert "# TNS recording test config" in after_storage_text
+            assert "!secret cam_1_pass" in after_storage_text
+            loaded = YAML(typ="safe").load(
+                after_storage_text.replace("!secret cam_1_pass", "secret_pw")
+            )
+            assert (
+                loaded["storage"]["recorder"]["tiers"][0]["path"]
+                == self.alt_storage_root.replace("\\", "/")
+                or os.path.normpath(loaded["storage"]["recorder"]["tiers"][0]["path"])
+                == os.path.normpath(self.alt_storage_root)
+            )
+            assert (
+                loaded["storage"]["recorder"]["tiers"][0]["events"]["max_age"]["days"]
+                == 14
+            )
+
+            # Mode switch to ai_yolo without touching storage hot-reloads cleanly.
+            mock_reload.reset_mock()
+            yolo_resp = self.fetch_with_auth(
+                "/api/v1/recording/settings",
+                method="PUT",
+                body=json.dumps({"mode": "ai_yolo"}),
+            )
+            assert yolo_resp.code == HTTPStatus.OK
+            yolo_body = json.loads(yolo_resp.body)
+            assert yolo_body["success"] is True
+            assert yolo_body["storage_changed"] is False
+            assert yolo_body["restart_required"] is False
+            assert yolo_body["settings"]["mode"] == "ai_yolo"
+            assert yolo_body["settings"]["cameras"]["cam_1"]["yolo"]["enabled"] is True
+            mock_reload.assert_called_once_with(self.vis)
+
+            # Switch back to motion_only hot-reloads cleanly as well.
+            mock_reload.reset_mock()
+            motion_resp = self.fetch_with_auth(
+                "/api/v1/recording/settings",
+                method="PUT",
+                body=json.dumps({"mode": "motion_only"}),
+            )
+            assert motion_resp.code == HTTPStatus.OK
+            motion_body = json.loads(motion_resp.body)
+            assert motion_body["storage_changed"] is False
+            assert motion_body["restart_required"] is False
+            assert motion_body["settings"]["mode"] == "motion_only"
+            assert (
+                motion_body["settings"]["cameras"]["cam_1"]["motion_detector"][
+                    "trigger_event_recording"
+                ]
+                is True
+            )
+            mock_reload.assert_called_once_with(self.vis)
+
+        # Failed reload returns 400 with serialized errors.
+        failed_reload = ReloadResult(
+            success=False,
+            restart_required=False,
+            errors=[
+                ComponentError(
+                    source=ComponentErrorSource.VALIDATION,
+                    message="Simulated reload error",
+                    component_name="yolo",
+                )
+            ],
+        )
+        with (
+            patch(RECORDING_CONFIG_PATH_TARGET, self.config_path),
+            patch(RECORDING_RELOAD_TARGET, return_value=failed_reload),
+        ):
+            fail_resp = self.fetch_with_auth(
+                "/api/v1/recording/settings",
+                method="PUT",
+                body=json.dumps({"mode": "ai_yolo"}),
+            )
+            assert fail_resp.code == HTTPStatus.BAD_REQUEST
+            fail_body = json.loads(fail_resp.body)
+            assert fail_body["success"] is False
+            assert fail_body["errors"][0]["message"] == "Simulated reload error"
+
+    def test_put_camera_recording_override_hot_reloads(self) -> None:
+        """Per-camera recording override updates only target camera and hot-reloads."""
+        with (
+            patch(RECORDING_CONFIG_PATH_TARGET, self.config_path),
+            patch(
+                RECORDING_RELOAD_TARGET,
+                return_value=ReloadResult(success=True, restart_required=False),
+            ) as mock_reload,
+        ):
+            missing_resp = self.fetch_with_auth(
+                "/api/v1/recording/cameras/nonexistent",
+                method="PUT",
+                body=json.dumps({"mode": "ai_yolo"}),
+            )
+            assert missing_resp.code == HTTPStatus.NOT_FOUND
+            mock_reload.assert_not_called()
+
+            cam_resp = self.fetch_with_auth(
+                "/api/v1/recording/cameras/cam_2",
+                method="PUT",
+                body=json.dumps(
+                    {
+                        "mode": "ai_yolo",
+                        "lookback": 12,
+                        "idle_timeout": 25,
+                    }
+                ),
+            )
+            assert cam_resp.code == HTTPStatus.OK
+            cam_body = json.loads(cam_resp.body)
+            assert cam_body["success"] is True
+            assert cam_body["camera_identifier"] == "cam_2"
+            assert cam_body["restart_required"] is False
+            assert cam_body["camera"]["mode"] == "ai_yolo"
+            assert cam_body["camera"]["lookback"] == 12
+            assert cam_body["camera"]["idle_timeout"] == 25
+            assert cam_body["settings"]["cameras"]["cam_1"]["mode"] == "motion_only"
+            mock_reload.assert_called_once_with(self.vis)
+
+    def test_playback_settings_persist_without_reload(self) -> None:
+        """PUT /recording/playback persists preferences with zero reload/restart."""
+        with (
+            patch(RECORDING_CONFIG_PATH_TARGET, self.config_path),
+            patch(RECORDING_RELOAD_TARGET) as mock_reload,
+        ):
+            bad_speed = self.fetch_with_auth(
+                "/api/v1/recording/playback",
+                method="PUT",
+                body=json.dumps({"default_playback_speed": True}),
+            )
+            assert bad_speed.code == HTTPStatus.BAD_REQUEST
+
+            put_resp = self.fetch_with_auth(
+                "/api/v1/recording/playback",
+                method="PUT",
+                body=json.dumps(
+                    {
+                        "default_tab": "timeline",
+                        "default_playback_speed": 2,
+                        "group_cameras": True,
+                    }
+                ),
+            )
+            assert put_resp.code == HTTPStatus.OK
+            put_data = json.loads(put_resp.body)
+            assert put_data["restart_required"] is False
+            assert put_data["playback"]["default_tab"] == "timeline"
+            assert put_data["playback"]["default_playback_speed"] == 2
+            assert put_data["playback"]["group_cameras"] is True
+            assert "summary" in put_data
+            mock_reload.assert_not_called()
+
+            get_resp = self.fetch_with_auth("/api/v1/recording/playback", method="GET")
+            assert get_resp.code == HTTPStatus.OK
+            get_data = json.loads(get_resp.body)
+            assert get_data["playback"]["default_tab"] == "timeline"
+            assert get_data["playback"]["default_playback_speed"] == 2
+            assert get_data["summary"]["events_enabled"] is True
+
+    def test_post_cameras_and_nvr_bulk_sync_recording_defaults(self) -> None:
+        """POST /cameras and /nvr/bulk sync recording triggers and saved defaults."""
+        with (
+            patch(RECORDING_CONFIG_PATH_TARGET, self.config_path),
+            patch(CAMERAS_CONFIG_PATH_TARGET, self.config_path),
+            patch(NVR_CONFIG_PATH_TARGET, self.config_path),
+            patch(
+                RECORDING_RELOAD_TARGET,
+                return_value=ReloadResult(success=True, restart_required=False),
+            ),
+            patch(CAMERAS_RELOAD_TARGET),
+            patch(NVR_RELOAD_TARGET),
+        ):
+            # Save global defaults first via PUT /recording/settings.
+            save_resp = self.fetch_with_auth(
+                "/api/v1/recording/settings",
+                method="PUT",
+                body=json.dumps(
+                    {
+                        "mode": "motion_only",
+                        "lookback": 9,
+                        "idle_timeout": 18,
+                        "yolo": {
+                            "model_path": "yolov8s.pt",
+                            "scan_on_motion_only": False,
+                            "labels": [
+                                {
+                                    "label": "car",
+                                    "confidence": 0.65,
+                                    "trigger_event_recording": True,
+                                }
+                            ],
+                        },
+                    }
+                ),
+            )
+            assert save_resp.code == HTTPStatus.OK
+
+            # Add motion-only camera via POST /api/v1/cameras.
+            cam_resp = self.fetch_with_auth(
+                "/api/v1/cameras",
+                method="POST",
+                body=json.dumps(
+                    {
+                        "identifier": "cam_motion_new",
+                        "name": "Side Door",
+                        "host": "192.168.1.30",
+                        "port": 554,
+                        "path": "/live",
+                        "enable_yolo": False,
+                    }
+                ),
+            )
+            assert cam_resp.code == HTTPStatus.CREATED
+
+            # Add YOLO-enabled camera via POST /api/v1/cameras.
+            yolo_cam_resp = self.fetch_with_auth(
+                "/api/v1/cameras",
+                method="POST",
+                body=json.dumps(
+                    {
+                        "identifier": "cam_yolo_new",
+                        "name": "Driveway",
+                        "host": "192.168.1.31",
+                        "port": 554,
+                        "path": "/live",
+                        "enable_yolo": True,
+                        "trigger_motion_recording": False,
+                    }
+                ),
+            )
+            assert yolo_cam_resp.code == HTTPStatus.CREATED
+
+            # Bulk-add NVR channels with explicit lookback override.
+            nvr_resp = self.fetch_with_auth(
+                "/api/v1/nvr/bulk",
+                method="POST",
+                body=json.dumps(
+                    {
+                        "nvr_name": "Lobby NVR",
+                        "identifier_prefix": "lobby_nvr",
+                        "host": "192.168.1.40",
+                        "port": 554,
+                        "path_template": "/ch{ch}",
+                        "channels": [{"channel": 1}],
+                        "enable_yolo": False,
+                        "lookback": 15,
+                    }
+                ),
+            )
+            assert nvr_resp.code == HTTPStatus.CREATED
+
+        with open(self.config_path, encoding="utf-8") as cfg_file:
+            raw_text = cfg_file.read()
+        loaded = YAML(typ="safe").load(
+            raw_text.replace("!secret cam_1_pass", "secret_pw")
+        )
+
+        # Motion-only camera inherits lookback/idle_timeout and trigger_event_recording.
+        md_cams = loaded["background_subtractor"]["motion_detector"]["cameras"]
+        assert md_cams["cam_motion_new"]["trigger_event_recording"] is True
+        assert loaded["ffmpeg"]["camera"]["cam_motion_new"]["recorder"]["lookback"] == 9
+        assert (
+            loaded["ffmpeg"]["camera"]["cam_motion_new"]["recorder"]["idle_timeout"]
+            == 18
+        )
+
+        # YOLO camera pulls saved model_path, labels, confidence, scan_on_motion_only.
+        assert md_cams["cam_yolo_new"]["trigger_event_recording"] is False
+        assert loaded["yolo"]["object_detector"]["model_path"] == "yolov8s.pt"
+        yolo_cam_cfg = loaded["yolo"]["object_detector"]["cameras"]["cam_yolo_new"]
+        assert yolo_cam_cfg["scan_on_motion_only"] is False
+        assert yolo_cam_cfg["labels"][0]["label"] == "car"
+        assert yolo_cam_cfg["labels"][0]["confidence"] == 0.65
+
+        # NVR channel inherits trigger_event_recording and explicit lookback override.
+        assert md_cams["lobby_nvr_ch1"]["trigger_event_recording"] is True
+        assert loaded["ffmpeg"]["camera"]["lobby_nvr_ch1"]["recorder"]["lookback"] == 15
+        assert (
+            loaded["ffmpeg"]["camera"]["lobby_nvr_ch1"]["recorder"]["idle_timeout"]
+            == 18
+        )
