@@ -1,7 +1,12 @@
+import Alert from "@mui/material/Alert";
+import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
+import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Dayjs } from "dayjs";
 import { memo, useLayoutEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 
 import { useFilteredCameras } from "components/camera/useCameraStore";
 import { EventTableItem } from "components/events/events/EventTableItem";
@@ -11,7 +16,9 @@ import {
   useTimespansRef,
 } from "components/events/utils";
 import { Loading } from "components/loading/Loading";
+import { useAuthContext } from "context/AuthContext";
 import { useEventsMultiple } from "lib/api/events";
+import { useRecordingPlayback } from "lib/api/recording";
 import { objIsEmpty } from "lib/helpers";
 import { getDateStringFromDayjs } from "lib/helpers/dates";
 import * as types from "lib/types";
@@ -68,6 +75,12 @@ type EventTableProps = {
 
 export const EventTable = memo(({ parentRef, date }: EventTableProps) => {
   const dateString = getDateStringFromDayjs(date);
+  const { auth, user } = useAuthContext();
+  const canReadPlayback =
+    !auth.enabled || user?.role === "admin" || user?.role === "write";
+  const isAdmin = !auth.enabled || user?.role === "admin";
+  const playbackQuery = useRecordingPlayback(canReadPlayback);
+
   const [elementHeight, setElementHeight] = useState<number | null>(null);
   const filteredCameras = useFilteredCameras();
   const eventsQueries = useEventsMultiple({
@@ -100,10 +113,47 @@ export const EventTable = memo(({ parentRef, date }: EventTableProps) => {
   }
 
   if (!eventsQueries.data || objIsEmpty(eventsQueries.data)) {
+    const summary = playbackQuery.data?.summary;
+    let guidanceMessage: string | null = null;
+    if (summary) {
+      if (summary.mode === "off") {
+        guidanceMessage =
+          "Recording is currently Off. Enable Motion, 24/7 Continuous, or AI (YOLO) recording to capture events.";
+      } else if (
+        summary.mode === "continuous_only" ||
+        (summary.continuous_enabled && !summary.events_enabled)
+      ) {
+        guidanceMessage =
+          "24/7 Continuous Only mode is active (no motion/AI event triggers). Switch to the Timeline tab to scrub continuous video.";
+      } else {
+        guidanceMessage = `Waiting for motion or AI object triggers on ${dateString}. Active mode: ${summary.mode_label}.`;
+      }
+    }
+
     return (
-      <Typography align="center" padding={2}>
-        No Events found for {dateString}.
-      </Typography>
+      <Box sx={{ p: 2 }}>
+        <Typography align="center" sx={{ mb: guidanceMessage ? 1.5 : 0 }}>
+          No Events found for {dateString}.
+        </Typography>
+        {guidanceMessage ? (
+          <Alert severity={summary?.mode === "off" ? "warning" : "info"}>
+            <Stack spacing={1} alignItems="flex-start">
+              <Typography variant="body2">{guidanceMessage}</Typography>
+              {isAdmin ? (
+                <Button
+                  component={Link}
+                  to="/settings/recording"
+                  size="small"
+                  variant="outlined"
+                  color="inherit"
+                >
+                  Configure Recording
+                </Button>
+              ) : null}
+            </Stack>
+          </Alert>
+        ) : null}
+      </Box>
     );
   }
   return (

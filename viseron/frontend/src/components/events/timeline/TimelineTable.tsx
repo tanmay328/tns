@@ -1,5 +1,11 @@
+import Alert from "@mui/material/Alert";
+import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
+import Stack from "@mui/material/Stack";
+import Typography from "@mui/material/Typography";
 import { Dayjs } from "dayjs";
 import { memo, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import ServerDown from "svg/undraw/server_down.svg?react";
 import { useShallow } from "zustand/react/shallow";
 
@@ -20,8 +26,10 @@ import {
   useTimespans,
 } from "components/events/utils";
 import { Loading } from "components/loading/Loading";
+import { useAuthContext } from "context/AuthContext";
 import { ViseronContext } from "context/ViseronContext";
 import { useEventsMultiple } from "lib/api/events";
+import { useRecordingPlayback } from "lib/api/recording";
 import { objHasValues } from "lib/helpers";
 import { DATE_FORMAT, getDayjs } from "lib/helpers/dates";
 import * as types from "lib/types";
@@ -98,6 +106,12 @@ type TimelineTableProps = {
   date: Dayjs;
 };
 export const TimelineTable = memo(({ parentRef, date }: TimelineTableProps) => {
+  const { auth, user } = useAuthContext();
+  const canReadPlayback =
+    !auth.enabled || user?.role === "admin" || user?.role === "write";
+  const isAdmin = !auth.enabled || user?.role === "admin";
+  const playbackQuery = useRecordingPlayback(canReadPlayback);
+
   const containerRef = useRef<HTMLDivElement | null>(null);
   const startRef = useRef<number>(calculateStart(date));
   const endRef = useRef<number>(calculateEnd(date));
@@ -166,37 +180,79 @@ export const TimelineTable = memo(({ parentRef, date }: TimelineTableProps) => {
   }
 
   firstRender.current = false;
+
+  const summary = playbackQuery.data?.summary;
+  const isTimelineEmpty =
+    !eventsQueries.isLoading &&
+    (!eventsData.current || eventsData.current.length === 0) &&
+    availableTimespans.length === 0;
+
+  let timelineGuidance: string | null = null;
+  if (isTimelineEmpty && summary) {
+    if (summary.mode === "off") {
+      timelineGuidance =
+        "Recording is currently Off (24/7 Continuous and event triggers are disabled). Enable Motion, 24/7 Continuous, or AI (YOLO) in Recording & Storage to populate the timeline.";
+    } else if (!summary.continuous_enabled) {
+      timelineGuidance =
+        "24/7 Continuous recording is currently disabled — Timeline shows event clips only. Enable 24/7 Continuous mode in Recording & Storage for full-day scrubbing.";
+    } else {
+      timelineGuidance = `No timeline footage or events recorded yet for this date. Active mode: ${summary.mode_label}.`;
+    }
+  }
+
   return (
-    <div
-      ref={containerRef}
-      onClick={(event) =>
-        timelineClick(
-          event,
-          containerRef,
-          startRef,
-          endRef,
-          setRequestedTimestamp,
-        )
-      }
-    >
-      <div style={{ position: "relative" }}>
-        <ProgressLine
+    <>
+      {timelineGuidance ? (
+        <Box sx={{ px: 1, pb: 1 }}>
+          <Alert severity={summary?.mode === "off" ? "warning" : "info"}>
+            <Stack spacing={1} alignItems="flex-start">
+              <Typography variant="body2">{timelineGuidance}</Typography>
+              {isAdmin ? (
+                <Button
+                  component={Link}
+                  to="/settings/recording"
+                  size="small"
+                  variant="outlined"
+                  color="inherit"
+                >
+                  Configure Recording
+                </Button>
+              ) : null}
+            </Stack>
+          </Alert>
+        </Box>
+      ) : null}
+      <div
+        ref={containerRef}
+        onClick={(event) =>
+          timelineClick(
+            event,
+            containerRef,
+            startRef,
+            endRef,
+            setRequestedTimestamp,
+          )
+        }
+      >
+        <div style={{ position: "relative" }}>
+          <ProgressLine
+            containerRef={containerRef}
+            startRef={startRef}
+            endRef={endRef}
+          />
+        </div>
+        <HoverLine
           containerRef={containerRef}
           startRef={startRef}
           endRef={endRef}
         />
+        <VirtualList
+          parentRef={parentRef}
+          startRef={startRef}
+          endRef={endRef}
+          timelineItems={timelineItems}
+        />
       </div>
-      <HoverLine
-        containerRef={containerRef}
-        startRef={startRef}
-        endRef={endRef}
-      />
-      <VirtualList
-        parentRef={parentRef}
-        startRef={startRef}
-        endRef={endRef}
-        timelineItems={timelineItems}
-      />
-    </div>
+    </>
   );
 });
