@@ -6,7 +6,7 @@ import logging
 import os
 import re
 from http import HTTPStatus
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import voluptuous as vol
 from ruamel.yaml import YAML
@@ -22,7 +22,11 @@ from tns.helpers.nvr_presets import (
     probe_nvr_channels,
     render_channel_path,
 )
+from tns.helpers.recording_config import apply_recording_defaults_to_camera
 from tns.reload import reload_config
+
+if TYPE_CHECKING:
+    from tns import TNS
 
 LOGGER = logging.getLogger(__name__)
 
@@ -84,6 +88,15 @@ BULK_NVR_SCHEMA = vol.Schema(
             ["background_subtractor", "mog2", "none"]
         ),
         vol.Optional("enable_yolo", default=False): bool,
+        vol.Optional("trigger_motion_recording"): vol.Maybe(bool),
+        vol.Optional("continuous_recording"): vol.Maybe(bool),
+        vol.Optional("lookback"): vol.Maybe(
+            vol.All(vol.Coerce(int), vol.Range(min=0, max=120))
+        ),
+        vol.Optional("idle_timeout"): vol.Maybe(
+            vol.All(vol.Coerce(int), vol.Range(min=0, max=600))
+        ),
+        vol.Optional("create_event_clip"): vol.Maybe(bool),
     }
 )
 
@@ -99,7 +112,7 @@ def _ensure_map(parent: CommentedMap, key: str) -> CommentedMap:
 
 
 def _add_nvr_channels_to_config(
-    config_path: str, payload: dict[str, Any]
+    config_path: str, payload: dict[str, Any], vis: TNS | None = None
 ) -> dict[str, Any]:
     """Write multiple NVR/DVR channels into config.yaml in a single atomic save."""
     yaml_rt = YAML(typ="rt")
@@ -136,12 +149,11 @@ def _add_nvr_channels_to_config(
         md_domain = _ensure_map(md_root, "motion_detector")
         md_cams = _ensure_map(md_domain, "cameras")
 
+    yolo_domain = None
     yolo_cams = None
     if enable_yolo:
         yolo_root = _ensure_map(data, "yolo")
         yolo_domain = _ensure_map(yolo_root, "object_detector")
-        if "model_path" not in yolo_domain:
-            yolo_domain["model_path"] = "yolov8n.pt"
         yolo_cams = _ensure_map(yolo_domain, "cameras")
 
     streams_cfg = None
@@ -206,21 +218,26 @@ def _add_nvr_channels_to_config(
         cameras_cfg[identifier] = cam_entry
         nvr_cfg[identifier] = CommentedMap()
 
+        md_cam = None
         if md_cams is not None:
             md_cam = CommentedMap()
-            md_cam["fps"] = 1
             md_cams[identifier] = md_cam
 
+        yolo_cam = None
         if yolo_cams is not None:
             yolo_cam = CommentedMap()
-            yolo_cam["fps"] = 1
-            yolo_cam["scan_on_motion_only"] = motion_detector != "none"
-            label_entry = CommentedMap()
-            label_entry["label"] = "person"
-            label_entry["confidence"] = 0.75
-            label_entry["trigger_event_recording"] = True
-            yolo_cam["labels"] = [label_entry]
             yolo_cams[identifier] = yolo_cam
+
+        apply_recording_defaults_to_camera(
+            vis=vis,
+            payload=payload,
+            cam_entry=cam_entry,
+            motion_detector=motion_detector,
+            enable_yolo=enable_yolo,
+            md_cam=md_cam,
+            yolo_domain=yolo_domain,
+            yolo_cam=yolo_cam,
+        )
 
         if streams_cfg is not None:
             streams_cfg[identifier] = [
@@ -307,7 +324,7 @@ class NvrAPIHandler(BaseAPIHandler):
         """Bulk-add NVR/DVR channels to config.yaml and hot-reload cleanly."""
         try:
             result = await self.run_in_executor(
-                _add_nvr_channels_to_config, CONFIG_PATH, self.json_body
+                _add_nvr_channels_to_config, CONFIG_PATH, self.json_body, self._vis
             )
         except ValueError as error:
             self.response_error(HTTPStatus.BAD_REQUEST, reason=str(error))
