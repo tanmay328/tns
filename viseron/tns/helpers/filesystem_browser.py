@@ -243,8 +243,9 @@ def browse_directory(
             "roots": roots,
         }
 
-    resolved = _normalize_browse_path(path)
-    if _is_reserved_path(resolved):
+    raw_stripped = path.strip()
+    resolved = _normalize_browse_path(raw_stripped)
+    if _is_reserved_path(raw_stripped) or _is_reserved_path(resolved):
         raise ValueError(
             f"Path '{resolved}' is a reserved temporary directory and cannot be used"
         )
@@ -310,8 +311,9 @@ def create_directory_safe(parent_path: str, folder_name: str) -> dict[str, Any]:
     if clean_name.upper() in _WINDOWS_RESERVED_NAMES:
         raise ValueError(f"Folder name '{clean_name}' is reserved by the OS")
 
-    parent_resolved = _normalize_browse_path(parent_path)
-    if _is_reserved_path(parent_resolved):
+    parent_stripped = parent_path.strip()
+    parent_resolved = _normalize_browse_path(parent_stripped)
+    if _is_reserved_path(parent_stripped) or _is_reserved_path(parent_resolved):
         raise ValueError(
             f"Parent path '{parent_resolved}' is a reserved temporary directory"
         )

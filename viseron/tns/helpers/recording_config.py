@@ -1003,6 +1003,8 @@ def _normalize_storage_payload(
     ).strip()
     if not raw_rec_path:
         raise ValueError("recorder_path cannot be empty")
+    if _is_reserved_path(raw_rec_path):
+        raise ValueError(f"Storage path '{raw_rec_path}' is a reserved temporary path")
     recorder_path = normalize_tier_path(_normalize_browse_path(raw_rec_path))
 
     sync_snapshots = bool(
@@ -1016,6 +1018,10 @@ def _normalize_storage_payload(
         ).strip()
         if not raw_snap_path:
             snapshots_path = recorder_path
+        elif _is_reserved_path(raw_snap_path):
+            raise ValueError(
+                f"Storage path '{raw_snap_path}' is a reserved temporary path"
+            )
         else:
             snapshots_path = normalize_tier_path(_normalize_browse_path(raw_snap_path))
 
