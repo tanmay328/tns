@@ -85,3 +85,9 @@ This document tracks all changes made in `viseron/` **after Phase 5 (`89eb9ad8`)
    - **Change:** Removed stale gitlink and nested `viseron/.git` (231 MB upstream history) so `viseron/` and `.gsd/` live together in one single Git repository (`tanmay328/tns`), keeping `viseron/.gitignore` intact and ignoring `viseron_old/` and `init.mp4` in root `.gitignore`.
    - **Installer Note (Phase 6):** A single `git clone https://github.com/tanmay328/tns.git` now contains both `.gsd/` and the full `viseron/` codebase cleanly.
 
+13. **Consolidated Single Root `.gitignore` & Workspace Cleanup**
+   - **Files:** `.gitignore`, removed `viseron/.gitignore`, `viseron/config/.gitignore`, `viseron/docs/.gitignore` (and deleted local untracked `viseron_old/`, `viseron/.gsd/`, `viseron/.agent/`, `viseron/.agents/`, `viseron/.gemini/`, `viseron/GSD/`)
+   - **Why:** Upstream Viseron used a 140-line `*` + `!` whitelist `.gitignore` inside `viseron/` alongside separate `.gitignore` files in root, `config/`, and `docs/`, and stale untracked GSD/reference folders caused IDE Source Control clutter.
+   - **Change:** Replaced all nested `.gitignore` files with a single standard blacklist `.gitignore` at the workspace root specifying only ignored build/cache/runtime/local paths.
+   - **Installer Note (Phase 6):** New top-level folders (such as `installers/` or new modules inside `viseron/`) are now tracked automatically without needing whitelist entries.
+

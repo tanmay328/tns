@@ -1,14 +1,41 @@
-# Local Python / Node / OS artifacts
+# Python
 __pycache__/
-*.pyc
+*.py[cod]
+*.egg-info/
 .venv/
 venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Node / Frontend / Docs build artifacts
 node_modules/
 dist/
 build/
+coverage/
+.vite/
+.docusaurus/
+.cache-loader/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+
+# Local runtime, binaries, and reference copies
+viseron/config/
+viseron/client/
+viseron/server/
+viseron/docker/jetson-orin/input/
+viseron_old/
+init.mp4
+*.log
+
+# OS artifacts
 .DS_Store
 Thumbs.db
-init.mp4
-
-# Local reference copy (never tracked)
-viseron_old/
