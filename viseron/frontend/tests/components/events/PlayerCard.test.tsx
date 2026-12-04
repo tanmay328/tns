@@ -55,7 +55,26 @@ vi.mock("components/player/CustomControls", () => ({
 describe("PlayerCard", () => {
   afterEach(() => {
     useHlsStore.setState({ hlsRefs: [] });
-    useReferencePlayerStore.setState({ isMuted: true });
+    useReferencePlayerStore.setState({ isMuted: true, playbackSpeed: 1 });
+  });
+
+  it("syncs non-1x default playbackSpeed to newly loaded media elements", () => {
+    const media = {
+      currentTime: 100,
+      duration: 200,
+      playbackRate: 1,
+      volume: 1,
+      muted: true,
+      paused: true,
+    };
+    useReferencePlayerStore.setState({ playbackSpeed: 2 });
+    useHlsStore.setState({
+      hlsRefs: [{ current: { media } }] as never,
+    });
+
+    renderWithContext(<PlayerCard />);
+
+    expect(media.playbackRate).toBe(2);
   });
 
   it.each([
