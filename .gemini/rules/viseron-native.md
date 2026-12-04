@@ -22,3 +22,10 @@
 ## 4. UI & Installer Synchronization
 - Frontend edits happen in `viseron/frontend/src/` (React 19 + TypeScript + MUI v7 + Zustand + TanStack Query). Verify with `npm run lint`, `npm run test`, and `npm run build`.
 - Any dependency or service lifecycle change must update both `installers/windows/` and `installers/ubuntu/` specifications/scripts and `.gsd/REQUIREMENTS.md`.
+
+## 5. Native Runtime & Packaging Invariants (Empirically Verified)
+- **Dedicated Managed PostgreSQL Port (`55432`)**: TNS's managed local PostgreSQL cluster defaults to port `55432` (`DEFAULT_PG_PORT = 55432` in `tns/components/storage/const.py`) so it never collides with an existing host PostgreSQL service on `5432`. External `POSTGRES_DATABASE_URL` strings without an explicit port still default to `5432`.
+- **Bundled `go2rtc` Binary**: Installers (Windows & Ubuntu) and local setups must place `go2rtc` (`go2rtc.exe` / `go2rtc`) in an auto-discovered binary folder (`<app>/bin`, `native/bin`, or `<CONFIG_DIR>/bin`) or set `TNS_GO2RTC_BIN`. Never assume `go2rtc` lives in `viseron/server/bin/`.
+- **Windows Path Escaping in Tornado Routes**: Any filesystem path passed into a Tornado URL regex or redirect (e.g., `/files` routes in `storage/tier_handler.py` and redirects in `webserver/tiered_file_handler.py`) MUST convert `\` to `/` and escape the path prefix (`re.escape(...)`) so `C:\Users\...` never throws `re.error: incomplete escape \U`. Always roll back partial tier dictionaries if camera setup fails.
+- **Default Native Object Detector (`yolo` over `darknet`)**: Keep `darknet` supported for legacy `.weights`/`.cfg`/OpenVINO parity, but default native configs, starter templates, and installer examples to **`yolo` (Ultralytics `yolov8n.pt`, auto-downloading)** rather than `darknet` (which previously relied on Docker-bundled `/detectors/models/darknet/default.weights` and blocks `nvr` startup when weights are absent).
+- **RTSP Special Characters in `go2rtc`**: When generating or documenting `go2rtc: streams:` RTSP URLs, percent-encode reserved characters in credentials (e.g., `@` -> `%40`).

@@ -29,8 +29,10 @@ updated: 2026-12-04T02:55:00+05:30
 | Workspace layout | Keep `viseron/` as upstream git repo; root `tns` holds `.gsd/`, rules, `assets/`, `native/`, `installers/` | 2026-12-03 | All phases |
 | Replace Nginx natively | Serve `frontend/dist` and `/live` WS proxy directly from Tornado on port `8888` | 2026-12-03 | Phase 2, 4, 5 |
 | Windows multiprocessing | Use `spawn` on `win32` and `forkserver` on POSIX via `child_process_context.py` | 2026-12-03 | Phase 1 |
-| Native DB strategy | Support native local PostgreSQL 16 service (`tns` DB) + external `POSTGRES_DATABASE_URL` | 2026-12-03 | Phase 2, 5 |
+| Native DB strategy | Support native local PostgreSQL 16 service (`tns` DB on dedicated default port `55432` to avoid host `5432` conflicts) + external `POSTGRES_DATABASE_URL` | 2026-12-04 | Phase 2, 5, 6 |
 | TNS Rebrand | Backend `viseron` -> `tns`/`TNS` in Plan 1.1; Frontend `"TNS Surveillance"` + `assets/tns-logo.png` in Phase 4 | 2026-12-03 | Phase 1, 4, 5 |
+| Default native AI detector | Keep `darknet` for legacy `.weights`/`.cfg`, but default native configs/installers to `yolo` (`yolov8n.pt`, auto-downloads via `ultralytics`) so missing Darknet weights never block `nvr` | 2026-12-04 | Phase 6 |
+| Native binaries & URL paths | Bundle `go2rtc` in `<app>/bin` or `<CONFIG_DIR>/bin`; escape/normalize Windows paths in Tornado `/files` regexes (`4b23aaac`); percent-encode `@` (`%40`) in `go2rtc` RTSP URLs | 2026-12-04 | Phase 6 |
 
 ## Blockers
 

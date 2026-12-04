@@ -118,4 +118,30 @@ Installers move to Phase 6 so they package the complete feature set.
 
 ---
 
+## [DECISION-007] Native Runtime Invariants: Managed PG Port `55432`, Windows `/files` Regex Safety, Bundled `go2rtc`, and Default `yolo` Detector
+**Date**: 2026-12-04
+**Status**: Accepted
+
+### Context
+Live Windows native testing (`python -m tns` with a real RTSP camera) exposed four practical native deployment pitfalls that do not appear inside Docker:
+1. Defaulting managed local PostgreSQL to port `5432` collided with an existing host Windows PostgreSQL server on `5432` (`fe_sendauth: no password supplied` -> `KeyError: 'storage'`).
+2. `storage/tier_handler.py` embedded raw Windows paths (`C:\Users\...`) directly into Tornado URL regexes, crashing `re.compile()` with `re.error: incomplete escape \U` and leaving partial `_camera_tier_handlers` state (`KeyError: 'event_clips'` on reload).
+3. `go2rtc.exe` must be placed in an auto-discovered binary location (`<app>/bin`, `native/bin`, or `<CONFIG_DIR>/bin`) so live streaming works without manual `TNS_GO2RTC_BIN` overrides.
+4. Upstream's starter template enabled `darknet` assuming Docker-bundled `/detectors/models/darknet/default.weights` & `default.cfg`; on a native install without manual Darknet weight downloads, `darknet` fails (`NoSectionError: No section: 'net'`) and blocks `nvr` from starting cameras.
+
+### Decision
+- Set `DEFAULT_PG_PORT = 55432` for managed local PostgreSQL (`viseron/` commit `298a7f35`) while keeping external `POSTGRES_DATABASE_URL` port fallback at `5432`.
+- Normalize `\` to `/` and `re.escape()` path prefixes for all Tornado `/files` routes/redirects and roll back partial `create_tier_handlers` state on error (`viseron/` commit `4b23aaac`).
+- Bundle `go2rtc` into auto-discovered `bin/` paths in Phase 6 installers (Windows & Ubuntu).
+- Preserve `darknet` for legacy `.weights`/`.cfg`/OpenVINO parity, while defaulting native starter examples and recommendations to **`yolo` (`ultralytics` + `yolov8n.pt`, auto-downloading)** which supports the exact same `object_detector` domain options (`labels`, `zones`, `mask`, `trigger_event_recording`).
+- Percent-encode special characters (e.g., `@` -> `%40`) in `go2rtc` RTSP stream URLs.
+
+### Rationale
+Prevents fresh-machine Windows/Ubuntu startup crashes, guarantees zero-env-var local startup, and gives Phase 6 installers a turnkey AI + live streaming experience without Docker.
+
+### Consequences
+Phase 6 installers (`REQ-13`, `REQ-14`) and `.gemini/rules/viseron-native.md` codify these invariants permanently for all future sessions and subagents.
+
+---
+
 *Last updated: 2026-12-04*
