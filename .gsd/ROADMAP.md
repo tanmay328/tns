@@ -109,6 +109,22 @@ updated: 2026-12-03T00:48:00+05:30
 
 ---
 
+### Phase 5.6: Recording, Storage Directory & Playback Settings
+**Status:** ⏸️ Paused after Wave 2 (Plans 5.6.1–5.6.3 complete; resume at Plan 5.6.4)
+**Objective:** Give admins full UI control over recording modes, storage directory selection, retention/quotas, and playback window configuration via a dedicated **Settings → Recording & Storage** page (`/settings/recording`) backed by `/api/v1/recording/*` APIs: (1) Server-side filesystem directory picker (supporting Windows drives `C:\`, `D:\`, etc. & Linux paths, folder creation, disk free/used space, writability check) writing `storage.recorder.tiers` in `config.yaml`, (2) Complete recording mode presets & combinations (`Off`, `Motion Only`, `24/7 Continuous Only`, `24/7 Continuous + Motion Events`, `AI Object Detection (YOLO)`, `24/7 Continuous + AI (YOLO)`, `Motion + AI Hybrid`) with Motion Detector (`background_subtractor`/`mog2`, `trigger_event_recording`), YOLO AI labels/confidence/model, Lookback/Idle Timeout, Continuous & Event retention (`max_age` days + `max_size` GB), optional Recording Schedule, and per-camera overrides, (3) Playback window configuration (default tab `events`/`timeline`, default playback speed, retention & active mode indicators, smart empty-state guidance on `Recordings.tsx` & `Events.tsx`), and (4) Syncing default recording triggers (`trigger_event_recording`, etc.) into `+ Add Camera` and `+ Add NVR / DVR`.
+**Depends on:** Phase 5.5
+
+**Plans:**
+- [x] Plan 5.6.1: Cross-platform directory browser, 7-mode recording/tier/schedule/override config helper, playback store & unit tests (Wave 1)
+- [x] Plan 5.6.2: `RecordingAPIHandler` (`/api/v1/recording/*`), v1 endpoint registration, camera/NVR default trigger sync & Tornado API tests (Wave 2)
+- [x] Plan 5.6.3: Frontend typed recording API hooks, `DirectoryPickerDialog`, `RecordingScheduleSection` & MSW mocks (Wave 2)
+- [ ] Plan 5.6.4: `Settings → Recording & Storage` page (`RecordingSettings.tsx`), admin route & Settings index card (Wave 3)
+- [ ] Plan 5.6.5: Playback defaults (tab/speed), active mode/retention strip & smart empty-state guidance on `Events` & `Recordings` (Wave 3)
+- [ ] Plan 5.6.6: Sync default recording triggers & mode switches into `+ Add Camera` and `+ Add NVR / DVR` dialogs (Wave 3)
+- [ ] Plan 5.6.7: `RecordingSettings` & `PlaybackGuidance` Vitest suites, full lint/test/build/pytest/ruff pass & GSD changelog sync (Wave 4)
+
+---
+
 ### Phase 6: Windows & Ubuntu Linux Installers
 **Status:** ⬜ Not Started
 **Objective:** Build reproducible, turnkey native installers for Windows (`TNS-Surveillance-Setup.exe` via Inno Setup + PowerShell bootstrapper + `TNS` Windows Service/launcher) and Ubuntu Linux (`tns-surveillance.deb` / `install.sh` + `tns.service` `systemd` units + `tns` system user), bundling or provisioning Python runtime, PostgreSQL, FFmpeg, go2rtc, and built UI.

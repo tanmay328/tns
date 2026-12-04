@@ -7,9 +7,9 @@ updated: 2026-12-04T13:40:00+05:30
 ## Current Position
 
 **Milestone:** v1.0-native
-**Phase:** 6 - Windows & Ubuntu Linux Installers (Phase 5 complete & verified)
-**Status:** Post-Phase 5 live testing & refinements in progress (see `.gsd/POST_PHASE_5_CHANGES.md`) — `/plan 6` queued next
-**Plan:** 6.1 (next up)
+**Phase:** 5.6 - Recording, Storage Directory & Playback Settings
+**Status:** Paused cleanly after Wave 2 (Plans 5.6.1, 5.6.2, 5.6.3 complete & committed; resume at Plan 5.6.4 -> 5.6.5 -> 5.6.6 -> 5.6.7 -> gsd-verifier)
+**Plan:** 5.6.4 (next up)
 
 ## Last Action
 
