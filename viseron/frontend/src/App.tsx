@@ -22,6 +22,9 @@ const Profile = lazy(() => import("pages/Profile"));
 const PublicLayout = lazy(() => import("layouts/PublicLayout"));
 const Recordings = lazy(() => import("pages/recordings/Recordings"));
 const Settings = lazy(() => import("pages/settings"));
+const RecordingSettings = lazy(
+  () => import("pages/settings/RecordingSettings"),
+);
 const Health = lazy(() => import("pages/settings/Health"));
 const SystemEvents = lazy(() => import("pages/settings/SystemEvents"));
 const Users = lazy(() => import("pages/settings/Users"));
@@ -113,6 +116,10 @@ function App() {
                 {
                   path: "/settings/configuration",
                   element: <Configuration />,
+                },
+                {
+                  path: "/settings/recording",
+                  element: <RecordingSettings />,
                 },
                 {
                   path: "/settings/users",
