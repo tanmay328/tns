@@ -1,5 +1,5 @@
 ---
-updated: 2026-12-04T13:40:00+05:30
+updated: 2026-12-04T22:48:00+05:30
 ---
 
 # Project State
@@ -7,9 +7,9 @@ updated: 2026-12-04T13:40:00+05:30
 ## Current Position
 
 **Milestone:** v1.0-native
-**Phase:** 5.6 - Recording, Storage Directory & Playback Settings
-**Status:** Paused cleanly after Wave 2 (Plans 5.6.1, 5.6.2, 5.6.3 complete & committed; resume at Plan 5.6.4 -> 5.6.5 -> 5.6.6 -> 5.6.7 -> gsd-verifier)
-**Plan:** 5.6.4 (next up)
+**Phase:** 6 - Windows & Ubuntu Linux Installers (Phase 5.6 Complete)
+**Status:** Phase 5.6 complete (Plans 5.6.1–5.6.7 implemented & verified); ready for `/plan 6` (or `gsd-verifier` on 5.6 -> `/plan 6`)
+**Plan:** Phase 6 (next up)
 
 ## Last Action
 
@@ -18,7 +18,12 @@ updated: 2026-12-04T13:40:00+05:30
   - Wave 2 (`bf658705`, `46e44a29`, `f9ccd2f0`): Frontend `Super Admin` / `Live View + Playback` / `Live View Only` labels, `RequestAccessDialog`, `ApproveRequestDialog`, `Users` Access Requests tab, `Drawer` & `App` playback guards.
   - Wave 3 (`c7936d13`, `5605cf37`, `89eb9ad8`): Native `/api/v1/system/health` & `/api/v1/health`, `Health.tsx` dashboard, `Header.tsx` offline camera counter, full backend/frontend verification + `viseron/frontend/dist` build.
 
-- **Post-Phase 5 Live Testing & Phase 5.5 Refinements:** Documented in `.gsd/POST_PHASE_5_CHANGES.md` (Windows native PostgreSQL `55432` / FFmpeg 9+ / HLS `init.mp4` / `fragmenter_process` fixes, restored default `Cameras.tsx`, `+ Add Camera` modal, `Edit Credentials` dialog, single-source `go2rtc` stream sync, native self-restart supervisor, unified single repo `[DECISION-008]`, single root `.gitignore`, and **Phase 5.5** multi-vendor **+ Add NVR / DVR** bulk import + channel probe + non-disruptive `nvr`/`go2rtc` hot-add).
+- **Phase 5.6 Complete (`Recording, Storage Directory & Playback Settings`, Plans `5.6.1`–`5.6.7`):**
+  - Wave 1 (`c2186dc`, `32e7301`, `2244515`): Cross-platform `filesystem_browser.py`, 7-mode `recording_config.py`, `.tns/recording_settings` store, and `test_recording_config.py`.
+  - Wave 2 (`2544319`, `0e72b0a`, `2d08d53`, `59a2a16`, `525ad31`, `4c2f3e6`, `c9e3061`): `RecordingAPIHandler` (`/api/v1/recording/*`), camera/NVR default trigger sync, Tornado API tests, frontend API hooks, `DirectoryPickerDialog`, `RecordingScheduleSection`, and MSW handlers.
+  - Wave 3 (`17de1c3`, `1448194`, `631db58`, `622b402`, `6b98b00`, `b3651b2`, `0840c9a`, `a94cbc7`): `RecordingSettings.tsx` (`/settings/recording` + Settings card), `RecordingModeBanner.tsx`, playback defaults & smart empty-state/disabled-recording guidance on `Events.tsx`/`PlayerCard.tsx`/`EventTable.tsx`/`TimelineTable.tsx`/`Recordings.tsx`, and synced defaults/mode switches in `AddCameraDialog.tsx` and `AddNvrDialog.tsx`.
+  - Wave 4 (`056c82d` + doc sync): Added `RecordingSettings.test.tsx` & `PlaybackGuidance.test.tsx`, passed all `45/45` frontend Vitest files (`265/265` tests), `tsc --noEmit`, `npm run build` (fresh `viseron/frontend/dist/`), `ruff check tns tests`, and `97/97` Phase 5.6/reload backend pytest tests (full suite: `2,183` passed, with `47` failures / `5` errors in pre-existing Linux-only `forkserver`/`SIGHUP`/`NamedTemporaryFile`/POSIX-slash tests and missing optional `pytest_alembic`/`hailo_platform`).
+  - Documented full file list & Phase 6 installer notes in `.gsd/POST_PHASE_5_CHANGES.md` (Item 15).
 
 ## Next Steps
 

@@ -1,13 +1,13 @@
 ---
 milestone: v1.0-native
 version: 1.0.0
-updated: 2026-12-03T00:48:00+05:30
+updated: 2026-12-04T22:48:00+05:30
 ---
 
 # Roadmap
 
-> **Current Phase:** 5 - Surveillance UX Reference Port (Grid Layout UI, 3-Tier RBAC, Logs & Health Monitoring)
-> **Status:** planning
+> **Current Phase:** 6 - Windows & Ubuntu Linux Installers (Phase 5.6 Complete)
+> **Status:** ready to plan
 
 ## Must-Haves (from SPEC)
 
@@ -110,7 +110,7 @@ updated: 2026-12-03T00:48:00+05:30
 ---
 
 ### Phase 5.6: Recording, Storage Directory & Playback Settings
-**Status:** ⏸️ Paused after Wave 2 (Plans 5.6.1–5.6.3 complete; resume at Plan 5.6.4)
+**Status:** ✅ Complete
 **Objective:** Give admins full UI control over recording modes, storage directory selection, retention/quotas, and playback window configuration via a dedicated **Settings → Recording & Storage** page (`/settings/recording`) backed by `/api/v1/recording/*` APIs: (1) Server-side filesystem directory picker (supporting Windows drives `C:\`, `D:\`, etc. & Linux paths, folder creation, disk free/used space, writability check) writing `storage.recorder.tiers` in `config.yaml`, (2) Complete recording mode presets & combinations (`Off`, `Motion Only`, `24/7 Continuous Only`, `24/7 Continuous + Motion Events`, `AI Object Detection (YOLO)`, `24/7 Continuous + AI (YOLO)`, `Motion + AI Hybrid`) with Motion Detector (`background_subtractor`/`mog2`, `trigger_event_recording`), YOLO AI labels/confidence/model, Lookback/Idle Timeout, Continuous & Event retention (`max_age` days + `max_size` GB), optional Recording Schedule, and per-camera overrides, (3) Playback window configuration (default tab `events`/`timeline`, default playback speed, retention & active mode indicators, smart empty-state guidance on `Recordings.tsx` & `Events.tsx`), and (4) Syncing default recording triggers (`trigger_event_recording`, etc.) into `+ Add Camera` and `+ Add NVR / DVR`.
 **Depends on:** Phase 5.5
 
@@ -118,10 +118,10 @@ updated: 2026-12-03T00:48:00+05:30
 - [x] Plan 5.6.1: Cross-platform directory browser, 7-mode recording/tier/schedule/override config helper, playback store & unit tests (Wave 1)
 - [x] Plan 5.6.2: `RecordingAPIHandler` (`/api/v1/recording/*`), v1 endpoint registration, camera/NVR default trigger sync & Tornado API tests (Wave 2)
 - [x] Plan 5.6.3: Frontend typed recording API hooks, `DirectoryPickerDialog`, `RecordingScheduleSection` & MSW mocks (Wave 2)
-- [ ] Plan 5.6.4: `Settings → Recording & Storage` page (`RecordingSettings.tsx`), admin route & Settings index card (Wave 3)
-- [ ] Plan 5.6.5: Playback defaults (tab/speed), active mode/retention strip & smart empty-state guidance on `Events` & `Recordings` (Wave 3)
-- [ ] Plan 5.6.6: Sync default recording triggers & mode switches into `+ Add Camera` and `+ Add NVR / DVR` dialogs (Wave 3)
-- [ ] Plan 5.6.7: `RecordingSettings` & `PlaybackGuidance` Vitest suites, full lint/test/build/pytest/ruff pass & GSD changelog sync (Wave 4)
+- [x] Plan 5.6.4: `Settings → Recording & Storage` page (`RecordingSettings.tsx`), admin route & Settings index card (Wave 3)
+- [x] Plan 5.6.5: Playback defaults (tab/speed), active mode/retention strip & smart empty-state guidance on `Events` & `Recordings` (Wave 3)
+- [x] Plan 5.6.6: Sync default recording triggers & mode switches into `+ Add Camera` and `+ Add NVR / DVR` dialogs (Wave 3)
+- [x] Plan 5.6.7: `RecordingSettings` & `PlaybackGuidance` Vitest suites, full lint/test/build/pytest/ruff pass & GSD changelog sync (Wave 4)
 
 ---
 
@@ -147,6 +147,8 @@ updated: 2026-12-03T00:48:00+05:30
 | 3 | ✅ | 7/7 | 100% |
 | 4 | ✅ | 5/5 | 100% |
 | 5 | ✅ | 5/5 | 100% |
+| 5.5 | ✅ | 3/3 | 100% |
+| 5.6 | ✅ | 7/7 | 100% |
 | 6 | ⬜ | 0/3 | 0% |
 
 ---
@@ -160,4 +162,6 @@ updated: 2026-12-03T00:48:00+05:30
 | 3 | 2026-12-03 | 2026-12-03 | — |
 | 4 | 2026-12-03 | 2026-12-03 | — |
 | 5 | 2026-12-04 | 2026-12-04 | — |
+| 5.5 | 2026-12-04 | 2026-12-04 | — |
+| 5.6 | 2026-12-04 | 2026-12-04 | — |
 | 6 | — | — | — |
