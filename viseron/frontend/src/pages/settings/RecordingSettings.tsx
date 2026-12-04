@@ -1,0 +1,2955 @@
+import {
+  Activity,
+  Add,
+  Camera,
+  CheckmarkFilled,
+  DataVolume,
+  Folder,
+  Launch,
+  MachineLearning,
+  Movement,
+  PlayFilledAlt,
+  RecordingFilled,
+  Reset,
+  Restart,
+  Save,
+  Scan,
+  Time,
+  TrashCan,
+  Video,
+  VideoOff,
+  WarningAlt,
+} from "@carbon/icons-react";
+import Alert from "@mui/material/Alert";
+import AlertTitle from "@mui/material/AlertTitle";
+import Autocomplete from "@mui/material/Autocomplete";
+import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
+import Card from "@mui/material/Card";
+import CardActionArea from "@mui/material/CardActionArea";
+import CardContent from "@mui/material/CardContent";
+import Checkbox from "@mui/material/Checkbox";
+import Chip from "@mui/material/Chip";
+import CircularProgress from "@mui/material/CircularProgress";
+import Container from "@mui/material/Container";
+import Divider from "@mui/material/Divider";
+import FormControlLabel from "@mui/material/FormControlLabel";
+import Grid from "@mui/material/Grid";
+import IconButton from "@mui/material/IconButton";
+import LinearProgress from "@mui/material/LinearProgress";
+import MenuItem from "@mui/material/MenuItem";
+import Paper from "@mui/material/Paper";
+import Slider from "@mui/material/Slider";
+import Stack from "@mui/material/Stack";
+import Switch from "@mui/material/Switch";
+import Tab from "@mui/material/Tab";
+import Tabs from "@mui/material/Tabs";
+import TextField from "@mui/material/TextField";
+import Tooltip from "@mui/material/Tooltip";
+import Typography from "@mui/material/Typography";
+import { alpha, useTheme } from "@mui/material/styles";
+import { ReactNode, useContext, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
+
+import { ErrorMessage } from "components/error/ErrorMessage";
+import { Loading } from "components/loading/Loading";
+import { DirectoryPickerDialog } from "components/recording/DirectoryPickerDialog";
+import { RecordingScheduleSection } from "components/recording/RecordingScheduleSection";
+import { ViseronContext } from "context/ViseronContext";
+import { useTitle } from "hooks/UseTitle";
+import { useToast } from "hooks/UseToast";
+import {
+  CameraRecordingConfig,
+  MotionDetectorConfig,
+  MotionDetectorEngine,
+  PlaybackSettings,
+  PlaybackSpeed,
+  PlaybackTab,
+  RecorderSettingsConfig,
+  RecordingModeId,
+  RecordingModeOption,
+  RecordingScheduleConfig,
+  RecordingSettingsResponse,
+  StorageRetentionConfig,
+  YoloConfig,
+  YoloLabelConfig,
+  useRecordingSettings,
+  useUpdateCameraRecording,
+  useUpdatePlaybackSettings,
+  useUpdateRecordingSettings,
+} from "lib/api/recording";
+import { commandErrorMessage, restartTns } from "lib/commands";
+
+const FALLBACK_MODES: RecordingModeOption[] = [
+  {
+    id: "off",
+    label: "Off (Live View Only)",
+    description:
+      "Live view only; continuous and event-triggered recording are disabled.",
+    continuous_recording: false,
+    motion_trigger: false,
+    yolo_enabled: false,
+  },
+  {
+    id: "motion_only",
+    label: "Motion Only",
+    description: "Record video clips when pixel motion is detected.",
+    continuous_recording: false,
+    motion_trigger: true,
+    yolo_enabled: false,
+  },
+  {
+    id: "continuous_only",
+    label: "24/7 Continuous Only",
+    description:
+      "Record 24/7 continuous footage without motion or AI event triggers.",
+    continuous_recording: true,
+    motion_trigger: false,
+    yolo_enabled: false,
+  },
+  {
+    id: "continuous_motion",
+    label: "24/7 Continuous + Motion Events",
+    description: "Record 24/7 footage and mark event clips on motion.",
+    continuous_recording: true,
+    motion_trigger: true,
+    yolo_enabled: false,
+  },
+  {
+    id: "ai_yolo",
+    label: "AI Object Detection (YOLO)",
+    description:
+      "Record events only when tracked AI objects (e.g. person) are detected.",
+    continuous_recording: false,
+    motion_trigger: false,
+    yolo_enabled: true,
+  },
+  {
+    id: "continuous_ai",
+    label: "24/7 Continuous + AI (YOLO)",
+    description: "Record 24/7 footage and tag AI object events.",
+    continuous_recording: true,
+    motion_trigger: false,
+    yolo_enabled: true,
+  },
+  {
+    id: "motion_ai_hybrid",
+    label: "Motion + AI Hybrid",
+    description:
+      "Trigger recording on either pixel motion or AI object detection.",
+    continuous_recording: false,
+    motion_trigger: true,
+    yolo_enabled: true,
+  },
+];
+
+const YOLO_MODEL_PRESETS = [
+  "yolov8n.pt",
+  "yolov8s.pt",
+  "yolov8m.pt",
+  "yolo11n.pt",
+];
+
+const COMMON_YOLO_LABELS = [
+  "person",
+  "car",
+  "truck",
+  "dog",
+  "cat",
+  "bicycle",
+  "motorcycle",
+  "bus",
+  "bird",
+];
+
+const MOTION_ENGINE_OPTIONS: Array<{
+  value: MotionDetectorEngine;
+  label: string;
+}> = [
+  { value: "background_subtractor", label: "Background Subtractor" },
+  { value: "mog2", label: "MOG2" },
+  { value: "none", label: "None (Disabled)" },
+];
+
+const PLAYBACK_SPEED_OPTIONS: Array<{ value: PlaybackSpeed; label: string }> = [
+  { value: 0.5, label: "0.5x (Slow)" },
+  { value: 1, label: "1x (Normal)" },
+  { value: 2, label: "2x" },
+  { value: 5, label: "5x" },
+  { value: 10, label: "10x" },
+];
+
+interface ProfileDraft {
+  recorder: RecorderSettingsConfig;
+  motion_detector: MotionDetectorConfig;
+  yolo: YoloConfig;
+  schedule: RecordingScheduleConfig;
+}
+
+const yoloLabelKeyMap = new WeakMap<YoloLabelConfig, string>();
+let yoloLabelKeyCounter = 0;
+
+function getYoloLabelKey(entry: YoloLabelConfig): string {
+  let key = yoloLabelKeyMap.get(entry);
+  if (!key) {
+    yoloLabelKeyCounter += 1;
+    key = `yolo-label-${yoloLabelKeyCounter}`;
+    yoloLabelKeyMap.set(entry, key);
+  }
+  return key;
+}
+
+function replaceYoloLabelWithSameKey(
+  oldEntry: YoloLabelConfig,
+  nextEntry: YoloLabelConfig,
+): YoloLabelConfig {
+  yoloLabelKeyMap.set(nextEntry, getYoloLabelKey(oldEntry));
+  return nextEntry;
+}
+
+function cloneProfileFromSettings(
+  settings: RecordingSettingsResponse,
+): ProfileDraft {
+  return {
+    recorder: { ...settings.recorder },
+    motion_detector: { ...settings.motion_detector },
+    yolo: {
+      ...settings.yolo,
+      labels: settings.yolo.labels.map((lbl) => ({ ...lbl })),
+    },
+    schedule: {
+      ...settings.schedule,
+      events: settings.schedule.events.map((ev) => ({ ...ev })),
+      continuous: settings.schedule.continuous.map((c) => ({ ...c })),
+    },
+  };
+}
+
+function cloneProfileFromCamera(camera: CameraRecordingConfig): ProfileDraft {
+  return {
+    recorder: {
+      continuous_recording: camera.continuous_recording,
+      lookback: camera.lookback,
+      idle_timeout: camera.idle_timeout,
+      max_recording_time: camera.max_recording_time,
+      create_event_clip: camera.create_event_clip,
+      save_thumbnail: camera.save_thumbnail,
+    },
+    motion_detector: { ...camera.motion_detector },
+    yolo: {
+      ...camera.yolo,
+      labels: camera.yolo.labels.map((lbl) => ({ ...lbl })),
+    },
+    schedule: {
+      ...camera.schedule,
+      events: camera.schedule.events.map((ev) => ({ ...ev })),
+      continuous: camera.schedule.continuous.map((c) => ({ ...c })),
+    },
+  };
+}
+
+function cloneStorageFromSettings(
+  storage: StorageRetentionConfig,
+): StorageRetentionConfig {
+  return {
+    ...storage,
+    continuous: { ...storage.continuous },
+    events: { ...storage.events },
+    snapshots: { ...storage.snapshots },
+    disk: { ...storage.disk },
+  };
+}
+
+function inferProfileMode(
+  profile: ProfileDraft,
+  modes: RecordingModeOption[],
+): { id: RecordingModeId; label: string } {
+  const effMotion =
+    profile.motion_detector.engine !== "none" &&
+    profile.motion_detector.trigger_event_recording;
+  const yoloHasTrigger = profile.yolo.labels.some(
+    (lbl) => lbl.trigger_event_recording,
+  );
+  if (profile.yolo.enabled && !yoloHasTrigger) {
+    return { id: "custom", label: "Custom" };
+  }
+  const effYolo = profile.yolo.enabled && yoloHasTrigger;
+
+  const matched = modes.find(
+    (preset) =>
+      preset.continuous_recording === profile.recorder.continuous_recording &&
+      preset.motion_trigger === effMotion &&
+      preset.yolo_enabled === effYolo,
+  );
+  if (matched) {
+    return { id: matched.id, label: matched.label };
+  }
+  return { id: "custom", label: "Custom" };
+}
+
+function applyPresetToProfile(
+  current: ProfileDraft,
+  preset: RecordingModeOption,
+): ProfileDraft {
+  const nextLabels =
+    current.yolo.labels.length > 0
+      ? current.yolo.labels.map((lbl) => ({ ...lbl }))
+      : [
+          {
+            label: "person",
+            confidence: 0.75,
+            trigger_event_recording: true,
+            require_motion: false,
+            store: true,
+          },
+        ];
+
+  if (
+    preset.yolo_enabled &&
+    !nextLabels.some((lbl) => lbl.trigger_event_recording)
+  ) {
+    nextLabels[0] = {
+      ...nextLabels[0],
+      trigger_event_recording: true,
+    };
+  }
+
+  return {
+    ...current,
+    recorder: {
+      ...current.recorder,
+      continuous_recording: preset.continuous_recording,
+    },
+    motion_detector: {
+      ...current.motion_detector,
+      trigger_event_recording: preset.motion_trigger,
+      engine:
+        preset.motion_trigger && current.motion_detector.engine === "none"
+          ? "background_subtractor"
+          : current.motion_detector.engine,
+    },
+    yolo: {
+      ...current.yolo,
+      enabled: preset.yolo_enabled,
+      labels: nextLabels,
+    },
+  };
+}
+
+function getModeIcon(modeId: RecordingModeId): ReactNode {
+  switch (modeId) {
+    case "off":
+      return <VideoOff size={20} />;
+    case "motion_only":
+      return <Movement size={20} />;
+    case "continuous_only":
+      return <Video size={20} />;
+    case "continuous_motion":
+      return <Activity size={20} />;
+    case "ai_yolo":
+      return <MachineLearning size={20} />;
+    case "continuous_ai":
+      return <RecordingFilled size={20} />;
+    case "motion_ai_hybrid":
+      return <Scan size={20} />;
+    default:
+      return <RecordingFilled size={20} />;
+  }
+}
+
+function getModeChipColor(
+  modeId: RecordingModeId,
+): "default" | "primary" | "secondary" | "success" | "info" | "warning" {
+  switch (modeId) {
+    case "off":
+      return "default";
+    case "motion_only":
+      return "info";
+    case "continuous_only":
+      return "primary";
+    case "continuous_motion":
+      return "primary";
+    case "ai_yolo":
+      return "secondary";
+    case "continuous_ai":
+      return "success";
+    case "motion_ai_hybrid":
+      return "info";
+    case "custom":
+      return "warning";
+    default:
+      return "default";
+  }
+}
+
+function joinServerSubpath(basePath: string, ...parts: string[]): string {
+  const trimmed = basePath.trim();
+  const isWindows = /^[A-Za-z]:/.test(trimmed) || trimmed.startsWith("\\\\");
+  const sep = isWindows ? "\\" : "/";
+  const normalized = trimmed.replace(/[\\/]+$/, "");
+  if (!normalized) {
+    return parts.join(sep);
+  }
+  return `${normalized}${sep}${parts.join(sep)}`;
+}
+
+function parseNonNegInt(raw: string, fallback: number): number {
+  if (raw.trim() === "") return 0;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed) || parsed < 0) return fallback;
+  return parsed;
+}
+
+function parseNonNegFloat(raw: string, fallback: number): number {
+  if (raw.trim() === "") return 0;
+  const parsed = Number.parseFloat(raw);
+  if (!Number.isFinite(parsed) || parsed < 0) return fallback;
+  return parsed;
+}
+
+function clampFloat(val: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, Math.round(val * 100) / 100));
+}
+
+function diskBarColor(percent: number): "primary" | "warning" | "error" {
+  if (percent >= 90) return "error";
+  if (percent >= 75) return "warning";
+  return "primary";
+}
+
+interface YoloLabelsEditorProps {
+  labels: YoloLabelConfig[];
+  disabled?: boolean;
+  onChange: (nextLabels: YoloLabelConfig[]) => void;
+}
+
+function YoloLabelsEditor({
+  labels,
+  disabled = false,
+  onChange,
+}: YoloLabelsEditorProps) {
+  const [newLabelName, setNewLabelName] = useState("");
+
+  const handleAddLabel = (labelToAdd: string) => {
+    const clean = labelToAdd.trim().toLowerCase();
+    if (!clean) return;
+    if (labels.some((item) => item.label.toLowerCase() === clean)) {
+      return;
+    }
+    onChange([
+      ...labels,
+      {
+        label: clean,
+        confidence: 0.75,
+        trigger_event_recording: true,
+        require_motion: false,
+        store: true,
+      },
+    ]);
+    setNewLabelName("");
+  };
+
+  const handleUpdateLabel = (index: number, nextEntry: YoloLabelConfig) => {
+    onChange(
+      labels.map((item, idx) =>
+        idx === index ? replaceYoloLabelWithSameKey(item, nextEntry) : item,
+      ),
+    );
+  };
+
+  const handleRemoveLabel = (index: number) => {
+    if (labels.length <= 1) return;
+    onChange(labels.filter((_, idx) => idx !== index));
+  };
+
+  const existingNames = useMemo(
+    () => new Set(labels.map((lbl) => lbl.label.toLowerCase())),
+    [labels],
+  );
+
+  return (
+    <Stack spacing={1.5}>
+      <Stack
+        direction="row"
+        justifyContent="space-between"
+        alignItems="center"
+        flexWrap="wrap"
+        useFlexGap
+      >
+        <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
+          Tracked Object Labels ({labels.length})
+        </Typography>
+        <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
+          {COMMON_YOLO_LABELS.filter((name) => !existingNames.has(name))
+            .slice(0, 6)
+            .map((quickLabel) => (
+              <Chip
+                key={quickLabel}
+                size="small"
+                variant="outlined"
+                icon={<Add size={12} />}
+                label={quickLabel}
+                disabled={disabled}
+                onClick={() => handleAddLabel(quickLabel)}
+              />
+            ))}
+        </Stack>
+      </Stack>
+
+      <Stack spacing={1}>
+        {labels.map((entry, idx) => (
+          <Paper
+            key={getYoloLabelKey(entry)}
+            variant="outlined"
+            sx={{ p: 1.5, opacity: disabled ? 0.65 : 1 }}
+          >
+            <Grid container spacing={1.5} alignItems="center">
+              <Grid size={{ xs: 12, sm: 3.5 }}>
+                <Autocomplete
+                  freeSolo
+                  size="small"
+                  disabled={disabled}
+                  options={COMMON_YOLO_LABELS}
+                  value={entry.label}
+                  onChange={(_e, val) => {
+                    const nextName =
+                      typeof val === "string" ? val.trim() : entry.label;
+                    if (nextName) {
+                      handleUpdateLabel(idx, { ...entry, label: nextName });
+                    }
+                  }}
+                  onInputChange={(_e, val, reason) => {
+                    if (reason === "input") {
+                      handleUpdateLabel(idx, { ...entry, label: val });
+                    }
+                  }}
+                  renderInput={(params) => (
+                    <TextField
+                      {...params}
+                      label="Object Label"
+                      placeholder="person"
+                    />
+                  )}
+                />
+              </Grid>
+
+              <Grid size={{ xs: 6, sm: 2 }}>
+                <TextField
+                  fullWidth
+                  size="small"
+                  type="number"
+                  label="Confidence"
+                  disabled={disabled}
+                  value={entry.confidence}
+                  slotProps={{
+                    htmlInput: { min: 0.05, max: 1.0, step: 0.05 },
+                  }}
+                  onChange={(event) => {
+                    const parsed = Number.parseFloat(event.target.value);
+                    const nextConf = Number.isFinite(parsed)
+                      ? clampFloat(parsed, 0.05, 1.0)
+                      : 0.75;
+                    handleUpdateLabel(idx, { ...entry, confidence: nextConf });
+                  }}
+                />
+              </Grid>
+
+              <Grid size={{ xs: 6, sm: 2 }}>
+                <FormControlLabel
+                  control={
+                    <Switch
+                      size="small"
+                      disabled={disabled}
+                      checked={entry.trigger_event_recording}
+                      onChange={(event) =>
+                        handleUpdateLabel(idx, {
+                          ...entry,
+                          trigger_event_recording: event.target.checked,
+                        })
+                      }
+                    />
+                  }
+                  label={<Typography variant="caption">Trigger Rec</Typography>}
+                />
+              </Grid>
+
+              <Grid size={{ xs: 6, sm: 2 }}>
+                <FormControlLabel
+                  control={
+                    <Switch
+                      size="small"
+                      disabled={disabled}
+                      checked={entry.require_motion}
+                      onChange={(event) =>
+                        handleUpdateLabel(idx, {
+                          ...entry,
+                          require_motion: event.target.checked,
+                        })
+                      }
+                    />
+                  }
+                  label={<Typography variant="caption">Req Motion</Typography>}
+                />
+              </Grid>
+
+              <Grid size={{ xs: 4, sm: 1.5 }}>
+                <FormControlLabel
+                  control={
+                    <Switch
+                      size="small"
+                      disabled={disabled}
+                      checked={entry.store}
+                      onChange={(event) =>
+                        handleUpdateLabel(idx, {
+                          ...entry,
+                          store: event.target.checked,
+                        })
+                      }
+                    />
+                  }
+                  label={<Typography variant="caption">Snapshot</Typography>}
+                />
+              </Grid>
+
+              <Grid
+                size={{ xs: 2, sm: 1 }}
+                sx={{ display: "flex", justifyContent: "flex-end" }}
+              >
+                <Tooltip
+                  title={
+                    labels.length <= 1
+                      ? "At least one tracked label is required"
+                      : "Remove label"
+                  }
+                >
+                  <span>
+                    <IconButton
+                      size="small"
+                      color="error"
+                      aria-label={`Remove ${entry.label} label`}
+                      disabled={disabled || labels.length <= 1}
+                      onClick={() => handleRemoveLabel(idx)}
+                    >
+                      <TrashCan size={16} />
+                    </IconButton>
+                  </span>
+                </Tooltip>
+              </Grid>
+            </Grid>
+          </Paper>
+        ))}
+      </Stack>
+
+      <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
+        <TextField
+          size="small"
+          fullWidth
+          disabled={disabled}
+          label="Add Custom YOLO Label"
+          placeholder="e.g. package, bicycle, motorcycle"
+          value={newLabelName}
+          onChange={(event) => setNewLabelName(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              handleAddLabel(newLabelName);
+            }
+          }}
+        />
+        <Button
+          variant="outlined"
+          size="small"
+          startIcon={<Add size={16} />}
+          disabled={disabled || !newLabelName.trim()}
+          onClick={() => handleAddLabel(newLabelName)}
+          sx={{ whiteSpace: "nowrap" }}
+        >
+          Add Label
+        </Button>
+      </Stack>
+    </Stack>
+  );
+}
+
+interface MotionDetectorCardProps {
+  motion: MotionDetectorConfig;
+  onChange: (next: MotionDetectorConfig) => void;
+}
+
+function MotionDetectorCard({ motion, onChange }: MotionDetectorCardProps) {
+  const isDisabled = motion.engine === "none";
+
+  return (
+    <Card variant="outlined" sx={{ borderRadius: 2, height: "100%" }}>
+      <CardContent sx={{ p: 2.5 }}>
+        <Stack spacing={2}>
+          <Stack
+            direction="row"
+            justifyContent="space-between"
+            alignItems="center"
+          >
+            <Stack direction="row" spacing={1} alignItems="center">
+              <Movement size={20} />
+              <Typography variant="h6" sx={{ fontWeight: 700 }}>
+                Motion Detector
+              </Typography>
+            </Stack>
+            <Chip
+              size="small"
+              color={isDisabled ? "default" : "info"}
+              variant={isDisabled ? "outlined" : "filled"}
+              label={isDisabled ? "Disabled" : motion.engine}
+            />
+          </Stack>
+
+          <TextField
+            select
+            fullWidth
+            size="small"
+            label="Motion Engine"
+            value={motion.engine}
+            onChange={(event) => {
+              const nextEngine = event.target.value as MotionDetectorEngine;
+              onChange({
+                ...motion,
+                engine: nextEngine,
+                trigger_event_recording:
+                  nextEngine === "none"
+                    ? false
+                    : motion.trigger_event_recording,
+              });
+            }}
+          >
+            {MOTION_ENGINE_OPTIONS.map((opt) => (
+              <MenuItem key={opt.value} value={opt.value}>
+                {opt.label}
+              </MenuItem>
+            ))}
+          </TextField>
+
+          <FormControlLabel
+            control={
+              <Switch
+                disabled={isDisabled}
+                checked={motion.trigger_event_recording}
+                onChange={(event) =>
+                  onChange({
+                    ...motion,
+                    trigger_event_recording: event.target.checked,
+                  })
+                }
+              />
+            }
+            label="Trigger Event Recording on Motion"
+          />
+
+          <Grid container spacing={2}>
+            <Grid size={{ xs: 12, sm: 6 }}>
+              <TextField
+                fullWidth
+                size="small"
+                type="number"
+                label="Motion Analysis FPS"
+                disabled={isDisabled}
+                value={motion.fps}
+                slotProps={{ htmlInput: { min: 0.1, max: 30, step: 0.5 } }}
+                onChange={(event) => {
+                  const val = Number.parseFloat(event.target.value);
+                  onChange({
+                    ...motion,
+                    fps: Number.isFinite(val) && val > 0 ? val : 1,
+                  });
+                }}
+              />
+            </Grid>
+            <Grid size={{ xs: 12, sm: 6 }}>
+              <TextField
+                fullWidth
+                size="small"
+                type="number"
+                label="Max Keepalive (s)"
+                disabled={isDisabled || !motion.recorder_keepalive}
+                value={motion.max_recorder_keepalive}
+                slotProps={{ htmlInput: { min: 0, step: 1 } }}
+                onChange={(event) =>
+                  onChange({
+                    ...motion,
+                    max_recorder_keepalive: parseNonNegInt(
+                      event.target.value,
+                      motion.max_recorder_keepalive,
+                    ),
+                  })
+                }
+              />
+            </Grid>
+          </Grid>
+
+          <Box>
+            <Stack
+              direction="row"
+              justifyContent="space-between"
+              alignItems="center"
+              sx={{ mb: 0.5 }}
+            >
+              <Typography variant="body2" sx={{ fontWeight: 500 }}>
+                Area Sensitivity (0.01 – 1.0)
+              </Typography>
+              <TextField
+                size="small"
+                type="number"
+                aria-label="Area Sensitivity Numeric"
+                disabled={isDisabled}
+                value={motion.area}
+                sx={{ width: 100 }}
+                slotProps={{ htmlInput: { min: 0.01, max: 1.0, step: 0.01 } }}
+                onChange={(event) => {
+                  const val = Number.parseFloat(event.target.value);
+                  if (Number.isFinite(val)) {
+                    onChange({
+                      ...motion,
+                      area: clampFloat(val, 0.01, 1.0),
+                    });
+                  }
+                }}
+              />
+            </Stack>
+            <Slider
+              aria-label="Area Sensitivity"
+              disabled={isDisabled}
+              value={motion.area}
+              min={0.01}
+              max={1.0}
+              step={0.01}
+              valueLabelDisplay="auto"
+              onChange={(_event, val) => {
+                if (typeof val === "number") {
+                  onChange({
+                    ...motion,
+                    area: clampFloat(val, 0.01, 1.0),
+                  });
+                }
+              }}
+            />
+            <Typography variant="caption" color="text.secondary">
+              Smaller values detect subtle movement; larger values require
+              bigger motion areas.
+            </Typography>
+          </Box>
+
+          <FormControlLabel
+            control={
+              <Switch
+                disabled={isDisabled}
+                checked={motion.recorder_keepalive}
+                onChange={(event) =>
+                  onChange({
+                    ...motion,
+                    recorder_keepalive: event.target.checked,
+                  })
+                }
+              />
+            }
+            label="Recorder Keepalive (extend clip while motion continues)"
+          />
+        </Stack>
+      </CardContent>
+    </Card>
+  );
+}
+
+interface RecorderTimingCardProps {
+  recorder: RecorderSettingsConfig;
+  onChange: (next: RecorderSettingsConfig) => void;
+}
+
+function RecorderTimingCard({ recorder, onChange }: RecorderTimingCardProps) {
+  return (
+    <Card variant="outlined" sx={{ borderRadius: 2, height: "100%" }}>
+      <CardContent sx={{ p: 2.5 }}>
+        <Stack spacing={2}>
+          <Stack direction="row" spacing={1} alignItems="center">
+            <Time size={20} />
+            <Typography variant="h6" sx={{ fontWeight: 700 }}>
+              Recorder Timing &amp; Clips
+            </Typography>
+          </Stack>
+
+          <FormControlLabel
+            control={
+              <Switch
+                checked={recorder.continuous_recording}
+                onChange={(event) =>
+                  onChange({
+                    ...recorder,
+                    continuous_recording: event.target.checked,
+                  })
+                }
+              />
+            }
+            label="24/7 Continuous Recording"
+          />
+
+          <Grid container spacing={2}>
+            <Grid size={{ xs: 12, sm: 4 }}>
+              <TextField
+                fullWidth
+                size="small"
+                type="number"
+                label="Lookback Pre-Roll (s)"
+                value={recorder.lookback}
+                slotProps={{ htmlInput: { min: 0, step: 1 } }}
+                helperText="Seconds buffered before event start"
+                onChange={(event) =>
+                  onChange({
+                    ...recorder,
+                    lookback: parseNonNegInt(
+                      event.target.value,
+                      recorder.lookback,
+                    ),
+                  })
+                }
+              />
+            </Grid>
+            <Grid size={{ xs: 12, sm: 4 }}>
+              <TextField
+                fullWidth
+                size="small"
+                type="number"
+                label="Idle Timeout (s)"
+                value={recorder.idle_timeout}
+                slotProps={{ htmlInput: { min: 0, step: 1 } }}
+                helperText="Seconds recorded after triggers stop"
+                onChange={(event) =>
+                  onChange({
+                    ...recorder,
+                    idle_timeout: parseNonNegInt(
+                      event.target.value,
+                      recorder.idle_timeout,
+                    ),
+                  })
+                }
+              />
+            </Grid>
+            <Grid size={{ xs: 12, sm: 4 }}>
+              <TextField
+                fullWidth
+                size="small"
+                type="number"
+                label="Max Recording Time (s)"
+                value={recorder.max_recording_time}
+                slotProps={{ htmlInput: { min: 0, step: 10 } }}
+                helperText="Maximum single event duration"
+                onChange={(event) =>
+                  onChange({
+                    ...recorder,
+                    max_recording_time: parseNonNegInt(
+                      event.target.value,
+                      recorder.max_recording_time,
+                    ),
+                  })
+                }
+              />
+            </Grid>
+          </Grid>
+
+          <Divider />
+
+          <FormControlLabel
+            control={
+              <Switch
+                checked={recorder.create_event_clip}
+                onChange={(event) =>
+                  onChange({
+                    ...recorder,
+                    create_event_clip: event.target.checked,
+                  })
+                }
+              />
+            }
+            label="Create Concatenated Event MP4 Clip"
+          />
+
+          <FormControlLabel
+            control={
+              <Switch
+                checked={recorder.save_thumbnail}
+                onChange={(event) =>
+                  onChange({
+                    ...recorder,
+                    save_thumbnail: event.target.checked,
+                  })
+                }
+              />
+            }
+            label="Save Latest Thumbnail"
+          />
+        </Stack>
+      </CardContent>
+    </Card>
+  );
+}
+
+interface YoloConfigCardProps {
+  yolo: YoloConfig;
+  motionEngine: MotionDetectorEngine;
+  showModelAndDevice?: boolean;
+  onChange: (next: YoloConfig) => void;
+}
+
+function YoloConfigCard({
+  yolo,
+  motionEngine,
+  showModelAndDevice = true,
+  onChange,
+}: YoloConfigCardProps) {
+  const [customModelOpen, setCustomModelOpen] = useState(false);
+  const [customDeviceOpen, setCustomDeviceOpen] = useState(false);
+
+  const isPresetModel = YOLO_MODEL_PRESETS.includes(yolo.model_path);
+  const showCustomModelInput = customModelOpen || !isPresetModel;
+  const modelSelectValue = showCustomModelInput
+    ? "__custom__"
+    : yolo.model_path;
+
+  const deviceVal = yolo.device ?? "";
+  const isPresetDevice = deviceVal === "" || deviceVal === "cuda:0";
+  const showCustomDeviceInput = customDeviceOpen || !isPresetDevice;
+  const deviceSelectValue = showCustomDeviceInput ? "__custom__" : deviceVal;
+
+  return (
+    <Card variant="outlined" sx={{ borderRadius: 2 }}>
+      <CardContent sx={{ p: 2.5 }}>
+        <Stack spacing={2}>
+          <Stack
+            direction={{ xs: "column", sm: "row" }}
+            justifyContent="space-between"
+            alignItems={{ xs: "flex-start", sm: "center" }}
+            spacing={1}
+          >
+            <Stack direction="row" spacing={1} alignItems="center">
+              <MachineLearning size={20} />
+              <Typography variant="h6" sx={{ fontWeight: 700 }}>
+                AI Object Detection (YOLO)
+              </Typography>
+            </Stack>
+            <FormControlLabel
+              control={
+                <Switch
+                  checked={yolo.enabled}
+                  onChange={(event) =>
+                    onChange({
+                      ...yolo,
+                      enabled: event.target.checked,
+                    })
+                  }
+                />
+              }
+              label={yolo.enabled ? "YOLO Enabled" : "YOLO Disabled"}
+            />
+          </Stack>
+
+          <Grid container spacing={2}>
+            {showModelAndDevice && (
+              <>
+                <Grid size={{ xs: 12, sm: 6, md: 3 }}>
+                  <TextField
+                    select
+                    fullWidth
+                    size="small"
+                    label="Model Path"
+                    disabled={!yolo.enabled}
+                    value={modelSelectValue}
+                    onChange={(event) => {
+                      const val = event.target.value;
+                      if (val === "__custom__") {
+                        setCustomModelOpen(true);
+                      } else {
+                        setCustomModelOpen(false);
+                        onChange({ ...yolo, model_path: val });
+                      }
+                    }}
+                  >
+                    {YOLO_MODEL_PRESETS.map((preset) => (
+                      <MenuItem key={preset} value={preset}>
+                        {preset}
+                      </MenuItem>
+                    ))}
+                    <MenuItem value="__custom__">Custom Model Path...</MenuItem>
+                  </TextField>
+                </Grid>
+
+                {showCustomModelInput && (
+                  <Grid size={{ xs: 12, sm: 6, md: 3 }}>
+                    <TextField
+                      fullWidth
+                      size="small"
+                      label="Custom YOLO Model Path"
+                      placeholder="yolov8n.pt or C:\\models\\custom.pt"
+                      disabled={!yolo.enabled}
+                      value={yolo.model_path}
+                      onChange={(event) =>
+                        onChange({
+                          ...yolo,
+                          model_path: event.target.value,
+                        })
+                      }
+                    />
+                  </Grid>
+                )}
+
+                <Grid size={{ xs: 12, sm: 6, md: 3 }}>
+                  <TextField
+                    select
+                    fullWidth
+                    size="small"
+                    label="Inference Device"
+                    disabled={!yolo.enabled}
+                    value={deviceSelectValue}
+                    onChange={(event) => {
+                      const val = event.target.value;
+                      if (val === "__custom__") {
+                        setCustomDeviceOpen(true);
+                      } else {
+                        setCustomDeviceOpen(false);
+                        onChange({ ...yolo, device: val || null });
+                      }
+                    }}
+                  >
+                    <MenuItem value="">Auto / CPU</MenuItem>
+                    <MenuItem value="cuda:0">NVIDIA GPU (cuda:0)</MenuItem>
+                    <MenuItem value="__custom__">Custom Device...</MenuItem>
+                  </TextField>
+                </Grid>
+
+                {showCustomDeviceInput && (
+                  <Grid size={{ xs: 12, sm: 6, md: 3 }}>
+                    <TextField
+                      fullWidth
+                      size="small"
+                      label="Custom Device"
+                      placeholder="cuda:1 or mps"
+                      disabled={!yolo.enabled}
+                      value={yolo.device ?? ""}
+                      onChange={(event) =>
+                        onChange({
+                          ...yolo,
+                          device: event.target.value.trim() || null,
+                        })
+                      }
+                    />
+                  </Grid>
+                )}
+              </>
+            )}
+
+            <Grid size={{ xs: 12, sm: 6, md: 3 }}>
+              <TextField
+                fullWidth
+                size="small"
+                type="number"
+                label="AI Detection FPS"
+                disabled={!yolo.enabled}
+                value={yolo.fps}
+                slotProps={{ htmlInput: { min: 0.1, max: 30, step: 0.5 } }}
+                onChange={(event) => {
+                  const val = Number.parseFloat(event.target.value);
+                  onChange({
+                    ...yolo,
+                    fps: Number.isFinite(val) && val > 0 ? val : 1,
+                  });
+                }}
+              />
+            </Grid>
+          </Grid>
+
+          <Stack
+            direction={{ xs: "column", sm: "row" }}
+            spacing={2}
+            alignItems={{ xs: "flex-start", sm: "center" }}
+          >
+            <FormControlLabel
+              control={
+                <Switch
+                  disabled={!yolo.enabled}
+                  checked={yolo.scan_on_motion_only}
+                  onChange={(event) =>
+                    onChange({
+                      ...yolo,
+                      scan_on_motion_only: event.target.checked,
+                    })
+                  }
+                />
+              }
+              label="Scan on Motion Only (saves CPU/GPU when scene is idle)"
+            />
+            {yolo.enabled &&
+              yolo.scan_on_motion_only &&
+              motionEngine === "none" && (
+                <Chip
+                  size="small"
+                  color="warning"
+                  variant="outlined"
+                  label="Motion Engine is None — YOLO will scan continuously"
+                />
+              )}
+          </Stack>
+
+          <Divider />
+
+          <YoloLabelsEditor
+            labels={yolo.labels}
+            disabled={!yolo.enabled}
+            onChange={(nextLabels) =>
+              onChange({
+                ...yolo,
+                labels: nextLabels,
+              })
+            }
+          />
+        </Stack>
+      </CardContent>
+    </Card>
+  );
+}
+
+export default function RecordingSettings() {
+  useTitle("Recording & Storage");
+  const theme = useTheme();
+  const toast = useToast();
+  const viseron = useContext(ViseronContext);
+
+  const settingsQuery = useRecordingSettings();
+  const updateRecordingSettings = useUpdateRecordingSettings();
+  const updatePlaybackSettings = useUpdatePlaybackSettings();
+
+  const [activeTab, setActiveTab] = useState(0);
+  const [selectedCameraId, setSelectedCameraId] = useState("");
+  const [applyToAllCameras, setApplyToAllCameras] = useState(true);
+  const [restartRequired, setRestartRequired] = useState(false);
+  const [restartPending, setRestartPending] = useState(false);
+
+  const [profileDraft, setProfileDraft] = useState<ProfileDraft | null>(null);
+  const [storageDraft, setStorageDraft] =
+    useState<StorageRetentionConfig | null>(null);
+  const [cameraDrafts, setCameraDrafts] = useState<
+    Record<string, ProfileDraft>
+  >({});
+  const [playbackDraft, setPlaybackDraft] = useState<PlaybackSettings | null>(
+    null,
+  );
+
+  const [pickerTarget, setPickerTarget] = useState<
+    "recorder" | "snapshots" | null
+  >(null);
+
+  const settings = settingsQuery.data;
+  const modes = useMemo(
+    () =>
+      settings?.modes && settings.modes.length > 0
+        ? settings.modes
+        : FALLBACK_MODES,
+    [settings?.modes],
+  );
+
+  const cameraList = useMemo(
+    () => (settings ? Object.values(settings.cameras) : []),
+    [settings],
+  );
+
+  const effectiveCameraId = useMemo(() => {
+    if (!settings || cameraList.length === 0) return "";
+    if (selectedCameraId && settings.cameras[selectedCameraId]) {
+      return selectedCameraId;
+    }
+    return cameraList[0].identifier;
+  }, [cameraList, selectedCameraId, settings]);
+
+  const updateCameraRecording = useUpdateCameraRecording(
+    effectiveCameraId || "__none__",
+  );
+
+  if (settingsQuery.isLoading && !settings) {
+    return <Loading text="Loading Recording & Storage settings" />;
+  }
+
+  if (settingsQuery.isError || !settings) {
+    return (
+      <ErrorMessage
+        text="Failed to load recording settings"
+        subtext={
+          settingsQuery.error?.response?.data?.error ||
+          settingsQuery.error?.message
+        }
+      />
+    );
+  }
+
+  const activeProfile = profileDraft ?? cloneProfileFromSettings(settings);
+  const activeStorage =
+    storageDraft ?? cloneStorageFromSettings(settings.storage);
+  const activePlayback = playbackDraft ?? { ...settings.playback };
+
+  const selectedServerCamera = effectiveCameraId
+    ? settings.cameras[effectiveCameraId]
+    : undefined;
+  const activeCameraProfile = selectedServerCamera
+    ? (cameraDrafts[effectiveCameraId] ??
+      cloneProfileFromCamera(selectedServerCamera))
+    : null;
+
+  const liveGlobalMode = inferProfileMode(activeProfile, modes);
+  const liveCameraMode = activeCameraProfile
+    ? inferProfileMode(activeCameraProfile, modes)
+    : null;
+
+  const handleRestartNow = async () => {
+    if (!viseron.connection) {
+      toast.error(
+        "WebSocket is not connected. Restart TNS Surveillance from the host service manager.",
+      );
+      return;
+    }
+    setRestartPending(true);
+    toast.info("Restarting TNS Surveillance...");
+    try {
+      await restartTns(viseron.connection);
+      setRestartRequired(false);
+    } catch (error) {
+      toast.error(
+        `Failed to restart TNS Surveillance: ${commandErrorMessage(error)}`,
+      );
+      setRestartPending(false);
+    }
+  };
+
+  const handleSaveRecordingProfile = async () => {
+    if (activeProfile.yolo.enabled && !activeProfile.yolo.model_path.trim()) {
+      toast.error("YOLO Model Path cannot be empty when YOLO is enabled.");
+      return;
+    }
+    try {
+      const response = await updateRecordingSettings.mutateAsync({
+        mode: liveGlobalMode.id,
+        recorder: activeProfile.recorder,
+        motion_detector: activeProfile.motion_detector,
+        yolo: activeProfile.yolo,
+        schedule: activeProfile.schedule,
+        apply_to_all_cameras: applyToAllCameras,
+      });
+      setProfileDraft(null);
+      if (applyToAllCameras) {
+        setCameraDrafts({});
+      }
+      if (response.restart_required || response.storage_changed) {
+        setRestartRequired(true);
+      }
+    } catch {
+      // Error toast handled by useUpdateRecordingSettings
+    }
+  };
+
+  const handleSaveStorageSettings = async () => {
+    if (!activeStorage.recorder_path.trim()) {
+      toast.error("Recording directory path cannot be empty.");
+      return;
+    }
+    if (
+      !activeStorage.sync_snapshots_path &&
+      !activeStorage.snapshots_path.trim()
+    ) {
+      toast.error("Snapshots directory path cannot be empty.");
+      return;
+    }
+    try {
+      const response = await updateRecordingSettings.mutateAsync({
+        storage: {
+          recorder_path: activeStorage.recorder_path.trim(),
+          snapshots_path: activeStorage.sync_snapshots_path
+            ? activeStorage.recorder_path.trim()
+            : activeStorage.snapshots_path.trim(),
+          sync_snapshots_path: activeStorage.sync_snapshots_path,
+          continuous: activeStorage.continuous,
+          events: activeStorage.events,
+          snapshots: activeStorage.snapshots,
+        },
+      });
+      setStorageDraft(null);
+      if (response.restart_required || response.storage_changed) {
+        setRestartRequired(true);
+      }
+    } catch {
+      // Error toast handled by useUpdateRecordingSettings
+    }
+  };
+
+  const handleSaveCameraOverride = async () => {
+    if (!selectedServerCamera || !activeCameraProfile) return;
+    try {
+      await updateCameraRecording.mutateAsync({
+        mode: liveCameraMode?.id ?? "custom",
+        continuous_recording: activeCameraProfile.recorder.continuous_recording,
+        lookback: activeCameraProfile.recorder.lookback,
+        idle_timeout: activeCameraProfile.recorder.idle_timeout,
+        max_recording_time: activeCameraProfile.recorder.max_recording_time,
+        create_event_clip: activeCameraProfile.recorder.create_event_clip,
+        save_thumbnail: activeCameraProfile.recorder.save_thumbnail,
+        motion_detector: activeCameraProfile.motion_detector,
+        yolo: {
+          enabled: activeCameraProfile.yolo.enabled,
+          fps: activeCameraProfile.yolo.fps,
+          scan_on_motion_only: activeCameraProfile.yolo.scan_on_motion_only,
+          labels: activeCameraProfile.yolo.labels,
+        },
+        schedule: activeCameraProfile.schedule,
+      });
+      setCameraDrafts((prev) => {
+        const next = { ...prev };
+        delete next[selectedServerCamera.identifier];
+        return next;
+      });
+    } catch {
+      // Error toast handled by useUpdateCameraRecording
+    }
+  };
+
+  const handleResetCameraToDefaults = async () => {
+    if (!selectedServerCamera) return;
+    try {
+      await updateCameraRecording.mutateAsync({
+        reset_to_defaults: true,
+      });
+      setCameraDrafts((prev) => {
+        const next = { ...prev };
+        delete next[selectedServerCamera.identifier];
+        return next;
+      });
+    } catch {
+      // Error toast handled by useUpdateCameraRecording
+    }
+  };
+
+  const handleSavePlaybackSettings = async () => {
+    try {
+      await updatePlaybackSettings.mutateAsync(activePlayback);
+      setPlaybackDraft(null);
+    } catch {
+      // Error toast handled by useUpdatePlaybackSettings
+    }
+  };
+
+  const continuousRetentionActive =
+    activeStorage.continuous.enabled ||
+    activeProfile.recorder.continuous_recording;
+  const snapshotsEffectiveRoot = activeStorage.sync_snapshots_path
+    ? activeStorage.recorder_path
+    : activeStorage.snapshots_path;
+  const recorderPathChanged =
+    activeStorage.recorder_path.trim() !==
+    settings.storage.recorder_path.trim();
+
+  return (
+    <Container maxWidth="lg" sx={{ py: 3, px: { xs: 2, md: 3 }, pb: 8 }}>
+      {/* Page Header */}
+      <Stack
+        direction={{ xs: "column", md: "row" }}
+        justifyContent="space-between"
+        alignItems={{ xs: "flex-start", md: "center" }}
+        spacing={2}
+        sx={{ mb: 3 }}
+      >
+        <Box>
+          <Stack
+            direction="row"
+            spacing={1.5}
+            alignItems="center"
+            sx={{ mb: 0.5 }}
+          >
+            <RecordingFilled size={26} color={theme.palette.primary.main} />
+            <Typography variant="h5" sx={{ fontWeight: 800 }}>
+              Recording &amp; Storage
+            </Typography>
+          </Stack>
+          <Typography variant="body2" color="text.secondary">
+            Configure recording modes (24/7, Motion, YOLO AI), storage
+            directory, retention quotas, per-camera overrides, and playback
+            defaults.
+          </Typography>
+        </Box>
+
+        <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+          <Chip
+            size="small"
+            color={getModeChipColor(liveGlobalMode.id)}
+            label={`Active Mode: ${liveGlobalMode.label}`}
+            sx={{ fontWeight: 600 }}
+          />
+          {liveGlobalMode.id === "custom" && (
+            <Chip
+              size="small"
+              color="warning"
+              variant="outlined"
+              label="Custom"
+              sx={{ fontWeight: 700 }}
+            />
+          )}
+          <Chip
+            size="small"
+            variant="outlined"
+            icon={<Folder size={14} />}
+            label={settings.storage.recorder_path}
+          />
+        </Stack>
+      </Stack>
+
+      {/* Actionable Restart Required Banner */}
+      {restartRequired && (
+        <Alert
+          severity="warning"
+          sx={{ mb: 3 }}
+          action={
+            <Button
+              color="warning"
+              variant="contained"
+              size="small"
+              startIcon={
+                restartPending ? (
+                  <CircularProgress size={14} color="inherit" />
+                ) : (
+                  <Restart size={16} />
+                )
+              }
+              disabled={restartPending || !viseron.connection}
+              onClick={handleRestartNow}
+              sx={{ whiteSpace: "nowrap", fontWeight: 700 }}
+            >
+              {restartPending ? "Restarting..." : "Restart TNS Now"}
+            </Button>
+          }
+        >
+          <AlertTitle sx={{ fontWeight: 700 }}>Restart Required</AlertTitle>
+          Storage directory or retention tier changes have been written to{" "}
+          <code>config.yaml</code>. Restart TNS Surveillance for the updated
+          storage paths and retention rules to take effect.
+          {!viseron.connection &&
+            " (WebSocket disconnected — restart TNS Surveillance manually.)"}
+        </Alert>
+      )}
+
+      {/* Navigation Tabs */}
+      <Box sx={{ borderBottom: 1, borderColor: "divider", mb: 3 }}>
+        <Tabs
+          value={activeTab}
+          onChange={(_event, val: number) => setActiveTab(val)}
+          variant="scrollable"
+          scrollButtons="auto"
+        >
+          <Tab
+            id="recording-tab-0"
+            aria-controls="recording-tabpanel-0"
+            icon={<RecordingFilled size={18} />}
+            iconPosition="start"
+            label={
+              profileDraft
+                ? "Recording Mode & Triggers *"
+                : "Recording Mode & Triggers"
+            }
+          />
+          <Tab
+            id="recording-tab-1"
+            aria-controls="recording-tabpanel-1"
+            icon={<DataVolume size={18} />}
+            iconPosition="start"
+            label={
+              storageDraft
+                ? "Storage Directory & Retention *"
+                : "Storage Directory & Retention"
+            }
+          />
+          <Tab
+            id="recording-tab-2"
+            aria-controls="recording-tabpanel-2"
+            icon={<Camera size={18} />}
+            iconPosition="start"
+            label={`Per-Camera Overrides (${cameraList.length})`}
+          />
+          <Tab
+            id="recording-tab-3"
+            aria-controls="recording-tabpanel-3"
+            icon={<PlayFilledAlt size={18} />}
+            iconPosition="start"
+            label={
+              playbackDraft
+                ? "Playback Window Settings *"
+                : "Playback Window Settings"
+            }
+          />
+        </Tabs>
+      </Box>
+
+      {/* TAB 0: RECORDING MODE & TRIGGERS */}
+      {activeTab === 0 && (
+        <Box
+          id="recording-tabpanel-0"
+          role="tabpanel"
+          aria-labelledby="recording-tab-0"
+        >
+          <Stack spacing={3}>
+            {/* 7 Recording Mode Preset Cards */}
+            <Box>
+              <Stack
+                direction={{ xs: "column", sm: "row" }}
+                justifyContent="space-between"
+                alignItems={{ xs: "flex-start", sm: "center" }}
+                spacing={1}
+                sx={{ mb: 1.5 }}
+              >
+                <Box>
+                  <Typography variant="h6" sx={{ fontWeight: 700 }}>
+                    Recording Mode Presets
+                  </Typography>
+                  <Typography variant="body2" color="text.secondary">
+                    Choose a preset to configure 24/7 continuous recording,
+                    motion triggers, and YOLO AI object detection together.
+                  </Typography>
+                </Box>
+                <Stack direction="row" spacing={1} alignItems="center">
+                  {liveGlobalMode.id === "custom" ? (
+                    <Chip
+                      color="warning"
+                      size="small"
+                      label="Custom"
+                      sx={{ fontWeight: 700 }}
+                    />
+                  ) : (
+                    <Chip
+                      color={getModeChipColor(liveGlobalMode.id)}
+                      size="small"
+                      label={`Preset: ${liveGlobalMode.label}`}
+                      sx={{ fontWeight: 600 }}
+                    />
+                  )}
+                </Stack>
+              </Stack>
+
+              <Grid container spacing={1.5}>
+                {modes.map((preset) => {
+                  const selected = liveGlobalMode.id === preset.id;
+                  return (
+                    <Grid
+                      key={preset.id}
+                      size={{ xs: 12, sm: 6, md: 4, lg: 3 }}
+                    >
+                      <Card
+                        variant="outlined"
+                        sx={{
+                          height: "100%",
+                          borderRadius: 2,
+                          borderWidth: selected ? 2 : 1,
+                          borderColor: selected ? "primary.main" : "divider",
+                          bgcolor: selected
+                            ? alpha(theme.palette.primary.main, 0.06)
+                            : "background.paper",
+                        }}
+                      >
+                        <CardActionArea
+                          onClick={() =>
+                            setProfileDraft(
+                              applyPresetToProfile(activeProfile, preset),
+                            )
+                          }
+                          sx={{
+                            height: "100%",
+                            display: "flex",
+                            flexDirection: "column",
+                            alignItems: "stretch",
+                            justifyContent: "flex-start",
+                          }}
+                        >
+                          <CardContent sx={{ p: 2, width: "100%" }}>
+                            <Stack
+                              direction="row"
+                              justifyContent="space-between"
+                              alignItems="center"
+                              sx={{ mb: 1 }}
+                            >
+                              <Box
+                                sx={{
+                                  color: selected
+                                    ? "primary.main"
+                                    : "text.secondary",
+                                }}
+                              >
+                                {getModeIcon(preset.id)}
+                              </Box>
+                              {selected && (
+                                <Chip
+                                  size="small"
+                                  color="primary"
+                                  label="Selected"
+                                  sx={{ fontWeight: 700, height: 22 }}
+                                />
+                              )}
+                            </Stack>
+                            <Typography
+                              variant="subtitle2"
+                              sx={{ fontWeight: 700, mb: 0.5 }}
+                            >
+                              {preset.label}
+                            </Typography>
+                            <Typography
+                              variant="caption"
+                              color="text.secondary"
+                              sx={{ display: "block", mb: 1.5 }}
+                            >
+                              {preset.description}
+                            </Typography>
+                            <Stack
+                              direction="row"
+                              spacing={0.5}
+                              flexWrap="wrap"
+                              useFlexGap
+                            >
+                              {preset.continuous_recording && (
+                                <Chip
+                                  size="small"
+                                  variant="outlined"
+                                  label="24/7"
+                                />
+                              )}
+                              {preset.motion_trigger && (
+                                <Chip
+                                  size="small"
+                                  variant="outlined"
+                                  label="Motion"
+                                />
+                              )}
+                              {preset.yolo_enabled && (
+                                <Chip
+                                  size="small"
+                                  variant="outlined"
+                                  label="YOLO AI"
+                                />
+                              )}
+                              {!preset.continuous_recording &&
+                                !preset.motion_trigger &&
+                                !preset.yolo_enabled && (
+                                  <Chip
+                                    size="small"
+                                    variant="outlined"
+                                    label="Live Only"
+                                  />
+                                )}
+                            </Stack>
+                          </CardContent>
+                        </CardActionArea>
+                      </Card>
+                    </Grid>
+                  );
+                })}
+              </Grid>
+            </Box>
+
+            {/* Motion Detector & Recorder Timing Cards */}
+            <Grid container spacing={3}>
+              <Grid size={{ xs: 12, md: 6 }}>
+                <MotionDetectorCard
+                  motion={activeProfile.motion_detector}
+                  onChange={(nextMotion) =>
+                    setProfileDraft({
+                      ...activeProfile,
+                      motion_detector: nextMotion,
+                    })
+                  }
+                />
+              </Grid>
+              <Grid size={{ xs: 12, md: 6 }}>
+                <RecorderTimingCard
+                  recorder={activeProfile.recorder}
+                  onChange={(nextRecorder) =>
+                    setProfileDraft({
+                      ...activeProfile,
+                      recorder: nextRecorder,
+                    })
+                  }
+                />
+              </Grid>
+            </Grid>
+
+            {/* AI Object Detection (YOLO) Card */}
+            <YoloConfigCard
+              yolo={activeProfile.yolo}
+              motionEngine={activeProfile.motion_detector.engine}
+              onChange={(nextYolo) =>
+                setProfileDraft({
+                  ...activeProfile,
+                  yolo: nextYolo,
+                })
+              }
+            />
+
+            {/* Recording Schedule */}
+            <Card variant="outlined" sx={{ borderRadius: 2 }}>
+              <CardContent sx={{ p: 2.5 }}>
+                <Typography variant="h6" sx={{ fontWeight: 700, mb: 1.5 }}>
+                  Recording Schedule
+                </Typography>
+                <RecordingScheduleSection
+                  schedule={activeProfile.schedule}
+                  continuousEnabled={
+                    activeProfile.recorder.continuous_recording
+                  }
+                  onChange={(nextSchedule) =>
+                    setProfileDraft({
+                      ...activeProfile,
+                      schedule: nextSchedule,
+                    })
+                  }
+                />
+              </CardContent>
+            </Card>
+
+            {/* Apply Scope & Save Bar */}
+            <Paper variant="outlined" sx={{ p: 2, borderRadius: 2 }}>
+              <Stack
+                direction={{ xs: "column", sm: "row" }}
+                justifyContent="space-between"
+                alignItems={{ xs: "flex-start", sm: "center" }}
+                spacing={2}
+              >
+                <Box>
+                  <FormControlLabel
+                    control={
+                      <Checkbox
+                        checked={applyToAllCameras}
+                        onChange={(event) =>
+                          setApplyToAllCameras(event.target.checked)
+                        }
+                      />
+                    }
+                    label="Apply mode & triggers to all existing cameras"
+                  />
+                  {activeProfile.recorder.continuous_recording &&
+                    !settings.storage.continuous.enabled && (
+                      <Typography
+                        variant="caption"
+                        color="warning.main"
+                        sx={{ display: "block", ml: 4 }}
+                      >
+                        Enabling 24/7 Continuous recording will also enable the
+                        continuous storage tier and require a TNS restart.
+                      </Typography>
+                    )}
+                </Box>
+
+                <Stack direction="row" spacing={1}>
+                  {profileDraft && (
+                    <Button
+                      variant="outlined"
+                      onClick={() => setProfileDraft(null)}
+                      disabled={updateRecordingSettings.isPending}
+                    >
+                      Discard Changes
+                    </Button>
+                  )}
+                  <Button
+                    variant="contained"
+                    startIcon={
+                      updateRecordingSettings.isPending ? (
+                        <CircularProgress size={16} color="inherit" />
+                      ) : (
+                        <Save size={18} />
+                      )
+                    }
+                    disabled={updateRecordingSettings.isPending}
+                    onClick={handleSaveRecordingProfile}
+                  >
+                    {updateRecordingSettings.isPending
+                      ? "Saving..."
+                      : "Save Recording Settings"}
+                  </Button>
+                </Stack>
+              </Stack>
+            </Paper>
+          </Stack>
+        </Box>
+      )}
+
+      {/* TAB 1: STORAGE DIRECTORY & RETENTION */}
+      {activeTab === 1 && (
+        <Box
+          id="recording-tabpanel-1"
+          role="tabpanel"
+          aria-labelledby="recording-tab-1"
+        >
+          <Stack spacing={3}>
+            {/* Active Storage Directory Card */}
+            <Card variant="outlined" sx={{ borderRadius: 2 }}>
+              <CardContent sx={{ p: 2.5 }}>
+                <Stack spacing={2}>
+                  <Stack
+                    direction={{ xs: "column", sm: "row" }}
+                    justifyContent="space-between"
+                    alignItems={{ xs: "flex-start", sm: "center" }}
+                    spacing={1}
+                  >
+                    <Stack direction="row" spacing={1} alignItems="center">
+                      <Folder size={20} />
+                      <Typography variant="h6" sx={{ fontWeight: 700 }}>
+                        Recording Storage Directory
+                      </Typography>
+                    </Stack>
+                    <Stack direction="row" spacing={1}>
+                      {recorderPathChanged ? (
+                        <Chip
+                          size="small"
+                          color="warning"
+                          icon={<WarningAlt size={14} />}
+                          label="Pending Save & Restart"
+                        />
+                      ) : settings.storage.writable ? (
+                        <Chip
+                          size="small"
+                          color="success"
+                          icon={<CheckmarkFilled size={14} />}
+                          label="Writable"
+                        />
+                      ) : (
+                        <Chip
+                          size="small"
+                          color="error"
+                          icon={<WarningAlt size={14} />}
+                          label={
+                            settings.storage.exists
+                              ? "Read-Only"
+                              : "Directory Missing"
+                          }
+                        />
+                      )}
+                    </Stack>
+                  </Stack>
+
+                  <Stack
+                    direction={{ xs: "column", sm: "row" }}
+                    spacing={1.5}
+                    alignItems={{ xs: "stretch", sm: "center" }}
+                  >
+                    <TextField
+                      fullWidth
+                      size="small"
+                      label="Active Recording Directory"
+                      value={activeStorage.recorder_path}
+                      onChange={(event) =>
+                        setStorageDraft({
+                          ...activeStorage,
+                          recorder_path: event.target.value,
+                        })
+                      }
+                      helperText={`Currently running path: ${settings.storage.recorder_path}`}
+                    />
+                    <Button
+                      variant="outlined"
+                      startIcon={<Folder size={18} />}
+                      onClick={() => setPickerTarget("recorder")}
+                      sx={{ whiteSpace: "nowrap", height: 40 }}
+                    >
+                      Browse Server Folders...
+                    </Button>
+                  </Stack>
+
+                  {/* Disk capacity bar */}
+                  <Box>
+                    <Stack
+                      direction="row"
+                      justifyContent="space-between"
+                      alignItems="center"
+                      sx={{ mb: 0.5 }}
+                    >
+                      <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                        Disk Capacity
+                      </Typography>
+                      <Typography variant="body2" color="text.secondary">
+                        {activeStorage.disk.used_gb.toFixed(1)} GB /{" "}
+                        {activeStorage.disk.total_gb.toFixed(1)} GB used (
+                        {activeStorage.disk.free_gb.toFixed(1)} GB free)
+                      </Typography>
+                    </Stack>
+                    <LinearProgress
+                      variant="determinate"
+                      value={Math.min(
+                        100,
+                        Math.max(0, activeStorage.disk.percent),
+                      )}
+                      color={diskBarColor(activeStorage.disk.percent)}
+                      sx={{ height: 8, borderRadius: 4 }}
+                    />
+                  </Box>
+
+                  <Divider />
+
+                  <FormControlLabel
+                    control={
+                      <Switch
+                        checked={activeStorage.sync_snapshots_path}
+                        onChange={(event) =>
+                          setStorageDraft({
+                            ...activeStorage,
+                            sync_snapshots_path: event.target.checked,
+                          })
+                        }
+                      />
+                    }
+                    label="Also store AI/motion snapshots & thumbnails in this folder"
+                  />
+
+                  {!activeStorage.sync_snapshots_path && (
+                    <Stack
+                      direction={{ xs: "column", sm: "row" }}
+                      spacing={1.5}
+                      alignItems={{ xs: "stretch", sm: "center" }}
+                    >
+                      <TextField
+                        fullWidth
+                        size="small"
+                        label="Snapshots Directory"
+                        value={activeStorage.snapshots_path}
+                        onChange={(event) =>
+                          setStorageDraft({
+                            ...activeStorage,
+                            snapshots_path: event.target.value,
+                          })
+                        }
+                      />
+                      <Button
+                        variant="outlined"
+                        startIcon={<Folder size={18} />}
+                        onClick={() => setPickerTarget("snapshots")}
+                        sx={{ whiteSpace: "nowrap", height: 40 }}
+                      >
+                        Browse...
+                      </Button>
+                    </Stack>
+                  )}
+
+                  {/* Subfolders preview */}
+                  <Paper
+                    variant="outlined"
+                    sx={{ p: 1.5, bgcolor: "action.hover" }}
+                  >
+                    <Typography
+                      variant="caption"
+                      color="text.secondary"
+                      sx={{ display: "block", mb: 1, fontWeight: 600 }}
+                    >
+                      Storage Subfolders Preview
+                    </Typography>
+                    <Stack
+                      direction="row"
+                      spacing={1}
+                      flexWrap="wrap"
+                      useFlexGap
+                    >
+                      {[
+                        joinServerSubpath(
+                          activeStorage.recorder_path,
+                          "recorder",
+                          "segments",
+                        ),
+                        joinServerSubpath(
+                          activeStorage.recorder_path,
+                          "recorder",
+                          "event_clips",
+                        ),
+                        joinServerSubpath(
+                          activeStorage.recorder_path,
+                          "recorder",
+                          "thumbnails",
+                        ),
+                        joinServerSubpath(snapshotsEffectiveRoot, "snapshots"),
+                      ].map((subpath) => (
+                        <Chip
+                          key={subpath}
+                          size="small"
+                          variant="outlined"
+                          label={subpath}
+                          sx={{ fontFamily: "monospace", fontSize: "0.72rem" }}
+                        />
+                      ))}
+                    </Stack>
+                  </Paper>
+                </Stack>
+              </CardContent>
+            </Card>
+
+            {/* Retention & Quotas Cards */}
+            <Grid container spacing={2.5}>
+              {/* Continuous (24/7) Retention */}
+              <Grid size={{ xs: 12, md: 4 }}>
+                <Card
+                  variant="outlined"
+                  sx={{
+                    height: "100%",
+                    borderRadius: 2,
+                    borderWidth: continuousRetentionActive ? 2 : 1,
+                    borderColor: continuousRetentionActive
+                      ? "primary.main"
+                      : "divider",
+                    bgcolor: continuousRetentionActive
+                      ? alpha(theme.palette.primary.main, 0.04)
+                      : "background.paper",
+                  }}
+                >
+                  <CardContent sx={{ p: 2.5 }}>
+                    <Stack spacing={2}>
+                      <Stack
+                        direction="row"
+                        justifyContent="space-between"
+                        alignItems="center"
+                      >
+                        <Typography
+                          variant="subtitle1"
+                          sx={{ fontWeight: 700 }}
+                        >
+                          Continuous (24/7) Retention
+                        </Typography>
+                        <Chip
+                          size="small"
+                          color={
+                            activeStorage.continuous.enabled
+                              ? "primary"
+                              : "default"
+                          }
+                          variant={
+                            activeStorage.continuous.enabled
+                              ? "filled"
+                              : "outlined"
+                          }
+                          label={
+                            activeStorage.continuous.enabled
+                              ? "Active"
+                              : "Inactive"
+                          }
+                        />
+                      </Stack>
+
+                      <FormControlLabel
+                        control={
+                          <Switch
+                            checked={activeStorage.continuous.enabled}
+                            onChange={(event) => {
+                              const nextEnabled = event.target.checked;
+                              setStorageDraft({
+                                ...activeStorage,
+                                continuous: {
+                                  ...activeStorage.continuous,
+                                  enabled: nextEnabled,
+                                  max_age_days:
+                                    nextEnabled &&
+                                    activeStorage.continuous.max_age_days ===
+                                      0 &&
+                                    activeStorage.continuous.max_age_hours ===
+                                      0 &&
+                                    activeStorage.continuous.max_size_gb === 0
+                                      ? 7
+                                      : activeStorage.continuous.max_age_days,
+                                },
+                              });
+                            }}
+                          />
+                        }
+                        label="Enable Continuous Tier"
+                      />
+
+                      <TextField
+                        fullWidth
+                        size="small"
+                        type="number"
+                        label="Max Age (Days)"
+                        value={activeStorage.continuous.max_age_days}
+                        slotProps={{ htmlInput: { min: 0, step: 1 } }}
+                        onChange={(event) => {
+                          const days = parseNonNegInt(
+                            event.target.value,
+                            activeStorage.continuous.max_age_days,
+                          );
+                          setStorageDraft({
+                            ...activeStorage,
+                            continuous: {
+                              ...activeStorage.continuous,
+                              enabled:
+                                days > 0 ||
+                                activeStorage.continuous.max_age_hours > 0 ||
+                                activeStorage.continuous.max_size_gb > 0
+                                  ? true
+                                  : activeStorage.continuous.enabled,
+                              max_age_days: days,
+                            },
+                          });
+                        }}
+                      />
+
+                      <TextField
+                        fullWidth
+                        size="small"
+                        type="number"
+                        label="Max Age (Hours)"
+                        value={activeStorage.continuous.max_age_hours}
+                        slotProps={{ htmlInput: { min: 0, max: 23, step: 1 } }}
+                        onChange={(event) => {
+                          const hours = parseNonNegInt(
+                            event.target.value,
+                            activeStorage.continuous.max_age_hours,
+                          );
+                          setStorageDraft({
+                            ...activeStorage,
+                            continuous: {
+                              ...activeStorage.continuous,
+                              enabled:
+                                hours > 0 ||
+                                activeStorage.continuous.max_age_days > 0 ||
+                                activeStorage.continuous.max_size_gb > 0
+                                  ? true
+                                  : activeStorage.continuous.enabled,
+                              max_age_hours: hours,
+                            },
+                          });
+                        }}
+                      />
+
+                      <TextField
+                        fullWidth
+                        size="small"
+                        type="number"
+                        label="Max Size (GB)"
+                        value={activeStorage.continuous.max_size_gb}
+                        slotProps={{ htmlInput: { min: 0, step: 1 } }}
+                        helperText="Set to 0 to disable size cap"
+                        onChange={(event) => {
+                          const gb = parseNonNegFloat(
+                            event.target.value,
+                            activeStorage.continuous.max_size_gb,
+                          );
+                          setStorageDraft({
+                            ...activeStorage,
+                            continuous: {
+                              ...activeStorage.continuous,
+                              enabled:
+                                gb > 0 ||
+                                activeStorage.continuous.max_age_days > 0 ||
+                                activeStorage.continuous.max_age_hours > 0
+                                  ? true
+                                  : activeStorage.continuous.enabled,
+                              max_size_gb: gb,
+                            },
+                          });
+                        }}
+                      />
+                    </Stack>
+                  </CardContent>
+                </Card>
+              </Grid>
+
+              {/* Event Recordings Retention */}
+              <Grid size={{ xs: 12, md: 4 }}>
+                <Card
+                  variant="outlined"
+                  sx={{ height: "100%", borderRadius: 2 }}
+                >
+                  <CardContent sx={{ p: 2.5 }}>
+                    <Stack spacing={2}>
+                      <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+                        Event Recordings Retention
+                      </Typography>
+
+                      <TextField
+                        fullWidth
+                        size="small"
+                        type="number"
+                        label="Max Age (Days)"
+                        value={activeStorage.events.max_age_days}
+                        slotProps={{ htmlInput: { min: 0, step: 1 } }}
+                        onChange={(event) =>
+                          setStorageDraft({
+                            ...activeStorage,
+                            events: {
+                              ...activeStorage.events,
+                              max_age_days: parseNonNegInt(
+                                event.target.value,
+                                activeStorage.events.max_age_days,
+                              ),
+                            },
+                          })
+                        }
+                      />
+
+                      <TextField
+                        fullWidth
+                        size="small"
+                        type="number"
+                        label="Max Age (Hours)"
+                        value={activeStorage.events.max_age_hours}
+                        slotProps={{ htmlInput: { min: 0, max: 23, step: 1 } }}
+                        onChange={(event) =>
+                          setStorageDraft({
+                            ...activeStorage,
+                            events: {
+                              ...activeStorage.events,
+                              max_age_hours: parseNonNegInt(
+                                event.target.value,
+                                activeStorage.events.max_age_hours,
+                              ),
+                            },
+                          })
+                        }
+                      />
+
+                      <TextField
+                        fullWidth
+                        size="small"
+                        type="number"
+                        label="Max Size (GB)"
+                        value={activeStorage.events.max_size_gb}
+                        slotProps={{ htmlInput: { min: 0, step: 1 } }}
+                        helperText="0 defaults to 7 days if age is also 0"
+                        onChange={(event) =>
+                          setStorageDraft({
+                            ...activeStorage,
+                            events: {
+                              ...activeStorage.events,
+                              max_size_gb: parseNonNegFloat(
+                                event.target.value,
+                                activeStorage.events.max_size_gb,
+                              ),
+                            },
+                          })
+                        }
+                      />
+                    </Stack>
+                  </CardContent>
+                </Card>
+              </Grid>
+
+              {/* Snapshots Retention */}
+              <Grid size={{ xs: 12, md: 4 }}>
+                <Card
+                  variant="outlined"
+                  sx={{ height: "100%", borderRadius: 2 }}
+                >
+                  <CardContent sx={{ p: 2.5 }}>
+                    <Stack spacing={2}>
+                      <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+                        Snapshots Retention
+                      </Typography>
+
+                      <TextField
+                        fullWidth
+                        size="small"
+                        type="number"
+                        label="Max Age (Days)"
+                        value={activeStorage.snapshots.max_age_days}
+                        slotProps={{ htmlInput: { min: 0, step: 1 } }}
+                        onChange={(event) =>
+                          setStorageDraft({
+                            ...activeStorage,
+                            snapshots: {
+                              ...activeStorage.snapshots,
+                              max_age_days: parseNonNegInt(
+                                event.target.value,
+                                activeStorage.snapshots.max_age_days,
+                              ),
+                            },
+                          })
+                        }
+                      />
+
+                      <TextField
+                        fullWidth
+                        size="small"
+                        type="number"
+                        label="Max Size (GB)"
+                        value={activeStorage.snapshots.max_size_gb}
+                        slotProps={{ htmlInput: { min: 0, step: 0.5 } }}
+                        helperText="0 defaults to 7 days if age is also 0"
+                        onChange={(event) =>
+                          setStorageDraft({
+                            ...activeStorage,
+                            snapshots: {
+                              ...activeStorage.snapshots,
+                              max_size_gb: parseNonNegFloat(
+                                event.target.value,
+                                activeStorage.snapshots.max_size_gb,
+                              ),
+                            },
+                          })
+                        }
+                      />
+                    </Stack>
+                  </CardContent>
+                </Card>
+              </Grid>
+            </Grid>
+
+            {/* Storage Save Bar */}
+            <Paper variant="outlined" sx={{ p: 2, borderRadius: 2 }}>
+              <Stack
+                direction={{ xs: "column", sm: "row" }}
+                justifyContent="space-between"
+                alignItems={{ xs: "flex-start", sm: "center" }}
+                spacing={2}
+              >
+                <Typography variant="body2" color="text.secondary">
+                  Storage directory and retention tier changes update{" "}
+                  <code>config.yaml</code> and require restarting TNS.
+                </Typography>
+
+                <Stack direction="row" spacing={1}>
+                  {storageDraft && (
+                    <Button
+                      variant="outlined"
+                      onClick={() => setStorageDraft(null)}
+                      disabled={updateRecordingSettings.isPending}
+                    >
+                      Discard Changes
+                    </Button>
+                  )}
+                  <Button
+                    variant="contained"
+                    startIcon={
+                      updateRecordingSettings.isPending ? (
+                        <CircularProgress size={16} color="inherit" />
+                      ) : (
+                        <Save size={18} />
+                      )
+                    }
+                    disabled={updateRecordingSettings.isPending}
+                    onClick={handleSaveStorageSettings}
+                  >
+                    {updateRecordingSettings.isPending
+                      ? "Saving..."
+                      : "Save Storage & Retention"}
+                  </Button>
+                </Stack>
+              </Stack>
+            </Paper>
+          </Stack>
+        </Box>
+      )}
+
+      {/* TAB 2: PER-CAMERA OVERRIDES */}
+      {activeTab === 2 && (
+        <Box
+          id="recording-tabpanel-2"
+          role="tabpanel"
+          aria-labelledby="recording-tab-2"
+        >
+          {cameraList.length === 0 ? (
+            <Alert severity="info">
+              No cameras are currently configured in <code>config.yaml</code>.
+              Add cameras on the Cameras page to configure per-camera recording
+              overrides.
+            </Alert>
+          ) : (
+            selectedServerCamera &&
+            activeCameraProfile && (
+              <Stack spacing={3}>
+                {/* Camera Selector + Quick Mode Badges */}
+                <Card variant="outlined" sx={{ borderRadius: 2 }}>
+                  <CardContent sx={{ p: 2.5 }}>
+                    <Stack spacing={2}>
+                      <Grid container spacing={2} alignItems="center">
+                        <Grid size={{ xs: 12, md: 5 }}>
+                          <TextField
+                            select
+                            fullWidth
+                            size="small"
+                            label="Select Camera"
+                            value={effectiveCameraId}
+                            onChange={(event) =>
+                              setSelectedCameraId(event.target.value)
+                            }
+                          >
+                            {cameraList.map((cam) => (
+                              <MenuItem
+                                key={cam.identifier}
+                                value={cam.identifier}
+                              >
+                                {cam.name} ({cam.mode_label})
+                              </MenuItem>
+                            ))}
+                          </TextField>
+                        </Grid>
+                        <Grid size={{ xs: 12, md: 7 }}>
+                          <Stack
+                            direction="row"
+                            spacing={1}
+                            flexWrap="wrap"
+                            useFlexGap
+                          >
+                            {cameraList.map((cam) => {
+                              const isCurrent =
+                                cam.identifier === effectiveCameraId;
+                              return (
+                                <Chip
+                                  key={cam.identifier}
+                                  clickable
+                                  size="small"
+                                  color={
+                                    isCurrent
+                                      ? "primary"
+                                      : getModeChipColor(cam.mode)
+                                  }
+                                  variant={isCurrent ? "filled" : "outlined"}
+                                  label={`${cam.name}: ${cam.mode_label}`}
+                                  onClick={() =>
+                                    setSelectedCameraId(cam.identifier)
+                                  }
+                                />
+                              );
+                            })}
+                          </Stack>
+                        </Grid>
+                      </Grid>
+
+                      <Divider />
+
+                      <Stack
+                        direction={{ xs: "column", sm: "row" }}
+                        justifyContent="space-between"
+                        alignItems={{ xs: "flex-start", sm: "center" }}
+                        spacing={1}
+                      >
+                        <Stack direction="row" spacing={1} alignItems="center">
+                          <Typography
+                            variant="subtitle1"
+                            sx={{ fontWeight: 700 }}
+                          >
+                            {selectedServerCamera.name}
+                          </Typography>
+                          <Typography
+                            variant="caption"
+                            color="text.secondary"
+                            sx={{ fontFamily: "monospace" }}
+                          >
+                            ({selectedServerCamera.identifier})
+                          </Typography>
+                          {liveCameraMode && (
+                            <Chip
+                              size="small"
+                              color={getModeChipColor(liveCameraMode.id)}
+                              label={liveCameraMode.label}
+                              sx={{ fontWeight: 600 }}
+                            />
+                          )}
+                          {selectedServerCamera.nvr_enabled && (
+                            <Chip
+                              size="small"
+                              variant="outlined"
+                              color="success"
+                              label="NVR Active"
+                            />
+                          )}
+                        </Stack>
+                        <Chip
+                          size="small"
+                          color="success"
+                          variant="outlined"
+                          label="Zero-restart hot reload"
+                        />
+                      </Stack>
+
+                      {/* Quick Mode Presets for Camera */}
+                      <Box>
+                        <Typography
+                          variant="caption"
+                          color="text.secondary"
+                          sx={{ display: "block", mb: 1 }}
+                        >
+                          Quick Camera Mode Preset:
+                        </Typography>
+                        <Stack
+                          direction="row"
+                          spacing={1}
+                          flexWrap="wrap"
+                          useFlexGap
+                        >
+                          {modes.map((preset) => {
+                            const selected = liveCameraMode?.id === preset.id;
+                            return (
+                              <Chip
+                                key={preset.id}
+                                clickable
+                                size="small"
+                                color={selected ? "primary" : "default"}
+                                variant={selected ? "filled" : "outlined"}
+                                label={preset.label}
+                                onClick={() =>
+                                  setCameraDrafts((prev) => ({
+                                    ...prev,
+                                    [selectedServerCamera.identifier]:
+                                      applyPresetToProfile(
+                                        activeCameraProfile,
+                                        preset,
+                                      ),
+                                  }))
+                                }
+                              />
+                            );
+                          })}
+                        </Stack>
+                      </Box>
+
+                      {activeCameraProfile.recorder.continuous_recording &&
+                        !settings.storage.continuous.enabled && (
+                          <Alert severity="info">
+                            Continuous storage retention tier is currently
+                            disabled globally. Enable Continuous Retention in
+                            the Storage Directory &amp; Retention tab (and
+                            restart TNS) for 24/7 segments to persist on disk.
+                          </Alert>
+                        )}
+                    </Stack>
+                  </CardContent>
+                </Card>
+
+                {/* Camera Motion & Timing */}
+                <Grid container spacing={3}>
+                  <Grid size={{ xs: 12, md: 6 }}>
+                    <MotionDetectorCard
+                      motion={activeCameraProfile.motion_detector}
+                      onChange={(nextMotion) =>
+                        setCameraDrafts((prev) => ({
+                          ...prev,
+                          [selectedServerCamera.identifier]: {
+                            ...activeCameraProfile,
+                            motion_detector: nextMotion,
+                          },
+                        }))
+                      }
+                    />
+                  </Grid>
+                  <Grid size={{ xs: 12, md: 6 }}>
+                    <RecorderTimingCard
+                      recorder={activeCameraProfile.recorder}
+                      onChange={(nextRecorder) =>
+                        setCameraDrafts((prev) => ({
+                          ...prev,
+                          [selectedServerCamera.identifier]: {
+                            ...activeCameraProfile,
+                            recorder: nextRecorder,
+                          },
+                        }))
+                      }
+                    />
+                  </Grid>
+                </Grid>
+
+                {/* Camera YOLO Override */}
+                <YoloConfigCard
+                  yolo={activeCameraProfile.yolo}
+                  motionEngine={activeCameraProfile.motion_detector.engine}
+                  showModelAndDevice={false}
+                  onChange={(nextYolo) =>
+                    setCameraDrafts((prev) => ({
+                      ...prev,
+                      [selectedServerCamera.identifier]: {
+                        ...activeCameraProfile,
+                        yolo: nextYolo,
+                      },
+                    }))
+                  }
+                />
+
+                {/* Camera Schedule Override */}
+                <Card variant="outlined" sx={{ borderRadius: 2 }}>
+                  <CardContent sx={{ p: 2.5 }}>
+                    <Typography variant="h6" sx={{ fontWeight: 700, mb: 1.5 }}>
+                      Camera Recording Schedule
+                    </Typography>
+                    <RecordingScheduleSection
+                      schedule={activeCameraProfile.schedule}
+                      continuousEnabled={
+                        activeCameraProfile.recorder.continuous_recording
+                      }
+                      onChange={(nextSchedule) =>
+                        setCameraDrafts((prev) => ({
+                          ...prev,
+                          [selectedServerCamera.identifier]: {
+                            ...activeCameraProfile,
+                            schedule: nextSchedule,
+                          },
+                        }))
+                      }
+                    />
+                  </CardContent>
+                </Card>
+
+                {/* Camera Save / Reset Bar */}
+                <Paper variant="outlined" sx={{ p: 2, borderRadius: 2 }}>
+                  <Stack
+                    direction={{ xs: "column", sm: "row" }}
+                    justifyContent="space-between"
+                    alignItems={{ xs: "flex-start", sm: "center" }}
+                    spacing={2}
+                  >
+                    <Button
+                      variant="outlined"
+                      color="secondary"
+                      startIcon={<Reset size={16} />}
+                      disabled={updateCameraRecording.isPending}
+                      onClick={handleResetCameraToDefaults}
+                    >
+                      Reset to Global Defaults
+                    </Button>
+
+                    <Stack direction="row" spacing={1}>
+                      {cameraDrafts[selectedServerCamera.identifier] && (
+                        <Button
+                          variant="outlined"
+                          disabled={updateCameraRecording.isPending}
+                          onClick={() =>
+                            setCameraDrafts((prev) => {
+                              const next = { ...prev };
+                              delete next[selectedServerCamera.identifier];
+                              return next;
+                            })
+                          }
+                        >
+                          Discard Changes
+                        </Button>
+                      )}
+                      <Button
+                        variant="contained"
+                        startIcon={
+                          updateCameraRecording.isPending ? (
+                            <CircularProgress size={16} color="inherit" />
+                          ) : (
+                            <Save size={18} />
+                          )
+                        }
+                        disabled={updateCameraRecording.isPending}
+                        onClick={handleSaveCameraOverride}
+                      >
+                        {updateCameraRecording.isPending
+                          ? "Saving..."
+                          : "Save Camera Override"}
+                      </Button>
+                    </Stack>
+                  </Stack>
+                </Paper>
+              </Stack>
+            )
+          )}
+        </Box>
+      )}
+
+      {/* TAB 3: PLAYBACK WINDOW SETTINGS */}
+      {activeTab === 3 && (
+        <Box
+          id="recording-tabpanel-3"
+          role="tabpanel"
+          aria-labelledby="recording-tab-3"
+        >
+          <Grid container spacing={3}>
+            <Grid size={{ xs: 12, md: 8 }}>
+              <Card variant="outlined" sx={{ borderRadius: 2 }}>
+                <CardContent sx={{ p: 2.5 }}>
+                  <Stack spacing={2.5}>
+                    <Stack direction="row" spacing={1} alignItems="center">
+                      <PlayFilledAlt size={20} />
+                      <Typography variant="h6" sx={{ fontWeight: 700 }}>
+                        Playback Window Preferences
+                      </Typography>
+                    </Stack>
+
+                    <Grid container spacing={2}>
+                      <Grid size={{ xs: 12, sm: 6 }}>
+                        <TextField
+                          select
+                          fullWidth
+                          size="small"
+                          label="Default Events Window Tab"
+                          value={activePlayback.default_tab}
+                          onChange={(event) =>
+                            setPlaybackDraft({
+                              ...activePlayback,
+                              default_tab: event.target.value as PlaybackTab,
+                            })
+                          }
+                        >
+                          <MenuItem value="events">Events List</MenuItem>
+                          <MenuItem value="timeline">24h Timeline</MenuItem>
+                        </TextField>
+                      </Grid>
+
+                      <Grid size={{ xs: 12, sm: 6 }}>
+                        <TextField
+                          select
+                          fullWidth
+                          size="small"
+                          label="Default Playback Speed"
+                          value={activePlayback.default_playback_speed}
+                          onChange={(event) =>
+                            setPlaybackDraft({
+                              ...activePlayback,
+                              default_playback_speed: Number(
+                                event.target.value,
+                              ) as PlaybackSpeed,
+                            })
+                          }
+                        >
+                          {PLAYBACK_SPEED_OPTIONS.map((opt) => (
+                            <MenuItem key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </MenuItem>
+                          ))}
+                        </TextField>
+                      </Grid>
+                    </Grid>
+
+                    <Divider />
+
+                    <FormControlLabel
+                      control={
+                        <Switch
+                          checked={activePlayback.lookback_adjust}
+                          onChange={(event) =>
+                            setPlaybackDraft({
+                              ...activePlayback,
+                              lookback_adjust: event.target.checked,
+                            })
+                          }
+                        />
+                      }
+                      label="Adjust for Lookback by Default"
+                    />
+
+                    <FormControlLabel
+                      control={
+                        <Switch
+                          checked={activePlayback.group_cameras}
+                          onChange={(event) =>
+                            setPlaybackDraft({
+                              ...activePlayback,
+                              group_cameras: event.target.checked,
+                            })
+                          }
+                        />
+                      }
+                      label="Group Nearby Cameras by Default"
+                    />
+
+                    <FormControlLabel
+                      control={
+                        <Switch
+                          checked={activePlayback.show_mode_banner}
+                          onChange={(event) =>
+                            setPlaybackDraft({
+                              ...activePlayback,
+                              show_mode_banner: event.target.checked,
+                            })
+                          }
+                        />
+                      }
+                      label="Show Active Mode & Retention Banner on Playback Pages"
+                    />
+
+                    <Stack
+                      direction={{ xs: "column", sm: "row" }}
+                      justifyContent="flex-end"
+                      spacing={1}
+                    >
+                      {playbackDraft && (
+                        <Button
+                          variant="outlined"
+                          onClick={() => setPlaybackDraft(null)}
+                          disabled={updatePlaybackSettings.isPending}
+                        >
+                          Discard Changes
+                        </Button>
+                      )}
+                      <Button
+                        variant="contained"
+                        startIcon={
+                          updatePlaybackSettings.isPending ? (
+                            <CircularProgress size={16} color="inherit" />
+                          ) : (
+                            <Save size={18} />
+                          )
+                        }
+                        disabled={updatePlaybackSettings.isPending}
+                        onClick={handleSavePlaybackSettings}
+                      >
+                        {updatePlaybackSettings.isPending
+                          ? "Saving..."
+                          : "Save Playback Settings"}
+                      </Button>
+                    </Stack>
+                  </Stack>
+                </CardContent>
+              </Card>
+            </Grid>
+
+            <Grid size={{ xs: 12, md: 4 }}>
+              <Card variant="outlined" sx={{ borderRadius: 2 }}>
+                <CardContent sx={{ p: 2.5 }}>
+                  <Stack spacing={2}>
+                    <Typography variant="h6" sx={{ fontWeight: 700 }}>
+                      Quick Playback Links
+                    </Typography>
+                    <Typography variant="body2" color="text.secondary">
+                      Playback preferences take effect immediately without
+                      restarting TNS. Jump directly to playback windows to test
+                      your defaults:
+                    </Typography>
+                    <Button
+                      component={Link}
+                      to="/recordings"
+                      variant="outlined"
+                      endIcon={<Launch size={16} />}
+                      fullWidth
+                    >
+                      Open Recordings
+                    </Button>
+                    <Button
+                      component={Link}
+                      to="/events"
+                      variant="outlined"
+                      endIcon={<Launch size={16} />}
+                      fullWidth
+                    >
+                      Open Events &amp; Timeline
+                    </Button>
+                  </Stack>
+                </CardContent>
+              </Card>
+            </Grid>
+          </Grid>
+        </Box>
+      )}
+
+      {/* Server Directory Picker Dialog */}
+      <DirectoryPickerDialog
+        open={pickerTarget !== null}
+        initialPath={
+          pickerTarget === "snapshots"
+            ? activeStorage.snapshots_path
+            : activeStorage.recorder_path
+        }
+        onClose={() => setPickerTarget(null)}
+        onSelect={(selectedPath) => {
+          if (pickerTarget === "snapshots") {
+            setStorageDraft({
+              ...activeStorage,
+              snapshots_path: selectedPath,
+            });
+          } else if (pickerTarget === "recorder") {
+            setStorageDraft({
+              ...activeStorage,
+              recorder_path: selectedPath,
+            });
+          }
+          setPickerTarget(null);
+        }}
+      />
+    </Container>
+  );
+}

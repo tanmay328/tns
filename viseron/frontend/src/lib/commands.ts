@@ -31,6 +31,8 @@ export const restartViseron = async (connection: Connection): Promise<void> => {
   await connection.sendMessagePromise(messages.restartViseron());
 };
 
+export const restartTns = restartViseron;
+
 interface ReloadConfigResult {
   success: boolean;
   restart_required: boolean;
