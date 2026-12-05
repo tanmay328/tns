@@ -133,3 +133,11 @@ This document tracks all changes made in `viseron/` **after Phase 5 (`89eb9ad8`)
    - **Why:** When pulling the repo onto a Linux workstation (or switching between Windows and Linux), future agent sessions and developers need an authoritative, always-up-to-date OS guide declaring exact packages, binaries, paths, env vars, ports, all 25 components, all features (Phases 1–5.6), hardware acceleration, gotchas, and verification commands for each OS separately.
    - **Change:** Created `.gsd/LINUX_GUIDE.md` and `.gsd/WINDOWS_GUIDE.md` and updated `.gemini/rules/viseron-native.md` and `.gsd/STATE.md` so (a) sessions read the matching OS guide on startup and (b) every future code/config/feature/dependency change must update `.gsd/POST_PHASE_5_CHANGES.md`, `.gsd/LINUX_GUIDE.md`, and `.gsd/WINDOWS_GUIDE.md` together in the same commit.
    - **Installer Note (Phase 6):** `/plan 6` must read both `.gsd/LINUX_GUIDE.md` and `.gsd/WINDOWS_GUIDE.md` (alongside `.gsd/POST_PHASE_5_CHANGES.md` and `.gsd/LINUX_VERIFICATION.md`) as the source of truth for Ubuntu `.deb`/`install.sh` and Windows `TNS-Surveillance-Setup.exe` dependencies, paths, ports, and component matrices.
+
+17. **Pin React 19 into a single eact-vendor Vite/Rolldown chunk (ite.config.ts)**
+   - **Files:** `viseron/frontend/vite.config.ts`
+   - **Why:** Vite 8's Rolldown bundler split React 19 internals across 3 chunks (DefaultPropsProvider, client, src), leaving ReactSharedInternals.H === null in production builds and causing a blank white screen (TypeError: Cannot read properties of null (reading 'useState')).
+   - **Change:** Added `resolve.dedupe: ["react", "react-dom"]` and `build.rollupOptions.output.manualChunks` pinning eact, eact-dom, and scheduler into a single eact-vendor chunk.
+   - **Verified:** Only 1 React chunk (eact-vendor-*.js) emitted; Playwright headless Edge verified http://localhost:8888/ renders ROOT_HTML_LEN 40613 with 0 page errors.
+   - **Installer Note (Phase 6):** Always run 
+pm run build with this ite.config.ts before packaging iseron/frontend/dist/.

@@ -46,6 +46,7 @@ export default defineConfig(({ mode }) => {
       }),
     ],
     resolve: {
+      dedupe: ["react", "react-dom"],
       alias: {
         // monaco-editor 0.56 remapped its `exports` so the legacy
         // `monaco-editor/esm/vs/*` paths no longer resolve. monaco-worker-manager
@@ -75,6 +76,14 @@ export default defineConfig(({ mode }) => {
         input: {
           main: resolve(import.meta.dirname, "index.html"),
           404: resolve(import.meta.dirname, "404.html"),
+        },
+        output: {
+          manualChunks(id) {
+            if (/[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/.test(id)) {
+              return "react-vendor";
+            }
+            return undefined;
+          },
         },
       },
     },
