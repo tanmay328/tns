@@ -1,5 +1,5 @@
 ---
-updated: 2026-12-04T22:48:00+05:30
+updated: 2026-12-05T10:10:00+05:30
 base_commit_viseron: 89eb9ad8
 repo_layout: unified single repo (tanmay328/tns)
 ---
@@ -117,4 +117,13 @@ This document tracks all changes made in `viseron/` **after Phase 5 (`89eb9ad8`)
      - Keep `config.yaml` (`storage:` tiers) and `STORAGE_PATH` (`<CONFIG_DIR>/.tns/recording_settings`) writable and preserved across upgrades.
      - Provision `ultralytics` (`yolo`) and handle `yolov8n.pt` model cache/download permissions alongside `ffmpeg`, `ffprobe`, `go2rtc`, and managed PostgreSQL (`55432`) so YOLO AI recording modes work out of the box.
      - Rebuild `viseron/frontend/dist/` (`npm run build`) before packaging so Tornado `:8888` serves `/settings/recording` and updated playback views.
+
+16. **Linux Verification Checklist for Deferred Windows Backend Tests (`task-380`, commit `e03da07`)**
+   - **Checklist File:** `.gsd/LINUX_VERIFICATION.md`
+   - **Baseline Windows Result (`task-380`):** `2,183` passed (all `97/97` Phase 5.6 + reload tests passed; zero Phase 5.6 regressions), `47 failed`, `5 errors`, `1,196 warnings`, plus `2` ignored collection files (`tests/components/storage/test_migrations.py` missing `pytest_alembic`; `tests/components/hailo/test_hailo_process.py` missing Linux `hailo_platform`).
+   - **Action Required When Running on Ubuntu Linux / Phase 6:**
+     - Execute every step in `.gsd/LINUX_VERIFICATION.md` before signing off Linux validation or Ubuntu `.deb` / `install.sh` packaging.
+     - Pre-flight: ensure no live PostgreSQL service is listening on `localhost:55432` during `pytest`, run `pytest tests` from `viseron/`, and install `pytest-alembic` so `test_migrations.py` executes.
+     - Confirm all Windows-specific groups pass on Linux: `forkserver` / `/proc/self/fd` / `sleep 60` / `signal.pause` / Orin (`19 failed, 5 errors` on Windows), `tests/test_config.py` `NamedTemporaryFile` tests (`9 failed` on Windows), and POSIX `/` path / NTFS filename tests (`12 failed` on Windows).
+     - Explicitly verify & triage the `7` isolated items in Group D of `.gsd/LINUX_VERIFICATION.md` (`test_events.py` via `events.py:105` Windows CRT overflow, `test_hls.py` collided with live `localhost:55432` DB, `test_tune.py` `socket.gaierror`, `test_abstract_object_detector.py` `object_detector/__init__.py:574` zero elapsed delta `ZeroDivisionError`, and `test_filter.py::test_should_store` returning `False`).
 

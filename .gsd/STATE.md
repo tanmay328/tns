@@ -1,5 +1,5 @@
 ---
-updated: 2026-12-04T22:48:00+05:30
+updated: 2026-12-05T10:10:00+05:30
 ---
 
 # Project State
@@ -28,7 +28,8 @@ updated: 2026-12-04T22:48:00+05:30
 ## Next Steps
 
 1. Continue live testing & user refinements (keep updating `.gsd/POST_PHASE_5_CHANGES.md` as changes are made).
-2. When ready for packaging, run `/plan 6` (or `/research-phase 6`) — **must read `.gsd/POST_PHASE_5_CHANGES.md` alongside Phases 1–5** — to plan **Phase 6: Windows & Ubuntu Linux Installers** (`TNS-Surveillance-Setup.exe` and `tns-surveillance.deb` / `install.sh` + `systemd`).
+2. **Linux Verification Gate (when running/testing on Ubuntu Linux):** Follow `.gsd/LINUX_VERIFICATION.md` — ensure `localhost:55432` has no live PostgreSQL running during `pytest`, run `cd viseron && pytest tests` (plus `test_migrations.py` with `pytest-alembic` and `test_hailo_process.py` where applicable), and verify all `47 failed, 5 errors` deferred Windows checks (especially `test_events.py`, `test_hls.py`, `test_tune.py`, `test_abstract_object_detector.py`, and `test_filter.py::test_should_store`) pass on Linux.
+3. When ready for packaging, run `/plan 6` (or `/research-phase 6`) — **must read `.gsd/POST_PHASE_5_CHANGES.md` and `.gsd/LINUX_VERIFICATION.md` alongside Phases 1–5** — to plan **Phase 6: Windows & Ubuntu Linux Installers** (`TNS-Surveillance-Setup.exe` and `tns-surveillance.deb` / `install.sh` + `systemd`).
 
 ## Active Decisions
 
@@ -51,6 +52,7 @@ updated: 2026-12-04T22:48:00+05:30
 
 - Renaming `viseron` -> `tns` touches ~232 backend files + `tests/`; Plan 1.1 must run AST/symbol-aware replacement and verify with `ruff` + `pytest` so zero broken imports remain.
 - `SharedMemory` lifecycle on Windows (`mprt_monkeypatch.py`) must be tested explicitly in Phase 1.
+- **Linux Test Verification Pending (`.gsd/LINUX_VERIFICATION.md`):** Full Windows `pytest` run (`task-380`) had `47 failed, 5 errors` (`19` failed + `5` errors in Linux-only `forkserver`/`SIGHUP`/Orin tests, `9` Windows `NamedTemporaryFile` locks, `12` POSIX `/` path/filename assumptions, and `7` host/CRT/timing/filter items: `test_events.py`, `test_hls.py`, `test_tune.py`, `test_abstract_object_detector.py`, `test_filter.py::test_should_store`) plus `2` ignored collection files (`test_migrations.py`, `test_hailo_process.py`); verify all on Ubuntu Linux before signing off Phase 6 Linux support.
 
 ## Session Context
 
