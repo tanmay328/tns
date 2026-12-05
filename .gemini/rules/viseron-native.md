@@ -4,7 +4,10 @@
 
 ## 1. Repository & GSD Discipline
 - Follow **SPEC -> PLAN -> EXECUTE -> VERIFY -> COMMIT** strictly.
-- Before modifying code, verify `.gsd/SPEC.md` is `FINALIZED` and check `.gsd/STATE.md` for active phase, blockers, and decisions.
+- Before modifying code, verify `.gsd/SPEC.md` is `FINALIZED`, check `.gsd/STATE.md` for active phase/blockers/decisions, and **read the OS platform guide matching the current host**:
+  - On **Linux**: read `.gsd/LINUX_GUIDE.md` (plus `.gsd/LINUX_VERIFICATION.md` before running tests or Phase 6 Linux packaging).
+  - On **Windows**: read `.gsd/WINDOWS_GUIDE.md`.
+  - When making cross-platform changes or running `/plan 6`: read **both** `.gsd/LINUX_GUIDE.md` and `.gsd/WINDOWS_GUIDE.md`.
 - Single unified Git repository at workspace root (`c:\Users\ACER\Desktop\tns` -> `tanmay328/tns`): commit `.gsd/`, `PROJECT_RULES.md`, `.gemini/`, `assets/`, `native/`, `installers/`, AND all backend/frontend source edits inside `viseron/` together in the root repository (`viseron/.git` was removed per `[DECISION-008]`; `viseron_old/` is ignored in `.gitignore`).
 - Always run separate shell commands (never chain with `&&` or `||` — Windows PowerShell 5.1 compatibility).
 
@@ -34,6 +37,11 @@
 - **RTSP Special Characters in `go2rtc`**: When generating or documenting `go2rtc: streams:` RTSP URLs, percent-encode reserved characters in credentials (e.g., `@` -> `%40`).
 - **FFmpeg 8/9+ Compatibility**: Never pass the removed `-vsync` flag in `CAMERA_INPUT_ARGS` (breaks FFmpeg 8/9+ on Windows with `Unrecognized option 'vsync'`). Keep default FFmpeg arguments compatible across Ubuntu 22.04 (FFmpeg 4.4), Ubuntu 24.04 (FFmpeg 6.1), and Windows FFmpeg 7–9+.
 
-## Changelog rule (MANDATORY)
+## Changelog & OS Platform Guides Sync Rule (MANDATORY)
 
-Every code/config change made after Phase 5 (fixes, UI tweaks, new endpoints, behavior changes) MUST be appended to `.gsd/POST_PHASE_5_CHANGES.md` in the same turn it is committed: commit hash, files, why, and any Phase 6 installer implications. Phase 6 reads this file. Never finish a change without updating it.
+Every code, config, component, dependency, API, UI, or runtime change made after Phase 5 (fixes, UI tweaks, new endpoints, behavior changes, new binaries/packages) MUST update **all three** GSD documents in the same turn/commit:
+1. `.gsd/POST_PHASE_5_CHANGES.md` — commit hash, files, why, and any Phase 6 installer implications.
+2. `.gsd/LINUX_GUIDE.md` — keep Linux setup, paths, dependencies, components matrix, features, env vars, testing notes, and the Section 7 Linux Change History current.
+3. `.gsd/WINDOWS_GUIDE.md` — keep Windows setup, paths, dependencies, components matrix, features, env vars, testing notes, and the Section 7 Windows Change History current.
+
+Phase 6 reads all three files (plus `.gsd/LINUX_VERIFICATION.md`). Never finish a change without updating them.

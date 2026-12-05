@@ -1,0 +1,170 @@
+---
+platform: windows
+supported_targets:
+  - Windows 10 (64-bit)
+  - Windows 11 (64-bit)
+updated: 2026-12-05T10:15:00+05:30
+synced_through: Phase 5.6 + Post-Phase 5 Item 17
+---
+
+# TNS Surveillance — Windows Native Guide (GSD Reference)
+
+> **Purpose:** Authoritative, living GSD reference for running, developing, testing, troubleshooting, and packaging **TNS Surveillance** natively on Windows 10/11 (zero Docker, zero Nginx, zero s6-overlay).
+>
+> **Mandatory Sync Rule (`.gemini/rules/viseron-native.md`):**
+> - Every agent/developer session starting on Windows MUST read this file alongside `.gsd/STATE.md` and `.gsd/POST_PHASE_5_CHANGES.md`.
+> - Every future code, component, dependency, API, UI, or runtime change MUST update this file in the same commit as `.gsd/POST_PHASE_5_CHANGES.md` and `.gsd/LINUX_GUIDE.md`.
+
+---
+
+## 1. Quick Bootstrap on a Windows 10/11 Machine
+
+### 1.1 Shell & Tooling Discipline (Windows PowerShell 5.1)
+- **Never chain commands with `&&` or `||`** in Windows PowerShell 5.1 — run separate commands or use `;` with exit-code checks.
+- **Python version:** Use **Python 3.11 or 3.12** inside `.venv` (avoid Python 3.13/3.15 globally because ML wheels in `viseron/requirements.txt` target 3.10–3.12).
+- **Required host binaries:**
+  1. **FFmpeg & FFprobe** (7.x / 8.x / 9.x+) on `PATH` (or set `TNS_FFMPEG_PATH` / `TNS_FFPROBE_PATH`). Verified on Windows FFmpeg `9.0.1` (`-vsync` removed in `6fa8b94a`).
+  2. **PostgreSQL 16** (installed under `C:\Program Files\PostgreSQL\16\bin` or bundled via `TNS_PG_BIN`). TNS auto-discovers it and launches its own managed cluster on dedicated port **`55432`** so it never collides with an existing Windows PostgreSQL service on `5432`.
+  3. **`go2rtc.exe`** placed in `%LOCALAPPDATA%\TNS\config\bin\go2rtc.exe` (or `<venv>\Scripts\`, `tns\bin\`, `native\bin\`, `PATH`, or `TNS_GO2RTC_BIN`).
+  4. **Node.js 20 LTS / 22 LTS / 24** for building `viseron\frontend\dist\` (`dist/` is gitignored).
+
+### 1.2 Python Virtualenv & Dependencies
+From repo root `c:\Users\ACER\Desktop\tns`:
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --upgrade pip wheel
+.\.venv\Scripts\pip.exe install -r viseron\requirements.txt
+.\.venv\Scripts\pip.exe install opencv-python opencv-contrib-python zeep compreface-sdk
+.\.venv\Scripts\pip.exe install -r viseron\requirements_test.txt
+```
+> **Windows wheel notes:** `dlib` may require Visual Studio C++ Build Tools + `cmake` unless a prebuilt wheel is installed; `PyGObject` (`gstreamer`) is optional on Windows; `hailo` is Linux-only.
+
+### 1.3 Build the React Frontend (`viseron\frontend\dist\`)
+Tornado serves `viseron\frontend\dist\` directly on port `8888`. Rebuild after every frontend edit or `git pull`:
+
+```powershell
+Set-Location c:\Users\ACER\Desktop\tns\viseron\frontend
+npm ci
+npm run build
+```
+
+### 1.4 Launch TNS Surveillance
+```powershell
+Set-Location c:\Users\ACER\Desktop\tns\viseron
+c:\Users\ACER\Desktop\tns\.venv\Scripts\python.exe -m tns
+```
+Open `http://localhost:8888`.
+
+---
+
+## 2. Windows Paths, Environment Variables & Ports
+
+### 2.1 Default Paths (`viseron/tns/helpers/platform.py`)
+| Purpose | Windows Default | Env Var Override |
+|---|---|---|
+| Config, logs (`tns.log`, `go2rtc.log`, `postgres.log`), `.tns/` store, PGDATA | `%LOCALAPPDATA%\TNS\config\` | `TNS_CONFIG_DIR` |
+| Recordings, segments, snapshots, thumbnails | `%LOCALAPPDATA%\TNS\data\` | `TNS_DATA_DIR` (or `storage:` tiers in `config.yaml`) |
+| Temp HLS segments (`init.mp4`, `.m4s`, `index.m3u8`) | `%TEMP%\tns\` | `TNS_TEMP_DIR` |
+| Managed PostgreSQL data cluster | `<CONFIG_DIR>\postgresql` | `TNS_PGDATA_DIR` |
+| Managed PostgreSQL binaries | Auto-discovered under `%ProgramFiles%\PostgreSQL\<ver>\bin` (prefers PG 16) | `TNS_PG_BIN` |
+| `go2rtc.exe` executable | `<venv>\Scripts`, `tns\bin`, `native\bin`, `<CONFIG_DIR>\bin`, `PATH` | `TNS_GO2RTC_BIN` |
+| `ffmpeg.exe` / `ffprobe.exe` | Auto-discovered in `bin\` dirs or `PATH` | `TNS_FFMPEG_PATH`, `TNS_FFPROBE_PATH` |
+| External PostgreSQL DB (bypasses managed PG) | *(unset — uses managed PG on `55432`)* | `POSTGRES_DATABASE_URL` |
+| Managed PostgreSQL port | `55432` (avoids host PG `5432` collision) | `TNS_PG_PORT` |
+| Upstream `go2rtc` WS proxy URL | `ws://127.0.0.1:1984/api/ws` | `TNS_GO2RTC_WS_URL` |
+| Disable built-in self-restart supervisor | *(unset — supervisor enabled)* | `TNS_NO_SUPERVISOR=1` (if externally supervised via NSSM/Windows Service) |
+
+### 2.2 Ports & Windows Firewall
+| Port | Bind / Scope | Service |
+|---|---|---|
+| `8888/tcp` | `0.0.0.0` (LAN) | Native Tornado Web UI, REST API (`/api/v1/*`), WebSocket API, and `/live` proxy |
+| `1984/tcp` | `127.0.0.1` | Native `go2rtc.exe` HTTP/WS API (proxied via Tornado `/live`) |
+| `8555/tcp` + `8555/udp` | Optional LAN | `go2rtc.exe` direct WebRTC ICE candidates (allow in Windows Defender Firewall for LAN clients) |
+| `55432/tcp` | `127.0.0.1` | TNS managed PostgreSQL 16 (`tns` DB, dedicated port avoids host `5432`) |
+
+---
+
+## 3. Windows-Specific Native Architecture & Verified Invariants
+
+All of the following were empirically hit and fixed on Windows — **never regress them**:
+1. **Multiprocessing (`child_process_context.py`):** Uses `"spawn"` on `win32`; all worker payloads must remain picklable.
+2. **Process-Tree Termination (`watchdog/process_watchdog.py`):** Uses cross-platform `psutil` process-tree cleanup instead of POSIX `os.killpg` / `SIGKILL`.
+3. **Graceful Self-Restart (`tns/__main__.py`, `websocket_api/commands.py`):**
+   - `restart_tns` calls `signal.raise_signal(signal.SIGINT)` — **NEVER** `os.kill(os.getpid(), signal.SIGINT)` (which calls `TerminateProcess` on Windows, skipping graceful shutdown and exit code `100`).
+   - `python -m tns` runs a built-in supervisor loop that relaunches the child on `RESTART_EXIT_CODE = 100` so UI **Restart TNS** works natively without Docker/s6.
+4. **Windows Path Escaping in Tornado Routes (`storage/tier_handler.py`, `webserver/tiered_file_handler.py`, `helpers/platform.py`):**
+   - `_normalize_file_handler_pattern()` converts `\` → `/` and `re.escape()`s prefixes so `C:\Users\...` never throws `re.error: incomplete escape \U`.
+   - Always serialize `/files` API URLs using `to_files_url(subpath, path)` → `/files/C:/...` (never `/filesC:\...`).
+   - Roll back partial `_camera_tier_handlers` entries if tier setup fails (`storage/__init__.py`).
+   - `normalize_tier_path()` preserves drive-letter roots and trailing separators; `filesystem_browser.py` enumerates Windows drives (`C:\`, `D:\`, `E:\`, ...), skips `$Recycle.Bin` / `System Volume Information`, blocks invalid characters (`<>:"/\|?*`) and reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1-9`, `LPT1-9`).
+5. **FFmpeg 8/9+ & HLS Fragmenter Fixes:**
+   - Removed deprecated `-vsync 0` from `CAMERA_INPUT_ARGS` (`6fa8b94a`, verified on FFmpeg `9.0.1`).
+   - Explicit `-hls_fmp4_init_filename <temp_segments_folder>/init.mp4` (`4729bab4`) so FFmpeg does not dump `init.mp4` in the working directory.
+   - `index.m3u8` fast path in `fragmenter_process.py` (`08a6f1b3`) avoids a ~55s Windows stall caused by `psutil.Process.open_files()` on FFmpeg named pipes.
+6. **Non-Disruptive Hot-Add & `go2rtc.exe` Management:**
+   - `_terminate_stale_go2rtc_processes()` kills orphaned `go2rtc.exe` instances holding TNS's config before startup.
+   - `Go2RTC.sync_streams_live()` + per-identifier `nvr:` config diffing add/update cameras and bulk NVR channels without disconnecting existing cameras.
+   - `sync_go2rtc_streams()` in `load_config()` derives `go2rtc.streams` directly from `ffmpeg.camera` with percent-encoded credentials (`@` → `%40`).
+
+---
+
+## 4. All 25 Components Matrix on Windows (`viseron/tns/components/registry.py`)
+
+| Category | Component | Windows Support & Notes |
+|---|---|---|
+| **Core / System** | `data_stream`, `nvr`, `webserver`, `logger`, `storage` | Full native support. Managed PostgreSQL 16 on port `55432` (or `POSTGRES_DATABASE_URL`). |
+| **Camera** | `ffmpeg` | Full native support (`ffmpeg.exe` + `ffprobe.exe`). Supports NVIDIA `cuda`/NVDEC and Intel/AMD `d3d11va`. |
+| **Camera** | `gstreamer` | Optional on Windows (requires GStreamer Windows MSI + `PyGObject`/`gi` bindings); prefer `ffmpeg` on Windows. |
+| **Protocol / Live** | `go2rtc` | Full native support via `go2rtc.exe` in `<CONFIG_DIR>\bin\go2rtc.exe` (or `PATH` / `TNS_GO2RTC_BIN`). |
+| **Protocol** | `onvif`, `mqtt` | Full native support (`onvif-python` + `zeep`; `paho-mqtt` + external/local MQTT broker). |
+| **Motion** | `background_subtractor`, `mog2` | Full native support (`opencv-python` + `opencv-contrib-python`). |
+| **Local AI (Default)** | `yolo` | Full native support (`ultralytics` + `torch` CPU or NVIDIA CUDA). Auto-downloads `yolov8n.pt`. Recommended default (`[DECISION-007]`). |
+| **Local AI** | `fastalpr` | Full native support (`fast-alpr[onnx]`, in-process ONNX). |
+| **Local AI** | `dlib` | Supported on Windows if `dlib` wheel (or Visual Studio C++ Build Tools + CMake) + `face-recognition` are installed. |
+| **Local AI (Legacy)** | `darknet` | Supported only if manual `.weights` & `.cfg` are provided (prefer `yolo`). |
+| **Hardware AI** | `edgetpu` | Requires Coral USB Windows runtime driver + compatible `tflite-runtime` / `pycoral` wheel. |
+| **Hardware AI** | `hailo` | **Unsupported on Windows** (`platforms=("linux",)` in `registry.py`; guarded cleanly so imports never crash). |
+| **External AI Server** | `codeprojectai`, `deepstack`, `compreface` | Supported when pointing at a running server (`:32168`, `:5000`, `:8000`). Do not enable if server is not running. |
+| **Notifications** | `discord`, `webhook`, `gotify`, `telegram` | Full native support (`python-telegram-bot` for `telegram`; running Gotify server for `gotify`). |
+
+---
+
+## 5. Implemented TNS Surveillance Features (Through Phase 5.6)
+
+1. **Branding & Components Explorer (Phase 4):** `"TNS Surveillance"` branding + `/components` UI for all 24 user-facing components.
+2. **Surveillance UX Suite (Phase 5):** `4/8/16/32/48/64` Live Grid Matrix (`/live`), 3-tier RBAC (`Super Admin` / `Live View + Playback` / `Live View Only`) + Access Requests, Enhanced Logs (Latest Lines filter removed), System & Camera Health (`/settings/health`) + Header offline badge.
+3. **Camera & Multi-Vendor NVR / DVR Onboarding (Post-Phase 5 + Phase 5.5):**
+   - **+ Add Camera**, **Edit Credentials** (on healthy & failed cards), **+ Add NVR / DVR** (14+ vendor presets, concurrent `ffprobe` channel probe, atomic bulk import, non-disruptive hot-add). See `.gsd/NVR_DVR_TROUBLESHOOTING.md`.
+4. **Recording, Storage Directory & Playback Settings (Phase 5.6):**
+   - **Settings → Recording & Storage** (`/settings/recording`): Windows drive/folder picker (`C:\`, `D:\`, etc., create folder, disk free/used GB bars, writability check), 7 recording modes + `custom`, Motion/YOLO/Lookback/Retention/Schedule/Per-camera overrides, **Restart TNS Now** banner on storage tier changes, Playback preferences store (`%LOCALAPPDATA%\TNS\config\.tns\recording_settings`), smart empty-state & disabled-recording guidance on `Events` and `Recordings`, and default trigger sync into `+ Add Camera` / `+ Add NVR / DVR`.
+
+---
+
+## 6. Windows Testing & Verification Commands
+
+```powershell
+# Backend lint + Phase 5.6 / core Windows suite (run from viseron\)
+Set-Location c:\Users\ACER\Desktop\tns\viseron
+c:\Users\ACER\Desktop\tns\.venv\Scripts\ruff.exe check tns tests
+c:\Users\ACER\Desktop\tns\.venv\Scripts\pytest.exe tests/helpers/test_recording_config.py tests/components/webserver/api/v1/test_recording_api.py tests/components/webserver/api/v1/test_cameras_add.py tests/components/webserver/api/v1/test_cameras_credentials.py tests/components/webserver/api/v1/test_nvr_api.py tests/test_reload.py tests/test_reload_nondisruptive.py tests/test_main_supervisor.py -q
+
+# Full backend suite on Windows (stop any live TNS/PostgreSQL on 55432 first):
+c:\Users\ACER\Desktop\tns\.venv\Scripts\pytest.exe tests --ignore=tests\components\storage\test_migrations.py --ignore=tests\components\hailo\test_hailo_process.py -q
+```
+> **Known Windows-deferred test exclusions:** `47 failed, 5 errors` on Windows come from upstream Linux-only `forkserver`/`SIGHUP`/Orin tests, Windows `NamedTemporaryFile` lock semantics, POSIX `/` path tests, and 7 isolated host items — all tracked in `.gsd/LINUX_VERIFICATION.md` for Ubuntu verification.
+
+```powershell
+# Frontend lint + typecheck + full Vitest suite + production build
+Set-Location c:\Users\ACER\Desktop\tns\viseron\frontend
+npm run lint:eslint
+npx tsc --noEmit
+npm run test -- --run
+npm run build
+```
+
+---
+
+## 7. Windows Change History (Keep Updated After Every Change)
+
+- **2026-12-05 (`Phase 1`–`Phase 5.6` + Post-Phase 5 items 1–17):** Initial canonical Windows guide consolidated covering PowerShell 5.1 discipline, native Tornado `:8888`, `go2rtc.exe` `:1984`, managed PostgreSQL `55432`, Windows `/files` path escaping, FFmpeg 8/9+ `-vsync` & `-hls_fmp4_init_filename`, `fragmenter_process` `index.m3u8` fast path, `signal.raise_signal` graceful self-restart supervisor, all 25 components, Phase 5 UX port, Phase 5.5 NVR/DVR bulk import & non-disruptive hot-add, and Phase 5.6 Recording/Storage Directory/Playback Settings.

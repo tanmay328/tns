@@ -1,5 +1,5 @@
 ---
-updated: 2026-12-05T10:10:00+05:30
+updated: 2026-12-05T10:15:00+05:30
 ---
 
 # Project State
@@ -24,12 +24,13 @@ updated: 2026-12-05T10:10:00+05:30
   - Wave 3 (`17de1c3`, `1448194`, `631db58`, `622b402`, `6b98b00`, `b3651b2`, `0840c9a`, `a94cbc7`): `RecordingSettings.tsx` (`/settings/recording` + Settings card), `RecordingModeBanner.tsx`, playback defaults & smart empty-state/disabled-recording guidance on `Events.tsx`/`PlayerCard.tsx`/`EventTable.tsx`/`TimelineTable.tsx`/`Recordings.tsx`, and synced defaults/mode switches in `AddCameraDialog.tsx` and `AddNvrDialog.tsx`.
   - Wave 4 (`056c82d` + doc sync): Added `RecordingSettings.test.tsx` & `PlaybackGuidance.test.tsx`, passed all `45/45` frontend Vitest files (`265/265` tests), `tsc --noEmit`, `npm run build` (fresh `viseron/frontend/dist/`), `ruff check tns tests`, and `97/97` Phase 5.6/reload backend pytest tests (full suite: `2,183` passed, with `47` failures / `5` errors in pre-existing Linux-only `forkserver`/`SIGHUP`/`NamedTemporaryFile`/POSIX-slash tests and missing optional `pytest_alembic`/`hailo_platform`).
   - Documented full file list & Phase 6 installer notes in `.gsd/POST_PHASE_5_CHANGES.md` (Item 15).
+- **Platform-Specific GSD Guides Created (Item 17):** Added dedicated `.gsd/LINUX_GUIDE.md` and `.gsd/WINDOWS_GUIDE.md` documenting OS setup, paths, env vars, ports, all 25 components, all features through Phase 5.6, and test/verification procedures, and bound them into `.gemini/rules/viseron-native.md` so every future change updates both OS guides alongside `.gsd/POST_PHASE_5_CHANGES.md`.
 
 ## Next Steps
 
-1. Continue live testing & user refinements (keep updating `.gsd/POST_PHASE_5_CHANGES.md` as changes are made).
-2. **Linux Verification Gate (when running/testing on Ubuntu Linux):** Follow `.gsd/LINUX_VERIFICATION.md` — ensure `localhost:55432` has no live PostgreSQL running during `pytest`, run `cd viseron && pytest tests` (plus `test_migrations.py` with `pytest-alembic` and `test_hailo_process.py` where applicable), and verify all `47 failed, 5 errors` deferred Windows checks (especially `test_events.py`, `test_hls.py`, `test_tune.py`, `test_abstract_object_detector.py`, and `test_filter.py::test_should_store`) pass on Linux.
-3. When ready for packaging, run `/plan 6` (or `/research-phase 6`) — **must read `.gsd/POST_PHASE_5_CHANGES.md` and `.gsd/LINUX_VERIFICATION.md` alongside Phases 1–5** — to plan **Phase 6: Windows & Ubuntu Linux Installers** (`TNS-Surveillance-Setup.exe` and `tns-surveillance.deb` / `install.sh` + `systemd`).
+1. Continue live testing & user refinements — **always update `.gsd/POST_PHASE_5_CHANGES.md`, `.gsd/LINUX_GUIDE.md`, and `.gsd/WINDOWS_GUIDE.md` in the same commit as every change**.
+2. **Linux Workstation Bootstrap & Verification Gate:** When pulling onto Ubuntu Linux, read `.gsd/LINUX_GUIDE.md` first for full setup (Python 3.11/3.12 venv, `apt` deps, `opencv-python`, `go2rtc` Linux binary, `frontend/dist` build, non-root PostgreSQL `55432`), then follow `.gsd/LINUX_VERIFICATION.md` — ensure `localhost:55432` has no live PostgreSQL running during `pytest`, run `cd viseron && pytest tests` (plus `test_migrations.py` with `pytest-alembic` and `test_hailo_process.py` where applicable), and verify all `47 failed, 5 errors` deferred Windows checks pass on Linux.
+3. When ready for packaging, run `/plan 6` (or `/research-phase 6`) — **must read `.gsd/POST_PHASE_5_CHANGES.md`, `.gsd/LINUX_GUIDE.md`, `.gsd/WINDOWS_GUIDE.md`, and `.gsd/LINUX_VERIFICATION.md` alongside Phases 1–5.6** — to plan **Phase 6: Windows & Ubuntu Linux Installers** (`TNS-Surveillance-Setup.exe` and `tns-surveillance.deb` / `install.sh` + `systemd`).
 
 ## Active Decisions
 

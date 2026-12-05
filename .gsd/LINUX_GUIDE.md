@@ -1,0 +1,237 @@
+---
+platform: linux
+supported_targets:
+  - Ubuntu 22.04 LTS (Jammy)
+  - Ubuntu 24.04 LTS (Noble)
+  - Debian-based x86_64 & aarch64 workstations/servers
+updated: 2026-12-05T10:15:00+05:30
+synced_through: Phase 5.6 + Post-Phase 5 Item 17
+---
+
+# TNS Surveillance — Linux Native Guide (GSD Reference)
+
+> **Purpose:** Authoritative, living GSD reference for running, developing, testing, troubleshooting, and packaging **TNS Surveillance** natively on Linux (zero Docker, zero Nginx, zero s6-overlay).
+>
+> **Mandatory Sync Rule (`.gemini/rules/viseron-native.md`):**
+> - Every agent/developer session starting on Linux MUST read this file alongside `.gsd/STATE.md`, `.gsd/POST_PHASE_5_CHANGES.md`, and `.gsd/LINUX_VERIFICATION.md`.
+> - Every future code, component, dependency, API, UI, or runtime change MUST update this file in the same commit as `.gsd/POST_PHASE_5_CHANGES.md` and `.gsd/WINDOWS_GUIDE.md`.
+
+---
+
+## 1. Quick Bootstrap on a Fresh Linux Workstation
+
+### 1.1 System Packages (Ubuntu / Debian)
+Run as a **normal non-root Linux user** (PostgreSQL `initdb`/`pg_ctl` refuses to run as `root`):
+
+```bash
+sudo apt update
+sudo apt install -y \
+  git curl \
+  python3.12 python3.12-venv python3.12-dev \
+  build-essential cmake pkg-config libpq-dev libgl1 libglib2.0-0 \
+  ffmpeg gpac \
+  postgresql-16
+```
+- **Python version:** Use **Python 3.11 or 3.12** (ML wheels like `torch`, `dlib`, `fast-alpr` target 3.10–3.12).
+- **Node.js 20 LTS or 22 LTS** (required because `viseron/frontend/dist/` is gitignored and must be built on Linux):
+  ```bash
+  curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+  sudo apt install -y nodejs
+  ```
+
+### 1.2 Optional OS Packages (GStreamer & GPU Acceleration)
+- **GStreamer (`gstreamer` component):**
+  ```bash
+  sudo apt install -y \
+    gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+    gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav \
+    libgirepository1.0-dev libcairo2-dev gir1.2-gstreamer-1.0
+  ```
+- **Intel / AMD GPU (VA-API):**
+  ```bash
+  sudo apt install -y intel-media-va-driver-non-free vainfo   # or mesa-va-drivers for AMD
+  sudo usermod -aG video,render "$USER"
+  # Log out and back in so group membership takes effect
+  ```
+- **NVIDIA GPU (NVDEC / CUDA):** Install the NVIDIA driver + CUDA runtime (`nvidia-smi` and `ffmpeg -hwaccels` should list `cuda`). For GPU-accelerated `yolo`, install CUDA-enabled `torch`/`torchvision` matching your CUDA version.
+
+### 1.3 Install Native Linux `go2rtc` Binary (Required for Live View)
+`viseron/server/bin/go2rtc.exe` is Windows-only and gitignored. Install the Linux binary into an auto-discovered path (`~/.config/tns/bin/go2rtc`, `<app>/bin/go2rtc`, `native/bin/go2rtc`, `/usr/local/bin/go2rtc`, or set `TNS_GO2RTC_BIN`):
+
+```bash
+mkdir -p ~/.config/tns/bin
+# Use go2rtc_linux_arm64 on aarch64 hosts
+curl -L https://github.com/AlexxIT/go2rtc/releases/latest/download/go2rtc_linux_amd64 \
+  -o ~/.config/tns/bin/go2rtc
+chmod +x ~/.config/tns/bin/go2rtc
+```
+
+### 1.4 Python Virtualenv & All Component Dependencies
+From the unified repo root (`tns/`):
+
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+pip install --upgrade pip wheel
+
+# Core + AI/protocol dependencies
+pip install -r viseron/requirements.txt
+
+# Required extras NOT listed in upstream requirements.txt (OpenCV, ONVIF zeep, CompreFace SDK):
+pip install opencv-python opencv-contrib-python zeep compreface-sdk
+
+# Optional test dependencies (enables test_migrations.py and full pytest suite):
+pip install -r viseron/requirements_test.txt pytest-alembic
+```
+
+### 1.5 Build the React Frontend (`viseron/frontend/dist/`)
+Tornado serves `viseron/frontend/dist/` directly on port `8888`. Rebuild after every `git pull` that updates frontend files:
+
+```bash
+cd viseron/frontend
+npm ci
+npm run build
+cd ../..
+```
+
+### 1.6 Launch TNS Surveillance
+```bash
+cd viseron
+../.venv/bin/python -m tns
+```
+Open `http://localhost:8888` (or `http://<linux-ip>:8888`).
+
+---
+
+## 2. Linux Paths, Environment Variables & Ports
+
+### 2.1 Default Paths (`viseron/tns/helpers/platform.py`)
+| Purpose | Linux Default | Env Var Override |
+|---|---|---|
+| Config, logs (`tns.log`, `go2rtc.log`, `postgres.log`), `.tns/` store, PGDATA | `~/.config/tns/` (`$XDG_CONFIG_HOME/tns`) | `TNS_CONFIG_DIR` |
+| Recordings, segments, snapshots, thumbnails | `~/.local/share/tns/` (`$XDG_DATA_HOME/tns`) | `TNS_DATA_DIR` (or `storage:` tiers in `config.yaml`) |
+| Temp HLS segments (`init.mp4`, `.m4s`, `index.m3u8`) | `/tmp/tns/` | `TNS_TEMP_DIR` |
+| Managed PostgreSQL data cluster | `<CONFIG_DIR>/postgresql` | `TNS_PGDATA_DIR` |
+| Managed PostgreSQL binaries | Auto-discovered under `/usr/lib/postgresql/<ver>/bin` (prefers PG 16) | `TNS_PG_BIN` |
+| `go2rtc` executable | `<venv>/bin`, `tns/bin`, `native/bin`, `<CONFIG_DIR>/bin`, `PATH` | `TNS_GO2RTC_BIN` |
+| `ffmpeg` / `ffprobe` / `MP4Box` | Auto-discovered in `bin/` dirs or `PATH` | `TNS_FFMPEG_PATH`, `TNS_FFPROBE_PATH` |
+| External PostgreSQL DB (bypasses managed PG) | *(unset — uses managed PG on `55432`)* | `POSTGRES_DATABASE_URL` |
+| Managed PostgreSQL port | `55432` (avoids host PG `5432` collision) | `TNS_PG_PORT` |
+| Upstream `go2rtc` WS proxy URL | `ws://127.0.0.1:1984/api/ws` | `TNS_GO2RTC_WS_URL` |
+| Disable built-in self-restart supervisor | *(unset — supervisor enabled)* | `TNS_NO_SUPERVISOR=1` (use with `systemd`) |
+
+> **Linux Path Gotchas:**
+> 1. **Avoid `/config` and `/segments` on `/`:** `platform.py` treats existing `/config` or `/segments` directories on POSIX as container-mode paths. Keep them absent or set `TNS_CONFIG_DIR` and `TNS_DATA_DIR` explicitly.
+> 2. **Never copy Windows `C:\...` storage paths** into Linux `config.yaml`. Use POSIX paths (e.g. `/mnt/surveillance/tns/` or `~/.local/share/tns/`).
+> 3. **Custom storage mounts:** Ensure the Linux user running TNS (e.g., your user or future `tns` service user) has `rwx` ownership/permissions on any external drive/mount selected in **Settings → Recording & Storage** (`filesystem_browser.py` probes writability before saving).
+
+### 2.2 Ports & Firewall (`ufw`)
+| Port | Bind / Scope | Service |
+|---|---|---|
+| `8888/tcp` | `0.0.0.0` (LAN) | Native Tornado Web UI, REST API (`/api/v1/*`), WebSocket API, and `/live` proxy |
+| `1984/tcp` | `127.0.0.1` | Native `go2rtc` HTTP/WS API (proxied via Tornado `/live`) |
+| `8555/tcp` + `8555/udp` | Optional LAN | `go2rtc` direct WebRTC ICE candidates (if needed across LAN subnets) |
+| `55432/tcp` | `127.0.0.1` | TNS managed PostgreSQL 16 (`tns` DB, dedicated port avoids host `5432`) |
+
+```bash
+sudo ufw allow 8888/tcp
+# Optional for direct LAN WebRTC:
+sudo ufw allow 8555/tcp
+sudo ufw allow 8555/udp
+```
+
+---
+
+## 3. Linux Native Runtime & Process Architecture
+
+- **Multiprocessing (`viseron/tns/helpers/child_process_context.py`):** Uses `"forkserver"` on Linux (POSIX) for fast worker spawning while keeping payloads picklable.
+- **Process termination (`viseron/tns/watchdog/process_watchdog.py`):** Uses POSIX process groups (`os.setsid`, `os.getpgid`, `os.killpg`) cleanly on Linux.
+- **Signals & Hot Reload (`viseron/tns/__main__.py`):**
+  - `SIGTERM` / `SIGINT` trigger graceful shutdown.
+  - `SIGHUP` triggers background `reload_config()` on Linux.
+  - UI **Restart** sets `RESTART_EXIT_CODE = 100` and calls `signal.raise_signal(signal.SIGINT)`. By default `python -m tns` runs a lightweight parent supervisor that relaunches on exit code `100` (and exits normally on Ctrl+C or crashes). Under `systemd` (Phase 6), either run `python -m tns` directly or set `TNS_NO_SUPERVISOR=1` with `Restart=on-failure` / `RestartForceExitStatus=100`.
+- **Non-Disruptive Hot-Add (`config.py`, `reload.py`, `go2rtc/__init__.py`):**
+  - `nvr:` config diffs at per-camera identifier level (adding cameras/NVR channels does not unload existing cameras).
+  - `go2rtc.streams` changes hot-sync via `PUT`/`DELETE http://127.0.0.1:1984/api/streams` + `go2rtc.yaml` rewrite without restarting `go2rtc`.
+  - `go2rtc` streams are auto-derived from `ffmpeg.camera` inside `load_config()` (`tns/helpers/go2rtc_streams.py`), preventing stale credentials.
+  - Stale `go2rtc` processes holding TNS's config file are terminated automatically on startup.
+- **FFmpeg & Fragmenter (`ffmpeg/stream.py`, `storage/fragmenter_process.py`):**
+  - No deprecated `-vsync` flag (compatible with Ubuntu 22.04 FFmpeg 4.4, Ubuntu 24.04 FFmpeg 6.1, and FFmpeg 7–9+).
+  - Explicit `-hls_fmp4_init_filename <temp_segments_folder>/init.mp4`.
+  - `index.m3u8` fast path in `fragmenter_process.py` avoids slow `psutil.Process.open_files()` scans.
+
+---
+
+## 4. All 25 Components Matrix on Linux (`viseron/tns/components/registry.py`)
+
+| Category | Component | Linux Requirements & Notes |
+|---|---|---|
+| **Core / System** | `data_stream`, `nvr`, `webserver`, `logger`, `storage` | Built-in. `storage` requires `postgresql-16` (or `POSTGRES_DATABASE_URL`). Tornado serves UI + `/live` on `:8888`. |
+| **Camera** | `ffmpeg` | Requires `ffmpeg` & `ffprobe` (`apt install ffmpeg`). Supports `cuda`/NVDEC, `vaapi` (Intel/AMD), `v4l2m2m` (RPi). |
+| **Camera** | `gstreamer` | Requires `PyGObject` (`gi`) + `gstreamer1.0-*` apt packages + `ffprobe`. Full Linux parity. |
+| **Protocol / Live** | `go2rtc` | Requires Linux `go2rtc` binary (`~/.config/tns/bin/go2rtc` or `PATH`). Auto-managed subprocess on `:1984`. |
+| **Protocol** | `onvif` | Requires `onvif-python` + `zeep` in venv. |
+| **Protocol / Motion** | `mqtt` | Requires `paho-mqtt` + running MQTT broker (e.g. `sudo apt install mosquitto` on `:1883`). |
+| **Motion** | `background_subtractor`, `mog2` | Requires `opencv-python` + `opencv-contrib-python`. Runs locally on CPU. |
+| **Local AI (Default)** | `yolo` | Requires `ultralytics`, `torch`, `torchvision` (`x86_64`/`aarch64`). Auto-downloads `yolov8n.pt` (CPU or NVIDIA CUDA). Recommended default AI detector (`[DECISION-007]`). |
+| **Local AI** | `fastalpr` | Requires `fast-alpr[onnx]` (`x86_64`/`aarch64`). In-process ONNX license plate recognition, no external server. |
+| **Local AI** | `dlib` | Requires `dlib`, `face-recognition`, `pillow`, `scikit-learn` (`cmake` + `build-essential` needed during `pip install`). |
+| **Local AI (Legacy)** | `darknet` | Requires `opencv-python` + manual `.weights` & `.cfg` files (do not enable without weights or it blocks `nvr`). |
+| **Hardware AI** | `edgetpu` | Requires physical Google Coral USB/M.2 + `libedgetpu1-std`, `tflite-runtime`, `pycoral` + udev permissions. |
+| **Hardware AI** | `hailo` | **Linux-only.** Requires physical Hailo-8 M.2/PCIe card + HailoRT driver + `hailortcli` + `hailo_platform` wheel. |
+| **External AI Server** | `codeprojectai` | Requires `codeproject-ai-api` + running CodeProject.AI server (default `:32168`). Only enable if server is running. |
+| **External AI Server** | `deepstack` | Requires `deepstack-python` + running DeepStack server (default `:5000`). Only enable if server is running. |
+| **External AI Server** | `compreface` | Requires `compreface-sdk` + running CompreFace server (default `:8000`). Only enable if server is running. |
+| **Notifications** | `discord`, `webhook`, `gotify` | Built-in (`requests`). `gotify` requires a running Gotify server (`:8080`). |
+| **Notifications** | `telegram` | Requires `python-telegram-bot` + Telegram bot token & chat IDs. |
+
+---
+
+## 5. Implemented TNS Surveillance Features (Through Phase 5.6)
+
+All features work identically on Linux & Windows once the frontend is built (`viseron/frontend/dist/`):
+1. **Branding & Components Explorer (Phase 4):** Full `"TNS Surveillance"` branding, `/components` page (`GET/POST/PUT/DELETE /api/v1/components`) inspecting all 24 user-facing components, live status, missing-dependency diagnostics, and schema editors.
+2. **Surveillance UX Suite (Phase 5):**
+   - `/#/live`: `4 / 8 / 16 / 32 / 48 / 64` `SurveillanceGridMatrix` over native `/live` → `go2rtc` proxy (`/#/` keeps default Viseron card layout).
+   - 3-tier RBAC (`Super Admin` / `Live View + Playback` / `Live View Only`), Login Access Requests & Approval UI (`/settings/users`).
+   - Enhanced System Logs (`/settings/logs`, Live Refresh, All/Camera Only, Camera/Level/Category filters, Latest Lines filter removed).
+   - System & Camera Health Monitoring (`/settings/health`, `/api/v1/system/health`, `/api/v1/health`, numeric Header offline counter).
+3. **Camera & Multi-Vendor NVR / DVR Onboarding (Post-Phase 5 + Phase 5.5):**
+   - **+ Add Camera** (`POST /api/v1/cameras`) and **Edit Credentials** (`GET/PUT /api/v1/cameras/<id>/credentials` on both healthy and failed camera cards).
+   - **+ Add NVR / DVR** (`GET /api/v1/nvr/presets`, `POST /api/v1/nvr/probe`, `POST /api/v1/nvr/bulk`) with 14+ company presets (CP Plus, Hikvision, Dahua, Uniview, TVT/Matrix, Reolink, Tiandy, Hanwha, Xiongmai, TP-Link VIGI, Axis, Bosch, Custom `{ch}`/`{ch:02d}`), concurrent `ffprobe` channel probing, and non-disruptive hot-add. See `.gsd/NVR_DVR_TROUBLESHOOTING.md`.
+4. **Recording, Storage Directory & Playback Settings (Phase 5.6):**
+   - **Settings → Recording & Storage** (`/settings/recording`, `/api/v1/recording/*`):
+     - Server-side Linux directory picker (`GET /api/v1/recording/directories`, `POST /api/v1/recording/directories/create`) browsing `/`, `$HOME`, `/mnt`, `/media`, etc., with disk GB bars, writability probing, and reserved-path guards.
+     - 7 recording mode presets (`off`, `motion_only`, `continuous_only`, `continuous_motion`, `ai_yolo`, `continuous_ai`, `motion_ai_hybrid`) + `custom`, Motion Detector settings (`trigger_event_recording`), YOLO AI model/device/labels/confidence, Recorder timing (lookback, idle timeout, max time, MP4 clips, thumbnails), Continuous/Events/Snapshots retention quotas (`max_age` + `max_size`), Recording Schedule (`events` / `continuous`), and per-camera hot-reload overrides.
+     - Storage tier changes display a **Restart Required** banner with **Restart TNS Now** (`restart_tns` WS command).
+   - Playback preferences store (`<CONFIG_DIR>/.tns/recording_settings`, `/api/v1/recording/playback`) configuring `Events.tsx`, `PlayerCard.tsx`, and `Recordings.tsx` defaults (`default_tab`, `default_playback_speed`, active mode/retention strip, smart empty-state guidance).
+   - Default recording triggers/modes automatically sync into **+ Add Camera** and **+ Add NVR / DVR**.
+
+---
+
+## 6. Linux Testing & Verification Protocol
+
+Before signing off any Linux workstation run or Phase 6 `.deb` / `install.sh` build, follow **`.gsd/LINUX_VERIFICATION.md`**:
+
+```bash
+# 1. Stop any running TNS / PostgreSQL on localhost:55432 first
+# 2. Backend lint + full test suite
+cd viseron
+source ../.venv/bin/activate
+ruff check tns tests
+pytest tests --ignore=tests/components/hailo/test_hailo_process.py -q
+pytest tests/components/storage/test_migrations.py -v
+
+# 3. Frontend lint + typecheck + tests + production build
+cd frontend
+npm run lint:eslint
+npx tsc --noEmit
+npm run test -- --run
+npm run build
+```
+
+---
+
+## 7. Linux Change History (Keep Updated After Every Change)
+
+- **2026-12-05 (`Phase 1`–`Phase 5.6` + Post-Phase 5 items 1–17):** Initial canonical Linux guide consolidated covering native Tornado `:8888`, `go2rtc` `:1984`, managed PostgreSQL `55432`, all 25 components, Phase 5 UX port, Phase 5.5 multi-vendor NVR/DVR bulk import & non-disruptive hot-add, Phase 5.6 Recording/Storage Directory/Playback Settings, and `.gsd/LINUX_VERIFICATION.md` gate.
