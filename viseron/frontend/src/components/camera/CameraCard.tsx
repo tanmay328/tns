@@ -1,6 +1,7 @@
 import {
   Demo,
   IntrusionPrevention,
+  Renew,
   Roadmap,
   SettingsAdjust,
   VideoChat,
@@ -34,6 +35,7 @@ import { useAuthContext } from "context/AuthContext";
 import { ViseronContext } from "context/ViseronContext";
 import useOnScreen from "hooks/UseOnScreen";
 import { useCamera, useCameraStartStop } from "lib/api/camera";
+import { useRetryCamera } from "lib/api/cameras";
 import { BASE_PATH } from "lib/api/client";
 import * as types from "lib/types";
 
@@ -78,6 +80,7 @@ function SuccessCameraCard({
   const isVisible = usePageVisibility();
 
   const cameraStartStop = useCameraStartStop();
+  const retryCamera = useRetryCamera();
 
   const generateSnapshotURL = useCallback(
     (width = null) =>
@@ -373,6 +376,22 @@ function SuccessCameraCard({
                     />
                   </IconButton>
                 </Tooltip>
+                {(!auth.enabled || user?.role === "admin") && (
+                  <Tooltip title="Retry Connection">
+                    <IconButton
+                      data-testid="camera-retry-button"
+                      disabled={retryCamera.isPending}
+                      onClick={() => retryCamera.mutate(camera.identifier)}
+                    >
+                      <Renew
+                        style={{
+                          width: "clamp(16px, 3vw, 20px)",
+                          height: "clamp(16px, 3vw, 20px)",
+                        }}
+                      />
+                    </IconButton>
+                  </Tooltip>
+                )}
                 <EditCredentialsButton
                   cameraIdentifier={camera.identifier}
                   cameraName={camera.name}

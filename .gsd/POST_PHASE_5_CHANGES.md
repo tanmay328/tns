@@ -145,15 +145,31 @@ eact-vendor chunk.
    - **Verified:** Only 1 React chunk (
 eact-vendor-*.js) emitted; Playwright headless Edge verified http://localhost:8888/ renders ROOT_HTML_LEN 40613 with 0 page errors.
    - **Installer Note (Phase 6):** Always run 
-pm run build with this ite.config.ts before packaging iseron/frontend/dist/.
+pm run build with this vite.config.ts before packaging viseron/frontend/dist/.
 
-18. **Fresh-Install `CONFIG_DIR` Creation & Safe-Mode `logger` Default**
+18. **Root `npm run dev` launcher (`package.json`, `scripts/dev.mjs`)**
+   - **Files:** `package.json`, `scripts/dev.mjs`
+   - **Why:** Let developers start TNS Surveillance from workspace root with `npm run dev` instead of typing the full `cd viseron; python -m tns` command.
+   - **Change:** Added root `package.json` (`dev`, `dev:ui`, `build`, `test:ui`) and cross-platform `scripts/dev.mjs` that auto-probes `TNS_PYTHON`, `.venv`, and `PATH` for a working Python with TNS dependencies and launches `python -m tns` inside `viseron/`.
+
+19. **Non-blocking optional NVR dependencies, Camera Retry / Retry All buttons & Green/Yellow Header status badge**
+   - **Backend Files:** `viseron/tns/domains/__init__.py`, `viseron/tns/reload.py`, `viseron/tns/components/webserver/api/v1/cameras.py`, `viseron/tests/domains/test__init__.py`, `viseron/tests/components/webserver/api/v1/test_cameras_retry.py`
+   - **Frontend Files:** `viseron/frontend/src/lib/api/cameras.ts`, `viseron/frontend/src/components/camera/CameraCard.tsx`, `viseron/frontend/src/components/camera/FailedCameraCard.tsx`, `viseron/frontend/src/pages/Cameras.tsx`, `viseron/frontend/src/components/header/Header.tsx`, `viseron/frontend/tests/pages/Health.test.tsx`, `viseron/frontend/tests/pages/RetryCameras.test.tsx`
+   - **Why:** (1) A failed optional domain (e.g. `deepstack`/`codeprojectai`) blocked `nvr` setup for `camera_1` (`NVR for camera camera_1 not found`), leaving the camera stuck offline on startup. (2) Users needed 1-click individual & bulk camera reconnection without restarting healthy cameras. (3) Header status pill should never be red — green when >=1 camera is online, yellow when 0 cameras are online.
+   - **Change:** Split `required_futures` vs `optional_futures` in `_wait_for_dependencies` so failed optional domains log a warning instead of failing `nvr`; added `retry_camera_domains` + admin-only `POST /api/v1/cameras/retry` and `POST /api/v1/cameras/<id>/retry`; added per-card **Retry Connection** buttons, top-right **Retry All** button, and updated `Header.tsx` status badge to green (online > 0) / yellow (0 online).
+
+20. **Fix Browse folder button clipping in Recording Settings (`RecordingSettings.tsx`)**
+   - **Files:** `viseron/frontend/src/pages/settings/RecordingSettings.tsx`
+   - **Why:** `TextField fullWidth` in the flex row squeezed the adjacent `Browse Server Folders...` and `Browse...` buttons, clipping the folder icon against the left border.
+   - **Change:** Added `flexShrink: 0`, `px: 2`, and `minWidth: 'fit-content'` to both folder browse buttons and rebuilt `frontend/dist/`.
+
+21. **Fresh-Install `CONFIG_DIR` Creation & Safe-Mode `logger` Default**
    - **Files:** `viseron/tns/helpers/logs.py`, `viseron/tns/config.py`, `viseron/tns/components/logger/__init__.py`, `viseron/tests/helpers/test_logs.py`, `viseron/tests/test_config.py`, `viseron/tests/components/logger/test_init.py`
    - **Why:** On a fresh host where `CONFIG_DIR` (`~/.config/tns` on Linux, `%LOCALAPPDATA%\TNS\config` on Windows) did not exist before startup, `_setup_logging()` failed with `FileNotFoundError` on `tns.log`, `load_config()` failed to write `config.yaml` and fell back to safe mode, and `LoggerRoot` raised `logger: Field required` inside `activate_safe_mode()`.
    - **Change:** `_setup_logging()` creates `os.path.dirname(TNS_LOG_PATH)` before initializing `RotatingFileHandler`; `load_config()` creates `os.path.dirname(CONFIG_PATH)` before `create_default_config(CONFIG_PATH)` (keeping `create_default_config` failure semantics intact); `LoggerRoot.logger` uses `default_factory=LoggerConfig` with `NoneToDict` so safe mode initializes `logger` cleanly.
    - **Installer Note (Phase 6):** Fresh installs no longer crash on missing `CONFIG_DIR` before `storage` creates `postgresql/`. On Ubuntu `26.10`+, `postgresql` (`18`) replaces `postgresql-16` and `libglib2.0-0t64` replaces `libglib2.0-0` (and `uv` can provision Python `3.12` where `apt` lacks `python3.12`).
 
-19. **Fix Unclickable Add Camera / Add NVR Buttons & Clean Fresh-Startup Empty State**
+22. **Fix Unclickable Add Camera / Add NVR Buttons & Clean Fresh-Startup Empty State**
    - **Files:** `viseron/frontend/src/components/camera/NoCamerasConfigured.tsx`, `viseron/frontend/src/pages/Cameras.tsx`, `viseron/frontend/tests/pages/AddCamera.test.tsx` (and rebuilt `viseron/frontend/dist/`)
    - **Why:** `NoCamerasConfigured` used `position: "absolute"`, `top: "-20%"`, `bottom: 0`, `width: "100%"` after the top-right action bar in `Cameras.tsx`, overlaying and blocking pointer clicks on **Add NVR / DVR** and **+ Add Camera** on fresh startup. It also showed legacy Viseron documentation/Discord links and `Open Configuration Editor` / `View Documentation` buttons.
    - **Change:** Replaced absolute positioning in `NoCamerasConfigured.tsx` with normal-flow centering (`minHeight: "65vh"`), added `position: "relative", zIndex: 1` to the `Cameras.tsx` empty-state action bar, removed the `Open Configuration Editor`, `View Documentation`, and `Stuck? Ask for help on Discord.` elements, and updated the prompt text to `Start with adding cameras or nvr/dvr`.

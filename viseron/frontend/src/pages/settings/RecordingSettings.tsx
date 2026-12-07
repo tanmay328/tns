@@ -1950,7 +1950,13 @@ export default function RecordingSettings() {
                       variant="outlined"
                       startIcon={<Folder size={18} />}
                       onClick={() => setPickerTarget("recorder")}
-                      sx={{ whiteSpace: "nowrap", height: 40 }}
+                      sx={{
+                        whiteSpace: "nowrap",
+                        height: 40,
+                        px: 2,
+                        flexShrink: 0,
+                        minWidth: "fit-content",
+                      }}
                     >
                       Browse Server Folders...
                     </Button>
@@ -2023,7 +2029,13 @@ export default function RecordingSettings() {
                         variant="outlined"
                         startIcon={<Folder size={18} />}
                         onClick={() => setPickerTarget("snapshots")}
-                        sx={{ whiteSpace: "nowrap", height: 40 }}
+                        sx={{
+                          whiteSpace: "nowrap",
+                          height: 40,
+                          px: 2,
+                          flexShrink: 0,
+                          minWidth: "fit-content",
+                        }}
                       >
                         Browse...
                       </Button>

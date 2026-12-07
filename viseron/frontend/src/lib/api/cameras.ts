@@ -317,3 +317,62 @@ export const useUpdateCameraCredentials = (identifier: string) => {
     },
   });
 };
+
+export interface RetryCameraResponse {
+  identifier?: string;
+  retried: string[];
+  count?: number;
+  message: string;
+}
+
+export const useRetryCamera = () => {
+  const toast = useToast();
+  return useMutation<RetryCameraResponse, types.APIErrorResponse, string>({
+    mutationFn: async (identifier) => {
+      const response = await viseronAPI.post<RetryCameraResponse>(
+        `/cameras/${identifier}/retry`,
+      );
+      return response.data;
+    },
+    onSuccess: async (data, identifier) => {
+      toast.success(data.message || `Retrying connection for '${identifier}'`);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["cameras"] }),
+        queryClient.invalidateQueries({ queryKey: ["cameras", "failed"] }),
+        queryClient.invalidateQueries({ queryKey: ["camera", identifier] }),
+      ]);
+    },
+    onError: (error, identifier) => {
+      toast.error(
+        error.response && error.response.data.error
+          ? `Failed to retry ${identifier}: ${error.response.data.error}`
+          : `Failed to retry ${identifier}: ${error.message}`,
+      );
+    },
+  });
+};
+
+export const useRetryAllCameras = () => {
+  const toast = useToast();
+  return useMutation<RetryCameraResponse, types.APIErrorResponse, void>({
+    mutationFn: async () => {
+      const response =
+        await viseronAPI.post<RetryCameraResponse>("/cameras/retry");
+      return response.data;
+    },
+    onSuccess: async (data) => {
+      toast.success(data.message || "Retrying camera connections");
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["cameras"] }),
+        queryClient.invalidateQueries({ queryKey: ["cameras", "failed"] }),
+      ]);
+    },
+    onError: (error) => {
+      toast.error(
+        error.response && error.response.data.error
+          ? `Failed to retry cameras: ${error.response.data.error}`
+          : `Failed to retry cameras: ${error.message}`,
+      );
+    },
+  });
+};
