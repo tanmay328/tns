@@ -54,6 +54,8 @@ function Cameras() {
         {canManageCameras ? (
           <Box
             sx={{
+              position: "relative",
+              zIndex: 1,
               display: "flex",
               justifyContent: "flex-end",
               gap: 1,

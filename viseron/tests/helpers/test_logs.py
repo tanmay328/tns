@@ -322,3 +322,17 @@ def test_enable_child_logging_does_not_rotate_the_log_file(tmp_path: Path) -> No
 
     assert not (tmp_path / "tns.log.1").exists()
     assert log_path.read_text() == "parent log"
+
+
+def test_enable_logging_creates_missing_parent_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Logging setup creates the parent directory when it does not yet exist."""
+    log_path = tmp_path / "missing_config_dir" / "tns.log"
+    monkeypatch.setattr("tns.helpers.logs.TNS_LOG_PATH", str(log_path))
+
+    enable_logging()
+    logging.getLogger("tns.test").info("hello fresh host")
+
+    assert log_path.parent.is_dir()
+    assert "hello fresh host" in log_path.read_text(encoding="utf-8")

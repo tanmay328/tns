@@ -134,10 +134,27 @@ This document tracks all changes made in `viseron/` **after Phase 5 (`89eb9ad8`)
    - **Change:** Created `.gsd/LINUX_GUIDE.md` and `.gsd/WINDOWS_GUIDE.md` and updated `.gemini/rules/viseron-native.md` and `.gsd/STATE.md` so (a) sessions read the matching OS guide on startup and (b) every future code/config/feature/dependency change must update `.gsd/POST_PHASE_5_CHANGES.md`, `.gsd/LINUX_GUIDE.md`, and `.gsd/WINDOWS_GUIDE.md` together in the same commit.
    - **Installer Note (Phase 6):** `/plan 6` must read both `.gsd/LINUX_GUIDE.md` and `.gsd/WINDOWS_GUIDE.md` (alongside `.gsd/POST_PHASE_5_CHANGES.md` and `.gsd/LINUX_VERIFICATION.md`) as the source of truth for Ubuntu `.deb`/`install.sh` and Windows `TNS-Surveillance-Setup.exe` dependencies, paths, ports, and component matrices.
 
-17. **Pin React 19 into a single eact-vendor Vite/Rolldown chunk (ite.config.ts)**
+17. **Pin React 19 into a single 
+eact-vendor Vite/Rolldown chunk (ite.config.ts)**
    - **Files:** `viseron/frontend/vite.config.ts`
    - **Why:** Vite 8's Rolldown bundler split React 19 internals across 3 chunks (DefaultPropsProvider, client, src), leaving ReactSharedInternals.H === null in production builds and causing a blank white screen (TypeError: Cannot read properties of null (reading 'useState')).
-   - **Change:** Added `resolve.dedupe: ["react", "react-dom"]` and `build.rollupOptions.output.manualChunks` pinning eact, eact-dom, and scheduler into a single eact-vendor chunk.
-   - **Verified:** Only 1 React chunk (eact-vendor-*.js) emitted; Playwright headless Edge verified http://localhost:8888/ renders ROOT_HTML_LEN 40613 with 0 page errors.
+   - **Change:** Added `resolve.dedupe: ["react", "react-dom"]` and `build.rollupOptions.output.manualChunks` pinning 
+eact, 
+eact-dom, and scheduler into a single 
+eact-vendor chunk.
+   - **Verified:** Only 1 React chunk (
+eact-vendor-*.js) emitted; Playwright headless Edge verified http://localhost:8888/ renders ROOT_HTML_LEN 40613 with 0 page errors.
    - **Installer Note (Phase 6):** Always run 
 pm run build with this ite.config.ts before packaging iseron/frontend/dist/.
+
+18. **Fresh-Install `CONFIG_DIR` Creation & Safe-Mode `logger` Default**
+   - **Files:** `viseron/tns/helpers/logs.py`, `viseron/tns/config.py`, `viseron/tns/components/logger/__init__.py`, `viseron/tests/helpers/test_logs.py`, `viseron/tests/test_config.py`, `viseron/tests/components/logger/test_init.py`
+   - **Why:** On a fresh host where `CONFIG_DIR` (`~/.config/tns` on Linux, `%LOCALAPPDATA%\TNS\config` on Windows) did not exist before startup, `_setup_logging()` failed with `FileNotFoundError` on `tns.log`, `load_config()` failed to write `config.yaml` and fell back to safe mode, and `LoggerRoot` raised `logger: Field required` inside `activate_safe_mode()`.
+   - **Change:** `_setup_logging()` creates `os.path.dirname(TNS_LOG_PATH)` before initializing `RotatingFileHandler`; `load_config()` creates `os.path.dirname(CONFIG_PATH)` before `create_default_config(CONFIG_PATH)` (keeping `create_default_config` failure semantics intact); `LoggerRoot.logger` uses `default_factory=LoggerConfig` with `NoneToDict` so safe mode initializes `logger` cleanly.
+   - **Installer Note (Phase 6):** Fresh installs no longer crash on missing `CONFIG_DIR` before `storage` creates `postgresql/`. On Ubuntu `26.10`+, `postgresql` (`18`) replaces `postgresql-16` and `libglib2.0-0t64` replaces `libglib2.0-0` (and `uv` can provision Python `3.12` where `apt` lacks `python3.12`).
+
+19. **Fix Unclickable Add Camera / Add NVR Buttons & Clean Fresh-Startup Empty State**
+   - **Files:** `viseron/frontend/src/components/camera/NoCamerasConfigured.tsx`, `viseron/frontend/src/pages/Cameras.tsx`, `viseron/frontend/tests/pages/AddCamera.test.tsx` (and rebuilt `viseron/frontend/dist/`)
+   - **Why:** `NoCamerasConfigured` used `position: "absolute"`, `top: "-20%"`, `bottom: 0`, `width: "100%"` after the top-right action bar in `Cameras.tsx`, overlaying and blocking pointer clicks on **Add NVR / DVR** and **+ Add Camera** on fresh startup. It also showed legacy Viseron documentation/Discord links and `Open Configuration Editor` / `View Documentation` buttons.
+   - **Change:** Replaced absolute positioning in `NoCamerasConfigured.tsx` with normal-flow centering (`minHeight: "65vh"`), added `position: "relative", zIndex: 1` to the `Cameras.tsx` empty-state action bar, removed the `Open Configuration Editor`, `View Documentation`, and `Stuck? Ask for help on Discord.` elements, and updated the prompt text to `Start with adding cameras or nvr/dvr`.
+   - **Installer Note (Phase 6):** Always rebuild `viseron/frontend/dist/` (`npm run build`) before packaging.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import os
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -81,6 +82,9 @@ def load_config(create_default=True):
                 f"Creating a default one in {CONFIG_PATH}. "
                 f"Navigate to the Web UI running on port {DEFAULT_PORT} and fill it in"
             )
+            config_dir = os.path.dirname(CONFIG_PATH)
+            if config_dir:
+                os.makedirs(config_dir, exist_ok=True)
             create_default_config(CONFIG_PATH)
             return load_config(create_default=False)
         raise error

@@ -293,6 +293,16 @@ class TestCreateDefaultConfig:
         result = create_default_config("/invalid/nonexistent/path/config.yaml")
         assert result is False
 
+    def test_load_config_creates_missing_parent_dir(self, tmp_path: Path):
+        """Test load_config creates missing parent dir before default config."""
+        config_path = tmp_path / "missing_dir" / "config.yaml"
+        with patch("tns.config.CONFIG_PATH", str(config_path)):
+            loaded = load_config(create_default=True)
+
+        assert config_path.parent.is_dir()
+        assert config_path.is_file()
+        assert loaded == {}
+
 
 class TestIdentifierChange:
     """Test IdentifierChange dataclass."""

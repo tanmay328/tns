@@ -59,7 +59,9 @@ class LoggerConfig(ConfigModel):
 class LoggerRoot(ComponentRoot):
     """Config with the logger component at the root."""
 
-    logger: LoggerConfig = Field(description=DESC_COMPONENT)
+    logger: Annotated[LoggerConfig, NoneToDict] = Field(
+        default_factory=LoggerConfig, description=DESC_COMPONENT
+    )
 
 
 CONFIG_SCHEMA = LoggerRoot

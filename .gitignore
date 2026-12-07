@@ -31,11 +31,35 @@ yarn-error.log*
 viseron/config/
 viseron/client/
 viseron/server/
+viseron/bin/
+viseron/tns/bin/
+native/bin/
+.tns/
+viseron/.tns/
+postgresql/
+pgdata/
+go2rtc.yaml
 viseron/docker/jetson-orin/input/
 viseron_old/
 init.mp4
 *.log
+*.db
+*.sqlite
+*.sqlite3
 
-# OS artifacts
+# Downloaded AI model weights
+*.pt
+*.onnx
+*.weights
+
+# GSD temporary install/update directories
+.gsd-install-temp/
+.gsd-update-temp/
+
+# OS & editor artifacts
 .DS_Store
 Thumbs.db
+.directory
+*~
+*.swp
+*.swo

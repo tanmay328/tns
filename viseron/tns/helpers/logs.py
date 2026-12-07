@@ -501,6 +501,10 @@ def _setup_logging(
     stream_handler.addFilter(sensitive_information_filter)
     root_logger.addHandler(stream_handler)
 
+    log_dir = os.path.dirname(TNS_LOG_PATH)
+    if log_dir:
+        os.makedirs(log_dir, exist_ok=True)
+
     max_bytes, backup_count = _get_rotation_rules()
     file_handler = RotatingFileHandler(
         TNS_LOG_PATH,

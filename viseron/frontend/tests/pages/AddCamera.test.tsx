@@ -115,4 +115,49 @@ describe("Cameras Add Camera button and dialog", () => {
       screen.queryByRole("button", { name: /add camera/i }),
     ).not.toBeInTheDocument();
   });
+
+  it("renders updated empty-state copy without blocking overlay or legacy buttons", async () => {
+    server.use(
+      http.get("/api/v1/cameras", () => HttpResponse.json({}, { status: 200 })),
+      http.get("/api/v1/cameras/failed", () =>
+        HttpResponse.json({}, { status: 200 }),
+      ),
+    );
+
+    renderWithContext(<Cameras />, {
+      auth: { enabled: true, onboarding_complete: true },
+      user: {
+        id: "admin-1",
+        name: "Super Admin",
+        username: "admin",
+        role: "admin",
+        assigned_cameras: null,
+        preferences: null,
+      },
+      viseronOverrides: {
+        connected: true,
+        setupStatus: {
+          components: [{ name: "webserver", status: "loaded", domains: [] }],
+        } as never,
+      },
+    });
+
+    expect(
+      await screen.findByText("Start with adding cameras or nvr/dvr"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /open configuration editor/i }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("link", { name: /view documentation/i }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/stuck\? ask for help/i)).not.toBeInTheDocument();
+
+    const emptyState = screen.getByTestId("no-cameras-configured");
+    expect(getComputedStyle(emptyState).position).not.toBe("absolute");
+
+    const addNvrBtn = screen.getByRole("button", { name: /add nvr \/ dvr/i });
+    fireEvent.click(addNvrBtn);
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+  });
 });

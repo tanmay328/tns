@@ -508,3 +508,12 @@ def test_setup_pushes_new_levels_to_child_processes() -> None:
         assert logging.getLogger("test_child_logger").level == logging.DEBUG
     finally:
         unregister_child_log_levels("test_camera")
+
+
+def test_logger_root_defaults_when_empty() -> None:
+    """LoggerRoot validates empty safe-mode configs with default LoggerConfig."""
+    vis = _make_vis()
+    config = LoggerRoot.model_validate({})
+
+    assert setup(vis, config) is True
+    assert vis.data[COMPONENT][CONFIG_DEFAULT_LEVEL] == "info"
