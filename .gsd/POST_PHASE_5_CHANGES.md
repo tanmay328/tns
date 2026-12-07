@@ -154,3 +154,8 @@ pm run dev instead of typing the full cd viseron; python -m tns command.
    - **Frontend Files:** `viseron/frontend/src/lib/api/cameras.ts`, `viseron/frontend/src/components/camera/CameraCard.tsx`, `viseron/frontend/src/components/camera/FailedCameraCard.tsx`, `viseron/frontend/src/pages/Cameras.tsx`, `viseron/frontend/src/components/header/Header.tsx`, `viseron/frontend/tests/pages/Health.test.tsx`, `viseron/frontend/tests/pages/RetryCameras.test.tsx`
    - **Why:** (1) A failed optional domain (e.g. `deepstack`/`codeprojectai`) blocked `nvr` setup for `camera_1` (NVR for camera camera_1 not found), leaving the camera stuck offline on startup. (2) Users needed 1-click individual & bulk camera reconnection without restarting healthy cameras. (3) Header status pill should never be red — green when >=1 camera is online, yellow when 0 cameras are online.
    - **Change:** Split `required_futures` vs `optional_futures` in `_wait_for_dependencies` so failed optional domains log a warning instead of failing `nvr`; added `retry_camera_domains` + admin-only `POST /api/v1/cameras/retry` and `POST /api/v1/cameras/<id>/retry`; added per-card **Retry Connection** buttons, top-right **Retry All** button, and updated `Header.tsx` status badge to green (online > 0) / yellow (0 online).
+
+20. **Fix Browse folder button clipping in Recording Settings (RecordingSettings.tsx)**
+   - **Files:** `viseron/frontend/src/pages/settings/RecordingSettings.tsx`
+   - **Why:** `TextField fullWidth` in the flex row squeezed the adjacent `Browse Server Folders...` and `Browse...` buttons, clipping the folder icon against the left border.
+   - **Change:** Added `flexShrink: 0`, `px: 2`, and `minWidth: 'fit-content'` to both folder browse buttons and rebuilt `frontend/dist/`.
