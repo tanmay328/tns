@@ -23,6 +23,28 @@ export interface RecordingModeOption {
   yolo_enabled: boolean;
 }
 
+export type RecordingFormat = "copy" | "mp4" | "h265" | "h265_plus";
+
+export interface RecordingFormatOption {
+  id: RecordingFormat;
+  label: string;
+  description: string;
+  codec: string | null;
+}
+
+export interface BrowseNativeDirectoryPayload {
+  initial_dir?: string;
+}
+
+export interface BrowseNativeDirectoryResponse {
+  supported: boolean;
+  cancelled: boolean;
+  path: string | null;
+  writable?: boolean;
+  disk?: DiskMetrics | null;
+  error?: string;
+}
+
 export interface DiskMetrics {
   total_gb: number;
   used_gb: number;
@@ -96,6 +118,7 @@ export interface StorageRetentionConfig {
   recorder_path: string;
   snapshots_path: string;
   sync_snapshots_path: boolean;
+  snapshots_same_as_recorder?: boolean;
   continuous: StorageContinuousRetentionConfig;
   events: StorageEventsRetentionConfig;
   snapshots: StorageSnapshotsRetentionConfig;
@@ -148,6 +171,7 @@ export interface RecordingScheduleConfig {
 }
 
 export interface RecorderSettingsConfig {
+  recording_format?: RecordingFormat;
   continuous_recording: boolean;
   lookback: number;
   idle_timeout: number;
@@ -161,6 +185,7 @@ export interface CameraRecordingConfig {
   name: string;
   mode: RecordingModeId;
   mode_label: string;
+  recording_format?: RecordingFormat;
   continuous_recording: boolean;
   effective_continuous_recording: boolean;
   lookback: number;
@@ -219,6 +244,8 @@ export interface RecordingSettingsResponse {
   modes: RecordingModeOption[];
   mode: RecordingModeId;
   mode_label: string;
+  recording_format?: RecordingFormat;
+  recording_formats?: RecordingFormatOption[];
   storage: StorageRetentionConfig;
   recorder: RecorderSettingsConfig;
   motion_detector: MotionDetectorConfig;
@@ -232,6 +259,7 @@ export interface UpdateStoragePayload {
   recorder_path?: string;
   snapshots_path?: string;
   sync_snapshots_path?: boolean;
+  snapshots_same_as_recorder?: boolean;
   continuous?: Partial<StorageContinuousRetentionConfig>;
   events?: Partial<StorageEventsRetentionConfig>;
   snapshots?: Partial<StorageSnapshotsRetentionConfig>;
@@ -240,6 +268,7 @@ export interface UpdateStoragePayload {
 export interface CommonRecordingProfilePayload {
   mode?: RecordingModeId | null;
   mode_label?: string | null;
+  recording_format?: RecordingFormat | null;
   recorder?: Partial<RecorderSettingsConfig>;
   continuous_recording?: boolean | null;
   lookback?: number | null;
@@ -258,6 +287,7 @@ export interface UpdateRecordingSettingsPayload extends CommonRecordingProfilePa
   recorder_path?: string;
   snapshots_path?: string;
   sync_snapshots_path?: boolean;
+  snapshots_same_as_recorder?: boolean;
   playback?: Partial<PlaybackSettings>;
 }
 
@@ -333,6 +363,28 @@ export const useBrowseDirectories = (path: string, enabled = true) =>
     },
     enabled,
   });
+
+export const useBrowseNativeDirectory = () => {
+  const toast = useToast();
+  return useMutation<
+    BrowseNativeDirectoryResponse,
+    types.APIErrorResponse,
+    BrowseNativeDirectoryPayload | undefined
+  >({
+    mutationFn: async (body) => {
+      const response = await viseronAPI.post<BrowseNativeDirectoryResponse>(
+        "/recording/directories/browse-native",
+        body ?? {},
+      );
+      return response.data;
+    },
+    onError: (error) => {
+      toast.error(
+        getApiErrorMessage(error, "Failed to open native folder browser"),
+      );
+    },
+  });
+};
 
 export const useCreateDirectory = () => {
   const toast = useToast();

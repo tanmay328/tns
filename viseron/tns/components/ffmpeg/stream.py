@@ -538,6 +538,11 @@ class Stream:
     def segment_args(self) -> list[str]:
         """Generate FFmpeg segment args."""
         segment_pattern = "%Y%m%d%H%M%S.m4s" if is_windows() else "%s.m4s"
+        init_filename = (
+            os.path.join(self._camera.temp_segments_folder, "init.mp4")
+            if is_windows()
+            else "init.mp4"
+        )
         return (
             [
                 "-f",
@@ -551,10 +556,7 @@ class Stream:
                 "-hls_flags",
                 "program_date_time+delete_segments",
                 "-hls_fmp4_init_filename",
-                os.path.join(
-                    self._camera.temp_segments_folder,
-                    "init.mp4",
-                ),
+                init_filename,
                 "-strftime",
                 "1",
                 "-hls_segment_filename",

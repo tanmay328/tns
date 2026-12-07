@@ -15,6 +15,7 @@ from ruamel.yaml.comments import CommentedMap
 from tns.components.webserver.api.handlers import BaseAPIHandler
 from tns.components.webserver.auth import Role
 from tns.const import CONFIG_PATH
+from tns.helpers.camera_sources import record_camera_sources_safe
 from tns.helpers.go2rtc_streams import build_stream_url
 from tns.helpers.nvr_presets import (
     NVR_BRAND_PRESETS,
@@ -22,7 +23,10 @@ from tns.helpers.nvr_presets import (
     probe_nvr_channels,
     render_channel_path,
 )
-from tns.helpers.recording_config import apply_recording_defaults_to_camera
+from tns.helpers.recording_config import (
+    VALID_RECORDING_FORMATS,
+    apply_recording_defaults_to_camera,
+)
 from tns.reload import reload_config
 
 if TYPE_CHECKING:
@@ -97,6 +101,7 @@ BULK_NVR_SCHEMA = vol.Schema(
             vol.All(vol.Coerce(int), vol.Range(min=0, max=600))
         ),
         vol.Optional("create_event_clip"): vol.Maybe(bool),
+        vol.Optional("recording_format"): vol.Maybe(vol.In(VALID_RECORDING_FORMATS)),
     }
 )
 
@@ -263,6 +268,17 @@ def _add_nvr_channels_to_config(
         os.makedirs(config_dir, exist_ok=True)
     with open(config_path, "w", encoding="utf-8") as cfg_file:
         yaml_rt.dump(data, cfg_file)
+
+    record_camera_sources_safe(
+        vis,
+        {
+            item["identifier"]: {
+                "source_type": "nvr",
+                "nvr_name": nvr_name,
+            }
+            for item in added
+        },
+    )
 
     return {
         "nvr_name": nvr_name,

@@ -7,7 +7,6 @@ import {
   LogoDiscord,
   LogoGithub,
   Need,
-  Roadmap,
   Settings,
   TableSplit,
   Video,
@@ -76,13 +75,7 @@ const getDrawerItems = (
             type: "link",
             title: "Events",
             icon: IntrusionPrevention,
-            path: "/events?tab=events",
-          } as DrawerItemTypes,
-          {
-            type: "link",
-            title: "Timeline",
-            icon: Roadmap,
-            path: "/events?tab=timeline",
+            path: "/events",
           } as DrawerItemTypes,
         ]
       : []),

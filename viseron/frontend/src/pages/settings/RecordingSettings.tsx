@@ -5,6 +5,7 @@ import {
   CheckmarkFilled,
   DataVolume,
   Folder,
+  FolderOpen,
   Launch,
   MachineLearning,
   Movement,
@@ -66,6 +67,8 @@ import {
   PlaybackSpeed,
   PlaybackTab,
   RecorderSettingsConfig,
+  RecordingFormat,
+  RecordingFormatOption,
   RecordingModeId,
   RecordingModeOption,
   RecordingScheduleConfig,
@@ -73,6 +76,7 @@ import {
   StorageRetentionConfig,
   YoloConfig,
   YoloLabelConfig,
+  useBrowseNativeDirectory,
   useRecordingSettings,
   useUpdateCameraRecording,
   useUpdatePlaybackSettings,
@@ -177,6 +181,36 @@ const PLAYBACK_SPEED_OPTIONS: Array<{ value: PlaybackSpeed; label: string }> = [
   { value: 2, label: "2x" },
   { value: 5, label: "5x" },
   { value: 10, label: "10x" },
+];
+
+const FALLBACK_RECORDING_FORMATS: RecordingFormatOption[] = [
+  {
+    id: "copy",
+    label: "Original / Camera Native (Copy)",
+    description:
+      "Save the camera stream directly with zero re-encoding CPU overhead.",
+    codec: null,
+  },
+  {
+    id: "mp4",
+    label: "MP4 (H.264)",
+    description:
+      "Re-encode recordings to H.264 MP4 for maximum browser compatibility.",
+    codec: "libx264",
+  },
+  {
+    id: "h265",
+    label: "H.265 (HEVC)",
+    description: "Re-encode recordings to H.265/HEVC for smaller file sizes.",
+    codec: "libx265",
+  },
+  {
+    id: "h265_plus",
+    label: "H.265+ (High-Compression HEVC)",
+    description:
+      "Long-GOP H.265/HEVC compression tuned for maximum storage savings.",
+    codec: "libx265",
+  },
 ];
 
 interface ProfileDraft {
@@ -380,17 +414,6 @@ function getModeChipColor(
     default:
       return "default";
   }
-}
-
-function joinServerSubpath(basePath: string, ...parts: string[]): string {
-  const trimmed = basePath.trim();
-  const isWindows = /^[A-Za-z]:/.test(trimmed) || trimmed.startsWith("\\\\");
-  const sep = isWindows ? "\\" : "/";
-  const normalized = trimmed.replace(/[\\/]+$/, "");
-  if (!normalized) {
-    return parts.join(sep);
-  }
-  return `${normalized}${sep}${parts.join(sep)}`;
 }
 
 function parseNonNegInt(raw: string, fallback: number): number {
@@ -1221,6 +1244,7 @@ export default function RecordingSettings() {
   const settingsQuery = useRecordingSettings();
   const updateRecordingSettings = useUpdateRecordingSettings();
   const updatePlaybackSettings = useUpdatePlaybackSettings();
+  const browseNativeDirectory = useBrowseNativeDirectory();
 
   const [activeTab, setActiveTab] = useState(0);
   const [selectedCameraId, setSelectedCameraId] = useState("");
@@ -1231,6 +1255,11 @@ export default function RecordingSettings() {
   const [profileDraft, setProfileDraft] = useState<ProfileDraft | null>(null);
   const [storageDraft, setStorageDraft] =
     useState<StorageRetentionConfig | null>(null);
+  const [recordingFormatDraft, setRecordingFormatDraft] =
+    useState<RecordingFormat | null>(null);
+  const [nativeBrowseError, setNativeBrowseError] = useState<string | null>(
+    null,
+  );
   const [cameraDrafts, setCameraDrafts] = useState<
     Record<string, ProfileDraft>
   >({});
@@ -1238,9 +1267,7 @@ export default function RecordingSettings() {
     null,
   );
 
-  const [pickerTarget, setPickerTarget] = useState<
-    "recorder" | "snapshots" | null
-  >(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
 
   const settings = settingsQuery.data;
   const modes = useMemo(
@@ -1250,6 +1277,10 @@ export default function RecordingSettings() {
         : FALLBACK_MODES,
     [settings?.modes],
   );
+  const recordingFormats =
+    settings?.recording_formats && settings.recording_formats.length > 0
+      ? settings.recording_formats
+      : FALLBACK_RECORDING_FORMATS;
 
   const cameraList = useMemo(
     () => (settings ? Object.values(settings.cameras) : []),
@@ -1287,6 +1318,15 @@ export default function RecordingSettings() {
   const activeProfile = profileDraft ?? cloneProfileFromSettings(settings);
   const activeStorage =
     storageDraft ?? cloneStorageFromSettings(settings.storage);
+  const serverRecordingFormat: RecordingFormat =
+    settings.recording_format ?? settings.recorder.recording_format ?? "copy";
+  const activeRecordingFormat: RecordingFormat =
+    recordingFormatDraft ?? serverRecordingFormat;
+  const selectedFormatOption =
+    recordingFormats.find((opt) => opt.id === activeRecordingFormat) ??
+    recordingFormats[0];
+  const hasStorageTabChanges =
+    Boolean(storageDraft) || recordingFormatDraft !== null;
   const activePlayback = playbackDraft ?? { ...settings.playback };
 
   const selectedServerCamera = effectiveCameraId
@@ -1348,32 +1388,64 @@ export default function RecordingSettings() {
     }
   };
 
-  const handleSaveStorageSettings = async () => {
-    if (!activeStorage.recorder_path.trim()) {
-      toast.error("Recording directory path cannot be empty.");
-      return;
+  const handleBrowseNativeDirectory = async () => {
+    setNativeBrowseError(null);
+    const initialDir = activeStorage.recorder_path.trim();
+    try {
+      const result = await browseNativeDirectory.mutateAsync(
+        initialDir ? { initial_dir: initialDir } : {},
+      );
+      if (!result.supported) {
+        setNativeBrowseError(
+          result.error ||
+            "Native OS file explorer is not available on this host. Use 'Browse Server Folders...' instead.",
+        );
+        return;
+      }
+      if (result.error) {
+        setNativeBrowseError(result.error);
+        return;
+      }
+      if (!result.cancelled && result.path) {
+        setStorageDraft({
+          ...activeStorage,
+          recorder_path: result.path,
+          snapshots_path: result.path,
+          sync_snapshots_path: true,
+          snapshots_same_as_recorder: true,
+          writable:
+            typeof result.writable === "boolean"
+              ? result.writable
+              : activeStorage.writable,
+          disk: result.disk ?? activeStorage.disk,
+        });
+      }
+    } catch {
+      // Error toast handled by useBrowseNativeDirectory
     }
-    if (
-      !activeStorage.sync_snapshots_path &&
-      !activeStorage.snapshots_path.trim()
-    ) {
-      toast.error("Snapshots directory path cannot be empty.");
+  };
+
+  const handleSaveStorageSettings = async () => {
+    const trimmedRecorderPath = activeStorage.recorder_path.trim();
+    if (!trimmedRecorderPath) {
+      toast.error("Recording directory path cannot be empty.");
       return;
     }
     try {
       const response = await updateRecordingSettings.mutateAsync({
+        recording_format: activeRecordingFormat,
         storage: {
-          recorder_path: activeStorage.recorder_path.trim(),
-          snapshots_path: activeStorage.sync_snapshots_path
-            ? activeStorage.recorder_path.trim()
-            : activeStorage.snapshots_path.trim(),
-          sync_snapshots_path: activeStorage.sync_snapshots_path,
+          recorder_path: trimmedRecorderPath,
+          snapshots_path: trimmedRecorderPath,
+          sync_snapshots_path: true,
+          snapshots_same_as_recorder: true,
           continuous: activeStorage.continuous,
           events: activeStorage.events,
           snapshots: activeStorage.snapshots,
         },
       });
       setStorageDraft(null);
+      setRecordingFormatDraft(null);
       if (response.restart_required || response.storage_changed) {
         setRestartRequired(true);
       }
@@ -1440,9 +1512,6 @@ export default function RecordingSettings() {
   const continuousRetentionActive =
     activeStorage.continuous.enabled ||
     activeProfile.recorder.continuous_recording;
-  const snapshotsEffectiveRoot = activeStorage.sync_snapshots_path
-    ? activeStorage.recorder_path
-    : activeStorage.snapshots_path;
   const recorderPathChanged =
     activeStorage.recorder_path.trim() !==
     settings.storage.recorder_path.trim();
@@ -1451,13 +1520,13 @@ export default function RecordingSettings() {
     <Container maxWidth="lg" sx={{ py: 3, px: { xs: 2, md: 3 }, pb: 8 }}>
       {/* Page Header */}
       <Stack
-        direction={{ xs: "column", md: "row" }}
+        direction={{ xs: "column", lg: "row" }}
         justifyContent="space-between"
-        alignItems={{ xs: "flex-start", md: "center" }}
+        alignItems={{ xs: "flex-start", lg: "center" }}
         spacing={2}
         sx={{ mb: 3 }}
       >
-        <Box>
+        <Box sx={{ minWidth: 0 }}>
           <Stack
             direction="row"
             spacing={1.5}
@@ -1476,7 +1545,15 @@ export default function RecordingSettings() {
           </Typography>
         </Box>
 
-        <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+        <Stack
+          direction="row"
+          alignItems="center"
+          flexWrap="wrap"
+          spacing={1}
+          useFlexGap
+          data-testid="recording-header-chips"
+          sx={{ flexShrink: 0 }}
+        >
           <Chip
             size="small"
             color={getModeChipColor(liveGlobalMode.id)}
@@ -1560,7 +1637,7 @@ export default function RecordingSettings() {
             icon={<DataVolume size={18} />}
             iconPosition="start"
             label={
-              storageDraft
+              hasStorageTabChanges
                 ? "Storage Directory & Retention *"
                 : "Storage Directory & Retention"
             }
@@ -1931,7 +2008,8 @@ export default function RecordingSettings() {
                   <Stack
                     direction={{ xs: "column", sm: "row" }}
                     spacing={1.5}
-                    alignItems={{ xs: "stretch", sm: "center" }}
+                    alignItems={{ xs: "stretch", sm: "flex-start" }}
+                    data-testid="recording-directory-row"
                   >
                     <TextField
                       fullWidth
@@ -1946,10 +2024,38 @@ export default function RecordingSettings() {
                       }
                       helperText={`Currently running path: ${settings.storage.recorder_path}`}
                     />
+                    <Tooltip title="Open native OS File Explorer">
+                      <span>
+                        <Button
+                          variant="outlined"
+                          data-testid="recording-browse-native-button"
+                          disabled={browseNativeDirectory.isPending}
+                          startIcon={
+                            browseNativeDirectory.isPending ? (
+                              <CircularProgress size={16} color="inherit" />
+                            ) : (
+                              <FolderOpen size={18} />
+                            )
+                          }
+                          onClick={handleBrowseNativeDirectory}
+                          sx={{
+                            whiteSpace: "nowrap",
+                            height: 40,
+                            px: 2,
+                            flexShrink: 0,
+                            minWidth: "fit-content",
+                          }}
+                        >
+                          {browseNativeDirectory.isPending
+                            ? "Opening..."
+                            : "Browse"}
+                        </Button>
+                      </span>
+                    </Tooltip>
                     <Button
                       variant="outlined"
                       startIcon={<Folder size={18} />}
-                      onClick={() => setPickerTarget("recorder")}
+                      onClick={() => setPickerOpen(true)}
                       sx={{
                         whiteSpace: "nowrap",
                         height: 40,
@@ -1961,6 +2067,16 @@ export default function RecordingSettings() {
                       Browse Server Folders...
                     </Button>
                   </Stack>
+
+                  {nativeBrowseError && (
+                    <Alert
+                      severity="warning"
+                      data-testid="recording-native-browse-error"
+                      onClose={() => setNativeBrowseError(null)}
+                    >
+                      {nativeBrowseError}
+                    </Alert>
+                  )}
 
                   {/* Disk capacity bar */}
                   <Box>
@@ -1992,102 +2108,52 @@ export default function RecordingSettings() {
 
                   <Divider />
 
-                  <FormControlLabel
-                    control={
-                      <Switch
-                        checked={activeStorage.sync_snapshots_path}
-                        onChange={(event) =>
-                          setStorageDraft({
-                            ...activeStorage,
-                            sync_snapshots_path: event.target.checked,
-                          })
-                        }
-                      />
-                    }
-                    label="Also store AI/motion snapshots & thumbnails in this folder"
-                  />
-
-                  {!activeStorage.sync_snapshots_path && (
-                    <Stack
-                      direction={{ xs: "column", sm: "row" }}
-                      spacing={1.5}
-                      alignItems={{ xs: "stretch", sm: "center" }}
-                    >
-                      <TextField
-                        fullWidth
-                        size="small"
-                        label="Snapshots Directory"
-                        value={activeStorage.snapshots_path}
-                        onChange={(event) =>
-                          setStorageDraft({
-                            ...activeStorage,
-                            snapshots_path: event.target.value,
-                          })
-                        }
-                      />
-                      <Button
-                        variant="outlined"
-                        startIcon={<Folder size={18} />}
-                        onClick={() => setPickerTarget("snapshots")}
-                        sx={{
-                          whiteSpace: "nowrap",
-                          height: 40,
-                          px: 2,
-                          flexShrink: 0,
-                          minWidth: "fit-content",
-                        }}
-                      >
-                        Browse...
-                      </Button>
-                    </Stack>
-                  )}
-
-                  {/* Subfolders preview */}
-                  <Paper
-                    variant="outlined"
-                    sx={{ p: 1.5, bgcolor: "action.hover" }}
-                  >
-                    <Typography
-                      variant="caption"
-                      color="text.secondary"
-                      sx={{ display: "block", mb: 1, fontWeight: 600 }}
-                    >
-                      Storage Subfolders Preview
-                    </Typography>
+                  {/* Recording Format selector */}
+                  <Stack spacing={1}>
                     <Stack
                       direction="row"
-                      spacing={1}
+                      justifyContent="space-between"
+                      alignItems="center"
                       flexWrap="wrap"
                       useFlexGap
                     >
-                      {[
-                        joinServerSubpath(
-                          activeStorage.recorder_path,
-                          "recorder",
-                          "segments",
-                        ),
-                        joinServerSubpath(
-                          activeStorage.recorder_path,
-                          "recorder",
-                          "event_clips",
-                        ),
-                        joinServerSubpath(
-                          activeStorage.recorder_path,
-                          "recorder",
-                          "thumbnails",
-                        ),
-                        joinServerSubpath(snapshotsEffectiveRoot, "snapshots"),
-                      ].map((subpath) => (
+                      <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                        Recording Format
+                      </Typography>
+                      {selectedFormatOption?.codec ? (
                         <Chip
-                          key={subpath}
                           size="small"
                           variant="outlined"
-                          label={subpath}
-                          sx={{ fontFamily: "monospace", fontSize: "0.72rem" }}
+                          label={`Codec: ${selectedFormatOption.codec}`}
                         />
-                      ))}
+                      ) : (
+                        <Chip
+                          size="small"
+                          variant="outlined"
+                          label="Zero re-encoding"
+                        />
+                      )}
                     </Stack>
-                  </Paper>
+                    <TextField
+                      select
+                      fullWidth
+                      size="small"
+                      label="Recording Format"
+                      value={activeRecordingFormat}
+                      onChange={(event) =>
+                        setRecordingFormatDraft(
+                          event.target.value as RecordingFormat,
+                        )
+                      }
+                      helperText={`${selectedFormatOption?.description ?? ""} Event .mp4 clips and exports use the selected codec while rolling .m4s fMP4 segments power Timeline scrubbing.`}
+                    >
+                      {recordingFormats.map((option) => (
+                        <MenuItem key={option.id} value={option.id}>
+                          {option.label}
+                        </MenuItem>
+                      ))}
+                    </TextField>
+                  </Stack>
                 </Stack>
               </CardContent>
             </Card>
@@ -2414,10 +2480,13 @@ export default function RecordingSettings() {
                 </Typography>
 
                 <Stack direction="row" spacing={1}>
-                  {storageDraft && (
+                  {hasStorageTabChanges && (
                     <Button
                       variant="outlined"
-                      onClick={() => setStorageDraft(null)}
+                      onClick={() => {
+                        setStorageDraft(null);
+                        setRecordingFormatDraft(null);
+                      }}
                       disabled={updateRecordingSettings.isPending}
                     >
                       Discard Changes
@@ -2940,26 +3009,18 @@ export default function RecordingSettings() {
 
       {/* Server Directory Picker Dialog */}
       <DirectoryPickerDialog
-        open={pickerTarget !== null}
-        initialPath={
-          pickerTarget === "snapshots"
-            ? activeStorage.snapshots_path
-            : activeStorage.recorder_path
-        }
-        onClose={() => setPickerTarget(null)}
+        open={pickerOpen}
+        initialPath={activeStorage.recorder_path}
+        onClose={() => setPickerOpen(false)}
         onSelect={(selectedPath) => {
-          if (pickerTarget === "snapshots") {
-            setStorageDraft({
-              ...activeStorage,
-              snapshots_path: selectedPath,
-            });
-          } else if (pickerTarget === "recorder") {
-            setStorageDraft({
-              ...activeStorage,
-              recorder_path: selectedPath,
-            });
-          }
-          setPickerTarget(null);
+          setStorageDraft({
+            ...activeStorage,
+            recorder_path: selectedPath,
+            snapshots_path: selectedPath,
+            sync_snapshots_path: true,
+            snapshots_same_as_recorder: true,
+          });
+          setPickerOpen(false);
         }}
       />
     </Container>

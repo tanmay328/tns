@@ -1,0 +1,239 @@
+"""Camera vs NVR/DVR source registry and fallback classification helper."""
+
+from __future__ import annotations
+
+import logging
+import re
+from collections import Counter
+from typing import TYPE_CHECKING, Any, Literal
+
+from tns.domains.camera.const import DOMAIN as CAMERA_DOMAIN
+from tns.exceptions import DomainNotRegisteredError
+from tns.helpers.storage import Storage, StorageReadError, StorageWriteError
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from tns import TNS
+
+LOGGER = logging.getLogger(__name__)
+
+SourceType = Literal["camera", "nvr"]
+
+CAMERA_SOURCES_STORAGE_KEY = "camera_sources"
+VALID_SOURCE_TYPES: tuple[SourceType, ...] = ("camera", "nvr")
+
+_NVR_IDENTIFIER_RE = re.compile(r"_ch\d+$", re.IGNORECASE)
+_NVR_NAME_RE = re.compile(r"\bch\s+\d+\b", re.IGNORECASE)
+_SHARED_HOST_MIN_CAMERAS = 2
+
+
+def load_camera_sources(vis: TNS | None = None) -> dict[str, dict[str, Any]]:
+    """Load persisted camera source metadata from .tns/camera_sources."""
+    store = Storage(vis, CAMERA_SOURCES_STORAGE_KEY)  # type: ignore[arg-type]
+    try:
+        raw = store.load()
+    except (StorageReadError, OSError) as error:
+        LOGGER.warning("Failed reading camera sources registry: %s", error)
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+
+    cleaned: dict[str, dict[str, Any]] = {}
+    for cam_id, entry in raw.items():
+        if not isinstance(entry, dict):
+            continue
+        source_type = entry.get("source_type")
+        if source_type not in VALID_SOURCE_TYPES:
+            continue
+        raw_nvr_name = entry.get("nvr_name")
+        nvr_name = (
+            str(raw_nvr_name).strip()
+            if source_type == "nvr"
+            and isinstance(raw_nvr_name, str)
+            and raw_nvr_name.strip()
+            else None
+        )
+        cleaned[str(cam_id)] = {
+            "source_type": source_type,
+            "nvr_name": nvr_name,
+        }
+    return cleaned
+
+
+def record_camera_sources(
+    vis: TNS | None,
+    entries: Mapping[str, Mapping[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """Persist one or more camera source entries atomically."""
+    if not entries:
+        return load_camera_sources(vis)
+
+    current = load_camera_sources(vis)
+    updated = dict(current)
+    for cam_id, entry in entries.items():
+        clean_id = str(cam_id).strip()
+        if not clean_id:
+            continue
+        source_type = entry.get("source_type")
+        if source_type not in VALID_SOURCE_TYPES:
+            raise ValueError(
+                f"Invalid source_type '{source_type}'; expected one of "
+                f"{VALID_SOURCE_TYPES}"
+            )
+        raw_nvr_name = entry.get("nvr_name")
+        nvr_name = (
+            str(raw_nvr_name).strip()
+            if source_type == "nvr"
+            and isinstance(raw_nvr_name, str)
+            and raw_nvr_name.strip()
+            else None
+        )
+        updated[clean_id] = {
+            "source_type": source_type,
+            "nvr_name": nvr_name,
+        }
+
+    store = Storage(vis, CAMERA_SOURCES_STORAGE_KEY)  # type: ignore[arg-type]
+    store.save(updated)
+    return updated
+
+
+def record_camera_source(
+    vis: TNS | None,
+    identifier: str,
+    source_type: SourceType,
+    nvr_name: str | None = None,
+) -> dict[str, Any]:
+    """Persist source metadata for a single camera identifier."""
+    updated = record_camera_sources(
+        vis,
+        {
+            identifier: {
+                "source_type": source_type,
+                "nvr_name": nvr_name,
+            }
+        },
+    )
+    return updated[identifier.strip()]
+
+
+def record_camera_sources_safe(
+    vis: TNS | None,
+    entries: Mapping[str, Mapping[str, Any]],
+) -> None:
+    """Persist camera sources, logging a warning if storage is unwritable."""
+    try:
+        record_camera_sources(vis, entries)
+    except (StorageWriteError, OSError) as error:
+        LOGGER.warning("Failed persisting camera source metadata: %s", error)
+
+
+def _extract_camera_name_and_host(camera: Any) -> tuple[str, str]:
+    """Safely extract (name, normalized_host) from a camera object or dict."""
+    name = ""
+    host = ""
+    if isinstance(camera, dict):
+        raw_name = camera.get("name")
+        if isinstance(raw_name, str):
+            name = raw_name.strip()
+        raw_host = camera.get("host")
+        if not isinstance(raw_host, str):
+            nested_cfg = camera.get("config")
+            if isinstance(nested_cfg, dict):
+                raw_host = nested_cfg.get("host")
+        if isinstance(raw_host, str):
+            host = raw_host.strip().lower()
+        return name, host
+
+    raw_name = getattr(camera, "name", None)
+    if isinstance(raw_name, str):
+        name = raw_name.strip()
+
+    cfg = getattr(camera, "config", None)
+    if isinstance(cfg, dict):
+        raw_host = cfg.get("host")
+        if isinstance(raw_host, str):
+            host = raw_host.strip().lower()
+    return name, host
+
+
+def _collect_known_camera_hosts(
+    vis: TNS | None,
+    cameras_dict: Mapping[str, Any],
+) -> dict[str, str]:
+    """Collect normalized host IPs/hostnames for all active, failed, and given cams."""
+    known_hosts: dict[str, str] = {}
+
+    if vis is not None:
+        get_reg = getattr(vis, "get_registered_identifiers", None)
+        if callable(get_reg):
+            try:
+                registered = get_reg(CAMERA_DOMAIN)
+            except (DomainNotRegisteredError, AttributeError):
+                registered = {}
+            if isinstance(registered, dict):
+                for cam_id, cam in registered.items():
+                    _, host = _extract_camera_name_and_host(cam)
+                    if host:
+                        known_hosts[str(cam_id)] = host
+
+        registry = getattr(vis, "domain_registry", None)
+        get_failed = getattr(registry, "get_failed", None)
+        if callable(get_failed):
+            try:
+                failed_entries = get_failed(CAMERA_DOMAIN)
+            except (DomainNotRegisteredError, AttributeError):
+                failed_entries = {}
+            if isinstance(failed_entries, dict):
+                for cam_id, entry in failed_entries.items():
+                    err_inst = getattr(entry, "error_instance", None)
+                    if err_inst is not None:
+                        _, host = _extract_camera_name_and_host(err_inst)
+                        if host:
+                            known_hosts[str(cam_id)] = host
+
+    for cam_id, cam in cameras_dict.items():
+        _, host = _extract_camera_name_and_host(cam)
+        if host:
+            known_hosts[str(cam_id)] = host
+
+    return known_hosts
+
+
+def resolve_camera_source_types(
+    vis: TNS | None,
+    cameras_dict: Mapping[str, Any] | None,
+) -> dict[str, SourceType]:
+    """Resolve source_type ('camera' or 'nvr') for each camera in cameras_dict."""
+    if not cameras_dict:
+        return {}
+
+    stored = load_camera_sources(vis)
+    known_hosts = _collect_known_camera_hosts(vis, cameras_dict)
+    host_counts = Counter(host for host in known_hosts.values() if host)
+
+    resolved: dict[str, SourceType] = {}
+    for raw_id, cam in cameras_dict.items():
+        cam_id = str(raw_id)
+        stored_entry = stored.get(cam_id)
+        if (
+            isinstance(stored_entry, dict)
+            and stored_entry.get("source_type") in VALID_SOURCE_TYPES
+        ):
+            resolved[cam_id] = stored_entry["source_type"]
+            continue
+
+        cam_name, cam_host = _extract_camera_name_and_host(cam)
+        effective_host = cam_host or known_hosts.get(cam_id, "")
+        is_nvr = (
+            bool(_NVR_IDENTIFIER_RE.search(cam_id))
+            or (bool(cam_name) and bool(_NVR_NAME_RE.search(cam_name)))
+            or (
+                bool(effective_host)
+                and host_counts[effective_host] >= _SHARED_HOST_MIN_CAMERAS
+            )
+        )
+        resolved[cam_id] = "nvr" if is_nvr else "camera"
+
+    return resolved

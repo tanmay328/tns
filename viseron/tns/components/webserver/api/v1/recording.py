@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 import logging
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
@@ -12,7 +13,11 @@ import voluptuous as vol
 from tns.components.webserver.api.handlers import BaseAPIHandler
 from tns.components.webserver.auth import Role
 from tns.const import CONFIG_PATH
-from tns.helpers.filesystem_browser import browse_directory, create_directory_safe
+from tns.helpers.filesystem_browser import (
+    browse_directory,
+    create_directory_safe,
+    open_native_directory_dialog,
+)
 from tns.helpers.recording_config import (
     ALLOWED_PLAYBACK_SPEEDS,
     ALLOWED_PLAYBACK_TABS,
@@ -87,6 +92,7 @@ PLAYBACK_SETTINGS_SCHEMA = vol.Schema(
 _COMMON_PROFILE_FIELDS = {
     vol.Optional("mode"): vol.Maybe(str),
     vol.Optional("mode_label"): vol.Maybe(str),
+    vol.Optional("recording_format"): vol.Maybe(str),
     vol.Optional("recorder"): dict,
     vol.Optional("continuous_recording"): vol.Maybe(bool),
     vol.Optional("lookback"): vol.Maybe(_non_bool_int(min_value=0)),
@@ -107,7 +113,15 @@ RECORDING_SETTINGS_SCHEMA = vol.Schema(
         vol.Optional("recorder_path"): str,
         vol.Optional("snapshots_path"): str,
         vol.Optional("sync_snapshots_path"): bool,
+        vol.Optional("snapshots_same_as_recorder"): bool,
         vol.Optional("playback"): PLAYBACK_SETTINGS_SCHEMA,
+    }
+)
+
+BROWSE_NATIVE_DIRECTORY_SCHEMA = vol.Schema(
+    {
+        vol.Optional("initial_dir"): vol.Maybe(str),
+        vol.Optional("path"): vol.Maybe(str),
     }
 )
 
@@ -146,6 +160,12 @@ class RecordingAPIHandler(BaseAPIHandler):
     """Handler for recording configuration, filesystem browser, and playback APIs."""
 
     routes = [
+        {
+            "path_pattern": r"/recording/directories/browse-native",
+            "supported_methods": ["POST"],
+            "method": "post_browse_native_directory_endpoint",
+            "requires_role": [Role.ADMIN],
+        },
         {
             "path_pattern": r"/recording/directories/create",
             "supported_methods": ["POST"],
@@ -267,6 +287,48 @@ class RecordingAPIHandler(BaseAPIHandler):
             return
 
         await self.response_success(status=HTTPStatus.CREATED, response=result)
+
+    async def post_browse_native_directory_endpoint(self) -> None:
+        """Open the host OS native folder picker dialog for recording storage."""
+        initial_dir: str | None = None
+        raw_body = (self.request.body or b"").strip()
+        if raw_body:
+            try:
+                parsed = json.loads(raw_body)
+            except json.JSONDecodeError:
+                self.response_error(
+                    HTTPStatus.BAD_REQUEST,
+                    reason="Invalid JSON in request body",
+                )
+                return
+            try:
+                validated = BROWSE_NATIVE_DIRECTORY_SCHEMA(parsed)
+            except vol.Invalid as error:
+                self.response_error(HTTPStatus.BAD_REQUEST, reason=str(error))
+                return
+            initial_dir = validated.get("initial_dir") or validated.get("path")
+
+        if not initial_dir:
+            initial_dir = await self.run_in_executor(
+                _get_current_storage_path, self._vis, CONFIG_PATH
+            )
+
+        try:
+            result = await self.run_in_executor(
+                open_native_directory_dialog, initial_dir
+            )
+        except ValueError as error:
+            self.response_error(HTTPStatus.BAD_REQUEST, reason=str(error))
+            return
+        except OSError as error:
+            LOGGER.error("Failed opening native folder picker: %s", error)
+            self.response_error(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                reason="Failed to open native folder picker",
+            )
+            return
+
+        await self.response_success(response=result)
 
     async def get_settings_endpoint(self) -> None:
         """Return active recording modes, storage tiers, per-camera config, playback."""

@@ -29,10 +29,13 @@ import type {
 import type { LogsResponse } from "lib/api/logger";
 import type {
   BrowseDirectoriesResponse,
+  BrowseNativeDirectoryPayload,
   CameraRecordingConfig,
   CreateDirectoryPayload,
   PlaybackSettings,
   PlaybackSummary,
+  RecordingFormat,
+  RecordingFormatOption,
   RecordingModeId,
   RecordingModeOption,
   RecordingSettingsResponse,
@@ -104,6 +107,36 @@ const MOCK_RECORDING_MODES: RecordingModeOption[] = [
   },
 ];
 
+const MOCK_RECORDING_FORMATS: RecordingFormatOption[] = [
+  {
+    id: "copy",
+    label: "Stream Copy (Original)",
+    description:
+      "Save the camera stream directly with zero re-encoding CPU overhead.",
+    codec: null,
+  },
+  {
+    id: "mp4",
+    label: "MP4 (H.264)",
+    description:
+      "Re-encode recordings to H.264 MP4 for maximum browser compatibility.",
+    codec: "libx264",
+  },
+  {
+    id: "h265",
+    label: "H.265 (HEVC)",
+    description: "Re-encode recordings to H.265/HEVC for smaller file sizes.",
+    codec: "libx265",
+  },
+  {
+    id: "h265_plus",
+    label: "H.265+ (High Compression)",
+    description:
+      "Long-GOP H.265/HEVC compression tuned for maximum storage savings.",
+    codec: "libx265",
+  },
+];
+
 function createMockRecordingState() {
   const modeById = new Map<RecordingModeId, RecordingModeOption>(
     MOCK_RECORDING_MODES.map((m) => [m.id, m]),
@@ -138,6 +171,7 @@ function createMockRecordingState() {
     name,
     mode: "motion_only",
     mode_label: "Motion Only",
+    recording_format: "copy",
     continuous_recording: false,
     effective_continuous_recording: false,
     lookback: 5,
@@ -184,10 +218,13 @@ function createMockRecordingState() {
     modes: MOCK_RECORDING_MODES,
     mode: "motion_only",
     mode_label: "Motion Only",
+    recording_format: "copy",
+    recording_formats: MOCK_RECORDING_FORMATS,
     storage: {
       recorder_path: "D:\\TNS-Recordings",
       snapshots_path: "D:\\TNS-Recordings",
       sync_snapshots_path: true,
+      snapshots_same_as_recorder: true,
       continuous: {
         enabled: false,
         max_age_days: 0,
@@ -214,6 +251,7 @@ function createMockRecordingState() {
       },
     },
     recorder: {
+      recording_format: "copy",
       continuous_recording: false,
       lookback: 5,
       idle_timeout: 30,
@@ -1263,6 +1301,15 @@ export const createHandlers = (
       if (body.recorder) {
         Object.assign(settings.recorder, body.recorder);
       }
+      const nextFormat =
+        body.recording_format ?? body.recorder?.recording_format;
+      if (
+        nextFormat &&
+        ["copy", "mp4", "h265", "h265_plus"].includes(nextFormat)
+      ) {
+        settings.recording_format = nextFormat as RecordingFormat;
+        settings.recorder.recording_format = nextFormat as RecordingFormat;
+      }
       if (typeof body.continuous_recording === "boolean") {
         settings.recorder.continuous_recording = body.continuous_recording;
       }
@@ -1300,10 +1347,17 @@ export const createHandlers = (
       if (nextRecorderPath) {
         settings.storage.recorder_path = nextRecorderPath;
       }
-      if (typeof body.storage?.sync_snapshots_path === "boolean") {
-        settings.storage.sync_snapshots_path = body.storage.sync_snapshots_path;
-      } else if (typeof body.sync_snapshots_path === "boolean") {
-        settings.storage.sync_snapshots_path = body.sync_snapshots_path;
+      const nextSnapshotsSame =
+        body.storage?.snapshots_same_as_recorder ??
+        body.snapshots_same_as_recorder ??
+        body.storage?.sync_snapshots_path ??
+        body.sync_snapshots_path;
+      if (typeof nextSnapshotsSame === "boolean") {
+        settings.storage.sync_snapshots_path = nextSnapshotsSame;
+        settings.storage.snapshots_same_as_recorder = nextSnapshotsSame;
+      } else {
+        settings.storage.sync_snapshots_path = true;
+        settings.storage.snapshots_same_as_recorder = true;
       }
       if (settings.storage.sync_snapshots_path) {
         settings.storage.snapshots_path = settings.storage.recorder_path;
@@ -1349,6 +1403,7 @@ export const createHandlers = (
         Object.values(settings.cameras).forEach((cam) => {
           cam.mode = settings.mode;
           cam.mode_label = settings.mode_label;
+          cam.recording_format = settings.recording_format;
           cam.continuous_recording = settings.recorder.continuous_recording;
           cam.effective_continuous_recording =
             settings.recorder.continuous_recording &&
@@ -1592,6 +1647,26 @@ export const createHandlers = (
       };
       return HttpResponse.json(folderPayload, { status: 200 });
     }),
+
+    http.post(
+      `${API_BASE_URL}/recording/directories/browse-native`,
+      async ({ request }) => {
+        const body = (await request
+          .json()
+          .catch(() => ({}))) as BrowseNativeDirectoryPayload;
+        const selectedPath = body.initial_dir?.trim() || "D:\\Archives";
+        return HttpResponse.json(
+          {
+            supported: true,
+            cancelled: false,
+            path: selectedPath,
+            writable: true,
+            disk: { total_gb: 1000, used_gb: 250, free_gb: 750, percent: 25 },
+          },
+          { status: 200 },
+        );
+      },
+    ),
 
     http.post(
       `${API_BASE_URL}/recording/directories/create`,

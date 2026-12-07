@@ -1,4 +1,8 @@
 import { useMemo } from "react";
+import {
+  getCameraSourceType,
+  useSourceFilterStore,
+} from "stores/SourceFilterStore";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
@@ -120,6 +124,7 @@ export const useCameraStore = create<CameraState>()(
 export const useFilteredCameras = () => {
   const camerasQuery = useCameras({});
   const failedCamerasQuery = useCamerasFailed({});
+  const sourceFilter = useSourceFilterStore((state) => state.sourceFilter);
 
   // Combine the two queries into one object
   const cameraData: types.CamerasOrFailedCameras = useMemo(() => {
@@ -134,16 +139,21 @@ export const useFilteredCameras = () => {
 
   const { selectedCameras, selectionOrder } = useCameraStore();
   return useMemo(() => {
-    // Return cameras ordered by selection order
+    // Return cameras ordered by selection order and matching the active source filter
     const orderedCameras: types.CamerasOrFailedCameras = {};
 
     // Add cameras in selection order
     selectionOrder.forEach((cameraId) => {
-      if (selectedCameras.includes(cameraId) && cameraData[cameraId]) {
-        orderedCameras[cameraId] = cameraData[cameraId];
+      const camera = cameraData[cameraId];
+      if (
+        selectedCameras.includes(cameraId) &&
+        camera &&
+        getCameraSourceType(camera) === sourceFilter
+      ) {
+        orderedCameras[cameraId] = camera;
       }
     });
 
     return orderedCameras;
-  }, [cameraData, selectedCameras, selectionOrder]);
+  }, [cameraData, selectedCameras, selectionOrder, sourceFilter]);
 };

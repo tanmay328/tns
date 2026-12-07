@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import importlib
 import os
 import re
+import shutil
 import string
+import subprocess
 import uuid
 from typing import Any
 
@@ -33,6 +36,8 @@ _WINDOWS_RESERVED_NAMES = frozenset(
     }
 )
 _SKIP_SYSTEM_FOLDERS = frozenset({"$recycle.bin", "system volume information"})
+_NATIVE_DIALOG_TITLE = "Select Recording Storage Directory"
+_NATIVE_DIALOG_TIMEOUT_SECONDS = 300
 
 
 def _normalize_browse_path(raw_path: str) -> str:
@@ -339,4 +344,245 @@ def create_directory_safe(parent_path: str, folder_name: str) -> dict[str, Any]:
         "path": target,
         "writable": writable,
         "disk": get_disk_metrics(target),
+    }
+
+
+def _resolve_dialog_initial_dir(initial_dir: str | None) -> str | None:
+    """Resolve initial_dir to an existing directory for native OS dialogs."""
+    if initial_dir and initial_dir.strip():
+        resolved = _normalize_browse_path(initial_dir.strip())
+        if os.path.isdir(resolved):
+            return resolved
+        ancestor = _find_existing_ancestor(resolved)
+        if ancestor and os.path.isdir(ancestor):
+            return ancestor
+    home = os.path.expanduser("~")
+    return home if os.path.isdir(home) else None
+
+
+def _pick_directory_tkinter(start_dir: str | None) -> tuple[bool, str | None]:
+    """Open a hidden Tk directory dialog.
+
+    Returns (supported, selected_path). When supported is True and selected_path
+    is None, the user cancelled the dialog.
+    """
+    try:
+        tk = importlib.import_module("tkinter")
+        filedialog = importlib.import_module("tkinter.filedialog")
+    except Exception:  # pylint: disable=broad-except
+        return False, None
+
+    root = None
+    try:
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            root.attributes("-topmost", True)
+        except Exception:  # pylint: disable=broad-except
+            pass
+        kwargs: dict[str, Any] = {"title": _NATIVE_DIALOG_TITLE}
+        if start_dir and os.path.isdir(start_dir):
+            kwargs["initialdir"] = start_dir
+        selected = filedialog.askdirectory(**kwargs)
+        cleaned = str(selected).strip() if selected else ""
+        return True, (cleaned or None)
+    except Exception:  # pylint: disable=broad-except
+        return False, None
+    finally:
+        if root is not None:
+            try:
+                root.destroy()
+            except Exception:  # pylint: disable=broad-except
+                pass
+
+
+def _pick_directory_windows_powershell(
+    start_dir: str | None,
+) -> tuple[bool, str | None]:
+    """Fallback Windows folder picker via PowerShell FolderBrowserDialog."""
+    ps_exe = shutil.which("powershell.exe") or shutil.which("powershell")
+    if not ps_exe:
+        return False, None
+
+    env = os.environ.copy()
+    env["TNS_DIALOG_INITIAL_DIR"] = start_dir or ""
+    script = (
+        "Add-Type -AssemblyName System.Windows.Forms; "
+        "$d = New-Object System.Windows.Forms.FolderBrowserDialog; "
+        f"$d.Description = '{_NATIVE_DIALOG_TITLE}'; "
+        "$d.ShowNewFolderButton = $true; "
+        "if ($env:TNS_DIALOG_INITIAL_DIR -and "
+        "(Test-Path -LiteralPath $env:TNS_DIALOG_INITIAL_DIR)) { "
+        "$d.SelectedPath = $env:TNS_DIALOG_INITIAL_DIR }; "
+        "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { "
+        "Write-Output $d.SelectedPath }"
+    )
+    try:
+        proc = subprocess.run(
+            [ps_exe, "-NoProfile", "-STA", "-Command", script],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=_NATIVE_DIALOG_TIMEOUT_SECONDS,
+            env=env,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False, None
+
+    if proc.returncode != 0:
+        return False, None
+    selected = (proc.stdout or "").strip()
+    return True, (selected or None)
+
+
+def _pick_directory_zenity(start_dir: str | None) -> tuple[bool, str | None]:
+    """Open a GTK folder chooser via zenity on Linux desktop sessions."""
+    zenity_bin = shutil.which("zenity")
+    if not zenity_bin:
+        return False, None
+
+    cmd = [
+        zenity_bin,
+        "--file-selection",
+        "--directory",
+        f"--title={_NATIVE_DIALOG_TITLE}",
+    ]
+    if start_dir and os.path.isdir(start_dir):
+        filename_arg = (
+            start_dir if start_dir.endswith(os.sep) else f"{start_dir}{os.sep}"
+        )
+        cmd.append(f"--filename={filename_arg}")
+
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=_NATIVE_DIALOG_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False, None
+
+    if proc.returncode == 0:
+        selected = (proc.stdout or "").strip()
+        return True, (selected or None)
+    if proc.returncode == 1:
+        stderr_lower = (proc.stderr or "").lower()
+        if "cannot open display" in stderr_lower or "unable to initialize" in (
+            stderr_lower
+        ):
+            return False, None
+        return True, None
+    return False, None
+
+
+def _pick_directory_kdialog(start_dir: str | None) -> tuple[bool, str | None]:
+    """Open a KDE folder chooser via kdialog on Linux desktop sessions."""
+    kdialog_bin = shutil.which("kdialog")
+    if not kdialog_bin:
+        return False, None
+
+    cmd = [
+        kdialog_bin,
+        "--getexistingdirectory",
+        start_dir or os.path.expanduser("~"),
+        "--title",
+        _NATIVE_DIALOG_TITLE,
+    ]
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=_NATIVE_DIALOG_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False, None
+
+    if proc.returncode == 0:
+        selected = (proc.stdout or "").strip()
+        return True, (selected or None)
+    if proc.returncode == 1:
+        stderr_lower = (proc.stderr or "").lower()
+        if "cannot connect" in stderr_lower or "no display" in stderr_lower:
+            return False, None
+        return True, None
+    return False, None
+
+
+def open_native_directory_dialog(initial_dir: str | None = None) -> dict[str, Any]:
+    """Open the host OS native folder picker and probe the selected directory."""
+    start_dir = _resolve_dialog_initial_dir(initial_dir)
+
+    supported = False
+    selected: str | None = None
+
+    if is_windows():
+        for picker in (_pick_directory_tkinter, _pick_directory_windows_powershell):
+            supported, selected = picker(start_dir)
+            if supported:
+                break
+        if not supported:
+            return {
+                "supported": False,
+                "cancelled": False,
+                "path": None,
+                "error": (
+                    "Native folder picker is unavailable on this host. "
+                    "Use the server folder browser instead."
+                ),
+            }
+    else:
+        if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
+            return {
+                "supported": False,
+                "cancelled": False,
+                "path": None,
+                "error": (
+                    "No graphical desktop session detected "
+                    "(DISPLAY/WAYLAND_DISPLAY not set). "
+                    "Use the server folder browser instead."
+                ),
+            }
+        for picker in (
+            _pick_directory_zenity,
+            _pick_directory_kdialog,
+            _pick_directory_tkinter,
+        ):
+            supported, selected = picker(start_dir)
+            if supported:
+                break
+        if not supported:
+            return {
+                "supported": False,
+                "cancelled": False,
+                "path": None,
+                "error": (
+                    "No supported native folder picker found "
+                    "(tried zenity, kdialog, tkinter). "
+                    "Use the server folder browser instead."
+                ),
+            }
+
+    if not selected:
+        return {
+            "supported": True,
+            "cancelled": True,
+            "path": None,
+        }
+
+    resolved = _normalize_browse_path(selected)
+    if _is_reserved_path(selected) or _is_reserved_path(resolved):
+        raise ValueError(
+            f"Path '{resolved}' is a reserved temporary directory and cannot be used"
+        )
+    normalized = normalize_tier_path(resolved)
+    return {
+        "supported": True,
+        "cancelled": False,
+        "path": normalized,
+        "writable": is_directory_writable(resolved),
+        "disk": get_disk_metrics(resolved),
     }

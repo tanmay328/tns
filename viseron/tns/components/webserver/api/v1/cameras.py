@@ -25,12 +25,19 @@ from tns.components.storage.orphaned_cameras import (
 from tns.components.webserver.api.handlers import BaseAPIHandler
 from tns.components.webserver.auth import Role
 from tns.const import CONFIG_PATH
+from tns.helpers.camera_sources import (
+    record_camera_sources_safe,
+    resolve_camera_source_types,
+)
 from tns.helpers.notifications import (
     NOTIFICATIONS_SCHEMA,
     notifications_configured,
     set_notifications_paused,
 )
-from tns.helpers.recording_config import apply_recording_defaults_to_camera
+from tns.helpers.recording_config import (
+    VALID_RECORDING_FORMATS,
+    apply_recording_defaults_to_camera,
+)
 from tns.reload import reload_config, retry_camera_domains
 
 if TYPE_CHECKING:
@@ -69,6 +76,7 @@ ADD_CAMERA_SCHEMA = vol.Schema(
             vol.All(vol.Coerce(int), vol.Range(min=0, max=600))
         ),
         vol.Optional("create_event_clip"): vol.Maybe(bool),
+        vol.Optional("recording_format"): vol.Maybe(vol.In(VALID_RECORDING_FORMATS)),
     }
 )
 
@@ -325,6 +333,11 @@ def _add_camera_to_config(
     with open(config_path, "w", encoding="utf-8") as cfg_file:
         yaml_rt.dump(data, cfg_file)
 
+    record_camera_sources_safe(
+        vis,
+        {identifier: {"source_type": "camera", "nvr_name": None}},
+    )
+
     return {
         "identifier": identifier,
         "name": cam_entry["name"],
@@ -403,9 +416,31 @@ class CamerasAPIHandler(BaseAPIHandler):
         },
     ]
 
+    async def _attach_source_types(
+        self, cameras: dict[str, Any] | None
+    ) -> dict[str, dict[str, Any]]:
+        """Serialize cameras and attach source_type without mutating camera objects."""
+        if not cameras:
+            return {}
+        source_types = await self.run_in_executor(
+            resolve_camera_source_types, self._vis, cameras
+        )
+        serialized: dict[str, dict[str, Any]] = {}
+        for cam_id, camera in cameras.items():
+            if hasattr(camera, "as_dict"):
+                cam_dict = dict(camera.as_dict())
+            elif isinstance(camera, dict):
+                cam_dict = dict(camera)
+            else:
+                cam_dict = {}
+            cam_dict["source_type"] = source_types.get(cam_id, "camera")
+            serialized[cam_id] = cam_dict
+        return serialized
+
     async def get_cameras_endpoint(self) -> None:
         """Return cameras."""
-        await self.response_success(response=self._get_cameras() or {})
+        response = await self._attach_source_types(self._get_cameras())
+        await self.response_success(response=response)
 
     async def post_cameras_endpoint(self) -> None:
         """Add a new camera to config.yaml, refresh go2rtc, and reload config."""
@@ -573,7 +608,8 @@ class CamerasAPIHandler(BaseAPIHandler):
 
     async def get_failed_cameras_endpoint(self) -> None:
         """Return failed cameras."""
-        await self.response_success(response=self._get_failed_cameras() or {})
+        response = await self._attach_source_types(self._get_failed_cameras())
+        await self.response_success(response=response)
 
     async def post_notifications_endpoint(self) -> None:
         """Pause or resume notifications for the cameras the user can access."""

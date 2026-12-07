@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import os
+import subprocess
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from ruamel.yaml import YAML
@@ -19,12 +20,16 @@ from tns.helpers.filesystem_browser import (
     get_disk_metrics,
     is_directory_writable,
     list_root_locations,
+    open_native_directory_dialog,
 )
 from tns.helpers.recording_config import (
     DEFAULT_PLAYBACK_SETTINGS,
+    VALID_RECORDING_FORMATS,
     apply_recording_defaults_to_camera,
+    detect_recording_format,
     get_playback_settings,
     get_playback_summary,
+    get_recording_settings,
     save_playback_settings,
     update_camera_recording_override,
     update_recording_settings,
@@ -605,3 +610,302 @@ def test_apply_recording_defaults_to_camera_compatibility(tmp_path, fake_vis) ->
     assert cam_entry_3["recorder"]["lookback"] == 12
     assert cam_entry_3["recorder"]["idle_timeout"] == 20
     assert cam_entry_3["recorder"]["create_event_clip"] is True
+
+
+def test_open_native_directory_dialog_linux_headless_and_gui_fallbacks(
+    tmp_path, monkeypatch
+) -> None:
+    """Native dialog handles headless Linux, zenity/kdialog/tk, cancel, & Windows."""
+    chosen = tmp_path / "picked_storage"
+    chosen.mkdir()
+
+    # 1. Headless Linux (no DISPLAY/WAYLAND_DISPLAY) -> unsupported with message.
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    with patch("tns.helpers.filesystem_browser.is_windows", return_value=False):
+        headless = open_native_directory_dialog(str(tmp_path))
+    assert headless["supported"] is False
+    assert headless["cancelled"] is False
+    assert headless["path"] is None
+    assert "DISPLAY" in headless["error"]
+
+    # 2. Graphical Linux with zenity selecting a folder.
+    monkeypatch.setenv("DISPLAY", ":0")
+    with (
+        patch("tns.helpers.filesystem_browser.is_windows", return_value=False),
+        patch(
+            "tns.helpers.filesystem_browser.shutil.which",
+            side_effect=lambda name: "/usr/bin/zenity" if name == "zenity" else None,
+        ),
+        patch(
+            "tns.helpers.filesystem_browser.subprocess.run",
+            return_value=subprocess.CompletedProcess(
+                ["zenity"], 0, stdout=f"{chosen}\n", stderr=""
+            ),
+        ),
+    ):
+        ok = open_native_directory_dialog(str(tmp_path))
+    assert ok["supported"] is True
+    assert ok["cancelled"] is False
+    assert ok["path"] == normalize_tier_path(str(chosen))
+    assert ok["writable"] is True
+    assert ok["disk"]["total_gb"] > 0
+
+    # 3. Graphical Linux with zenity cancel (returncode 1).
+    with (
+        patch("tns.helpers.filesystem_browser.is_windows", return_value=False),
+        patch(
+            "tns.helpers.filesystem_browser.shutil.which",
+            side_effect=lambda name: "/usr/bin/zenity" if name == "zenity" else None,
+        ),
+        patch(
+            "tns.helpers.filesystem_browser.subprocess.run",
+            return_value=subprocess.CompletedProcess(
+                ["zenity"], 1, stdout="", stderr=""
+            ),
+        ),
+    ):
+        cancelled = open_native_directory_dialog(str(tmp_path))
+    assert cancelled == {"supported": True, "cancelled": True, "path": None}
+
+    # 4. Graphical Linux fallback to kdialog when zenity is absent.
+    with (
+        patch("tns.helpers.filesystem_browser.is_windows", return_value=False),
+        patch(
+            "tns.helpers.filesystem_browser.shutil.which",
+            side_effect=lambda name: "/usr/bin/kdialog" if name == "kdialog" else None,
+        ),
+        patch(
+            "tns.helpers.filesystem_browser.subprocess.run",
+            return_value=subprocess.CompletedProcess(
+                ["kdialog"], 0, stdout=f"{chosen}\n", stderr=""
+            ),
+        ),
+    ):
+        kd_res = open_native_directory_dialog(str(tmp_path))
+    assert kd_res["supported"] is True
+    assert kd_res["cancelled"] is False
+    assert kd_res["path"] == normalize_tier_path(str(chosen))
+
+    # 5. Windows tkinter fallback to PowerShell FolderBrowserDialog.
+    with (
+        patch("tns.helpers.filesystem_browser.is_windows", return_value=True),
+        patch(
+            "tns.helpers.filesystem_browser._pick_directory_tkinter",
+            return_value=(False, None),
+        ),
+        patch(
+            "tns.helpers.filesystem_browser.shutil.which",
+            side_effect=lambda name: (
+                "powershell.exe" if name == "powershell.exe" else None
+            ),
+        ),
+        patch(
+            "tns.helpers.filesystem_browser.subprocess.run",
+            return_value=subprocess.CompletedProcess(
+                ["powershell.exe"], 0, stdout=f"{chosen}\n", stderr=""
+            ),
+        ),
+    ):
+        win_ps = open_native_directory_dialog(str(tmp_path))
+    assert win_ps["supported"] is True
+    assert win_ps["cancelled"] is False
+    assert win_ps["path"] == normalize_tier_path(str(chosen))
+
+    # 6. Windows tkinter succeeds directly.
+    fake_tk = MagicMock()
+    fake_fd = MagicMock()
+    fake_fd.askdirectory.return_value = str(chosen)
+    with (
+        patch("tns.helpers.filesystem_browser.is_windows", return_value=True),
+        patch(
+            "tns.helpers.filesystem_browser.importlib.import_module",
+            side_effect=lambda mod: fake_tk if mod == "tkinter" else fake_fd,
+        ),
+    ):
+        win_tk = open_native_directory_dialog(str(tmp_path))
+    assert win_tk["supported"] is True
+    assert win_tk["cancelled"] is False
+    assert win_tk["path"] == normalize_tier_path(str(chosen))
+
+
+def test_recording_format_presets_detection_and_preservation(
+    tmp_path, fake_vis
+) -> None:
+    """recording_format cycles cleanly through presets and preserves user args."""
+    assert VALID_RECORDING_FORMATS == ("copy", "mp4", "h265", "h265_plus")
+    assert detect_recording_format({}) == "copy"
+    assert detect_recording_format({"codec": "copy"}) == "copy"
+    assert detect_recording_format({"codec": "libx264"}) == "mp4"
+    assert (
+        detect_recording_format(
+            {"codec": "libx265", "output_args": ["-preset", "veryfast", "-crf", "26"]}
+        )
+        == "h265"
+    )
+    assert (
+        detect_recording_format(
+            {
+                "codec": "libx265",
+                "output_args": [
+                    "-preset",
+                    "faster",
+                    "-crf",
+                    "28",
+                    "-tag:v",
+                    "hvc1",
+                    "-x265-params",
+                    "keyint=150:min-keyint=25:scenecut=40:bframes=4",
+                ],
+            }
+        )
+        == "h265_plus"
+    )
+
+    cfg_path, _ = _write_sample_config(tmp_path, with_secret=False)
+    # Seed an unrelated user output_arg so we verify it is never clobbered.
+    yaml_rt = YAML(typ="rt")
+    with open(cfg_path, encoding="utf-8") as cfg_file:
+        raw_cfg = yaml_rt.load(cfg_file)
+    raw_cfg["ffmpeg"]["camera"]["cam_1"]["recorder"] = {
+        "output_args": ["-movflags", "+faststart"]
+    }
+    with open(cfg_path, "w", encoding="utf-8") as cfg_file:
+        yaml_rt.dump(raw_cfg, cfg_file)
+
+    # 1. Switch to mp4.
+    res_mp4 = update_recording_settings(
+        fake_vis, cfg_path, {"recording_format": "mp4"}
+    )
+    assert res_mp4["storage_changed"] is False
+    assert res_mp4["settings"]["recording_format"] == "mp4"
+    assert res_mp4["settings"]["recorder"]["recording_format"] == "mp4"
+    assert res_mp4["settings"]["cameras"]["cam_1"]["recording_format"] == "mp4"
+    parsed_mp4 = YAML(typ="safe").load((tmp_path / "config.yaml").read_text())
+    rec_mp4 = parsed_mp4["ffmpeg"]["camera"]["cam_1"]["recorder"]
+    assert rec_mp4["codec"] == "libx264"
+    assert rec_mp4["create_event_clip"] is True
+    assert rec_mp4["output_args"] == [
+        "-movflags",
+        "+faststart",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "23",
+        "-pix_fmt",
+        "yuv420p",
+    ]
+
+    # 2. Switch to h265_plus -> old mp4 preset args stripped, user args preserved.
+    res_h265p = update_recording_settings(
+        fake_vis, cfg_path, {"recording_format": "h265_plus"}
+    )
+    assert res_h265p["settings"]["recording_format"] == "h265_plus"
+    assert res_h265p["settings"]["cameras"]["cam_1"]["recording_format"] == "h265_plus"
+    parsed_h265p = YAML(typ="safe").load((tmp_path / "config.yaml").read_text())
+    rec_h265p = parsed_h265p["ffmpeg"]["camera"]["cam_1"]["recorder"]
+    assert rec_h265p["codec"] == "libx265"
+    assert rec_h265p["create_event_clip"] is True
+    assert "-pix_fmt" not in rec_h265p["output_args"]
+    assert rec_h265p["output_args"][:2] == ["-movflags", "+faststart"]
+    assert "-x265-params" in rec_h265p["output_args"]
+
+    # 3. Newly added camera inherits saved h265_plus defaults.
+    new_cam_entry: dict = {}
+    apply_recording_defaults_to_camera(
+        vis=fake_vis,
+        payload={},
+        cam_entry=new_cam_entry,
+        motion_detector="background_subtractor",
+        enable_yolo=False,
+    )
+    assert new_cam_entry["recorder"]["codec"] == "libx265"
+    assert new_cam_entry["recorder"]["create_event_clip"] is True
+    assert "-x265-params" in new_cam_entry["recorder"]["output_args"]
+
+    # 4. Switch back to copy -> codec removed, preset args stripped, user args kept.
+    res_copy = update_recording_settings(
+        fake_vis, cfg_path, {"recording_format": "copy"}
+    )
+    assert res_copy["settings"]["recording_format"] == "copy"
+    assert res_copy["settings"]["cameras"]["cam_1"]["recording_format"] == "copy"
+    parsed_copy = YAML(typ="safe").load((tmp_path / "config.yaml").read_text())
+    rec_copy = parsed_copy["ffmpeg"]["camera"]["cam_1"]["recorder"]
+    assert "codec" not in rec_copy
+    assert rec_copy["output_args"] == ["-movflags", "+faststart"]
+
+    # 5. Invalid recording_format fails without mutating disk.
+    before = (tmp_path / "config.yaml").read_text(encoding="utf-8")
+    with pytest.raises(ValueError, match="recording_format"):
+        update_recording_settings(fake_vis, cfg_path, {"recording_format": "avi"})
+    assert (tmp_path / "config.yaml").read_text(encoding="utf-8") == before
+
+
+def test_storage_snapshots_same_as_recorder_omitted_defaults_to_synced(
+    tmp_path, fake_vis
+) -> None:
+    """Omitting snapshots_same_as_recorder keeps snapshots synced with recorder."""
+    cfg_path, _ = _write_sample_config(tmp_path, with_secret=False)
+    rec_a = tmp_path / "rec_a"
+    snap_a = tmp_path / "snap_a"
+    rec_b = tmp_path / "rec_b"
+    snap_b = tmp_path / "snap_b"
+
+    # Start with explicitly separate recorder & snapshots paths.
+    res_sep = update_recording_settings(
+        fake_vis,
+        cfg_path,
+        {
+            "storage": {
+                "recorder_path": str(rec_a),
+                "snapshots_path": str(snap_a),
+                "snapshots_same_as_recorder": False,
+            }
+        },
+    )
+    assert res_sep["settings"]["storage"]["sync_snapshots_path"] is False
+    assert res_sep["settings"]["storage"]["snapshots_same_as_recorder"] is False
+    assert res_sep["settings"]["storage"]["snapshots_path"] == normalize_tier_path(
+        str(snap_a)
+    )
+
+    # Mode-only update leaves separate storage untouched (storage_changed=False).
+    res_mode = update_recording_settings(fake_vis, cfg_path, {"mode": "ai_yolo"})
+    assert res_mode["storage_changed"] is False
+    assert res_mode["settings"]["storage"]["snapshots_path"] == normalize_tier_path(
+        str(snap_a)
+    )
+
+    # Changing recorder_path while omitting snapshots_same_as_recorder & snapshots_path
+    # defaults to syncing snapshots with the new recorder_path.
+    res_sync = update_recording_settings(
+        fake_vis,
+        cfg_path,
+        {"storage": {"recorder_path": str(rec_b)}},
+    )
+    assert res_sync["storage_changed"] is True
+    assert res_sync["settings"]["storage"]["sync_snapshots_path"] is True
+    assert res_sync["settings"]["storage"]["snapshots_same_as_recorder"] is True
+    assert res_sync["settings"]["storage"]["snapshots_path"] == normalize_tier_path(
+        str(rec_b)
+    )
+
+    # Explicitly changing snapshots_path while omitting snapshots_same_as_recorder
+    # honors the explicit snapshots_path.
+    res_explicit = update_recording_settings(
+        fake_vis,
+        cfg_path,
+        {
+            "storage": {
+                "recorder_path": str(rec_b),
+                "snapshots_path": str(snap_b),
+            }
+        },
+    )
+    assert res_explicit["settings"]["storage"]["sync_snapshots_path"] is False
+    assert res_explicit["settings"]["storage"]["snapshots_path"] == normalize_tier_path(
+        str(snap_b)
+    )
+    assert get_recording_settings(fake_vis, cfg_path)["storage"]["snapshots_path"] == (
+        normalize_tier_path(str(snap_b))
+    )

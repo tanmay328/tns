@@ -1,4 +1,5 @@
 import { fireEvent, screen } from "@testing-library/react";
+import { useGridLayoutStore } from "stores/GridLayoutStore";
 import { renderWithContext } from "tests/utils/renderWithContext";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -55,7 +56,12 @@ vi.mock("components/player/CustomControls", () => ({
 describe("PlayerCard", () => {
   afterEach(() => {
     useHlsStore.setState({ hlsRefs: [] });
-    useReferencePlayerStore.setState({ isMuted: true, playbackSpeed: 1 });
+    useReferencePlayerStore.setState({
+      isMuted: true,
+      playbackSpeed: 1,
+      requestedTimestamp: 0,
+    });
+    useGridLayoutStore.getState().resetLayout();
   });
 
   it("syncs non-1x default playbackSpeed to newly loaded media elements", () => {
@@ -115,4 +121,24 @@ describe("PlayerCard", () => {
       expect(media[property as keyof typeof media]).toBe(expected);
     },
   );
+
+  it("renders grid layout presets in timeline mode and switches to SurveillanceGridMatrix", () => {
+    useReferencePlayerStore.setState({ requestedTimestamp: 1_700_000_000 });
+    renderWithContext(<PlayerCard />);
+
+    expect(screen.getByTestId("events-grid-toolbar")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Auto" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "4" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Layouts" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "4" }));
+    const matrix = screen.getByTestId("surveillance-grid-matrix");
+    expect(matrix).toHaveAttribute("data-slot-count", "4");
+
+    fireEvent.click(screen.getByRole("button", { name: "8" }));
+    expect(screen.getByTestId("surveillance-grid-matrix")).toHaveAttribute(
+      "data-slot-count",
+      "8",
+    );
+  });
 });

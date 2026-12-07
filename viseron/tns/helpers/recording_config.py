@@ -14,6 +14,7 @@ from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, CommentedSeq, TaggedScalar
 
 from tns.components.background_subtractor import CAMERA_SCHEMA as BS_CAMERA_SCHEMA
+from tns.components.ffmpeg.camera import RECORDER_SCHEMA as FFMPEG_RECORDER_SCHEMA
 from tns.components.mog2 import CAMERA_SCHEMA as MOG2_CAMERA_SCHEMA
 from tns.components.storage.config import (
     StorageRoot,
@@ -25,7 +26,7 @@ from tns.components.yolo import CONFIG_SCHEMA as YOLO_CONFIG_SCHEMA
 from tns.components.yolo.const import DEFAULT_IOU, DEFAULT_MIN_CONFIDENCE
 from tns.config import load_secrets
 from tns.const import DEFAULT_CONFIG
-from tns.domains.camera.config import RECORDER_SCHEMA, RECORDING_SCHEDULE_SCHEMA
+from tns.domains.camera.config import RECORDING_SCHEDULE_SCHEMA
 from tns.domains.camera.const import (
     DEFAULT_CREATE_EVENT_CLIP,
     DEFAULT_IDLE_TIMEOUT,
@@ -62,6 +63,69 @@ ALLOWED_PLAYBACK_TABS = ("events", "timeline")
 ALLOWED_PLAYBACK_SPEEDS = (0.5, 1, 2, 5, 10)
 DEFAULT_YOLO_LABEL_CONFIDENCE = 0.75
 _VALID_SCHEDULE_SECTION_KEYS = ("events", "continuous")
+
+VALID_RECORDING_FORMATS: tuple[str, ...] = ("copy", "mp4", "h265", "h265_plus")
+DEFAULT_RECORDING_FORMAT = "copy"
+
+RECORDING_FORMAT_PRESETS: dict[str, dict[str, Any]] = {
+    "copy": {
+        "id": "copy",
+        "label": "Stream Copy (Original)",
+        "description": (
+            "Save the camera stream directly with zero re-encoding CPU overhead."
+        ),
+        "codec": None,
+        "output_args": [],
+        "create_event_clip": None,
+    },
+    "mp4": {
+        "id": "mp4",
+        "label": "MP4 (H.264)",
+        "description": (
+            "Re-encode recordings to H.264 MP4 for maximum browser compatibility."
+        ),
+        "codec": "libx264",
+        "output_args": ["-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p"],
+        "create_event_clip": True,
+    },
+    "h265": {
+        "id": "h265",
+        "label": "H.265 (HEVC)",
+        "description": "Re-encode recordings to H.265/HEVC for smaller file sizes.",
+        "codec": "libx265",
+        "output_args": ["-preset", "veryfast", "-crf", "26", "-tag:v", "hvc1"],
+        "create_event_clip": True,
+    },
+    "h265_plus": {
+        "id": "h265_plus",
+        "label": "H.265+ (High Compression)",
+        "description": (
+            "Long-GOP H.265/HEVC compression tuned for maximum storage savings."
+        ),
+        "codec": "libx265",
+        "output_args": [
+            "-preset",
+            "faster",
+            "-crf",
+            "28",
+            "-tag:v",
+            "hvc1",
+            "-x265-params",
+            "keyint=150:min-keyint=25:scenecut=40:bframes=4",
+        ],
+        "create_event_clip": True,
+    },
+}
+
+_MANAGED_FORMAT_CODECS = frozenset(
+    {"copy", "libx264", "h264", "libx265", "hevc", "h265"}
+)
+_MANAGED_FORMAT_ARG_PAIRS: frozenset[tuple[str, str]] = frozenset(
+    (args[idx], args[idx + 1])
+    for preset in RECORDING_FORMAT_PRESETS.values()
+    for args in (preset["output_args"],)
+    for idx in range(0, len(args) - 1, 2)
+)
 
 RECORDING_MODES: tuple[dict[str, Any], ...] = (
     {
@@ -162,6 +226,7 @@ def _default_global_profile() -> dict[str, Any]:
     """Return baseline defaults for recording, motion, YOLO, and schedule."""
     return {
         "mode": "motion_only",
+        "recording_format": DEFAULT_RECORDING_FORMAT,
         "continuous_recording": False,
         "lookback": DEFAULT_LOOKBACK,
         "idle_timeout": DEFAULT_IDLE_TIMEOUT,
@@ -193,6 +258,91 @@ def _default_global_profile() -> dict[str, Any]:
             "continuous": [],
         },
     }
+
+
+def detect_recording_format(recorder_cfg: dict[str, Any] | None) -> str:
+    """Detect the active recording_format preset from camera recorder config."""
+    rec = _as_dict(recorder_cfg)
+    raw_codec = rec.get("codec")
+    codec = str(raw_codec).strip().lower() if isinstance(raw_codec, str) else ""
+    raw_args = rec.get("output_args")
+    args_list = (
+        [str(item).strip() for item in raw_args] if isinstance(raw_args, list) else []
+    )
+
+    if not codec or codec == "copy":
+        return "copy"
+    if codec in ("libx265", "hevc", "h265"):
+        args_joined = " ".join(args_list).lower()
+        if "-x265-params" in args_list or "keyint=150" in args_joined:
+            return "h265_plus"
+        return "h265"
+    if codec in ("libx264", "h264"):
+        return "mp4"
+    return "copy"
+
+
+def _normalize_recording_format_value(raw_value: Any) -> str:
+    """Validate and normalize a recording_format value."""
+    if not isinstance(raw_value, str):
+        raise TypeError(
+            f"recording_format must be one of {VALID_RECORDING_FORMATS}"
+        )
+    fmt = raw_value.strip().lower()
+    if fmt not in VALID_RECORDING_FORMATS:
+        raise ValueError(
+            f"recording_format must be one of {VALID_RECORDING_FORMATS}, got '{fmt}'"
+        )
+    return fmt
+
+
+def _strip_managed_format_output_args(raw_args: Any) -> list[str]:
+    """Remove preset-managed FFmpeg output_args pairs while preserving user args."""
+    if not isinstance(raw_args, list):
+        return []
+    args = [str(item) for item in raw_args]
+    preserved: list[str] = []
+    idx = 0
+    while idx < len(args):
+        if (
+            idx + 1 < len(args)
+            and (args[idx], args[idx + 1]) in _MANAGED_FORMAT_ARG_PAIRS
+        ):
+            idx += 2
+            continue
+        preserved.append(args[idx])
+        idx += 1
+    return preserved
+
+
+def _apply_recording_format_to_recorder_map(
+    rec_map: CommentedMap,
+    recording_format: str,
+    *,
+    explicit: bool = False,
+) -> None:
+    """Apply codec and output_args for recording_format without clobbering user args."""
+    fmt = _normalize_recording_format_value(recording_format)
+    user_args = _strip_managed_format_output_args(rec_map.get("output_args"))
+
+    if fmt == "copy":
+        raw_codec = rec_map.get("codec")
+        existing_codec = (
+            str(raw_codec).strip().lower() if isinstance(raw_codec, str) else ""
+        )
+        if explicit or existing_codec in _MANAGED_FORMAT_CODECS:
+            rec_map.pop("codec", None)
+        if user_args:
+            rec_map["output_args"] = CommentedSeq(user_args)
+        elif explicit or (
+            "output_args" in rec_map and existing_codec in _MANAGED_FORMAT_CODECS
+        ):
+            rec_map.pop("output_args", None)
+        return
+
+    preset = RECORDING_FORMAT_PRESETS[fmt]
+    rec_map["codec"] = preset["codec"]
+    rec_map["output_args"] = CommentedSeq([*user_args, *preset["output_args"]])
 
 
 def _as_dict(value: Any) -> dict[str, Any]:
@@ -511,6 +661,7 @@ def _extract_storage_state(data: CommentedMap) -> dict[str, Any]:
         "recorder_path": recorder_path,
         "snapshots_path": snapshots_path,
         "sync_snapshots_path": sync_snapshots_path,
+        "snapshots_same_as_recorder": sync_snapshots_path,
         "continuous": {
             "enabled": bool(cont_info["enabled"]),
             "max_age_days": cont_info["max_age_days"],
@@ -609,6 +760,7 @@ def _read_camera_recording(
         rec_cfg.get("create_event_clip", DEFAULT_CREATE_EVENT_CLIP)
     )
     save_thumbnail = bool(thumb_cfg.get("save_to_disk", DEFAULT_SAVE_TO_DISK))
+    recording_format = detect_recording_format(rec_cfg)
     schedule = _read_schedule(rec_cfg.get("schedule"))
 
     motion_engine = "none"
@@ -707,6 +859,7 @@ def _read_camera_recording(
         "max_recording_time": max_recording_time,
         "create_event_clip": create_event_clip,
         "save_thumbnail": save_thumbnail,
+        "recording_format": recording_format,
         "nvr_enabled": camera_id in nvr_cfg,
         "motion_detector": motion_info,
         "yolo": yolo_info,
@@ -741,6 +894,15 @@ def _normalize_recorder_fields(
 ) -> None:
     """Validate and apply top-level or nested recorder settings onto profile."""
     rec_in = _as_dict(payload.get("recorder"))
+    storage_in = _as_dict(payload.get("storage"))
+    explicit_create_clip = False
+    format_changed: str | None = None
+
+    for src in (storage_in, rec_in, payload):
+        if "recording_format" in src and src["recording_format"] is not None:
+            format_changed = _normalize_recording_format_value(src["recording_format"])
+            profile["recording_format"] = format_changed
+
     for src in (rec_in, payload):
         if "continuous_recording" in src and src["continuous_recording"] is not None:
             if not isinstance(src["continuous_recording"], bool):
@@ -766,6 +928,15 @@ def _normalize_recorder_fields(
                 if not isinstance(src[bool_key], bool):
                     raise TypeError(f"{bool_key} must be a boolean")
                 profile[bool_key] = src[bool_key]
+                if bool_key == "create_event_clip":
+                    explicit_create_clip = True
+
+    if (
+        format_changed is not None
+        and RECORDING_FORMAT_PRESETS[format_changed]["create_event_clip"] is True
+        and not explicit_create_clip
+    ):
+        profile["create_event_clip"] = True
 
 
 def _normalize_motion_fields(payload: dict[str, Any], profile: dict[str, Any]) -> None:
@@ -994,10 +1165,18 @@ def _normalize_storage_payload(
 ) -> dict[str, Any]:
     """Validate and compute desired storage tier state from request payload."""
     storage_in = copy.deepcopy(_as_dict(payload.get("storage")))
-    for alias in ("recorder_path", "snapshots_path", "sync_snapshots_path"):
+    for alias in (
+        "recorder_path",
+        "snapshots_path",
+        "sync_snapshots_path",
+        "snapshots_same_as_recorder",
+    ):
         if alias in payload and alias not in storage_in:
             storage_in[alias] = payload[alias]
 
+    has_rec_in = (
+        "recorder_path" in storage_in and storage_in["recorder_path"] is not None
+    )
     raw_rec_path = str(
         storage_in.get("recorder_path", current_storage["recorder_path"])
     ).strip()
@@ -1007,12 +1186,26 @@ def _normalize_storage_payload(
         raise ValueError(f"Storage path '{raw_rec_path}' is a reserved temporary path")
     recorder_path = normalize_tier_path(_normalize_browse_path(raw_rec_path))
 
-    sync_snapshots = bool(
-        storage_in.get("sync_snapshots_path", current_storage["sync_snapshots_path"])
-    )
-    if sync_snapshots:
+    explicit_sync: bool | None = None
+    if (
+        "snapshots_same_as_recorder" in storage_in
+        and storage_in["snapshots_same_as_recorder"] is not None
+    ):
+        explicit_sync = bool(storage_in["snapshots_same_as_recorder"])
+    elif (
+        "sync_snapshots_path" in storage_in
+        and storage_in["sync_snapshots_path"] is not None
+    ):
+        explicit_sync = bool(storage_in["sync_snapshots_path"])
+
+    raw_snap_in = storage_in.get("snapshots_path")
+    has_snap_in = isinstance(raw_snap_in, str) and bool(raw_snap_in.strip())
+
+    if explicit_sync is True:
+        sync_snapshots = True
         snapshots_path = recorder_path
-    else:
+    elif explicit_sync is False:
+        sync_snapshots = False
         raw_snap_path = str(
             storage_in.get("snapshots_path", current_storage["snapshots_path"])
         ).strip()
@@ -1024,6 +1217,30 @@ def _normalize_storage_payload(
             )
         else:
             snapshots_path = normalize_tier_path(_normalize_browse_path(raw_snap_path))
+    elif not has_rec_in and not has_snap_in:
+        sync_snapshots = bool(current_storage["sync_snapshots_path"])
+        snapshots_path = current_storage["snapshots_path"]
+    elif has_snap_in:
+        raw_snap_str = str(raw_snap_in).strip()
+        if _is_reserved_path(raw_snap_str):
+            raise ValueError(
+                f"Storage path '{raw_snap_str}' is a reserved temporary path"
+            )
+        cand_snap = normalize_tier_path(_normalize_browse_path(raw_snap_str))
+        cur_snap_norm = os.path.normcase(
+            os.path.normpath(current_storage["snapshots_path"])
+        )
+        cand_snap_norm = os.path.normcase(os.path.normpath(cand_snap))
+        rec_norm = os.path.normcase(os.path.normpath(recorder_path))
+        if cand_snap_norm != cur_snap_norm or not has_rec_in:
+            snapshots_path = cand_snap
+            sync_snapshots = cand_snap_norm == rec_norm
+        else:
+            snapshots_path = recorder_path
+            sync_snapshots = True
+    else:
+        snapshots_path = recorder_path
+        sync_snapshots = True
 
     cur_cont = _as_dict(current_storage.get("continuous"))
     cont_in = _as_dict(storage_in.get("continuous"))
@@ -1098,6 +1315,7 @@ def _normalize_storage_payload(
         "recorder_path": recorder_path,
         "snapshots_path": snapshots_path,
         "sync_snapshots_path": sync_snapshots,
+        "snapshots_same_as_recorder": sync_snapshots,
         "continuous": {
             "enabled": cont_enabled,
             "max_age_days": cont_days,
@@ -1262,6 +1480,8 @@ def _apply_profile_to_camera_in_data(
     camera_id: str,
     profile: dict[str, Any],
     secrets: dict[str, Any] | None,
+    *,
+    explicit_recording_format: bool = False,
 ) -> None:
     """Write and validate recorder, nvr, motion, and YOLO settings for one camera."""
     ffmpeg_cfg = _ensure_map(data, "ffmpeg")
@@ -1280,6 +1500,11 @@ def _apply_profile_to_camera_in_data(
     rec_map["idle_timeout"] = int(profile["idle_timeout"])
     rec_map["max_recording_time"] = int(profile["max_recording_time"])
     rec_map["create_event_clip"] = bool(profile["create_event_clip"])
+    _apply_recording_format_to_recorder_map(
+        rec_map,
+        str(profile.get("recording_format") or DEFAULT_RECORDING_FORMAT),
+        explicit=explicit_recording_format,
+    )
 
     thumb_map = _ensure_map(rec_map, "thumbnail")
     thumb_map["save_to_disk"] = bool(profile["save_thumbnail"])
@@ -1309,7 +1534,7 @@ def _apply_profile_to_camera_in_data(
 
     resolved_rec = _resolve_secrets_for_validation(rec_map, secrets)
     try:
-        RECORDER_SCHEMA(resolved_rec)
+        FFMPEG_RECORDER_SCHEMA(resolved_rec)
     except vol.Invalid as error:
         raise ValueError(f"Invalid recorder configuration: {error}") from error
 
@@ -1451,11 +1676,14 @@ def get_recording_settings(vis: TNS | None, config_path: str) -> dict[str, Any]:
         )
         global_profile["mode"] = mode_id
         global_profile["mode_label"] = MODE_LABELS.get(mode_id, "Custom")
+        if global_profile.get("recording_format") not in VALID_RECORDING_FORMATS:
+            global_profile["recording_format"] = DEFAULT_RECORDING_FORMAT
     elif cameras:
         first_cam = next(iter(cameras.values()))
         global_profile = {
             "mode": first_cam["mode"],
             "mode_label": first_cam["mode_label"],
+            "recording_format": first_cam["recording_format"],
             "continuous_recording": first_cam["continuous_recording"],
             "lookback": first_cam["lookback"],
             "idle_timeout": first_cam["idle_timeout"],
@@ -1474,8 +1702,19 @@ def get_recording_settings(vis: TNS | None, config_path: str) -> dict[str, Any]:
         "modes": list(RECORDING_MODES),
         "mode": global_profile["mode"],
         "mode_label": global_profile["mode_label"],
+        "recording_format": global_profile["recording_format"],
+        "recording_formats": [
+            {
+                "id": preset["id"],
+                "label": preset["label"],
+                "description": preset["description"],
+                "codec": preset["codec"],
+            }
+            for preset in RECORDING_FORMAT_PRESETS.values()
+        ],
         "storage": storage_state,
         "recorder": {
+            "recording_format": global_profile["recording_format"],
             "continuous_recording": global_profile["continuous_recording"],
             "lookback": global_profile["lookback"],
             "idle_timeout": global_profile["idle_timeout"],
@@ -1511,6 +1750,7 @@ def update_recording_settings(
 
     profile_keys = {
         "mode",
+        "recording_format",
         "recorder",
         "motion_detector",
         "yolo",
@@ -1522,7 +1762,15 @@ def update_recording_settings(
         "create_event_clip",
         "save_thumbnail",
     }
-    has_profile_updates = any(key in payload for key in profile_keys)
+    storage_in = _as_dict(payload.get("storage"))
+    rec_in = _as_dict(payload.get("recorder"))
+    explicit_recording_format = any(
+        src.get("recording_format") is not None
+        for src in (payload, rec_in, storage_in)
+    )
+    has_profile_updates = (
+        any(key in payload for key in profile_keys) or explicit_recording_format
+    )
     new_profile = (
         _normalize_profile_fields(payload, base_profile, allow_mode_preset=True)
         if has_profile_updates
@@ -1562,7 +1810,11 @@ def update_recording_settings(
     if has_profile_updates and apply_to_all and raw_cameras:
         for cam_id in list(raw_cameras.keys()):
             _apply_profile_to_camera_in_data(
-                working_data, str(cam_id), new_profile, secrets
+                working_data,
+                str(cam_id),
+                new_profile,
+                secrets,
+                explicit_recording_format=explicit_recording_format,
             )
         config_modified = True
 
@@ -1609,6 +1861,7 @@ def update_camera_recording_override(
         cam_current = current_settings["cameras"][camera_identifier]
         base_profile = {
             "mode": cam_current["mode"],
+            "recording_format": cam_current["recording_format"],
             "continuous_recording": cam_current["continuous_recording"],
             "lookback": cam_current["lookback"],
             "idle_timeout": cam_current["idle_timeout"],
@@ -1623,11 +1876,21 @@ def update_camera_recording_override(
             payload, base_profile, allow_mode_preset=True
         )
 
+    explicit_recording_format = bool(
+        payload.get("reset_to_defaults")
+        or payload.get("recording_format") is not None
+        or _as_dict(payload.get("recorder")).get("recording_format") is not None
+    )
+
     yaml_rt, data, _ = _load_yaml_rt(config_path)
     working_data = copy.deepcopy(data)
     secrets = _load_secrets_for_config(config_path)
     _apply_profile_to_camera_in_data(
-        working_data, camera_identifier, new_profile, secrets
+        working_data,
+        camera_identifier,
+        new_profile,
+        secrets,
+        explicit_recording_format=explicit_recording_format,
     )
     _atomic_dump_yaml(yaml_rt, working_data, config_path)
 
@@ -1906,6 +2169,23 @@ def _apply_camera_recorder_defaults(
         rec_map["create_event_clip"] = bool(payload["create_event_clip"])
     elif has_saved and saved_defaults.get("create_event_clip") is True:
         rec_map["create_event_clip"] = True
+
+    rec_format = DEFAULT_RECORDING_FORMAT
+    if payload.get("recording_format") is not None:
+        rec_format = _normalize_recording_format_value(payload["recording_format"])
+    elif (
+        has_saved
+        and saved_defaults.get("recording_format") in VALID_RECORDING_FORMATS
+    ):
+        rec_format = str(saved_defaults["recording_format"])
+
+    if rec_format != "copy":
+        _apply_recording_format_to_recorder_map(rec_map, rec_format, explicit=True)
+        if (
+            payload.get("create_event_clip") is None
+            and RECORDING_FORMAT_PRESETS[rec_format]["create_event_clip"] is True
+        ):
+            rec_map["create_event_clip"] = True
 
     if has_saved and saved_defaults.get("save_thumbnail") is False:
         rec_map["thumbnail"] = CommentedMap({"save_to_disk": False})

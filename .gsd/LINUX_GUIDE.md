@@ -157,7 +157,7 @@ sudo ufw allow 8555/udp
   - Stale `go2rtc` processes holding TNS's config file are terminated automatically on startup.
 - **FFmpeg & Fragmenter (`ffmpeg/stream.py`, `storage/fragmenter_process.py`):**
   - No deprecated `-vsync` flag (compatible with Ubuntu 22.04 FFmpeg 4.4, Ubuntu 24.04 FFmpeg 6.1, and FFmpeg 7–9+).
-  - Explicit `-hls_fmp4_init_filename <temp_segments_folder>/init.mp4`.
+  - Relative `-hls_fmp4_init_filename init.mp4` on Linux/POSIX (FFmpeg prepends `dirname(index.m3u8)` on POSIX; full `<temp_segments_folder>/init.mp4` is kept on Windows).
   - `index.m3u8` fast path in `fragmenter_process.py` avoids slow `psutil.Process.open_files()` scans.
 
 ---
@@ -235,4 +235,7 @@ npm run build
 ## 7. Linux Change History (Keep Updated After Every Change)
 
 - **2026-12-05 (`Phase 1`–`Phase 5.6` + Post-Phase 5 items 1–17):** Initial canonical Linux guide consolidated covering native Tornado `:8888`, `go2rtc` `:1984`, managed PostgreSQL `55432`, all 25 components, Phase 5 UX port, Phase 5.5 multi-vendor NVR/DVR bulk import & non-disruptive hot-add, Phase 5.6 Recording/Storage Directory/Playback Settings, and `.gsd/LINUX_VERIFICATION.md` gate.
+- **2026-12-07 (`Post-Phase 5 Item 25`):** Added `Show Cameras` / `Show NVR / DVR` toggle (`camera_sources` store + `<SourceFilterToggle />`) across `/`, `/#/recordings`, `/#/events`, `/#/live`; removed `Timeline` from sidebar; aligned `RecordingSettings` header chips side-by-side and browse buttons flush with input; removed snapshots/subfolders preview from Recording Storage card; added native Linux OS folder picker (`POST /api/v1/recording/directories/browse-native` via `zenity`/`kdialog`/`tkinter`) and `Recording Format` selector (`mp4`, `h265`, `h265_plus`, `copy`) (`viseron/frontend/dist/` rebuilt).
+- **2026-12-07 (`Post-Phase 5 Item 24`):** Added `Grid Layout` preset bar (`Auto`, `4`, `8`, `16`, `32`, `48`, `64` + `Layouts` dialog) and `SurveillanceGridMatrix` / `CustomGridLayout` support to Events/Timeline `PlayerCard.tsx` (`viseron/frontend/dist/` rebuilt).
+- **2026-12-07 (`Post-Phase 5 Item 23`):** Fixed Linux FFmpeg HLS `-hls_fmp4_init_filename` double-path `ENOENT` by passing relative `"init.mp4"` on POSIX while keeping full `<temp_segments_folder>/init.mp4` on Windows (`viseron/tns/components/ffmpeg/stream.py`).
 - **2026-12-07 (`Post-Phase 5 Items 18–22`):** Merged `origin/win` (`npm run dev` root launcher via `package.json` + `scripts/dev.mjs`, non-blocking optional NVR dependencies, Camera Retry / Retry All + green/yellow Header status badge, RecordingSettings button clipping fix); fixed fresh-install startup when `~/.config/tns` does not yet exist (`_setup_logging()` + `load_config()` create `CONFIG_DIR`, `LoggerRoot` defaults `LoggerConfig` in safe mode); fixed `NoCamerasConfigured` absolute overlay blocking **Add NVR / DVR** and **+ Add Camera** clicks and updated empty-state copy to `Start with adding cameras or nvr/dvr` (`viseron/frontend/dist/` rebuilt). Also verified Ubuntu `26.10` package mapping (`postgresql` 18, `libglib2.0-0t64`, `uv` Python `3.12`).

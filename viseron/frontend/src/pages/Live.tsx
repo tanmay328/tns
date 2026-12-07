@@ -3,9 +3,11 @@ import {
   CenterSquare,
   ChevronRight,
   Compare,
+  DataBase,
   Grid,
   Maximize,
   Minimize,
+  Video,
   VideoAdd,
   WifiBridgeAlt,
 } from "@carbon/icons-react";
@@ -39,6 +41,12 @@ import {
 import { useSearchParams } from "react-router-dom";
 import { useGridLayoutStore } from "stores/GridLayoutStore";
 import {
+  countCamerasBySource,
+  filterCamerasBySource,
+  getCameraSourceType,
+  useSourceFilterStore,
+} from "stores/SourceFilterStore";
+import {
   type GridLayoutType,
   NUMERIC_GRID_LAYOUT_TYPES,
   getNumericGridSlotCount,
@@ -48,6 +56,7 @@ import { useShallow } from "zustand/react/shallow";
 
 import { CameraPickerDialog } from "components/camera/CameraPickerDialog";
 import { NoCamerasConfigured } from "components/camera/NoCamerasConfigured";
+import { SourceFilterToggle } from "components/camera/SourceFilterToggle";
 import {
   useCameraStore,
   useFilteredCameras,
@@ -515,6 +524,11 @@ export const FloatingMenu = memo(
     const [gridLayoutDialogOpen, setGridLayoutDialogOpen] = useState(false);
     const { toggleFullscreen } = useFullscreen();
     const cameras = useCameras({});
+    const sourceFilter = useSourceFilterStore((state) => state.sourceFilter);
+    const sourceFilteredCameras = useMemo(
+      () => filterCamerasBySource(cameras.data, sourceFilter),
+      [cameras.data, sourceFilter],
+    );
     const menuBoxRef = useRef<HTMLDivElement>(null);
 
     // State for auto-hide functionality - reset when isFullscreen prop changes
@@ -608,7 +622,7 @@ export const FloatingMenu = memo(
         <GridLayoutSelectorDialog
           open={gridLayoutDialogOpen}
           onClose={() => setGridLayoutDialogOpen(false)}
-          cameras={cameras.data || {}}
+          cameras={sourceFilteredCameras}
         />
         <Box
           ref={menuBoxRef}
@@ -951,6 +965,18 @@ function Live() {
   const { isFullscreen } = useFullscreen();
   const cameras = useCameras({});
   const hasCamerasConfigured = useHasCamerasConfigured();
+  const sourceFilter = useSourceFilterStore((state) => state.sourceFilter);
+  const setSourceFilter = useSourceFilterStore(
+    (state) => state.setSourceFilter,
+  );
+  const sourceCounts = useMemo(
+    () => countCamerasBySource(cameras.data),
+    [cameras.data],
+  );
+  const sourceFilteredCameras = useMemo(
+    () => filterCamerasBySource(cameras.data, sourceFilter),
+    [cameras.data, sourceFilter],
+  );
   const containerRef = useRef<HTMLDivElement>(null);
   const [cameraDialogOpen, setCameraDialogOpen] = useState(false);
   const [gridLayoutDialogOpen, setGridLayoutDialogOpen] = useState(false);
@@ -965,14 +991,14 @@ function Live() {
       if (cameras.data[cameraId]) {
         // Reset grid layout store to auto when camera query is present
         resetLayout();
-
+        setSourceFilter(getCameraSourceType(cameras.data[cameraId]));
         selectSingleCamera(cameras.data[cameraId].identifier);
         searchParams.delete("camera");
         const newUrl = removeURLParameter(window.location.href, "camera");
         window.history.pushState({ path: newUrl }, "", newUrl);
       }
     }
-  }, [cameras, searchParams, selectSingleCamera, resetLayout]);
+  }, [cameras, searchParams, selectSingleCamera, resetLayout, setSourceFilter]);
 
   if (cameras.isPending) {
     return <Loading text="Loading Cameras" />;
@@ -990,6 +1016,7 @@ function Live() {
     currentLayout === "auto" || isNumericGridLayout(currentLayout)
       ? currentLayout
       : null;
+  const hasVisibleCameras = objHasValues(sourceFilteredCameras);
 
   return (
     <MenuProvider>
@@ -1000,7 +1027,7 @@ function Live() {
       <GridLayoutSelectorDialog
         open={gridLayoutDialogOpen}
         onClose={() => setGridLayoutDialogOpen(false)}
-        cameras={cameras.data || {}}
+        cameras={sourceFilteredCameras}
       />
       <Container
         maxWidth={false}
@@ -1039,10 +1066,15 @@ function Live() {
           >
             <Stack
               direction="row"
-              spacing={1}
+              spacing={1.25}
               alignItems="center"
               flexWrap="wrap"
+              useFlexGap
             >
+              <SourceFilterToggle
+                cameraCount={sourceCounts.camera}
+                nvrCount={sourceCounts.nvr}
+              />
               <Typography
                 variant="caption"
                 sx={{
@@ -1100,7 +1132,50 @@ function Live() {
           </Box>
         )}
 
-        <PlayerCard onOpenCameraPicker={() => setCameraDialogOpen(true)} />
+        {hasVisibleCameras ? (
+          <PlayerCard onOpenCameraPicker={() => setCameraDialogOpen(true)} />
+        ) : (
+          <Paper
+            variant="outlined"
+            data-testid="source-filter-empty-state"
+            sx={{
+              width: "100%",
+              flex: 1,
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 1.5,
+              p: 4,
+              textAlign: "center",
+            }}
+          >
+            {sourceFilter === "nvr" ? (
+              <DataBase size={32} />
+            ) : (
+              <Video size={32} />
+            )}
+            <Typography variant="h6" sx={{ fontWeight: 600 }}>
+              {sourceFilter === "nvr"
+                ? "No NVR / DVR channels configured"
+                : "No standalone cameras configured"}
+            </Typography>
+            <Typography variant="body2" color="text.secondary">
+              {sourceFilter === "nvr"
+                ? "Switch back to Show Cameras to view standalone live streams."
+                : "Switch to Show NVR / DVR to view NVR / DVR channel live streams."}
+            </Typography>
+            <Button
+              variant="outlined"
+              size="small"
+              onClick={() =>
+                setSourceFilter(sourceFilter === "nvr" ? "camera" : "nvr")
+              }
+            >
+              {sourceFilter === "nvr" ? "Show Cameras" : "Show NVR / DVR"}
+            </Button>
+          </Paper>
+        )}
         <FloatingMenu containerRef={containerRef} isFullscreen={isFullscreen} />
       </Container>
     </MenuProvider>

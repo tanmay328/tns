@@ -621,3 +621,158 @@ class TestRecordingAPI(TestAppBaseAuth):
             loaded["ffmpeg"]["camera"]["lobby_nvr_ch1"]["recorder"]["idle_timeout"]
             == 18
         )
+
+    def test_browse_native_directory_endpoint_rbac_and_response(self) -> None:
+        """POST /recording/directories/browse-native is admin-only and returns probe."""
+        with patch(RECORDING_CONFIG_PATH_TARGET, self.config_path):
+            assert (
+                self._fetch_as_role(
+                    Role.READ,
+                    "/api/v1/recording/directories/browse-native",
+                    method="POST",
+                    body="",
+                ).code
+                == HTTPStatus.FORBIDDEN
+            )
+            assert (
+                self._fetch_as_role(
+                    Role.WRITE,
+                    "/api/v1/recording/directories/browse-native",
+                    method="POST",
+                    body="{}",
+                ).code
+                == HTTPStatus.FORBIDDEN
+            )
+
+            expected = {
+                "supported": True,
+                "cancelled": False,
+                "path": self.alt_storage_root,
+                "writable": True,
+                "disk": {
+                    "total_gb": 100.0,
+                    "used_gb": 20.0,
+                    "free_gb": 80.0,
+                    "percent": 20.0,
+                },
+            }
+            with patch(
+                "tns.components.webserver.api.v1.recording.open_native_directory_dialog",
+                return_value=expected,
+            ) as mock_dialog:
+                # Empty body falls back to current storage path cleanly.
+                resp_empty = self.fetch_with_auth(
+                    "/api/v1/recording/directories/browse-native",
+                    method="POST",
+                    body="",
+                )
+                assert resp_empty.code == HTTPStatus.OK
+                assert json.loads(resp_empty.body) == expected
+                mock_dialog.assert_called_once()
+
+                # Explicit initial_dir is forwarded to the dialog helper.
+                mock_dialog.reset_mock()
+                resp_body = self.fetch_with_auth(
+                    "/api/v1/recording/directories/browse-native",
+                    method="POST",
+                    body=json.dumps({"initial_dir": self.alt_storage_root}),
+                )
+                assert resp_body.code == HTTPStatus.OK
+                mock_dialog.assert_called_once_with(self.alt_storage_root)
+
+            # Invalid JSON returns 400.
+            bad_json = self.fetch_with_auth(
+                "/api/v1/recording/directories/browse-native",
+                method="POST",
+                body="{not-json",
+            )
+            assert bad_json.code == HTTPStatus.BAD_REQUEST
+
+            # Reserved path error returns 400.
+            with patch(
+                "tns.components.webserver.api.v1.recording.open_native_directory_dialog",
+                side_effect=ValueError("Path '/tmp' is a reserved temporary directory"),
+            ):
+                bad_path = self.fetch_with_auth(
+                    "/api/v1/recording/directories/browse-native",
+                    method="POST",
+                    body="{}",
+                )
+                assert bad_path.code == HTTPStatus.BAD_REQUEST
+
+    def test_put_settings_recording_format_and_snapshots_sync(self) -> None:
+        """recording_format updates codec/output_args and propagates to new cameras."""
+        with (
+            patch(RECORDING_CONFIG_PATH_TARGET, self.config_path),
+            patch(CAMERAS_CONFIG_PATH_TARGET, self.config_path),
+            patch(
+                RECORDING_RELOAD_TARGET,
+                return_value=ReloadResult(success=True, restart_required=False),
+            ) as mock_reload,
+            patch(CAMERAS_RELOAD_TARGET),
+        ):
+            # Invalid format rejected with 400.
+            bad_fmt = self.fetch_with_auth(
+                "/api/v1/recording/settings",
+                method="PUT",
+                body=json.dumps({"recording_format": "mpeg2"}),
+            )
+            assert bad_fmt.code == HTTPStatus.BAD_REQUEST
+            mock_reload.assert_not_called()
+
+            # Set global recording_format to h265_plus (no restart needed).
+            resp_fmt = self.fetch_with_auth(
+                "/api/v1/recording/settings",
+                method="PUT",
+                body=json.dumps({"recording_format": "h265_plus"}),
+            )
+            assert resp_fmt.code == HTTPStatus.OK
+            fmt_body = json.loads(resp_fmt.body)
+            assert fmt_body["storage_changed"] is False
+            assert fmt_body["restart_required"] is False
+            assert fmt_body["settings"]["recording_format"] == "h265_plus"
+            assert fmt_body["settings"]["recorder"]["recording_format"] == "h265_plus"
+            assert (
+                fmt_body["settings"]["cameras"]["cam_1"]["recording_format"]
+                == "h265_plus"
+            )
+
+            # New camera added via POST /cameras inherits h265_plus automatically.
+            add_resp = self.fetch_with_auth(
+                "/api/v1/cameras",
+                method="POST",
+                body=json.dumps(
+                    {
+                        "identifier": "cam_h265_new",
+                        "name": "Warehouse",
+                        "host": "192.168.1.99",
+                        "port": 554,
+                        "path": "/stream1",
+                    }
+                ),
+            )
+            assert add_resp.code == HTTPStatus.CREATED
+
+            # Changing storage.recorder_path without snapshots_same_as_recorder syncs.
+            sync_resp = self.fetch_with_auth(
+                "/api/v1/recording/settings",
+                method="PUT",
+                body=json.dumps({"storage": {"recorder_path": self.alt_storage_root}}),
+            )
+            assert sync_resp.code == HTTPStatus.OK
+            sync_body = json.loads(sync_resp.body)
+            assert sync_body["storage_changed"] is True
+            assert sync_body["settings"]["storage"]["sync_snapshots_path"] is True
+            assert (
+                sync_body["settings"]["storage"]["snapshots_same_as_recorder"] is True
+            )
+
+        with open(self.config_path, encoding="utf-8") as cfg_file:
+            raw_text = cfg_file.read()
+        loaded = YAML(typ="safe").load(
+            raw_text.replace("!secret cam_1_pass", "secret_pw")
+        )
+        new_rec = loaded["ffmpeg"]["camera"]["cam_h265_new"]["recorder"]
+        assert new_rec["codec"] == "libx265"
+        assert new_rec["create_event_clip"] is True
+        assert "-x265-params" in new_rec["output_args"]

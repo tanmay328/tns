@@ -2,7 +2,13 @@ import Box from "@mui/material/Box";
 import Chip from "@mui/material/Chip";
 import Grid from "@mui/material/Grid";
 import Grow from "@mui/material/Grow";
+import Typography from "@mui/material/Typography";
 import { useTheme } from "@mui/material/styles";
+import { useMemo } from "react";
+import {
+  filterCamerasBySource,
+  useSourceFilterStore,
+} from "stores/SourceFilterStore";
 
 import { CameraCard } from "components/camera/CameraCard";
 import {
@@ -17,6 +23,12 @@ export function CameraPickerGrid() {
   const { toggleCamera, selectionOrder } = useCameraStore();
   const camerasAll = useCamerasAll();
   const filteredCameras = useFilteredCameras();
+  const sourceFilter = useSourceFilterStore((state) => state.sourceFilter);
+
+  const visibleCameras = useMemo(
+    () => filterCamerasBySource(camerasAll.combinedData, sourceFilter),
+    [camerasAll.combinedData, sourceFilter],
+  );
 
   const handleCameraClick = (
     event: React.MouseEvent<HTMLButtonElement, MouseEvent>,
@@ -32,11 +44,23 @@ export function CameraPickerGrid() {
     return index !== -1 ? index + 1 : null;
   };
 
+  const visibleCameraIds = Object.keys(visibleCameras).sort();
+
+  if (visibleCameraIds.length === 0) {
+    return (
+      <Box sx={{ py: 4, textAlign: "center" }}>
+        <Typography variant="body1" color="text.secondary">
+          {sourceFilter === "nvr"
+            ? "No NVR / DVR channels configured"
+            : "No standalone cameras configured"}
+        </Typography>
+      </Box>
+    );
+  }
+
   return (
     <Grid container spacing={0.5}>
-      {Object.keys(camerasAll.combinedData)
-        .sort()
-        .map((camera_identifier) => {
+      {visibleCameraIds.map((camera_identifier) => {
           const selectionNumber = getSelectionOrder(camera_identifier);
           const isSelected =
             filteredCameras &&
@@ -66,7 +90,7 @@ export function CameraPickerGrid() {
                     ) =>
                       handleCameraClick(
                         event,
-                        camerasAll.combinedData[camera_identifier],
+                        visibleCameras[camera_identifier],
                       )
                     }
                     border={

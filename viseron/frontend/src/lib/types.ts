@@ -204,9 +204,12 @@ export interface RecordingsCamera {
   };
 }
 
+export type CameraSourceType = "camera" | "nvr";
+
 export interface Camera {
   identifier: string;
   name: string;
+  source_type?: CameraSourceType;
   width: number;
   height: number;
   access_token: string;
@@ -243,6 +246,7 @@ export interface Cameras {
 export interface FailedCamera {
   identifier: string;
   name: string;
+  source_type?: CameraSourceType;
   width: number;
   height: number;
   mainstream: {
