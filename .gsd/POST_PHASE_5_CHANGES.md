@@ -141,3 +141,10 @@ This document tracks all changes made in `viseron/` **after Phase 5 (`89eb9ad8`)
    - **Verified:** Only 1 React chunk (eact-vendor-*.js) emitted; Playwright headless Edge verified http://localhost:8888/ renders ROOT_HTML_LEN 40613 with 0 page errors.
    - **Installer Note (Phase 6):** Always run 
 pm run build with this ite.config.ts before packaging iseron/frontend/dist/.
+
+18. **Root 
+pm run dev launcher (package.json, scripts/dev.mjs)**
+   - **Files:** `package.json`, `scripts/dev.mjs`
+   - **Why:** Let developers start TNS Surveillance from workspace root with 
+pm run dev instead of typing the full cd viseron; python -m tns command.
+   - **Change:** Added root package.json (dev, dev:ui, uild, 	est:ui) and cross-platform scripts/dev.mjs that auto-probes TNS_PYTHON, .venv, and PATH for a working Python with TNS dependencies and launches python -m tns inside iseron/.
