@@ -31,7 +31,7 @@ from tns.helpers.notifications import (
     set_notifications_paused,
 )
 from tns.helpers.recording_config import apply_recording_defaults_to_camera
-from tns.reload import reload_config
+from tns.reload import reload_config, retry_camera_domains
 
 if TYPE_CHECKING:
     from tns import TNS
@@ -366,6 +366,18 @@ class CamerasAPIHandler(BaseAPIHandler):
             "json_body_schema": UPDATE_CREDENTIALS_SCHEMA,
         },
         {
+            "path_pattern": r"/cameras/retry",
+            "supported_methods": ["POST"],
+            "method": "post_retry_all_cameras_endpoint",
+            "requires_role": [Role.ADMIN],
+        },
+        {
+            "path_pattern": r"/cameras/(?P<camera_identifier>[A-Za-z0-9_]+)/retry",
+            "supported_methods": ["POST"],
+            "method": "post_retry_camera_endpoint",
+            "requires_role": [Role.ADMIN],
+        },
+        {
             "path_pattern": r"/cameras/failed",
             "supported_methods": ["GET"],
             "method": "get_failed_cameras_endpoint",
@@ -499,6 +511,63 @@ class CamerasAPIHandler(BaseAPIHandler):
                 "identifier": result["identifier"],
                 "name": result["name"],
                 "message": f"Credentials for '{result['name']}' updated",
+            }
+        )
+
+    async def post_retry_all_cameras_endpoint(self) -> None:
+        """Retry connections for all offline, stopped, or failed cameras."""
+        try:
+            result = await self.run_in_executor(retry_camera_domains, self._vis, None)
+        except Exception as error:  # pylint: disable=broad-except
+            LOGGER.error("Failed retrying cameras: %s", error, exc_info=True)
+            self.response_error(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                reason="Failed retrying camera connections",
+            )
+            return
+
+        retried = result["retried"]
+        count = len(retried)
+        message = (
+            "All cameras are already connected"
+            if count == 0
+            else f"Retrying connection for {count} camera{'s' if count != 1 else ''}"
+        )
+        await self.response_success(
+            response={"retried": retried, "count": count, "message": message}
+        )
+
+    async def post_retry_camera_endpoint(self, camera_identifier: str) -> None:
+        """Retry connection for a single camera."""
+        try:
+            result = await self.run_in_executor(
+                retry_camera_domains, self._vis, [camera_identifier]
+            )
+        except Exception as error:  # pylint: disable=broad-except
+            LOGGER.error(
+                "Failed retrying camera %s: %s",
+                camera_identifier,
+                error,
+                exc_info=True,
+            )
+            self.response_error(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                reason=f"Failed retrying camera {camera_identifier}",
+            )
+            return
+
+        if camera_identifier in result["missing"]:
+            self.response_error(
+                HTTPStatus.NOT_FOUND,
+                reason=f"Camera '{camera_identifier}' not found",
+            )
+            return
+
+        await self.response_success(
+            response={
+                "identifier": camera_identifier,
+                "retried": result["retried"],
+                "message": f"Retrying connection for '{camera_identifier}'",
             }
         )
 

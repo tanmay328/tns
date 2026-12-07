@@ -1,4 +1,4 @@
-import { Add, DataBase } from "@carbon/icons-react";
+import { Add, DataBase, Renew } from "@carbon/icons-react";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import Container from "@mui/material/Container";
@@ -16,7 +16,11 @@ import { Loading } from "components/loading/Loading";
 import { useAuthContext } from "context/AuthContext";
 import { useHasCamerasConfigured } from "hooks/UseHasCamerasConfigured";
 import { useTitle } from "hooks/UseTitle";
-import { useCameras, useCamerasFailed } from "lib/api/cameras";
+import {
+  useCameras,
+  useCamerasFailed,
+  useRetryAllCameras,
+} from "lib/api/cameras";
 import { objHasValues } from "lib/helpers";
 
 function Cameras() {
@@ -27,6 +31,7 @@ function Cameras() {
   const { auth, user } = useAuthContext();
   const [addDialogOpen, setAddDialogOpen] = useState(false);
   const [addNvrDialogOpen, setAddNvrDialogOpen] = useState(false);
+  const retryAllCameras = useRetryAllCameras();
 
   const canManageCameras = !auth.enabled || user?.role === "admin";
   const existingCameraIds = useMemo(
@@ -115,6 +120,16 @@ function Cameras() {
           {showNotificationsButton ? <AllCamerasNotificationsButton /> : null}
           {canManageCameras ? (
             <>
+              <Button
+                variant="outlined"
+                size="small"
+                data-testid="retry-all-cameras-button"
+                startIcon={<Renew size={16} />}
+                disabled={retryAllCameras.isPending}
+                onClick={() => retryAllCameras.mutate()}
+              >
+                {retryAllCameras.isPending ? "Retrying..." : "Retry All"}
+              </Button>
               <Button
                 variant="outlined"
                 size="small"

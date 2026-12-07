@@ -1,4 +1,5 @@
-import { DocumentVideo, Error, SettingsEdit } from "@carbon/icons-react";
+import { DocumentVideo, Error, Renew, SettingsEdit } from "@carbon/icons-react";
+import Button from "@mui/material/Button";
 import Card from "@mui/material/Card";
 import CardActionArea from "@mui/material/CardActionArea";
 import CardActions from "@mui/material/CardActions";
@@ -9,6 +10,8 @@ import { useTheme } from "@mui/material/styles";
 
 import { CardActionButtonLink } from "components/CardActionButton";
 import { EditCredentialsButton } from "components/camera/EditCredentialsDialog";
+import { useAuthContext } from "context/AuthContext";
+import { useRetryCamera } from "lib/api/cameras";
 import * as types from "lib/types";
 
 interface FailedCameraCardProps {
@@ -26,6 +29,9 @@ export function FailedCameraCard({
   onClick,
 }: FailedCameraCardProps) {
   const theme = useTheme();
+  const { auth, user } = useAuthContext();
+  const retryCamera = useRetryCamera();
+  const canManageCameras = !auth.enabled || user?.role === "admin";
 
   return (
     <Card
@@ -103,6 +109,18 @@ export function FailedCameraCard({
             target={`/recordings/${failedCamera.identifier}`}
             startIcon={<DocumentVideo size={16} />}
           />
+          {canManageCameras ? (
+            <Button
+              size="small"
+              variant="outlined"
+              data-testid="camera-retry-button"
+              startIcon={<Renew size={16} />}
+              disabled={retryCamera.isPending}
+              onClick={() => retryCamera.mutate(failedCamera.identifier)}
+            >
+              Retry
+            </Button>
+          ) : null}
           <EditCredentialsButton
             cameraIdentifier={failedCamera.identifier}
             cameraName={failedCamera.name}
