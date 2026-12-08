@@ -132,31 +132,43 @@ def test_add_nvr_channels_to_config_bulk_writes_and_skips_duplicates(tmp_path) -
         encoding="utf-8",
     )
 
-    result = _add_nvr_channels_to_config(
-        str(cfg_path),
-        {
-            "nvr_name": "Hik NVR",
-            "identifier_prefix": "hik_nvr",
-            "brand": "hikvision",
-            "host": "192.168.1.100",
-            "port": 554,
-            "stream_format": "rtsp",
-            "path_template": "/Streaming/Channels/{ch}01",
-            "substream_path_template": "/Streaming/Channels/{ch}02",
-            "use_substream": True,
-            "username": "admin",
-            "password": "Pass@123",
-            "channels": [
-                {"channel": 1, "name": "Gate"},
-                {"channel": 2, "name": "Lobby"},
-                {"channel": 3, "name": "Parking"},
-            ],
-            "enable_go2rtc": True,
-            "motion_detector": "background_subtractor",
-            "enable_yolo": False,
-        },
-    )
+    with patch(
+        "tns.components.webserver.api.v1.nvr.resolve_onvif_port",
+        return_value=8899,
+    ) as mock_resolve:
+        result = _add_nvr_channels_to_config(
+            str(cfg_path),
+            {
+                "nvr_name": "Hik NVR",
+                "identifier_prefix": "hik_nvr",
+                "brand": "hikvision",
+                "host": "192.168.1.100",
+                "port": 554,
+                "stream_format": "rtsp",
+                "path_template": "/Streaming/Channels/{ch}01",
+                "substream_path_template": "/Streaming/Channels/{ch}02",
+                "use_substream": True,
+                "username": "admin",
+                "password": "Pass@123",
+                "channels": [
+                    {"channel": 1, "name": "Gate"},
+                    {"channel": 2, "name": "Lobby"},
+                    {"channel": 3, "name": "Parking"},
+                ],
+                "enable_go2rtc": True,
+                "motion_detector": "background_subtractor",
+                "enable_yolo": False,
+            },
+        )
 
+    mock_resolve.assert_called_once_with(
+        "192.168.1.100",
+        port="auto",
+        username="admin",
+        password="Pass@123",
+    )
+    assert result["onvif_enabled"] is True
+    assert result["onvif_port"] == 8899
     assert [c["identifier"] for c in result["added"]] == ["hik_nvr_ch2", "hik_nvr_ch3"]
     assert [c["identifier"] for c in result["skipped"]] == ["hik_nvr_ch1"]
 
@@ -175,6 +187,16 @@ def test_add_nvr_channels_to_config_bulk_writes_and_skips_duplicates(tmp_path) -
     ]
     assert "hik_nvr_ch2" in loaded["nvr"]
     assert "hik_nvr_ch3" in loaded["nvr"]
+    assert loaded["onvif"]["cameras"]["hik_nvr_ch2"] == {
+        "port": 8899,
+        "username": "admin",
+        "password": "Pass@123",
+    }
+    assert loaded["onvif"]["cameras"]["hik_nvr_ch3"] == {
+        "port": 8899,
+        "username": "admin",
+        "password": "Pass@123",
+    }
 
 
 class TestNvrAPI(TestAppBaseAuth):
@@ -237,6 +259,10 @@ class TestNvrAPI(TestAppBaseAuth):
                 patch(
                     "tns.components.webserver.api.v1.nvr.reload_config"
                 ) as mock_reload,
+                patch(
+                    "tns.components.webserver.api.v1.nvr.resolve_onvif_port",
+                    return_value=8000,
+                ) as mock_resolve,
             ):
                 resp_bulk = self.fetch_with_auth(
                     "/api/v1/nvr/bulk",
@@ -255,4 +281,134 @@ class TestNvrAPI(TestAppBaseAuth):
                 assert resp_bulk.code == HTTPStatus.CREATED
                 bulk_data = json.loads(resp_bulk.body)
                 assert len(bulk_data["added"]) == 2
+                assert bulk_data["onvif_enabled"] is True
+                assert bulk_data["onvif_port"] == 8000
+                mock_resolve.assert_called_once()
                 mock_reload.assert_called_once()
+
+            with open(cfg_file, encoding="utf-8") as cfg_handle:
+                loaded = YAML(typ="safe").load(cfg_handle.read())
+            assert loaded["onvif"]["cameras"]["warehouse_nvr_ch1"] == {"port": 8000}
+            assert loaded["onvif"]["cameras"]["warehouse_nvr_ch2"] == {"port": 8000}
+
+    def test_nvr_bulk_per_channel_overrides_and_onvif_opt_out(self) -> None:
+        """Supports per-channel RTSP path overrides, ONVIF opt-out, and validation."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            cfg_file = f"{tmp_dir}/config.yaml"
+            with (
+                patch("tns.components.webserver.api.v1.nvr.CONFIG_PATH", cfg_file),
+                patch("tns.components.webserver.api.v1.nvr.reload_config"),
+            ):
+                resp_override = self.fetch_with_auth(
+                    "/api/v1/nvr/bulk",
+                    method="POST",
+                    body=json.dumps(
+                        {
+                            "nvr_name": "HQ NVR",
+                            "identifier_prefix": "hq_nvr",
+                            "host": "192.168.1.60",
+                            "port": 554,
+                            "path_template": "/Streaming/Channels/{ch}01",
+                            "substream_path_template": "/Streaming/Channels/{ch}02",
+                            "use_substream": True,
+                            "username": "nvr_user",
+                            "password": "nvr_password",
+                            "onvif_port": 8899,
+                            "onvif_username": "onvif_user",
+                            "onvif_password": "onvif_password",
+                            "channels": [
+                                {
+                                    "channel": 1,
+                                    "name": "Gate",
+                                    "path": "onvif/ch1_main",
+                                    "substream_path": "/onvif/ch1_sub",
+                                },
+                                {
+                                    "channel": 2,
+                                    "name": "Lobby",
+                                },
+                            ],
+                        }
+                    ),
+                )
+                assert resp_override.code == HTTPStatus.CREATED
+                override_data = json.loads(resp_override.body)
+                assert override_data["onvif_enabled"] is True
+                assert override_data["onvif_port"] == 8899
+
+                # enable_onvif=false skips probing and omits onvif entries.
+                with patch(
+                    "tns.components.webserver.api.v1.nvr.resolve_onvif_port"
+                ) as mock_resolve:
+                    resp_opt_out = self.fetch_with_auth(
+                        "/api/v1/nvr/bulk",
+                        method="POST",
+                        body=json.dumps(
+                            {
+                                "nvr_name": "Legacy DVR",
+                                "identifier_prefix": "legacy_dvr",
+                                "host": "192.168.1.61",
+                                "port": 554,
+                                "path_template": "/ch{ch}",
+                                "enable_onvif": False,
+                                "channels": [
+                                    {
+                                        "channel": 1,
+                                        "substream_path": "/onvif/legacy_sub1",
+                                    }
+                                ],
+                            }
+                        ),
+                    )
+                assert resp_opt_out.code == HTTPStatus.CREATED
+                opt_out_data = json.loads(resp_opt_out.body)
+                assert opt_out_data["onvif_enabled"] is False
+                assert opt_out_data["onvif_port"] is None
+                mock_resolve.assert_not_called()
+
+                resp_bad_port = self.fetch_with_auth(
+                    "/api/v1/nvr/bulk",
+                    method="POST",
+                    body=json.dumps(
+                        {
+                            "nvr_name": "Bad Port NVR",
+                            "host": "192.168.1.62",
+                            "path_template": "/ch{ch}",
+                            "onvif_port": "invalid",
+                            "channels": [{"channel": 1}],
+                        }
+                    ),
+                )
+                assert resp_bad_port.code == HTTPStatus.BAD_REQUEST
+
+            with open(cfg_file, encoding="utf-8") as cfg_handle:
+                loaded = YAML(typ="safe").load(cfg_handle.read())
+
+            assert loaded["ffmpeg"]["camera"]["hq_nvr_ch1"]["path"] == "/onvif/ch1_main"
+            assert (
+                loaded["ffmpeg"]["camera"]["hq_nvr_ch1"]["substream"]["path"]
+                == "/onvif/ch1_sub"
+            )
+            assert (
+                loaded["ffmpeg"]["camera"]["hq_nvr_ch2"]["path"]
+                == "/Streaming/Channels/201"
+            )
+            assert (
+                loaded["ffmpeg"]["camera"]["hq_nvr_ch2"]["substream"]["path"]
+                == "/Streaming/Channels/202"
+            )
+            assert loaded["onvif"]["cameras"]["hq_nvr_ch1"] == {
+                "port": 8899,
+                "username": "onvif_user",
+                "password": "onvif_password",
+            }
+            assert loaded["onvif"]["cameras"]["hq_nvr_ch2"] == {
+                "port": 8899,
+                "username": "onvif_user",
+                "password": "onvif_password",
+            }
+            assert (
+                loaded["ffmpeg"]["camera"]["legacy_dvr_ch1"]["substream"]["path"]
+                == "/onvif/legacy_sub1"
+            )
+            assert "legacy_dvr_ch1" not in loaded["onvif"]["cameras"]

@@ -64,24 +64,36 @@ def test_add_camera_to_config_writes_ffmpeg_nvr_motion_yolo_go2rtc(tmp_path) -> 
     cfg_path = tmp_path / "config.yaml"
     cfg_path.write_text("# header comment\nffmpeg:\n  camera: {}\n", encoding="utf-8")
 
-    result = _add_camera_to_config(
-        str(cfg_path),
-        {
-            "identifier": "camera_2",
-            "name": "Entrance Cam",
-            "host": "192.168.11.24",
-            "port": 554,
-            "path": "/video/live?channel=2&subtype=0",
-            "stream_format": "rtsp",
-            "username": "admin",
-            "password": "Tnspl@2026",
-            "substream_path": "/video/live?channel=2&subtype=1",
-            "enable_go2rtc": True,
-            "motion_detector": "background_subtractor",
-            "enable_yolo": True,
-        },
+    with patch(
+        "tns.components.webserver.api.v1.cameras.resolve_onvif_port",
+        return_value=8899,
+    ) as mock_resolve:
+        result = _add_camera_to_config(
+            str(cfg_path),
+            {
+                "identifier": "camera_2",
+                "name": "Entrance Cam",
+                "host": "192.168.11.24",
+                "port": 554,
+                "path": "/video/live?channel=2&subtype=0",
+                "stream_format": "rtsp",
+                "username": "admin",
+                "password": "Tnspl@2026",
+                "substream_path": "/video/live?channel=2&subtype=1",
+                "enable_go2rtc": True,
+                "motion_detector": "background_subtractor",
+                "enable_yolo": True,
+            },
+        )
+    mock_resolve.assert_called_once_with(
+        "192.168.11.24",
+        port="auto",
+        username="admin",
+        password="Tnspl@2026",
     )
     assert result["identifier"] == "camera_2"
+    assert result["onvif_enabled"] is True
+    assert result["onvif_port"] == 8899
     loaded = YAML(typ="safe").load(cfg_path.read_text(encoding="utf-8"))
     assert loaded["ffmpeg"]["camera"]["camera_2"]["name"] == "Entrance Cam"
     assert loaded["ffmpeg"]["camera"]["camera_2"]["substream"]["path"] == (
@@ -96,6 +108,11 @@ def test_add_camera_to_config_writes_ffmpeg_nvr_motion_yolo_go2rtc(tmp_path) -> 
     assert loaded["go2rtc"]["streams"]["camera_2"] == [
         "rtsp://admin:Tnspl%402026@192.168.11.24:554/video/live?channel=2&subtype=0"
     ]
+    assert loaded["onvif"]["cameras"]["camera_2"] == {
+        "port": 8899,
+        "username": "admin",
+        "password": "Tnspl@2026",
+    }
 
 
 class TestCamerasAddAPI(TestAppBaseAuth):
@@ -120,6 +137,10 @@ class TestCamerasAddAPI(TestAppBaseAuth):
                 patch(
                     "tns.components.webserver.api.v1.cameras.reload_config"
                 ) as mock_reload,
+                patch(
+                    "tns.components.webserver.api.v1.cameras.resolve_onvif_port",
+                    return_value=8899,
+                ) as mock_resolve,
             ):
                 with (
                     patch(
@@ -151,6 +172,10 @@ class TestCamerasAddAPI(TestAppBaseAuth):
                     body=json.dumps(payload),
                 )
                 assert resp_ok.code == HTTPStatus.CREATED
+                resp_data = json.loads(resp_ok.body)
+                assert resp_data["onvif_enabled"] is True
+                assert resp_data["onvif_port"] == 8899
+                mock_resolve.assert_called_once()
                 mock_reload.assert_called_once()
 
                 resp_dup = self.fetch_with_auth(
@@ -159,3 +184,86 @@ class TestCamerasAddAPI(TestAppBaseAuth):
                     body=json.dumps(payload),
                 )
                 assert resp_dup.code == HTTPStatus.CONFLICT
+
+    def test_post_cameras_onvif_explicit_port_opt_out_and_validation(self) -> None:
+        """Supports explicit onvif_port override, enable_onvif=false, and validation."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            cfg_file = f"{tmp_dir}/config.yaml"
+            with (
+                patch("tns.components.webserver.api.v1.cameras.CONFIG_PATH", cfg_file),
+                patch("tns.components.webserver.api.v1.cameras.reload_config"),
+            ):
+                # Explicit onvif_port=8000 needs no network mocking and persists 8000.
+                resp_explicit = self.fetch_with_auth(
+                    "/api/v1/cameras",
+                    method="POST",
+                    body=json.dumps(
+                        {
+                            "identifier": "cam_explicit",
+                            "name": "Explicit Port Cam",
+                            "host": "192.168.11.30",
+                            "port": 554,
+                            "path": "/stream1",
+                            "username": "rtsp_user",
+                            "password": "rtsp_password",
+                            "onvif_port": 8000,
+                            "onvif_username": "onvif_admin",
+                            "onvif_password": "onvif_password",
+                        }
+                    ),
+                )
+                assert resp_explicit.code == HTTPStatus.CREATED
+                explicit_data = json.loads(resp_explicit.body)
+                assert explicit_data["onvif_enabled"] is True
+                assert explicit_data["onvif_port"] == 8000
+
+                # enable_onvif=false skips probing and omits onvif.cameras entry.
+                with patch(
+                    "tns.components.webserver.api.v1.cameras.resolve_onvif_port"
+                ) as mock_resolve:
+                    resp_opt_out = self.fetch_with_auth(
+                        "/api/v1/cameras",
+                        method="POST",
+                        body=json.dumps(
+                            {
+                                "identifier": "cam_no_onvif",
+                                "name": "No ONVIF Cam",
+                                "host": "192.168.11.31",
+                                "port": 554,
+                                "path": "/stream1",
+                                "enable_onvif": False,
+                            }
+                        ),
+                    )
+                assert resp_opt_out.code == HTTPStatus.CREATED
+                opt_out_data = json.loads(resp_opt_out.body)
+                assert opt_out_data["onvif_enabled"] is False
+                assert opt_out_data["onvif_port"] is None
+                mock_resolve.assert_not_called()
+
+                # Invalid onvif_port returns 400 Bad Request.
+                for bad_port in ("bad_port", 70000, -1, True):
+                    resp_bad = self.fetch_with_auth(
+                        "/api/v1/cameras",
+                        method="POST",
+                        body=json.dumps(
+                            {
+                                "identifier": "cam_bad_port",
+                                "name": "Bad Port Cam",
+                                "host": "192.168.11.32",
+                                "port": 554,
+                                "path": "/stream1",
+                                "onvif_port": bad_port,
+                            }
+                        ),
+                    )
+                    assert resp_bad.code == HTTPStatus.BAD_REQUEST
+
+            with open(cfg_file, encoding="utf-8") as cfg_handle:
+                loaded = YAML(typ="safe").load(cfg_handle.read())
+            assert loaded["onvif"]["cameras"]["cam_explicit"] == {
+                "port": 8000,
+                "username": "onvif_admin",
+                "password": "onvif_password",
+            }
+            assert "cam_no_onvif" not in loaded["onvif"]["cameras"]

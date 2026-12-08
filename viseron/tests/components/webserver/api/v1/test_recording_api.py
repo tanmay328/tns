@@ -51,6 +51,14 @@ def mock_storage_for_recording_api() -> Iterator[None]:
         patch("tns.components.storage.config._check_path_exists"),
         patch("tns.components.storage.setup", side_effect=_fake_storage_setup),
         patch.object(TNS, "start_event_writer"),
+        patch(
+            "tns.components.webserver.api.v1.cameras.resolve_onvif_port",
+            return_value=80,
+        ),
+        patch(
+            "tns.components.webserver.api.v1.nvr.resolve_onvif_port",
+            return_value=80,
+        ),
     ):
         yield
 
