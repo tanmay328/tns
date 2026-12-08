@@ -1,4 +1,4 @@
-import { Close, Play, Time, TrashCan } from "@carbon/icons-react";
+import { Close, Download, Play, Time, TrashCan } from "@carbon/icons-react";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import Card from "@mui/material/Card";
@@ -33,6 +33,16 @@ const HlsVodPlayer = lazy(
   () => import("components/player/hlsplayer/HlsVodPlayer"),
 );
 
+const RECORDING_FORMAT_LABELS: Record<
+  NonNullable<types.ContinuousRecordingBlock["recording_format"]>,
+  string
+> = {
+  h265_plus: "H.265+",
+  h265: "H.265",
+  mp4: "MP4 (H.264)",
+  copy: "Original",
+};
+
 interface ContinuousRecordingCardProps {
   camera: types.Camera | types.FailedCamera;
   block: types.ContinuousRecordingBlock;
@@ -52,6 +62,10 @@ export default function ContinuousRecordingCard({
   const timeRange = formatBlockTimeRange(block);
   const durationLabel = formatDuration(block.duration_seconds);
   const sizeLabel = formatBytes(block.size_bytes);
+  const formatLabel = block.recording_format
+    ? RECORDING_FORMAT_LABELS[block.recording_format]
+    : null;
+  const hasDirectMp4 = Boolean(block.consolidated && block.video_url);
   const timelineHref = `/events?tab=timeline&date=${encodeURIComponent(block.date)}&camera=${encodeURIComponent(camera.identifier)}`;
 
   return (
@@ -180,6 +194,32 @@ export default function ContinuousRecordingCard({
             variant="outlined"
             color="info"
           />
+          {formatLabel ? (
+            <Chip
+              label={formatLabel}
+              size="small"
+              variant="outlined"
+              color="primary"
+              data-testid={`continuous-format-chip-${block.id}`}
+            />
+          ) : null}
+          {block.consolidated === true ? (
+            <Chip
+              label="1h MP4"
+              size="small"
+              variant="outlined"
+              color="success"
+              data-testid={`continuous-consolidated-chip-${block.id}`}
+            />
+          ) : block.consolidated === false ? (
+            <Chip
+              label="Live Hour"
+              size="small"
+              variant="outlined"
+              color="warning"
+              data-testid={`continuous-live-chip-${block.id}`}
+            />
+          ) : null}
         </Stack>
       </CardContent>
 
@@ -266,41 +306,97 @@ export default function ContinuousRecordingCard({
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
+            gap: 1,
+            flexWrap: "wrap",
             pr: 1,
           }}
         >
-          <Stack direction="row" spacing={1} alignItems="center">
+          <Stack
+            direction="row"
+            spacing={1}
+            alignItems="center"
+            flexWrap="wrap"
+            useFlexGap
+          >
             <Chip label="24/7" size="small" color="success" variant="outlined" />
+            {formatLabel ? (
+              <Chip
+                label={formatLabel}
+                size="small"
+                color="primary"
+                variant="outlined"
+              />
+            ) : null}
+            {block.consolidated === true ? (
+              <Chip
+                label="1h MP4"
+                size="small"
+                color="success"
+                variant="outlined"
+              />
+            ) : null}
             <Typography variant="h6" component="span">
               {camera.name} — {block.date} ({timeRange})
             </Typography>
           </Stack>
-          <IconButton
-            aria-label="Close player"
-            onClick={() => setPlayerOpen(false)}
-          >
-            <Close size={20} />
-          </IconButton>
+          <Stack direction="row" spacing={1} alignItems="center">
+            {hasDirectMp4 && block.video_url ? (
+              <Button
+                component="a"
+                href={block.video_url}
+                download
+                size="small"
+                variant="outlined"
+                startIcon={<Download size={16} />}
+                data-testid="continuous-download-mp4-button"
+              >
+                Download MP4
+              </Button>
+            ) : null}
+            <IconButton
+              aria-label="Close player"
+              onClick={() => setPlayerOpen(false)}
+            >
+              <Close size={20} />
+            </IconButton>
+          </Stack>
         </DialogTitle>
         <DialogContent sx={{ p: 0 }}>
           {playerOpen ? (
-            <Suspense
-              fallback={
-                <VideoPlayerPlaceholder
-                  aspectRatio={
-                    camera.mainstream.width / camera.mainstream.height
-                  }
-                />
-              }
-            >
-              <HlsVodPlayer
-                key={block.id}
-                camera={camera}
-                recording={block}
+            hasDirectMp4 && block.video_url ? (
+              <video
+                data-testid="continuous-mp4-video"
+                src={block.video_url}
                 poster={block.thumbnail_path}
+                controls
                 autoPlay
+                playsInline
+                style={{
+                  width: "100%",
+                  maxHeight: "75vh",
+                  backgroundColor: "#000",
+                  display: "block",
+                }}
               />
-            </Suspense>
+            ) : (
+              <Suspense
+                fallback={
+                  <VideoPlayerPlaceholder
+                    aspectRatio={
+                      camera.mainstream.width / camera.mainstream.height
+                    }
+                  />
+                }
+              >
+                <HlsVodPlayer
+                  key={block.id}
+                  camera={camera}
+                  recording={block}
+                  poster={block.thumbnail_path}
+                  autoPlay
+                />
+              </Suspense>
+            )
           ) : null}
         </DialogContent>
       </Dialog>

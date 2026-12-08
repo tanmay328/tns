@@ -26,12 +26,14 @@ from tns.components.storage.const import (
 )
 from tns.components.storage.models import Files, Recordings
 from tns.components.webserver.auth import Role, User
+from tns.domains.camera.const import CONFIG_RECORDER
 from tns.domains.camera.recorder import (
     RecorderBase,
     delete_all_recordings,
     delete_continuous_segments,
     get_continuous_recordings,
 )
+from tns.helpers.platform import to_files_url
 
 from tests.common import MockCamera
 from tests.components.webserver.common import TestAppBaseAuth, TestAppBaseNoAuth
@@ -248,6 +250,9 @@ class TestContinuousRecordingHelpers:
         assert blk["duration_seconds"] == pytest.approx(12.5)
         assert blk["segment_count"] == 2
         assert blk["size_bytes"] == 9000
+        assert blk["consolidated"] is False
+        assert blk["video_url"] is None
+        assert blk["recording_format"] == "copy"
         assert blk["hls_url"] == (
             f"/tns/api/v1/hls/cam1/index.m3u8"
             f"?start_timestamp={expected_start}&end_timestamp={expected_end}"
@@ -424,6 +429,9 @@ class TestContinuousRecordingHelpers:
             assert block["segment_count"] == 2
             assert block["size_bytes"] == 8192
             assert block["duration_seconds"] == pytest.approx(10.0)
+            assert block["consolidated"] is False
+            assert block["video_url"] is None
+            assert block["recording_format"] == "copy"
 
             deleted = delete_continuous_segments(
                 get_db_session,
@@ -686,6 +694,47 @@ class TestContinuousAndDeleteAllAPI(TestAppBaseNoAuth):
 
         self._seed_sample_data()
 
+        # Configure cam1 with h265_plus and cam2 with mp4; seed one consolidated
+        # hourly file on cam2 for 2025-08-10 08:00 UTC.
+        self.cam1.config = {
+            CONFIG_RECORDER: {
+                "codec": "libx265",
+                "output_args": [
+                    "-preset",
+                    "faster",
+                    "-crf",
+                    "28",
+                    "-tag:v",
+                    "hvc1",
+                    "-x265-params",
+                    "keyint=150:min-keyint=25:scenecut=40:bframes=4",
+                ],
+            }
+        }
+        self.cam2.config = {
+            CONFIG_RECORDER: {
+                "codec": "libx264",
+                "output_args": ["-preset", "veryfast", "-crf", "23"],
+            }
+        }
+        hourly_path = _touch_file(
+            os.path.join(self.tmp_dir.name, "cam2", "2025-08-10_08-00.mp4")
+        )
+        t_hourly = datetime.datetime(
+            2025, 8, 10, 8, 0, 0, tzinfo=datetime.timezone.utc
+        )
+        with self.db_sessionmaker() as session:
+            _insert_segment(
+                session,
+                camera_identifier="cam2",
+                path=hourly_path,
+                filename="2025-08-10_08-00.mp4",
+                orig_ctime=t_hourly,
+                duration=3600.0,
+                size=52428800,
+            )
+            session.commit()
+
         all_resp = self.fetch(
             "/api/v1/recordings/continuous", headers={"X-Client-UTC-Offset": "0"}
         )
@@ -693,7 +742,23 @@ class TestContinuousAndDeleteAllAPI(TestAppBaseNoAuth):
         all_data = json.loads(all_resp.body)
         assert list(all_data["cam1"].keys()) == ["2025-08-11", "2025-08-10"]
         assert [b["hour"] for b in all_data["cam1"]["2025-08-10"]] == [11, 9]
-        assert list(all_data["cam2"].keys()) == ["2025-08-11"]
+        assert list(all_data["cam2"].keys()) == ["2025-08-11", "2025-08-10"]
+
+        cam1_block = all_data["cam1"]["2025-08-10"][0]
+        assert cam1_block["consolidated"] is False
+        assert cam1_block["video_url"] is None
+        assert cam1_block["recording_format"] == "h265_plus"
+
+        cam2_consolidated = all_data["cam2"]["2025-08-10"][0]
+        assert cam2_consolidated["consolidated"] is True
+        assert cam2_consolidated["video_url"] == to_files_url("", hourly_path)
+        assert cam2_consolidated["recording_format"] == "mp4"
+        assert cam2_consolidated["segment_count"] == 1
+
+        cam2_uncompacted = all_data["cam2"]["2025-08-11"][0]
+        assert cam2_uncompacted["consolidated"] is False
+        assert cam2_uncompacted["video_url"] is None
+        assert cam2_uncompacted["recording_format"] == "mp4"
 
         date_resp = self.fetch(
             "/api/v1/recordings/continuous?date=2025-08-10",
@@ -702,13 +767,16 @@ class TestContinuousAndDeleteAllAPI(TestAppBaseNoAuth):
         assert date_resp.code == HTTPStatus.OK
         date_data = json.loads(date_resp.body)
         assert list(date_data["cam1"].keys()) == ["2025-08-10"]
-        assert date_data["cam2"] == {}
+        assert list(date_data["cam2"].keys()) == ["2025-08-10"]
+        assert date_data["cam2"]["2025-08-10"][0]["consolidated"] is True
 
         cam_resp = self.fetch(
             "/api/v1/recordings/continuous/cam1", headers={"X-Client-UTC-Offset": "0"}
         )
         assert cam_resp.code == HTTPStatus.OK
-        assert list(json.loads(cam_resp.body).keys()) == ["2025-08-11", "2025-08-10"]
+        cam1_body = json.loads(cam_resp.body)
+        assert list(cam1_body.keys()) == ["2025-08-11", "2025-08-10"]
+        assert cam1_body["2025-08-11"][0]["recording_format"] == "h265_plus"
 
         cam_date_resp = self.fetch(
             "/api/v1/recordings/continuous/cam1/2025-08-10",

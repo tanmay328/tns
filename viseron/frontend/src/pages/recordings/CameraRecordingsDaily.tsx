@@ -5,11 +5,19 @@ import Container from "@mui/material/Container";
 import Divider from "@mui/material/Divider";
 import Grid from "@mui/material/Grid";
 import Grow from "@mui/material/Grow";
+import Paper from "@mui/material/Paper";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 import { Dayjs } from "dayjs";
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
+import {
+  RECORDING_TYPE_FILTER_LABELS,
+  countRecordingsByType,
+  includesContinuousRecordings,
+  matchesEventRecordingType,
+  useRecordingTypeFilterStore,
+} from "stores/RecordingTypeFilterStore";
 import ServerDown from "svg/undraw/server_down.svg?react";
 import VoidSvg from "svg/undraw/void.svg?react";
 
@@ -19,6 +27,7 @@ import { Loading } from "components/loading/Loading";
 import ContinuousRecordingCard from "components/recording/ContinuousRecordingCard";
 import RecordingCard from "components/recording/RecordingCard";
 import { RecordingHeaderDaily } from "components/recording/RecordingHeaderDaily";
+import { RecordingTypeFilter } from "components/recording/RecordingTypeFilter";
 import {
   formatContinuousHours,
   summarizeContinuousBlocks,
@@ -55,6 +64,12 @@ function CameraRecordingsDaily() {
 
   const canDelete = !user || user.role === "admin" || user.role === "write";
   const deleteRecording = useDeleteRecording();
+  const recordingTypeFilter = useRecordingTypeFilterStore(
+    (state) => state.recordingTypeFilter,
+  );
+  const setRecordingTypeFilter = useRecordingTypeFilterStore(
+    (state) => state.setRecordingTypeFilter,
+  );
 
   const recordingsQuery = useRecordings({
     camera_identifier,
@@ -116,35 +131,22 @@ function CameraRecordingsDaily() {
 
   const totalVideos = allRecordings.length;
 
-  const filteredRecordings =
+  const timeFilteredEventKeys =
     startTime && endTime
       ? allRecordings.filter((recording) => {
           const recordingData = eventRecordingsMap[recording];
           const recordingTime = getDayjsFromDateTimeString(
             recordingData.start_time,
           );
-          const timeMatch =
+          return (
             (recordingTime.isAfter(startTime) ||
               recordingTime.isSame(startTime)) &&
-            (recordingTime.isBefore(endTime) || recordingTime.isSame(endTime));
-
-          const triggerTypeMatch =
-            triggerTypeFilter.length === 0 ||
-            (recordingData.trigger_type &&
-              triggerTypeFilter.includes(recordingData.trigger_type));
-
-          return timeMatch && triggerTypeMatch;
-        })
-      : allRecordings.filter((recording) => {
-          const recordingData = eventRecordingsMap[recording];
-          return (
-            triggerTypeFilter.length === 0 ||
-            (recordingData.trigger_type &&
-              triggerTypeFilter.includes(recordingData.trigger_type))
+            (recordingTime.isBefore(endTime) || recordingTime.isSame(endTime))
           );
-        });
+        })
+      : allRecordings;
 
-  const filteredContinuousBlocks = (
+  const timeFilteredContinuousBlocks = (
     startTime && endTime
       ? continuousBlocks.filter((block) => {
           const blockStart = getDayjsFromDateTimeString(block.start_time);
@@ -155,6 +157,32 @@ function CameraRecordingsDaily() {
   )
     .slice()
     .sort((a, b) => b.start_timestamp - a.start_timestamp);
+
+  const typeFilterCounts = countRecordingsByType(
+    timeFilteredEventKeys.map((key) => eventRecordingsMap[key]),
+    timeFilteredContinuousBlocks,
+  );
+
+  const filteredRecordings = timeFilteredEventKeys.filter((recording) => {
+    const recordingData = eventRecordingsMap[recording];
+    const modeMatch = matchesEventRecordingType(
+      recordingData,
+      recordingTypeFilter,
+    );
+    const triggerTypeMatch =
+      triggerTypeFilter.length === 0 ||
+      Boolean(
+        recordingData.trigger_type &&
+        triggerTypeFilter.includes(recordingData.trigger_type),
+      );
+    return modeMatch && triggerTypeMatch;
+  });
+
+  const filteredContinuousBlocks = includesContinuousRecordings(
+    recordingTypeFilter,
+  )
+    ? timeFilteredContinuousBlocks
+    : [];
 
   const continuousSummary = summarizeContinuousBlocks(filteredContinuousBlocks);
   const displayDate = getDisplayDateStringFromDayjs(
@@ -218,6 +246,10 @@ function CameraRecordingsDaily() {
         deleteDayPending={deleteRecording.isPending}
       />
 
+      <Box sx={{ mt: 1, mb: 1.5 }}>
+        <RecordingTypeFilter counts={typeFilterCounts} />
+      </Box>
+
       {canDelete ? (
         <ConfirmDeleteDialog
           open={deleteDayOpen}
@@ -239,7 +271,40 @@ function CameraRecordingsDaily() {
         />
       ) : null}
 
-      {continuousBlocks.length > 0 ? (
+      {filteredContinuousBlocks.length === 0 &&
+      filteredRecordings.length === 0 ? (
+        <Paper
+          variant="outlined"
+          data-testid="recording-type-filter-empty-state"
+          sx={{ p: 4, textAlign: "center", mt: 2, borderRadius: 2 }}
+        >
+          <Stack spacing={1.5} alignItems="center">
+            <Typography variant="h6" sx={{ fontWeight: 600 }}>
+              {recordingTypeFilter !== "all"
+                ? `No ${RECORDING_TYPE_FILTER_LABELS[recordingTypeFilter]} recordings found`
+                : "No recordings match the selected filters"}
+            </Typography>
+            <Typography variant="body2" color="text.secondary">
+              Try selecting another recording type or show all recordings for{" "}
+              {displayDate}.
+            </Typography>
+            <Button
+              variant="outlined"
+              size="small"
+              data-testid="show-all-recordings-button"
+              onClick={() => {
+                setRecordingTypeFilter("all");
+                setTriggerTypeFilter([]);
+                handleClearTimes();
+              }}
+            >
+              Show All Recordings
+            </Button>
+          </Stack>
+        </Paper>
+      ) : null}
+
+      {filteredContinuousBlocks.length > 0 ? (
         <Box sx={{ mb: 2 }} data-testid="continuous-recordings-section">
           <Stack
             direction={{ xs: "column", sm: "row" }}
@@ -294,37 +359,40 @@ function CameraRecordingsDaily() {
         </Box>
       ) : null}
 
-      {continuousBlocks.length > 0 && allRecordings.length > 0 ? (
+      {filteredContinuousBlocks.length > 0 && filteredRecordings.length > 0 ? (
         <Divider sx={{ my: 2 }} />
       ) : null}
 
-      {allRecordings.length > 0 ? (
+      {filteredRecordings.length > 0 ? (
         <Box data-testid="event-recordings-section">
-          {continuousBlocks.length > 0 ? (
+          {filteredContinuousBlocks.length > 0 ? (
             <Typography variant="h6" sx={{ fontWeight: 600, mb: 1 }}>
               Event Recordings ({filteredRecordings.length})
             </Typography>
           ) : null}
           <Grid container direction="row" spacing={1}>
-            {filteredRecordings.reverse().map((recording) => (
-              <Grow in appear key={recording}>
-                <Grid
-                  key={recording}
-                  size={{
-                    xs: 12,
-                    sm: 12,
-                    md: 6,
-                    lg: 4,
-                    xl: 3,
-                  }}
-                >
-                  <RecordingCard
-                    camera={cameraQuery.data}
-                    recording={eventRecordingsMap[recording]}
-                  />
-                </Grid>
-              </Grow>
-            ))}
+            {filteredRecordings
+              .slice()
+              .reverse()
+              .map((recording) => (
+                <Grow in appear key={recording}>
+                  <Grid
+                    key={recording}
+                    size={{
+                      xs: 12,
+                      sm: 12,
+                      md: 6,
+                      lg: 4,
+                      xl: 3,
+                    }}
+                  >
+                    <RecordingCard
+                      camera={cameraQuery.data}
+                      recording={eventRecordingsMap[recording]}
+                    />
+                  </Grid>
+                </Grow>
+              ))}
           </Grid>
         </Box>
       ) : null}

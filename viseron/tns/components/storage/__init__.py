@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import datetime
 import logging
 import os
 import pathlib
+import threading
 import time
 from typing import TYPE_CHECKING, Any, Literal, TypedDict, overload
 
 from alembic import command, script
 from alembic.config import Config
 from alembic.migration import MigrationContext
+from apscheduler.jobstores.base import JobLookupError
 from pydantic import TypeAdapter
 from sqlalchemy import select, text, update
 from sqlalchemy.exc import OperationalError
@@ -88,7 +91,8 @@ from tns.components.storage.util import (
 )
 from tns.const import EVENT_DOMAIN_REGISTERED, TNS_SIGNAL_STOPPING
 from tns.domains.camera.const import CONFIG_STORAGE, DOMAIN as CAMERA_DOMAIN
-from tns.exceptions import ComponentNotReady
+from tns.domains.camera.hourly_compactor import compact_completed_hours
+from tns.exceptions import ComponentNotReady, DomainNotRegisteredError
 from tns.helpers import utcnow
 from tns.helpers.logs import StreamToLogger
 
@@ -310,6 +314,12 @@ class Storage:
         self.cleanup_manager = CleanupManager(vis, self)
         self.cleanup_manager.start()
 
+        self._hourly_compaction_lock = threading.Lock()
+        self._hourly_compaction_job_id = "storage_hourly_segment_compactor"
+        self._hourly_compaction_startup_job_id = (
+            "storage_hourly_segment_compactor_startup"
+        )
+
         self.tier_check_worker = TierCheckWorker(
             vis, config.tier_check_cpu_limit, config.tier_check_workers
         )
@@ -353,6 +363,82 @@ class Storage:
             self._camera_registered,
         )
         self._vis.register_signal_handler(TNS_SIGNAL_STOPPING, self._shutdown)
+        self._schedule_hourly_compaction()
+
+    def _schedule_hourly_compaction(self) -> None:
+        """Schedule periodic and startup hourly segment compaction jobs."""
+        scheduler = getattr(self._vis, "background_scheduler", None)
+        if scheduler is None or not hasattr(scheduler, "add_job"):
+            return
+        try:
+            scheduler.add_job(
+                self.compact_all_cameras,
+                "interval",
+                minutes=5,
+                id=self._hourly_compaction_job_id,
+                name=self._hourly_compaction_job_id,
+                max_instances=1,
+                coalesce=True,
+                replace_existing=True,
+            )
+            startup_run_date = utcnow() + datetime.timedelta(seconds=20)
+            scheduler.add_job(
+                self.compact_all_cameras,
+                "date",
+                run_date=startup_run_date,
+                id=self._hourly_compaction_startup_job_id,
+                name=self._hourly_compaction_startup_job_id,
+                max_instances=1,
+                coalesce=True,
+                replace_existing=True,
+            )
+        except Exception:  # pylint: disable=broad-except
+            LOGGER.debug(
+                "Skipping hourly segment compaction scheduling", exc_info=True
+            )
+
+    def compact_all_cameras(self) -> dict[str, dict[str, int]]:
+        """Compact completed hourly segment buckets for all registered cameras."""
+        if self._get_session is None or self._vis.shutdown_event.is_set():
+            return {}
+        if not self._hourly_compaction_lock.acquire(blocking=False):
+            return {}
+
+        results: dict[str, dict[str, int]] = {}
+        try:
+            try:
+                cameras = self._vis.get_registered_identifiers(CAMERA_DOMAIN) or {}
+            except DomainNotRegisteredError:
+                cameras = {}
+
+            for camera_id, camera in cameras.items():
+                if self._vis.shutdown_event.is_set():
+                    break
+                segments_folder = getattr(camera, "segments_folder", None)
+                if not segments_folder:
+                    try:
+                        segments_folder = self.get_segments_path(camera)
+                    except Exception:  # pylint: disable=broad-except
+                        LOGGER.debug(
+                            "Could not resolve segments_folder for camera %s",
+                            camera_id,
+                            exc_info=True,
+                        )
+                        continue
+                try:
+                    results[camera_id] = compact_completed_hours(
+                        self.get_session,
+                        camera_id,
+                        segments_folder,
+                        temporary_files_meta=self.temporary_files_meta,
+                    )
+                except Exception:  # pylint: disable=broad-except
+                    LOGGER.exception(
+                        "Hourly segment compaction failed for camera %s", camera_id
+                    )
+        finally:
+            self._hourly_compaction_lock.release()
+        return results
 
     def _get_alembic_config(self) -> Config:
         base_path = pathlib.Path(__file__).parent.resolve()
@@ -770,6 +856,18 @@ class Storage:
 
     def _shutdown(self) -> None:
         """Shutdown."""
+        scheduler = getattr(self._vis, "background_scheduler", None)
+        if scheduler is not None and hasattr(scheduler, "remove_job"):
+            for job_id in (
+                self._hourly_compaction_job_id,
+                self._hourly_compaction_startup_job_id,
+            ):
+                try:
+                    scheduler.remove_job(job_id)
+                except JobLookupError:
+                    pass
+                except Exception:  # pylint: disable=broad-except
+                    LOGGER.debug("Failed removing compaction job %s", job_id)
         self._timelapse_render_manager.stop()
         self._timelapse_segment_encoder.stop()
         if self.engine:

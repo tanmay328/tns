@@ -909,7 +909,15 @@ class TestRecordingAPI(TestAppBaseAuth):
         loaded = YAML(typ="safe").load(
             raw_text.replace("!secret cam_1_pass", "secret_pw")
         )
+        # All existing cameras received exact h265_plus codec/output_args without
+        # forcing create_event_clip=True.
+        for existing_id in ("cam_1", "cam_2"):
+            existing_rec = loaded["ffmpeg"]["camera"][existing_id]["recorder"]
+            assert existing_rec["codec"] == "libx265"
+            assert existing_rec["create_event_clip"] is False
+            assert "-x265-params" in existing_rec["output_args"]
+
         new_rec = loaded["ffmpeg"]["camera"]["cam_h265_new"]["recorder"]
         assert new_rec["codec"] == "libx265"
-        assert new_rec["create_event_clip"] is True
+        assert "create_event_clip" not in new_rec
         assert "-x265-params" in new_rec["output_args"]

@@ -17,18 +17,11 @@ import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
 import { useTheme } from "@mui/material/styles";
 import { useState } from "react";
-import LazyLoad from "react-lazyload";
 import { Link } from "react-router-dom";
 
 import MutationIconButton from "components/buttons/MutationIconButton";
 import ConfirmDeleteDialog from "components/dialog/ConfirmDeleteDialog";
-import { getVideoElement } from "components/player/utils";
-import VideoPlayerPlaceholder from "components/player/videoplayer/VideoPlayerPlaceholder";
-import {
-  getAllContinuousBlocks,
-  getLatestContinuousBlock,
-  summarizeContinuousBlocks,
-} from "components/recording/utils";
+import { getLatestContinuousBlock } from "components/recording/utils";
 import { useAuthContext } from "context/AuthContext";
 import { useExportRecording } from "hooks/UseExportRecording";
 import { useCamera } from "lib/api/camera";
@@ -38,7 +31,7 @@ import {
   useDeleteRecording,
   useRecordings,
 } from "lib/api/recordings";
-import { formatBytes, objHasValues } from "lib/helpers";
+import { objHasValues } from "lib/helpers";
 import {
   getDayjsFromDateTimeString,
   getDisplayDateStringFromDayjs,
@@ -78,25 +71,23 @@ export default function RecordingCardLatest({
 
   const cameraQuery = useCamera(camera_identifier, failed);
 
+  const matchingEventDates: string[] = [];
   let recording: types.Recording | undefined;
-  if (
-    objHasValues<types.RecordingsCamera>(recordingsQuery.data) &&
-    objHasValues<types.RecordingsCamera>(
-      Object.values(recordingsQuery.data)[0],
-    ) &&
-    objHasValues<types.RecordingsCamera>(
-      Object.values(Object.values(recordingsQuery.data)[0])[0],
-    )
-  ) {
-    const recordingDate = Object.values(recordingsQuery.data)[0];
-    recording = Object.values(recordingDate)[0];
+  if (objHasValues<types.RecordingsCamera>(recordingsQuery.data)) {
+    Object.entries(recordingsQuery.data).forEach(([dateKey, dayMap]) => {
+      const dayRecordings = Object.values(dayMap ?? {});
+      if (dayRecordings.length > 0) {
+        matchingEventDates.push(dateKey);
+        dayRecordings.forEach((rec) => {
+          if (!recording || rec.start_timestamp > recording.start_timestamp) {
+            recording = rec;
+          }
+        });
+      }
+    });
   }
 
   const latestContinuous = getLatestContinuousBlock(continuousQuery.data);
-  const continuousSummary = summarizeContinuousBlocks(
-    getAllContinuousBlocks(continuousQuery.data),
-  );
-
   const hasEventRecording = objHasValues<types.Recording>(recording);
   const hasContinuousRecording = Boolean(latestContinuous);
   const hasAnyRecording = hasEventRecording || hasContinuousRecording;
@@ -113,23 +104,22 @@ export default function RecordingCardLatest({
       continuousQuery.status === "pending")
   ) {
     text = "Loading latest recording";
-  } else if (!hasAnyRecording) {
-    text = "No recordings found";
   }
 
   if (cameraQuery.isPending || !cameraQuery.data) {
     return null;
   }
 
-  const eventDates = recordingsQuery.data
-    ? Object.keys(recordingsQuery.data)
-    : [];
   const continuousDates = continuousQuery.data
-    ? Object.keys(continuousQuery.data)
+    ? Object.keys(continuousQuery.data).filter(
+        (dateKey) => (continuousQuery.data?.[dateKey]?.length ?? 0) > 0,
+      )
     : [];
-  const totalDays = new Set([...eventDates, ...continuousDates]).size;
+  const totalDays = new Set([...matchingEventDates, ...continuousDates]).size;
 
   const cameraRecordingsPath = `/recordings/${camera_identifier}`;
+  const previewSrc =
+    recording?.thumbnail_path || latestContinuous?.thumbnail_path || "";
 
   return (
     <Card
@@ -198,21 +188,7 @@ export default function RecordingCardLatest({
         </Stack>
       </CardContent>
       <CardMedia>
-        {hasEventRecording ? (
-          <LazyLoad
-            height={200}
-            placeholder={
-              <VideoPlayerPlaceholder
-                aspectRatio={
-                  cameraQuery.data.mainstream.width /
-                  cameraQuery.data.mainstream.height
-                }
-              />
-            }
-          >
-            {getVideoElement(cameraQuery.data, recording)}
-          </LazyLoad>
-        ) : hasContinuousRecording && latestContinuous ? (
+        {hasAnyRecording && previewSrc ? (
           <Box
             component={Link}
             to={cameraRecordingsPath}
@@ -225,12 +201,13 @@ export default function RecordingCardLatest({
               overflow: "hidden",
               backgroundColor: theme.palette.background.default,
               textDecoration: "none",
+              cursor: "pointer",
             }}
           >
             <Box
               component="img"
-              src={latestContinuous.thumbnail_path}
-              alt={`${cameraQuery.data.name} latest 24/7 continuous preview`}
+              src={previewSrc}
+              alt={`${cameraQuery.data.name} latest recording preview`}
               loading="lazy"
               sx={{
                 width: "100%",
@@ -239,25 +216,12 @@ export default function RecordingCardLatest({
                 display: "block",
               }}
             />
-            <Box
-              sx={{
-                position: "absolute",
-                bottom: 8,
-                left: 8,
-                px: 1,
-                py: 0.25,
-                borderRadius: 1,
-                backgroundColor: "rgba(0, 0, 0, 0.72)",
-                color: "#fff",
-              }}
-            >
-              <Typography variant="caption" sx={{ fontWeight: 600 }}>
-                24/7 Continuous • {formatBytes(continuousSummary.totalSizeBytes)}
-              </Typography>
-            </Box>
           </Box>
         ) : (
           <Box
+            component={Link}
+            to={cameraRecordingsPath}
+            aria-label={`Open recordings for ${cameraQuery.data.name}`}
             sx={{
               width: "100%",
               height: 200,
@@ -265,6 +229,7 @@ export default function RecordingCardLatest({
               alignItems: "center",
               justifyContent: "center",
               backgroundColor: theme.palette.background.default,
+              textDecoration: "none",
             }}
           >
             <FolderOff
@@ -298,15 +263,6 @@ export default function RecordingCardLatest({
                   })()}
                 </span>
               </Typography>
-              {hasContinuousRecording ? (
-                <Typography
-                  variant="caption"
-                  color="text.secondary"
-                  display="block"
-                >
-                  24/7: {formatBytes(continuousSummary.totalSizeBytes)}
-                </Typography>
-              ) : null}
             </Box>
           ) : hasContinuousRecording && latestContinuous ? (
             <Box>
@@ -320,13 +276,6 @@ export default function RecordingCardLatest({
                     return `${getDisplayDateStringFromDayjs(startDate)} - ${getTimeStringFromDayjs(startDate)}`;
                   })()}
                 </span>
-              </Typography>
-              <Typography
-                variant="caption"
-                color="text.secondary"
-                display="block"
-              >
-                {formatBytes(continuousSummary.totalSizeBytes)}
               </Typography>
             </Box>
           ) : (

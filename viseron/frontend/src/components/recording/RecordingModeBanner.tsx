@@ -47,11 +47,6 @@ export function RecordingModeBanner({
   const isCompact = variant === "compact";
   const eventsLabel =
     summary.events_retention_label || `${summary.events_retention_days}d`;
-  const continuousLabel =
-    summary.continuous_retention_label ||
-    (summary.continuous_enabled
-      ? `${summary.continuous_retention_days}d`
-      : "Off");
 
   return (
     <Paper
@@ -107,15 +102,6 @@ export function RecordingModeBanner({
               size="small"
               variant="outlined"
               label={`Events: ${eventsLabel}`}
-              sx={isCompact ? { height: 22, fontSize: "0.75rem" } : undefined}
-            />
-          </Tooltip>
-          <Tooltip title="24/7 continuous footage retention policy">
-            <Chip
-              size="small"
-              variant="outlined"
-              color={summary.continuous_enabled ? "primary" : "default"}
-              label={`24/7: ${continuousLabel}`}
               sx={isCompact ? { height: 22, fontSize: "0.75rem" } : undefined}
             />
           </Tooltip>

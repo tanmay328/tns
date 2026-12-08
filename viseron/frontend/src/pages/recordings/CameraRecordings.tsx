@@ -12,6 +12,13 @@ import Typography from "@mui/material/Typography";
 import { Dayjs } from "dayjs";
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
+import {
+  RECORDING_TYPE_FILTER_LABELS,
+  countRecordingsByType,
+  includesContinuousRecordings,
+  matchesEventRecordingType,
+  useRecordingTypeFilterStore,
+} from "stores/RecordingTypeFilterStore";
 import ServerDown from "svg/undraw/server_down.svg?react";
 import VoidSvg from "svg/undraw/void.svg?react";
 
@@ -21,6 +28,7 @@ import { Loading } from "components/loading/Loading";
 import ContinuousRecordingCard from "components/recording/ContinuousRecordingCard";
 import RecordingCard from "components/recording/RecordingCard";
 import { RecordingHeader } from "components/recording/RecordingHeader";
+import { RecordingTypeFilter } from "components/recording/RecordingTypeFilter";
 import {
   formatContinuousHours,
   summarizeContinuousBlocks,
@@ -56,6 +64,12 @@ function CameraRecordings() {
   const canDelete =
     !auth.enabled || user?.role === "admin" || user?.role === "write";
   const deleteRecording = useDeleteRecording();
+  const recordingTypeFilter = useRecordingTypeFilterStore(
+    (state) => state.recordingTypeFilter,
+  );
+  const setRecordingTypeFilter = useRecordingTypeFilterStore(
+    (state) => state.setRecordingTypeFilter,
+  );
 
   const recordingsQuery = useRecordings({
     camera_identifier,
@@ -144,6 +158,40 @@ function CameraRecordings() {
     ? getDisplayDateStringFromDayjs(getDayjsFromDateString(deleteDateTarget))
     : "";
 
+  const allEventsInDateRange = filteredDates.flatMap((date) =>
+    Object.values(recordingsQuery.data?.[date] ?? {}),
+  );
+  const allContinuousInDateRange = filteredDates.flatMap(
+    (date) => continuousQuery.data?.[date] ?? [],
+  );
+  const typeFilterCounts = countRecordingsByType(
+    allEventsInDateRange,
+    allContinuousInDateRange,
+  );
+
+  const visibleDateEntries = filteredDates
+    .map((date) => {
+      const dayEventMap = recordingsQuery.data?.[date] ?? {};
+      const dayEventList = Object.values(dayEventMap)
+        .filter((recording) =>
+          matchesEventRecordingType(recording, recordingTypeFilter),
+        )
+        .slice()
+        .sort((a, b) => b.start_timestamp - a.start_timestamp);
+      const dayContinuousBlocks = includesContinuousRecordings(
+        recordingTypeFilter,
+      )
+        ? (continuousQuery.data?.[date] ?? [])
+            .slice()
+            .sort((a, b) => b.start_timestamp - a.start_timestamp)
+        : [];
+      return { date, dayEventList, dayContinuousBlocks };
+    })
+    .filter(
+      (entry) =>
+        entry.dayEventList.length > 0 || entry.dayContinuousBlocks.length > 0,
+    );
+
   return (
     <Container sx={{ paddingX: { xs: 1, md: 2 }, paddingY: 0.5 }}>
       <RecordingHeader
@@ -158,6 +206,10 @@ function CameraRecordings() {
         onDeleteAll={canDelete ? () => setDeleteAllOpen(true) : undefined}
         deleteAllPending={deleteRecording.isPending}
       />
+
+      <Box sx={{ mt: 1, mb: 1.5 }}>
+        <RecordingTypeFilter counts={typeFilterCounts} />
+      </Box>
 
       {canDelete ? (
         <>
@@ -208,172 +260,189 @@ function CameraRecordings() {
             No recordings found in the selected date range.
           </Typography>
         </Paper>
+      ) : visibleDateEntries.length === 0 ? (
+        <Paper
+          variant="outlined"
+          data-testid="recording-type-filter-empty-state"
+          sx={{ p: 4, textAlign: "center", mt: 2, borderRadius: 2 }}
+        >
+          <Stack spacing={1.5} alignItems="center">
+            <Typography variant="h6" sx={{ fontWeight: 600 }}>
+              {`No ${RECORDING_TYPE_FILTER_LABELS[recordingTypeFilter]} recordings found`}
+            </Typography>
+            <Typography variant="body2" color="text.secondary">
+              Try selecting another recording type or view all recordings for{" "}
+              {cameraQuery.data.name}.
+            </Typography>
+            <Button
+              variant="outlined"
+              size="small"
+              data-testid="show-all-recordings-button"
+              onClick={() => setRecordingTypeFilter("all")}
+            >
+              Show All Recordings
+            </Button>
+          </Stack>
+        </Paper>
       ) : (
         <Stack spacing={3} sx={{ mt: 1.5, pb: 3 }}>
-          {filteredDates.map((date, dateIndex) => {
-            const dayEventMap = recordingsQuery.data?.[date] ?? {};
-            const dayEventList = Object.values(dayEventMap)
-              .slice()
-              .sort((a, b) => b.start_timestamp - a.start_timestamp);
-            const dayContinuousBlocks = (continuousQuery.data?.[date] ?? [])
-              .slice()
-              .sort((a, b) => b.start_timestamp - a.start_timestamp);
+          {visibleDateEntries.map(
+            ({ date, dayEventList, dayContinuousBlocks }, dateIndex) => {
+              const displayDate = getDisplayDateStringFromDayjs(
+                getDayjsFromDateString(date),
+              );
+              const continuousSummary =
+                summarizeContinuousBlocks(dayContinuousBlocks);
+              const timelineHref = `/events?tab=timeline&date=${encodeURIComponent(date)}&camera=${encodeURIComponent(camera_identifier)}`;
 
-            if (dayEventList.length === 0 && dayContinuousBlocks.length === 0) {
-              return null;
-            }
-
-            const displayDate = getDisplayDateStringFromDayjs(
-              getDayjsFromDateString(date),
-            );
-            const continuousSummary =
-              summarizeContinuousBlocks(dayContinuousBlocks);
-            const timelineHref = `/events?tab=timeline&date=${encodeURIComponent(date)}&camera=${encodeURIComponent(camera_identifier)}`;
-
-            return (
-              <Box key={date} data-testid={`recordings-date-section-${date}`}>
-                {dateIndex > 0 ? <Divider sx={{ mb: 2 }} /> : null}
-                <Stack
-                  direction={{ xs: "column", sm: "row" }}
-                  alignItems={{ xs: "flex-start", sm: "center" }}
-                  justifyContent="space-between"
-                  spacing={1}
-                  sx={{ mb: 1.5 }}
-                >
+              return (
+                <Box key={date} data-testid={`recordings-date-section-${date}`}>
+                  {dateIndex > 0 ? <Divider sx={{ mb: 2 }} /> : null}
                   <Stack
-                    direction="row"
-                    alignItems="center"
+                    direction={{ xs: "column", sm: "row" }}
+                    alignItems={{ xs: "flex-start", sm: "center" }}
+                    justifyContent="space-between"
                     spacing={1}
-                    flexWrap="wrap"
-                    useFlexGap
+                    sx={{ mb: 1.5 }}
                   >
-                    <Typography variant="h6" sx={{ fontWeight: 700 }}>
-                      {displayDate}
-                    </Typography>
-                    {dayContinuousBlocks.length > 0 ? (
-                      <Chip
-                        label={`24/7 • ${dayContinuousBlocks.length} ${
-                          dayContinuousBlocks.length === 1 ? "block" : "blocks"
-                        } • ${formatContinuousHours(
-                          continuousSummary.totalDurationSeconds,
-                        )} • ${formatBytes(continuousSummary.totalSizeBytes)}`}
-                        size="small"
-                        variant="outlined"
-                        color="success"
-                      />
-                    ) : null}
-                    {dayEventList.length > 0 ? (
-                      <Chip
-                        label={`${dayEventList.length} ${
-                          dayEventList.length === 1 ? "Event" : "Events"
-                        }`}
-                        size="small"
-                        variant="outlined"
-                        color="info"
-                      />
-                    ) : null}
-                  </Stack>
-
-                  <Stack direction="row" spacing={1} alignItems="center">
-                    <Button
-                      size="small"
-                      variant="outlined"
-                      component={Link}
-                      to={timelineHref}
-                      startIcon={<Time size={16} />}
-                      data-testid={`timeline-date-${date}`}
+                    <Stack
+                      direction="row"
+                      alignItems="center"
+                      spacing={1}
+                      flexWrap="wrap"
+                      useFlexGap
                     >
-                      Open in Timeline
-                    </Button>
-                    {canDelete ? (
+                      <Typography variant="h6" sx={{ fontWeight: 700 }}>
+                        {displayDate}
+                      </Typography>
+                      {dayContinuousBlocks.length > 0 ? (
+                        <Chip
+                          label={`24/7 • ${dayContinuousBlocks.length} ${
+                            dayContinuousBlocks.length === 1
+                              ? "block"
+                              : "blocks"
+                          } • ${formatContinuousHours(
+                            continuousSummary.totalDurationSeconds,
+                          )} • ${formatBytes(continuousSummary.totalSizeBytes)}`}
+                          size="small"
+                          variant="outlined"
+                          color="success"
+                        />
+                      ) : null}
+                      {dayEventList.length > 0 ? (
+                        <Chip
+                          label={`${dayEventList.length} ${
+                            dayEventList.length === 1 ? "Event" : "Events"
+                          }`}
+                          size="small"
+                          variant="outlined"
+                          color="info"
+                        />
+                      ) : null}
+                    </Stack>
+
+                    <Stack direction="row" spacing={1} alignItems="center">
                       <Button
                         size="small"
                         variant="outlined"
-                        color="error"
-                        startIcon={<TrashCan size={16} />}
-                        disabled={deleteRecording.isPending}
-                        data-testid={`delete-date-recordings-${date}`}
-                        onClick={() => setDeleteDateTarget(date)}
+                        component={Link}
+                        to={timelineHref}
+                        startIcon={<Time size={16} />}
+                        data-testid={`timeline-date-${date}`}
                       >
-                        Delete Day
+                        Open in Timeline
                       </Button>
-                    ) : null}
+                      {canDelete ? (
+                        <Button
+                          size="small"
+                          variant="outlined"
+                          color="error"
+                          startIcon={<TrashCan size={16} />}
+                          disabled={deleteRecording.isPending}
+                          data-testid={`delete-date-recordings-${date}`}
+                          onClick={() => setDeleteDateTarget(date)}
+                        >
+                          Delete Day
+                        </Button>
+                      ) : null}
+                    </Stack>
                   </Stack>
-                </Stack>
 
-                {dayContinuousBlocks.length > 0 ? (
-                  <Box
-                    sx={{ mb: dayEventList.length > 0 ? 2 : 0 }}
-                    data-testid={`continuous-recordings-section-${date}`}
-                  >
-                    <Typography
-                      variant="subtitle2"
-                      color="text.secondary"
-                      sx={{ fontWeight: 600, mb: 1 }}
+                  {dayContinuousBlocks.length > 0 ? (
+                    <Box
+                      sx={{ mb: dayEventList.length > 0 ? 2 : 0 }}
+                      data-testid={`continuous-recordings-section-${date}`}
                     >
-                      24/7 Continuous Recordings ({dayContinuousBlocks.length})
-                    </Typography>
-                    <Grid container direction="row" spacing={1}>
-                      {dayContinuousBlocks.map((block) => (
-                        <Grow in appear key={block.id}>
-                          <Grid
-                            key={block.id}
-                            size={{
-                              xs: 12,
-                              sm: 12,
-                              md: 6,
-                              lg: 4,
-                              xl: 3,
-                            }}
-                          >
-                            <ContinuousRecordingCard
-                              camera={cameraQuery.data}
-                              block={block}
-                            />
-                          </Grid>
-                        </Grow>
-                      ))}
-                    </Grid>
-                  </Box>
-                ) : null}
-
-                {dayEventList.length > 0 ? (
-                  <Box data-testid={`event-recordings-section-${date}`}>
-                    {dayContinuousBlocks.length > 0 ? (
                       <Typography
                         variant="subtitle2"
                         color="text.secondary"
                         sx={{ fontWeight: 600, mb: 1 }}
                       >
-                        Event Recordings ({dayEventList.length})
+                        24/7 Continuous Recordings ({dayContinuousBlocks.length}
+                        )
                       </Typography>
-                    ) : null}
-                    <Grid container direction="row" spacing={1}>
-                      {dayEventList.map((recording) => (
-                        <Grow in appear key={recording.id}>
-                          <Grid
-                            key={recording.id}
-                            size={{
-                              xs: 12,
-                              sm: 12,
-                              md: 6,
-                              lg: 4,
-                              xl: 3,
-                            }}
-                          >
-                            <RecordingCard
-                              camera={cameraQuery.data}
-                              recording={recording}
-                            />
-                          </Grid>
-                        </Grow>
-                      ))}
-                    </Grid>
-                  </Box>
-                ) : null}
-              </Box>
-            );
-          })}
+                      <Grid container direction="row" spacing={1}>
+                        {dayContinuousBlocks.map((block) => (
+                          <Grow in appear key={block.id}>
+                            <Grid
+                              key={block.id}
+                              size={{
+                                xs: 12,
+                                sm: 12,
+                                md: 6,
+                                lg: 4,
+                                xl: 3,
+                              }}
+                            >
+                              <ContinuousRecordingCard
+                                camera={cameraQuery.data}
+                                block={block}
+                              />
+                            </Grid>
+                          </Grow>
+                        ))}
+                      </Grid>
+                    </Box>
+                  ) : null}
+
+                  {dayEventList.length > 0 ? (
+                    <Box data-testid={`event-recordings-section-${date}`}>
+                      {dayContinuousBlocks.length > 0 ? (
+                        <Typography
+                          variant="subtitle2"
+                          color="text.secondary"
+                          sx={{ fontWeight: 600, mb: 1 }}
+                        >
+                          Event Recordings ({dayEventList.length})
+                        </Typography>
+                      ) : null}
+                      <Grid container direction="row" spacing={1}>
+                        {dayEventList.map((recording) => (
+                          <Grow in appear key={recording.id}>
+                            <Grid
+                              key={recording.id}
+                              size={{
+                                xs: 12,
+                                sm: 12,
+                                md: 6,
+                                lg: 4,
+                                xl: 3,
+                              }}
+                            >
+                              <RecordingCard
+                                camera={cameraQuery.data}
+                                recording={recording}
+                              />
+                            </Grid>
+                          </Grow>
+                        ))}
+                      </Grid>
+                    </Box>
+                  ) : null}
+                </Box>
+              );
+            },
+          )}
         </Stack>
       )}
     </Container>

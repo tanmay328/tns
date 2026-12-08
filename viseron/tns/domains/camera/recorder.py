@@ -26,6 +26,7 @@ from tns.components.storage.models import Files, Recordings
 from tns.components.storage.queries import get_recording_fragments
 from tns.const import CAMERA_SEGMENT_DURATION
 from tns.domains.camera.fragmenter import Fragment
+from tns.domains.camera.hourly_compactor import HOURLY_FILENAME_RE
 from tns.domains.camera.schedule import resolve_timezone
 from tns.events import EventData
 from tns.helpers import (
@@ -219,12 +220,24 @@ class RecorderBase:
         subpath: str = "",
     ) -> dict[str, list[dict[str, Any]]]:
         """Return continuous 24/7 recordings grouped by local date and hour."""
+        # Local import to avoid circular import via ffmpeg.camera -> domains.camera
+        # pylint: disable-next=import-outside-toplevel
+        from tns.helpers.recording_config import (  # noqa: PLC0415
+            detect_recording_format,
+        )
+
+        rec_cfg = (
+            self._config.get(CONFIG_RECORDER)
+            if isinstance(self._config, dict)
+            else None
+        )
         return get_continuous_recordings(
             self._storage.get_session,
             self._camera.identifier,
             utc_offset,
             date=date,
             subpath=subpath,
+            recording_format=detect_recording_format(rec_cfg),
         )
 
     def delete_continuous_segments(
@@ -667,6 +680,7 @@ def get_continuous_recordings(
     utc_offset: datetime.timedelta,
     date: str | None = None,
     subpath: str = "",
+    recording_format: str = "copy",
 ) -> dict[str, list[dict[str, Any]]]:
     """Return continuous 24/7 recording segments grouped by local date and hour.
 
@@ -676,6 +690,8 @@ def get_continuous_recordings(
         utc_offset: User's UTC offset as timedelta (e.g., timedelta(hours=-5)).
         date: Optional date filter in user's local timezone (YYYY-MM-DD).
         subpath: Subpath prefix for URLs (e.g., '/tns').
+        recording_format: Active recording format preset for the camera
+            (``"copy"``, ``"mp4"``, ``"h265"``, or ``"h265_plus"``).
 
     Returns:
         Dictionary of hourly continuous recording blocks keyed by local date
@@ -764,6 +780,11 @@ def get_continuous_recordings(
                 total_duration if has_duration else float(end_ts - start_ts)
             )
 
+            consolidated = len(bucket) == 1 and bool(
+                HOURLY_FILENAME_RE.match(bucket[0].filename)
+            )
+            video_url = to_files_url(subpath, bucket[0].path) if consolidated else None
+
             blocks.append(
                 {
                     "id": f"continuous_{start_ts}_{end_ts}",
@@ -779,6 +800,9 @@ def get_continuous_recordings(
                     "duration_seconds": duration_seconds,
                     "segment_count": len(bucket),
                     "size_bytes": total_size,
+                    "consolidated": consolidated,
+                    "video_url": video_url,
+                    "recording_format": recording_format,
                     "hls_url": (
                         f"{subpath}/api/v1/hls/{camera_identifier}/index.m3u8"
                         f"?start_timestamp={start_ts}&end_timestamp={end_ts}"

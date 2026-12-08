@@ -1,6 +1,7 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { Route, Routes } from "react-router-dom";
+import { useRecordingTypeFilterStore } from "stores/RecordingTypeFilterStore";
 import { useSourceFilterStore } from "stores/SourceFilterStore";
 import { API_BASE_URL } from "tests/mocks/handlers";
 import { server } from "tests/mocks/server";
@@ -125,11 +126,13 @@ describe("Continuous 24/7 recordings and delete workflows", () => {
   beforeEach(() => {
     queryClient.clear();
     useSourceFilterStore.getState().resetSourceFilter();
+    useRecordingTypeFilterStore.getState().resetRecordingTypeFilter();
   });
 
   afterEach(() => {
     queryClient.clear();
     useSourceFilterStore.getState().resetSourceFilter();
+    useRecordingTypeFilterStore.getState().resetRecordingTypeFilter();
   });
 
   test("Recordings page shows continuous-only camera with non-zero day count, 24/7 chip, Open in File Explorer button, and enabled actions", async () => {
@@ -508,5 +511,331 @@ describe("Continuous 24/7 recordings and delete workflows", () => {
     await waitFor(() => {
       expect(deleteDaySpy).toHaveBeenCalledWith("true");
     });
+  });
+
+  test("RecordingTypeFilter filters All, 24/7 Continuous, Motion Events, AI Object Detection, and Motion + AI on CameraRecordings with empty state reset", async () => {
+    server.use(
+      http.get(`${API_BASE_URL}/recordings/camera3`, () =>
+        HttpResponse.json(
+          {
+            "2026-04-10": { "101": EVENT_REC_DAY1 },
+            "2026-04-09": { "99": EVENT_REC_DAY0 },
+          } as types.RecordingsCamera,
+          { status: 200 },
+        ),
+      ),
+      http.get(`${API_BASE_URL}/recordings/continuous/camera3`, () =>
+        HttpResponse.json(
+          {
+            "2026-04-10": [BLOCK_14],
+          } as types.ContinuousRecordingsByDate,
+          { status: 200 },
+        ),
+      ),
+    );
+
+    renderWithContext(
+      <Routes>
+        <Route
+          path="/recordings/:camera_identifier"
+          element={<CameraRecordings />}
+        />
+      </Routes>,
+      {
+        user: adminUser,
+        queryClient,
+        initialEntries: ["/recordings/camera3"],
+      },
+    );
+
+    const filterGroup = await screen.findByTestId("recording-type-filter");
+    expect(within(filterGroup).getByText("All (3)")).toBeInTheDocument();
+    expect(
+      within(filterGroup).getByText("24/7 Continuous (1)"),
+    ).toBeInTheDocument();
+    expect(
+      within(filterGroup).getByText("Motion Events (1)"),
+    ).toBeInTheDocument();
+    expect(
+      within(filterGroup).getByText("AI Object Detection (1)"),
+    ).toBeInTheDocument();
+    expect(
+      within(filterGroup).getByText("Motion + AI (2)"),
+    ).toBeInTheDocument();
+
+    // Filter to 24/7 Continuous only
+    fireEvent.click(screen.getByTestId("recording-type-filter-continuous"));
+    expect(
+      screen.getByTestId(`continuous-block-card-${BLOCK_14.id}`),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("event-recordings-section-2026-04-10"),
+    ).toBeNull();
+    expect(
+      screen.queryByTestId("recordings-date-section-2026-04-09"),
+    ).toBeNull();
+
+    // Filter to Motion Events only (only 2026-04-10 has motion)
+    fireEvent.click(screen.getByTestId("recording-type-filter-motion"));
+    expect(
+      screen.getByTestId("event-recordings-section-2026-04-10"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId(`continuous-block-card-${BLOCK_14.id}`),
+    ).toBeNull();
+    expect(
+      screen.queryByTestId("recordings-date-section-2026-04-09"),
+    ).toBeNull();
+
+    // Filter to AI Object Detection only (only 2026-04-09 has object)
+    fireEvent.click(screen.getByTestId("recording-type-filter-ai"));
+    expect(
+      screen.getByTestId("event-recordings-section-2026-04-09"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("recordings-date-section-2026-04-10"),
+    ).toBeNull();
+
+    // Filter to Motion + AI (both dates show events, no continuous blocks)
+    fireEvent.click(screen.getByTestId("recording-type-filter-motion_ai"));
+    expect(
+      screen.getByTestId("event-recordings-section-2026-04-10"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("event-recordings-section-2026-04-09"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId(`continuous-block-card-${BLOCK_14.id}`),
+    ).toBeNull();
+  });
+
+  test("CameraRecordings shows contextual empty state when filter matches 0 items and resets on Show All Recordings", async () => {
+    server.use(
+      http.get(`${API_BASE_URL}/recordings/camera3`, () =>
+        HttpResponse.json(
+          {
+            "2026-04-10": { "101": EVENT_REC_DAY1 },
+          } as types.RecordingsCamera,
+          { status: 200 },
+        ),
+      ),
+      http.get(`${API_BASE_URL}/recordings/continuous/camera3`, () =>
+        HttpResponse.json({} as types.ContinuousRecordingsByDate, {
+          status: 200,
+        }),
+      ),
+    );
+
+    renderWithContext(
+      <Routes>
+        <Route
+          path="/recordings/:camera_identifier"
+          element={<CameraRecordings />}
+        />
+      </Routes>,
+      {
+        user: adminUser,
+        queryClient,
+        initialEntries: ["/recordings/camera3"],
+      },
+    );
+
+    await screen.findByTestId("recordings-date-section-2026-04-10");
+
+    fireEvent.click(screen.getByTestId("recording-type-filter-ai"));
+    const emptyState = await screen.findByTestId(
+      "recording-type-filter-empty-state",
+    );
+    expect(
+      within(emptyState).getByText("No AI Object Detection recordings found"),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("show-all-recordings-button"));
+    expect(
+      await screen.findByTestId("recordings-date-section-2026-04-10"),
+    ).toBeInTheDocument();
+  });
+
+  test("ContinuousRecordingCard shows H.265+ and 1h MP4 badges and plays direct MP4 video with download button when consolidated, vs Live Hour and HlsVodPlayer when unconsolidated", async () => {
+    const consolidatedBlock: types.ContinuousRecordingBlock = {
+      ...BLOCK_14,
+      consolidated: true,
+      video_url: "/files/recordings/camera3/2026-04-10/2026-04-10_14-00.mp4",
+      recording_format: "h265_plus",
+    };
+    const liveHourBlock: types.ContinuousRecordingBlock = {
+      ...BLOCK_15,
+      consolidated: false,
+      video_url: null,
+      recording_format: "mp4",
+    };
+
+    server.use(
+      http.get(`${API_BASE_URL}/recordings/camera3/2026-04-10`, () =>
+        HttpResponse.json({}, { status: 200 }),
+      ),
+      http.get(
+        `${API_BASE_URL}/recordings/continuous/camera3/2026-04-10`,
+        () =>
+          HttpResponse.json(
+            {
+              "2026-04-10": [consolidatedBlock, liveHourBlock],
+            } as types.ContinuousRecordingsByDate,
+            { status: 200 },
+          ),
+      ),
+    );
+
+    renderWithContext(
+      <Routes>
+        <Route
+          path="/recordings/:camera_identifier/:date"
+          element={<CameraRecordingsDaily />}
+        />
+      </Routes>,
+      {
+        user: adminUser,
+        queryClient,
+        initialEntries: ["/recordings/camera3/2026-04-10"],
+      },
+    );
+
+    const consolidatedCard = await screen.findByTestId(
+      `continuous-block-card-${consolidatedBlock.id}`,
+    );
+    expect(within(consolidatedCard).getByText("H.265+")).toBeInTheDocument();
+    expect(within(consolidatedCard).getByText("1h MP4")).toBeInTheDocument();
+
+    const liveCard = screen.getByTestId(
+      `continuous-block-card-${liveHourBlock.id}`,
+    );
+    expect(within(liveCard).getByText("MP4 (H.264)")).toBeInTheDocument();
+    expect(within(liveCard).getByText("Live Hour")).toBeInTheDocument();
+
+    // Open consolidated block -> renders native <video> + Download MP4 button
+    fireEvent.click(
+      within(consolidatedCard).getByTestId(
+        `play-continuous-${consolidatedBlock.id}`,
+      ),
+    );
+    const mp4Video = await screen.findByTestId("continuous-mp4-video");
+    expect(mp4Video.tagName).toBe("VIDEO");
+    expect(mp4Video).toHaveAttribute("src", consolidatedBlock.video_url);
+    expect(screen.queryByTestId("mock-hls-vod-player")).toBeNull();
+
+    const downloadBtn = screen.getByTestId("continuous-download-mp4-button");
+    expect(downloadBtn).toHaveAttribute("href", consolidatedBlock.video_url);
+    expect(downloadBtn).toHaveAttribute("download");
+
+    fireEvent.click(screen.getByRole("button", { name: "Close player" }));
+
+    // Open live hour block -> falls back to HlsVodPlayer
+    fireEvent.click(
+      within(liveCard).getByTestId(`play-continuous-${liveHourBlock.id}`),
+    );
+    const liveDialog = await screen.findByTestId(
+      `continuous-player-dialog-${liveHourBlock.id}`,
+    );
+    const hlsPlayer = await within(liveDialog).findByTestId(
+      "mock-hls-vod-player",
+    );
+    expect(hlsPlayer).toHaveAttribute("data-hls-url", liveHourBlock.hls_url);
+    expect(within(liveDialog).queryByTestId("continuous-mp4-video")).toBeNull();
+    expect(
+      within(liveDialog).queryByTestId("continuous-download-mp4-button"),
+    ).toBeNull();
+  });
+
+  test("Recordings overview hides recording-type filter and inline video player, links card directly to camera recordings, and CameraRecordingsDaily filters cleanly", async () => {
+    server.use(
+      http.get(`${API_BASE_URL}/recordings/camera3`, () =>
+        HttpResponse.json(
+          {
+            "2026-04-10": { "101": EVENT_REC_DAY1 },
+          } as types.RecordingsCamera,
+          { status: 200 },
+        ),
+      ),
+      http.get(`${API_BASE_URL}/recordings/continuous/camera3`, () =>
+        HttpResponse.json(
+          {
+            "2026-04-10": [BLOCK_14],
+          } as types.ContinuousRecordingsByDate,
+          { status: 200 },
+        ),
+      ),
+      http.get(`${API_BASE_URL}/recordings/camera3/2026-04-10`, () =>
+        HttpResponse.json(
+          {
+            "2026-04-10": { "101": EVENT_REC_DAY1 },
+          } as types.RecordingsCamera,
+          { status: 200 },
+        ),
+      ),
+      http.get(
+        `${API_BASE_URL}/recordings/continuous/camera3/2026-04-10`,
+        () =>
+          HttpResponse.json(
+            {
+              "2026-04-10": [BLOCK_14],
+            } as types.ContinuousRecordingsByDate,
+            { status: 200 },
+          ),
+      ),
+    );
+
+    const { unmount } = renderWithContext(<Recordings />, {
+      user: adminUser,
+      queryClient,
+    });
+
+    const cam3Card = await screen.findByTestId("recording-card-latest-camera3");
+    await waitFor(() => {
+      expect(within(cam3Card).getByText("1 Day")).toBeInTheDocument();
+    });
+
+    // Recording type filter should NOT appear on /recordings overview
+    expect(screen.queryByTestId("recording-type-filter")).toBeNull();
+    // No inline HLS player on overview card; clicking card preview links to /recordings/camera3
+    expect(within(cam3Card).queryByTestId("mock-hls-vod-player")).toBeNull();
+    const previewLink = within(cam3Card).getByRole("link", {
+      name: /Open recordings for Camera 3/i,
+    });
+    expect(previewLink).toHaveAttribute("href", "/recordings/camera3");
+    // Highlighted "24/7: <size>" subtitle removed
+    expect(within(cam3Card).queryByText(/^24\/7:\s/i)).toBeNull();
+
+    unmount();
+
+    // Recording type filter appears inside CameraRecordingsDaily -> shows contextual empty state and resets cleanly
+    renderWithContext(
+      <Routes>
+        <Route
+          path="/recordings/:camera_identifier/:date"
+          element={<CameraRecordingsDaily />}
+        />
+      </Routes>,
+      {
+        user: adminUser,
+        queryClient,
+        initialEntries: ["/recordings/camera3/2026-04-10"],
+      },
+    );
+
+    await screen.findByTestId("recording-type-filter");
+    fireEvent.click(screen.getByTestId("recording-type-filter-ai"));
+
+    const emptyState = await screen.findByTestId(
+      "recording-type-filter-empty-state",
+    );
+    expect(
+      within(emptyState).getByText("No AI Object Detection recordings found"),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("show-all-recordings-button"));
+    expect(
+      await screen.findByTestId("continuous-recordings-section"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("event-recordings-section")).toBeInTheDocument();
   });
 });

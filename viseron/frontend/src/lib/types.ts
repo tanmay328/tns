@@ -218,6 +218,9 @@ export interface ContinuousRecordingBlock {
   size_bytes: number;
   hls_url: string;
   thumbnail_path: string;
+  consolidated?: boolean;
+  video_url?: string | null;
+  recording_format?: "copy" | "mp4" | "h265" | "h265_plus";
 }
 
 export type ContinuousRecordingsByDate = Record<

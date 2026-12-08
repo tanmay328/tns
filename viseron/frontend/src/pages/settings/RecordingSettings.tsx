@@ -2145,7 +2145,7 @@ export default function RecordingSettings() {
                           event.target.value as RecordingFormat,
                         )
                       }
-                      helperText={`${selectedFormatOption?.description ?? ""} Recordings are saved directly as standalone playable .mp4 files in the selected codec (no .m4s segments stored).`}
+                      helperText={`${selectedFormatOption?.description ?? ""} Completed hours are automatically merged into a single 1-hour playable .mp4 file in the selected codec (only the current live hour keeps temporary rolling segments).`}
                     >
                       {recordingFormats.map((option) => (
                         <MenuItem key={option.id} value={option.id}>

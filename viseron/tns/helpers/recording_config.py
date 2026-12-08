@@ -76,7 +76,6 @@ RECORDING_FORMAT_PRESETS: dict[str, dict[str, Any]] = {
         ),
         "codec": None,
         "output_args": [],
-        "create_event_clip": None,
     },
     "mp4": {
         "id": "mp4",
@@ -86,7 +85,6 @@ RECORDING_FORMAT_PRESETS: dict[str, dict[str, Any]] = {
         ),
         "codec": "libx264",
         "output_args": ["-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p"],
-        "create_event_clip": True,
     },
     "h265": {
         "id": "h265",
@@ -94,7 +92,6 @@ RECORDING_FORMAT_PRESETS: dict[str, dict[str, Any]] = {
         "description": "Re-encode recordings to H.265/HEVC for smaller file sizes.",
         "codec": "libx265",
         "output_args": ["-preset", "veryfast", "-crf", "26", "-tag:v", "hvc1"],
-        "create_event_clip": True,
     },
     "h265_plus": {
         "id": "h265_plus",
@@ -113,7 +110,6 @@ RECORDING_FORMAT_PRESETS: dict[str, dict[str, Any]] = {
             "-x265-params",
             "keyint=150:min-keyint=25:scenecut=40:bframes=4",
         ],
-        "create_event_clip": True,
     },
 }
 
@@ -887,6 +883,8 @@ def _apply_mode_preset_to_profile(profile: dict[str, Any], mode_arg: Any) -> Non
     profile["yolo"]["enabled"] = preset["yolo_enabled"]
     if preset["yolo_enabled"] and not profile["yolo"].get("labels"):
         profile["yolo"]["labels"] = copy.deepcopy(DEFAULT_YOLO_LABELS)
+    if not preset["motion_trigger"] and not preset["yolo_enabled"]:
+        profile["create_event_clip"] = False
 
 
 def _normalize_recorder_fields(
@@ -895,13 +893,12 @@ def _normalize_recorder_fields(
     """Validate and apply top-level or nested recorder settings onto profile."""
     rec_in = _as_dict(payload.get("recorder"))
     storage_in = _as_dict(payload.get("storage"))
-    explicit_create_clip = False
-    format_changed: str | None = None
 
     for src in (storage_in, rec_in, payload):
         if "recording_format" in src and src["recording_format"] is not None:
-            format_changed = _normalize_recording_format_value(src["recording_format"])
-            profile["recording_format"] = format_changed
+            profile["recording_format"] = _normalize_recording_format_value(
+                src["recording_format"]
+            )
 
     for src in (rec_in, payload):
         if "continuous_recording" in src and src["continuous_recording"] is not None:
@@ -928,15 +925,6 @@ def _normalize_recorder_fields(
                 if not isinstance(src[bool_key], bool):
                     raise TypeError(f"{bool_key} must be a boolean")
                 profile[bool_key] = src[bool_key]
-                if bool_key == "create_event_clip":
-                    explicit_create_clip = True
-
-    if (
-        format_changed is not None
-        and RECORDING_FORMAT_PRESETS[format_changed]["create_event_clip"] is True
-        and not explicit_create_clip
-    ):
-        profile["create_event_clip"] = True
 
 
 def _normalize_motion_fields(payload: dict[str, Any], profile: dict[str, Any]) -> None:
@@ -2181,11 +2169,6 @@ def _apply_camera_recorder_defaults(
 
     if rec_format != "copy":
         _apply_recording_format_to_recorder_map(rec_map, rec_format, explicit=True)
-        if (
-            payload.get("create_event_clip") is None
-            and RECORDING_FORMAT_PRESETS[rec_format]["create_event_clip"] is True
-        ):
-            rec_map["create_event_clip"] = True
 
     if has_saved and saved_defaults.get("save_thumbnail") is False:
         rec_map["thumbnail"] = CommentedMap({"save_to_disk": False})

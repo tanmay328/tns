@@ -12,11 +12,16 @@ import voluptuous as vol
 
 from tns.components.webserver.api.handlers import BaseAPIHandler
 from tns.components.webserver.auth import Role
+from tns.domains.camera.const import CONFIG_RECORDER
 from tns.domains.camera.recorder import (
     delete_all_recordings,
     delete_camera_recordings_with_counts,
     delete_continuous_segments,
     get_continuous_recordings,
+)
+from tns.helpers.recording_config import (
+    DEFAULT_RECORDING_FORMAT,
+    detect_recording_format,
 )
 from tns.helpers.validators import request_argument_bool, request_argument_no_value
 
@@ -36,6 +41,16 @@ def _valid_date_str(value: str) -> str:
     except ValueError as err:
         raise vol.Invalid(f"Invalid calendar date: {value}") from err
     return value
+
+
+def _camera_recording_format(camera: object) -> str:
+    """Detect the active recording_format preset for a camera."""
+    cam_config = getattr(camera, "config", None)
+    if isinstance(cam_config, dict):
+        rec_cfg = cam_config.get(CONFIG_RECORDER)
+        if isinstance(rec_cfg, dict):
+            return detect_recording_format(rec_cfg)
+    return DEFAULT_RECORDING_FORMAT
 
 
 class RecordingsAPIHandler(BaseAPIHandler):
@@ -354,6 +369,7 @@ class RecordingsAPIHandler(BaseAPIHandler):
                 self.utc_offset,
                 date,
                 subpath,
+                _camera_recording_format(camera),
             )
 
         await self.response_success(response=recordings)
@@ -390,6 +406,7 @@ class RecordingsAPIHandler(BaseAPIHandler):
                 self.utc_offset,
                 date,
                 subpath,
+                _camera_recording_format(camera),
             )
         )
         return
