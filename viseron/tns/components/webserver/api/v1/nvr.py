@@ -23,6 +23,11 @@ from tns.helpers.nvr_presets import (
     probe_nvr_channels,
     render_channel_path,
 )
+from tns.helpers.onvif_discovery import (
+    apply_onvif_camera_entries,
+    parse_onvif_port,
+    resolve_onvif_port,
+)
 from tns.helpers.recording_config import (
     VALID_RECORDING_FORMATS,
     apply_recording_defaults_to_camera,
@@ -63,6 +68,8 @@ BULK_NVR_CHANNEL_SCHEMA = vol.Schema(
         vol.Required("channel"): vol.All(vol.Coerce(int), vol.Range(min=1, max=64)),
         vol.Optional("name", default=""): str,
         vol.Optional("identifier", default=""): str,
+        vol.Optional("path", default=""): str,
+        vol.Optional("substream_path", default=""): str,
     }
 )
 
@@ -80,7 +87,7 @@ BULK_NVR_SCHEMA = vol.Schema(
         ),
         vol.Required("path_template"): vol.All(str, vol.Length(min=1, max=512)),
         vol.Optional("substream_path_template", default=""): str,
-        vol.Optional("use_substream", default=False): bool,
+        vol.Optional("use_substream"): bool,
         vol.Optional("username", default=""): str,
         vol.Optional("password", default=""): str,
         vol.Required("channels"): vol.All(
@@ -102,8 +109,20 @@ BULK_NVR_SCHEMA = vol.Schema(
         ),
         vol.Optional("create_event_clip"): vol.Maybe(bool),
         vol.Optional("recording_format"): vol.Maybe(vol.In(VALID_RECORDING_FORMATS)),
+        vol.Optional("enable_onvif", default=True): bool,
+        vol.Optional("onvif_port", default="auto"): vol.Any("auto", int, str),
+        vol.Optional("onvif_username"): vol.Maybe(str),
+        vol.Optional("onvif_password"): vol.Maybe(str),
     }
 )
+
+
+def _normalize_rtsp_path(raw_path: str) -> str:
+    """Ensure a non-empty RTSP path starts with a leading '/'."""
+    stripped = raw_path.strip()
+    if not stripped:
+        return ""
+    return stripped if stripped.startswith("/") else f"/{stripped}"
 
 
 def _ensure_map(parent: CommentedMap, key: str) -> CommentedMap:
@@ -120,6 +139,13 @@ def _add_nvr_channels_to_config(
     config_path: str, payload: dict[str, Any], vis: TNS | None = None
 ) -> dict[str, Any]:
     """Write multiple NVR/DVR channels into config.yaml in a single atomic save."""
+    enable_onvif = bool(payload.get("enable_onvif", True))
+    raw_onvif_port = payload.get("onvif_port", "auto")
+    try:
+        parse_onvif_port(raw_onvif_port)
+    except TypeError as err:
+        raise ValueError(str(err)) from err
+
     yaml_rt = YAML(typ="rt")
     yaml_rt.preserve_quotes = True
 
@@ -141,9 +167,24 @@ def _add_nvr_channels_to_config(
     stream_format = payload.get("stream_format", "rtsp")
     path_template = payload["path_template"].strip()
     sub_template = (payload.get("substream_path_template") or "").strip()
-    use_substream = bool(payload.get("use_substream", False)) and bool(sub_template)
+    use_substream_explicit_false = (
+        "use_substream" in payload and payload["use_substream"] is False
+    )
+    use_substream = bool(payload.get("use_substream", False))
     username = (payload.get("username") or "").strip()
     password = payload.get("password") or ""
+    raw_onvif_user = payload.get("onvif_username")
+    onvif_username = (
+        raw_onvif_user.strip()
+        if isinstance(raw_onvif_user, str) and raw_onvif_user.strip()
+        else username
+    )
+    raw_onvif_pass = payload.get("onvif_password")
+    onvif_password = (
+        raw_onvif_pass
+        if isinstance(raw_onvif_pass, str) and raw_onvif_pass != ""
+        else password
+    )
     motion_detector = payload.get("motion_detector", "background_subtractor")
     enable_yolo = bool(payload.get("enable_yolo", False))
     enable_go2rtc = bool(payload.get("enable_go2rtc", True))
@@ -196,7 +237,12 @@ def _add_nvr_channels_to_config(
         display_name = (ch_spec.get("name") or "").strip() or (
             f"{nvr_name} Ch {channel_num}"
         )
-        main_path = render_channel_path(path_template, channel_num)
+        explicit_main = _normalize_rtsp_path(str(ch_spec.get("path") or ""))
+        main_path = (
+            explicit_main
+            if explicit_main
+            else render_channel_path(path_template, channel_num)
+        )
 
         cam_entry = CommentedMap()
         cam_entry["name"] = display_name
@@ -209,14 +255,19 @@ def _add_nvr_channels_to_config(
             cam_entry["password"] = password
         cam_entry["stream_format"] = stream_format
 
-        if use_substream:
-            sub_path = render_channel_path(sub_template, channel_num)
-            if sub_path:
-                sub_entry = CommentedMap()
-                sub_entry["path"] = sub_path
-                sub_entry["port"] = port
-                sub_entry["stream_format"] = stream_format
-                cam_entry["substream"] = sub_entry
+        explicit_sub = _normalize_rtsp_path(str(ch_spec.get("substream_path") or ""))
+        sub_path = ""
+        if not use_substream_explicit_false:
+            if explicit_sub:
+                sub_path = explicit_sub
+            elif use_substream and sub_template:
+                sub_path = render_channel_path(sub_template, channel_num)
+        if sub_path:
+            sub_entry = CommentedMap()
+            sub_entry["path"] = sub_path
+            sub_entry["port"] = port
+            sub_entry["stream_format"] = stream_format
+            cam_entry["substream"] = sub_entry
 
         cameras_cfg[identifier] = cam_entry
         nvr_cfg[identifier] = CommentedMap()
@@ -263,6 +314,28 @@ def _add_nvr_channels_to_config(
             "No new NVR channels were added (all selected camera IDs already exist)"
         )
 
+    resolved_onvif_port: int | None = None
+    if enable_onvif:
+        resolved_onvif_port = resolve_onvif_port(
+            host,
+            port=raw_onvif_port,
+            username=onvif_username,
+            password=onvif_password,
+        )
+        apply_onvif_camera_entries(
+            data,
+            [
+                {
+                    "identifier": item["identifier"],
+                    "port": resolved_onvif_port,
+                    "username": onvif_username,
+                    "password": onvif_password,
+                }
+                for item in added
+            ],
+            overwrite=True,
+        )
+
     config_dir = os.path.dirname(config_path)
     if config_dir:
         os.makedirs(config_dir, exist_ok=True)
@@ -284,6 +357,8 @@ def _add_nvr_channels_to_config(
         "nvr_name": nvr_name,
         "added": added,
         "skipped": skipped,
+        "onvif_enabled": enable_onvif,
+        "onvif_port": resolved_onvif_port,
     }
 
 

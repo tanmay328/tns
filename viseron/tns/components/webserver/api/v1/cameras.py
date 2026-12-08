@@ -35,6 +35,11 @@ from tns.helpers.notifications import (
     notifications_configured,
     set_notifications_paused,
 )
+from tns.helpers.onvif_discovery import (
+    apply_onvif_camera_entries,
+    parse_onvif_port,
+    resolve_onvif_port,
+)
 from tns.helpers.recording_config import (
     VALID_RECORDING_FORMATS,
     apply_recording_defaults_to_camera,
@@ -78,6 +83,10 @@ ADD_CAMERA_SCHEMA = vol.Schema(
         ),
         vol.Optional("create_event_clip"): vol.Maybe(bool),
         vol.Optional("recording_format"): vol.Maybe(vol.In(VALID_RECORDING_FORMATS)),
+        vol.Optional("enable_onvif", default=True): bool,
+        vol.Optional("onvif_port", default="auto"): vol.Any("auto", int, str),
+        vol.Optional("onvif_username"): vol.Maybe(str),
+        vol.Optional("onvif_password"): vol.Maybe(str),
     }
 )
 
@@ -290,6 +299,13 @@ def _add_camera_to_config(
             "and underscores"
         )
 
+    enable_onvif = bool(payload.get("enable_onvif", True))
+    raw_onvif_port = payload.get("onvif_port", "auto")
+    try:
+        parse_onvif_port(raw_onvif_port)
+    except TypeError as err:
+        raise ValueError(str(err)) from err
+
     yaml_rt = YAML(typ="rt")
     yaml_rt.preserve_quotes = True
 
@@ -381,6 +397,39 @@ def _add_camera_to_config(
         ]
         go2rtc_streams_updated = dict(go2rtc_root)
 
+    resolved_onvif_port: int | None = None
+    if enable_onvif:
+        raw_onvif_user = payload.get("onvif_username")
+        onvif_username = (
+            raw_onvif_user.strip()
+            if isinstance(raw_onvif_user, str) and raw_onvif_user.strip()
+            else username
+        )
+        raw_onvif_pass = payload.get("onvif_password")
+        onvif_password = (
+            raw_onvif_pass
+            if isinstance(raw_onvif_pass, str) and raw_onvif_pass != ""
+            else password
+        )
+        resolved_onvif_port = resolve_onvif_port(
+            host,
+            port=raw_onvif_port,
+            username=onvif_username,
+            password=onvif_password,
+        )
+        apply_onvif_camera_entries(
+            data,
+            [
+                {
+                    "identifier": identifier,
+                    "port": resolved_onvif_port,
+                    "username": onvif_username,
+                    "password": onvif_password,
+                }
+            ],
+            overwrite=True,
+        )
+
     config_dir = os.path.dirname(config_path)
     if config_dir:
         os.makedirs(config_dir, exist_ok=True)
@@ -396,6 +445,8 @@ def _add_camera_to_config(
         "identifier": identifier,
         "name": cam_entry["name"],
         "go2rtc_config": go2rtc_streams_updated,
+        "onvif_enabled": enable_onvif,
+        "onvif_port": resolved_onvif_port,
     }
 
 
@@ -535,6 +586,8 @@ class CamerasAPIHandler(BaseAPIHandler):
             response={
                 "identifier": result["identifier"],
                 "name": result["name"],
+                "onvif_enabled": result["onvif_enabled"],
+                "onvif_port": result["onvif_port"],
                 "message": f"Camera '{result['name']}' added successfully",
             },
         )
