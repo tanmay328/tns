@@ -1,5 +1,5 @@
 ---
-updated: 2026-12-08T17:10:00+05:30
+updated: 2026-12-08T18:00:00+05:30
 base_commit_viseron: 89eb9ad8
 repo_layout: unified single repo (tanmay328/tns)
 ---
@@ -260,3 +260,10 @@ pm run build with this vite.config.ts before packaging viseron/frontend/dist/.
      - No new pip packages required (`onvif-python` + `zeep` are already listed in `viseron/requirements.txt` / Python `.venv`).
      - **Windows & Ubuntu Firewall / LAN Networking:** WS-Discovery sends multicast probes to `239.255.255.250:3702` (`UDP 3702`) and receives unicast UDP responses back on an ephemeral port. On Windows, ensure Windows Defender Firewall allows Private-network access (or allow outbound/unicast-reply UDP `3702` discovery for `python.exe` / TNS service). On Ubuntu Linux, ensure UFW / host LAN routing does not block WS-Discovery UDP `3702` multicast/responses across the camera subnet (do not isolate behind NAT-only bridges).
      - Rebuild `viseron/frontend/dist/` (`npm run build`) before packaging.
+
+33. **Prevent Safe Mode from Unresolved `!secret` Tags in Components API/Templates & Deterministic Safe-Mode Startup Order**
+   - **Backend Files:** `viseron/tns/components/webserver/api/v1/components.py`, `viseron/tns/components/registry.py`, `viseron/tns/components/__init__.py`, `viseron/tests/components/webserver/api/v1/test_components.py`
+   - **Why & Changes:**
+     - **Unresolved `!secret` Safe-Mode Crash:** Enabling components from `/components` (such as `onvif`) persisted starter `yaml_template` entries containing `!secret ...` tags (`!secret onvif_user` / `!secret onvif_pass`) because `_resolve_for_validation()` fell back to plain strings when `secrets.yaml` was missing. On the next reload/restart, `load_config()` raised `ValueError` and dropped TNS into Safe Mode (`No cameras configured`). Added `_find_unresolved_secrets()` in `components.py` so `PUT /api/v1/components/<name>` and `POST /api/v1/components/<name>/config` reject missing `secrets.yaml` / undefined secret keys with HTTP `400` before modifying `config.yaml`, and replaced `!secret` placeholders in all 6 starter `yaml_template` defaults in `registry.py` (`compreface`, `discord`, `gotify`, `mqtt`, `onvif`, `telegram`) with safe literal placeholders.
+     - **Safe-Mode `KeyError: 'storage'` Race:** Ordered `DEFAULT_COMPONENTS` in `activate_safe_mode()` (`tns/components/__init__.py`) so `storage` always initializes before `webserver`, eliminating `KeyError: 'storage'` in `TNSRequestHandler.initialize()` when browser WebSockets reconnect during safe-mode boot.
+   - **Installer Note (Phase 6):** No new dependencies or frontend rebuild required (backend-only fix).

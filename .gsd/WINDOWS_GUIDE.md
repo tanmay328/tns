@@ -3,8 +3,8 @@ platform: windows
 supported_targets:
   - Windows 10 (64-bit)
   - Windows 11 (64-bit)
-updated: 2026-12-08T17:10:00+05:30
-synced_through: Phase 5.7 + Post-Phase 5 Item 32
+updated: 2026-12-08T18:00:00+05:30
+synced_through: Phase 5.7 + Post-Phase 5 Item 33
 ---
 
 # TNS Surveillance — Windows Native Guide (GSD Reference)
@@ -171,6 +171,7 @@ npm run build
 
 ## 7. Windows Change History (Keep Updated After Every Change)
 
+- **2026-12-08 (`Post-Phase 5 Item 33` — Prevent Unresolved `!secret` Safe Mode & Order Safe-Mode Startup):** Added `_find_unresolved_secrets()` validation in `ComponentsAPIHandler.update_component()` (`components.py`) rejecting unresolved `!secret` tags with HTTP `400` before modifying `config.yaml`, replaced `!secret` placeholders in 6 component starter `yaml_template` defaults (`registry.py`: `compreface`, `discord`, `gotify`, `mqtt`, `onvif`, `telegram`) with safe literal placeholders, and ordered `storage` before `webserver` in `activate_safe_mode()` (`tns/components/__init__.py`) to prevent `KeyError: 'storage'` on reconnect.
 - **2026-12-08 (`Phase 5.7` — ONVIF Discovery, Stream-Through-ONVIF & Global Enablement):** Added `tns/helpers/onvif_discovery.py` (UDP `3702` WS-Discovery — allow Private-network discovery in Windows Defender Firewall, auto-port `[80, 8000, 8080, 8899]` probing, `CacheMode.MEM` RTSP profile extraction + Digest fallback, NVR multi-channel grouping, `!secret`-safe config upsert), hardened `onvif/__init__.py` hot-reload attachment/error isolation, added `/api/v1/onvif/discover`, `/api/v1/onvif/profiles`, `/api/v1/onvif/enable-all` (`onvif.py`), defaulted `enable_onvif: true` & `onvif_port: "auto"` in `cameras.py` and `nvr.py` (with per-channel RTSP overrides), and updated `AddCameraDialog`, `AddNvrDialog`, and `Cameras` 1-click `"Enable ONVIF"` toolbar button (`viseron/frontend/dist/` rebuilt).
 
 - **2026-12-05 (`Phase 1`–`Phase 5.6` + Post-Phase 5 items 1–17):** Initial canonical Windows guide consolidated covering PowerShell 5.1 discipline, native Tornado `:8888`, `go2rtc.exe` `:1984`, managed PostgreSQL `55432`, Windows `/files` path escaping, FFmpeg 8/9+ `-vsync` & `-hls_fmp4_init_filename`, `fragmenter_process` `index.m3u8` fast path, `signal.raise_signal` graceful self-restart supervisor, all 25 components, Phase 5 UX port, Phase 5.5 NVR/DVR bulk import & non-disruptive hot-add, and Phase 5.6 Recording/Storage Directory/Playback Settings.

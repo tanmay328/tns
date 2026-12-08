@@ -1,5 +1,5 @@
 ---
-updated: 2026-12-08T17:35:00+05:30
+updated: 2026-12-08T18:00:00+05:30
 ---
 
 # Project State
@@ -31,6 +31,7 @@ updated: 2026-12-08T17:35:00+05:30
   - Wave 3 (`1d88d65`, `f98f87e`, `80fbf26`): Added frontend `onvif.ts` API hooks/types, updated `cameras.ts` / `nvr.ts` & MSW handlers, and upgraded `AddCameraDialog.tsx` with LAN ONVIF scan, auto/manual ONVIF port, Stream-through-ONVIF profile fetch, and default-ON Enable ONVIF switch.
   - Wave 4 (`7a28103`, `d779e00`, `602e0ae`, `cee8d32`): Upgraded `AddNvrDialog.tsx` and `Cameras.tsx` (1-click Enable ONVIF), extended Vitest coverage, verified full backend + frontend build (`viseron/frontend/dist`), and synced `.gsd/POST_PHASE_5_CHANGES.md`, `.gsd/LINUX_GUIDE.md`, and `.gsd/WINDOWS_GUIDE.md`.
   - Independent verification (`gsd-verifier`): `12/12` must-haves PASS in `.gsd/phases/5.7/VERIFICATION.md`.
+- **Debug Fix (`Post-Phase 5 Item 33` — Safe Mode from Unresolved `!secret` Tags):** Diagnosed Safe Mode boot caused by Components UI saving `registry.py`'s `!secret onvif_user`/`!secret onvif_pass` starter template without `secrets.yaml`; added unresolved-`!secret` HTTP `400` guard in `ComponentsAPIHandler.update_component()`, replaced `!secret` in all 6 starter `yaml_template` entries (`registry.py`), ordered `storage` before `webserver` in `activate_safe_mode()`, repaired local `%LOCALAPPDATA%\TNS\config\config.yaml`, and synced `.gsd/DEBUG.md`, `.gsd/POST_PHASE_5_CHANGES.md`, `.gsd/LINUX_GUIDE.md`, and `.gsd/WINDOWS_GUIDE.md`.
 
 ## Next Steps
 

@@ -597,8 +597,13 @@ def activate_safe_mode(vis: TNS) -> None:
     for component in LOGGING_COMPONENTS - loaded_set:
         setup_component(vis, get_component(vis, component, critical_components_config))
 
-    # Setup default components
-    for component in DEFAULT_COMPONENTS - loaded_set:
+    # Setup default components (ensure storage initializes before webserver so
+    # Tornado handlers never see KeyError('storage') during safe-mode startup)
+    remaining_defaults = DEFAULT_COMPONENTS - loaded_set
+    ordered_defaults = [
+        comp for comp in ("storage", "webserver") if comp in remaining_defaults
+    ] + sorted(remaining_defaults - {"storage", "webserver"})
+    for component in ordered_defaults:
         setup_component(vis, get_component(vis, component, critical_components_config))
 
 
