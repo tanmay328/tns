@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { beforeAll, describe, expect, it } from "vitest";
 
@@ -91,6 +91,256 @@ describe("Cameras Add Camera button and dialog", () => {
         enable_go2rtc: true,
         motion_detector: "background_subtractor",
         enable_yolo: false,
+        enable_onvif: true,
+        onvif_port: "auto",
+      });
+    });
+  });
+
+  it("triggers POST /api/v1/onvif/enable-all from Cameras toolbar and renders feedback", async () => {
+    let enableAllBody: Record<string, unknown> | null = null;
+    server.use(
+      http.post("/api/v1/onvif/enable-all", async ({ request }) => {
+        enableAllBody = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json(
+          {
+            added: ["camera1", "camera3"],
+            skipped: ["camera2"],
+            failed: [],
+            total_configured: 3,
+            reloaded: true,
+          },
+          { status: 200 },
+        );
+      }),
+    );
+
+    renderWithContext(<Cameras />, {
+      auth: { enabled: true, onboarding_complete: true },
+      user: {
+        id: "admin-1",
+        name: "Super Admin",
+        username: "admin",
+        role: "admin",
+        assigned_cameras: null,
+        preferences: null,
+      },
+    });
+
+    const enableOnvifBtn = await screen.findByTestId("enable-onvif-all-button");
+    fireEvent.click(enableOnvifBtn);
+
+    await waitFor(() => {
+      expect(enableAllBody).toEqual({ probe_ports: true });
+    });
+    expect(
+      await screen.findByTestId("enable-onvif-feedback"),
+    ).toHaveTextContent("Enabled ONVIF on 2 cameras (1 already configured)");
+  });
+
+  it("scans LAN for ONVIF cameras, fetches ONVIF profiles, and supports manual/disabled ONVIF options", async () => {
+    let profilePayload: Record<string, unknown> | null = null;
+    const submittedPayloads: Array<Record<string, unknown>> = [];
+
+    server.use(
+      http.post("/api/v1/onvif/profiles", async ({ request }) => {
+        profilePayload = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json(
+          {
+            host: profilePayload.host,
+            resolved_port:
+              typeof profilePayload.port === "number"
+                ? profilePayload.port
+                : 8899,
+            use_https: false,
+            device_info: {
+              manufacturer: "Dahua",
+              model: "IPC-HDW2431T",
+            },
+            ptz_supported: true,
+            profiles: [
+              {
+                token: "Profile_Main",
+                name: "MainStream",
+                video_source_token: "VideoSource_1",
+                encoding: "H264",
+                width: 1920,
+                height: 1080,
+                fps: 25,
+                bitrate: 4096,
+                has_ptz: true,
+                rtsp_url: "rtsp://192.168.11.30:554/cam/realmonitor?channel=1&subtype=0",
+                rtsp_path: "/cam/realmonitor?channel=1&subtype=0",
+              },
+              {
+                token: "Profile_Sub",
+                name: "SubStream",
+                video_source_token: "VideoSource_1",
+                encoding: "H264",
+                width: 640,
+                height: 480,
+                fps: 15,
+                bitrate: 512,
+                has_ptz: true,
+                rtsp_url: "rtsp://192.168.11.30:554/cam/realmonitor?channel=1&subtype=1",
+                rtsp_path: "/cam/realmonitor?channel=1&subtype=1",
+              },
+            ],
+            channels: [],
+            recommended_main_profile: "Profile_Main",
+            recommended_substream_profile: "Profile_Sub",
+            recommended_main_path: "/cam/realmonitor?channel=1&subtype=0",
+            recommended_substream_path: "/cam/realmonitor?channel=1&subtype=1",
+          },
+          { status: 200 },
+        );
+      }),
+      http.post("/api/v1/cameras", async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>;
+        submittedPayloads.push(body);
+        return HttpResponse.json(
+          {
+            identifier: body.identifier,
+            name: body.name,
+            message: `Camera '${body.name}' added successfully`,
+          },
+          { status: 201 },
+        );
+      }),
+    );
+
+    renderWithContext(<Cameras />, {
+      auth: { enabled: true, onboarding_complete: true },
+      user: {
+        id: "admin-1",
+        name: "Super Admin",
+        username: "admin",
+        role: "admin",
+        assigned_cameras: null,
+        preferences: null,
+      },
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: /add camera/i }));
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+
+    const onvifSwitch = screen.getByLabelText(
+      /enable onvif \(ptz \/ imaging \/ device\)/i,
+    ) as HTMLInputElement;
+    expect(onvifSwitch.checked).toBe(true);
+
+    // 1. Scan LAN (ONVIF) and select a discovered camera chip
+    fireEvent.click(
+      screen.getByRole("button", { name: /scan lan \(onvif\)/i }),
+    );
+    const chip = await screen.findByRole("button", {
+      name: /front gate onvif \(192\.168\.11\.30:8899\)/i,
+    });
+    fireEvent.click(chip);
+
+    expect(
+      (screen.getByLabelText(/host \/ ip address/i) as HTMLInputElement).value,
+    ).toBe("192.168.11.30");
+    expect(
+      (screen.getByLabelText(/manual onvif port/i) as HTMLInputElement).value,
+    ).toBe("8899");
+
+    // 2. Switch ONVIF Port back to Auto and Fetch ONVIF Profiles
+    fireEvent.mouseDown(
+      screen.getByRole("combobox", { name: /^onvif port/i }),
+    );
+    fireEvent.click(
+      within(screen.getByRole("listbox")).getByText(/auto \(80, 8000, 8080, 8899\)/i),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: /fetch onvif profiles/i }),
+    );
+
+    expect(
+      await screen.findByText(/resolved onvif port: 8899/i),
+    ).toBeInTheDocument();
+    expect(profilePayload).toMatchObject({
+      host: "192.168.11.30",
+      port: "auto",
+    });
+    expect(
+      (screen.getByLabelText(/^stream path/i) as HTMLInputElement).value,
+    ).toBe("/cam/realmonitor?channel=1&subtype=0");
+    expect(
+      (screen.getByLabelText(/substream path/i) as HTMLInputElement).value,
+    ).toBe("/cam/realmonitor?channel=1&subtype=1");
+
+    // Override manual ONVIF port to 8080 and submit
+    fireEvent.change(screen.getByLabelText(/manual onvif port/i), {
+      target: { value: "8080" },
+    });
+
+    let submitButtons = screen.getAllByRole("button", { name: /add camera/i });
+    fireEvent.click(submitButtons[submitButtons.length - 1]);
+
+    await waitFor(() => {
+      expect(submittedPayloads.length).toBe(1);
+    });
+    expect(submittedPayloads[0]).toMatchObject({
+      host: "192.168.11.30",
+      path: "/cam/realmonitor?channel=1&subtype=0",
+      substream_path: "/cam/realmonitor?channel=1&subtype=1",
+      enable_onvif: true,
+      onvif_port: 8080,
+    });
+  });
+
+  it("allows disabling Enable ONVIF switch before submitting AddCameraDialog", async () => {
+    let submittedBody: Record<string, unknown> | null = null;
+    server.use(
+      http.post("/api/v1/cameras", async ({ request }) => {
+        submittedBody = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json(
+          {
+            identifier: submittedBody.identifier,
+            name: submittedBody.name,
+            message: `Camera '${submittedBody.name}' added successfully`,
+          },
+          { status: 201 },
+        );
+      }),
+    );
+
+    renderWithContext(<Cameras />, {
+      auth: { enabled: true, onboarding_complete: true },
+      user: {
+        id: "admin-1",
+        name: "Super Admin",
+        username: "admin",
+        role: "admin",
+        assigned_cameras: null,
+        preferences: null,
+      },
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: /add camera/i }));
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/camera name/i), {
+      target: { value: "Side Gate" },
+    });
+    fireEvent.change(screen.getByLabelText(/host \/ ip address/i), {
+      target: { value: "192.168.11.45" },
+    });
+    fireEvent.click(
+      screen.getByLabelText(/enable onvif \(ptz \/ imaging \/ device\)/i),
+    );
+
+    const submitButtons = screen.getAllByRole("button", {
+      name: /add camera/i,
+    });
+    fireEvent.click(submitButtons[submitButtons.length - 1]);
+
+    await waitFor(() => {
+      expect(submittedBody).toMatchObject({
+        identifier: "side_gate",
+        host: "192.168.11.45",
+        enable_onvif: false,
       });
     });
   });
@@ -113,6 +363,9 @@ describe("Cameras Add Camera button and dialog", () => {
     });
     expect(
       screen.queryByRole("button", { name: /add camera/i }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("enable-onvif-all-button"),
     ).not.toBeInTheDocument();
   });
 

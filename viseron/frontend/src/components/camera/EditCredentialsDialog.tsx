@@ -199,7 +199,7 @@ function EditCredentialsForm({
 }
 
 function EditCredentialsDialog(props: EditCredentialsDialogProps) {
-  const { open, onClose, cameraIdentifier } = props;
+  const { open, onClose, cameraIdentifier, cameraName } = props;
   const query = useCameraCredentials(cameraIdentifier, open);
   useEffect(() => {
     // Close if details could not be loaded (e.g. camera not in config.yaml)
@@ -216,7 +216,15 @@ function EditCredentialsDialog(props: EditCredentialsDialogProps) {
       </Dialog>
     );
   }
-  return <EditCredentialsForm {...props} details={query.data} />;
+  return (
+    <EditCredentialsForm
+      open={open}
+      onClose={onClose}
+      cameraIdentifier={cameraIdentifier}
+      cameraName={cameraName}
+      details={query.data}
+    />
+  );
 }
 
 export function EditCredentialsButton({
