@@ -125,6 +125,19 @@ updated: 2026-12-04T22:48:00+05:30
 
 ---
 
+### Phase 5.7: ONVIF Discovery, Stream-Through-ONVIF & Global ONVIF Enablement
+**Status:** ⬜ Planned — Ready for `/execute 5.7`
+**Objective:** Enable ONVIF across all cameras and NVRs/DVRs with zero manual RTSP path guessing: (1) LAN WS-Discovery (`ONVIFDiscovery`) and multi-port (`Auto: 80/8000/8080/8899` + manual) Media `GetProfiles`/`GetStreamUri` probing helper & `/api/v1/onvif/*` endpoints (`discover`, `profiles`, `enable-all`), (2) Graceful per-camera ONVIF setup + auto-writing `onvif: cameras:` entries from `Add Camera` & `Add NVR / DVR` (`enable_onvif: true` default), and (3) UI support in `AddCameraDialog.tsx`, `AddNvrDialog.tsx` ("Scan LAN ONVIF", "Fetch ONVIF Streams / Stream through ONVIF", "Enable ONVIF"), plus 1-click "Enable ONVIF for Existing Cameras" action, backend/frontend tests, Vite build, and dual-OS + GSD changelog sync (`POST_PHASE_5_CHANGES.md`, `LINUX_GUIDE.md`, `WINDOWS_GUIDE.md`).
+**Depends on:** Phase 5.6
+
+**Plans:**
+- [ ] Plan 5.7.1: Harden ONVIF runtime/hot-reload lifecycle and build `onvif_discovery` helper + unit tests (Wave 1)
+- [ ] Plan 5.7.2: Add `/api/v1/onvif/*` endpoints, default ONVIF + auto-port in cameras/NVR APIs, and backend API tests (Wave 2)
+- [ ] Plan 5.7.3: Add frontend ONVIF API hooks/types/MSW mocks and upgrade `AddCameraDialog` with LAN scan & Stream-through-ONVIF (Wave 3)
+- [ ] Plan 5.7.4: Upgrade `AddNvrDialog` & `Cameras` 1-click Enable ONVIF, extend Vitest + full verification build, and sync GSD/OS guides (Wave 4)
+
+---
+
 ### Phase 6: Windows & Ubuntu Linux Installers
 **Status:** ⬜ Not Started
 **Objective:** Build reproducible, turnkey native installers for Windows (`TNS-Surveillance-Setup.exe` via Inno Setup + PowerShell bootstrapper + `TNS` Windows Service/launcher) and Ubuntu Linux (`tns-surveillance.deb` / `install.sh` + `tns.service` `systemd` units + `tns` system user), bundling or provisioning Python runtime, PostgreSQL, FFmpeg, go2rtc, and built UI.
@@ -149,6 +162,7 @@ updated: 2026-12-04T22:48:00+05:30
 | 5 | ✅ | 5/5 | 100% |
 | 5.5 | ✅ | 3/3 | 100% |
 | 5.6 | ✅ | 7/7 | 100% |
+| 5.7 | ⬜ | 0/4 | 0% |
 | 6 | ⬜ | 0/3 | 0% |
 
 ---

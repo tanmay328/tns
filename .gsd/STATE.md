@@ -7,9 +7,9 @@ updated: 2026-12-05T10:15:00+05:30
 ## Current Position
 
 **Milestone:** v1.0-native
-**Phase:** 6 - Windows & Ubuntu Linux Installers (Phase 5.6 Complete)
-**Status:** Phase 5.6 complete (Plans 5.6.1–5.6.7 implemented & verified); ready for `/plan 6` (or `gsd-verifier` on 5.6 -> `/plan 6`)
-**Plan:** Phase 6 (next up)
+**Phase:** 5.7 - ONVIF Discovery, Stream-Through-ONVIF & Global ONVIF Enablement
+**Status:** Plans created (5.7.1–5.7.4 across 4 waves, checker passed) — ready for `/execute 5.7` (Phase 6 installers queued after)
+**Plan:** 5.7.1 (ready to execute)
 
 ## Last Action
 
