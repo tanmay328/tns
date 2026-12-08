@@ -3,8 +3,8 @@ platform: windows
 supported_targets:
   - Windows 10 (64-bit)
   - Windows 11 (64-bit)
-updated: 2026-12-05T10:15:00+05:30
-synced_through: Phase 5.6 + Post-Phase 5 Item 17
+updated: 2026-12-08T17:10:00+05:30
+synced_through: Phase 5.7 + Post-Phase 5 Item 32
 ---
 
 # TNS Surveillance — Windows Native Guide (GSD Reference)
@@ -82,6 +82,7 @@ Open `http://localhost:8888`.
 | `1984/tcp` | `127.0.0.1` | Native `go2rtc.exe` HTTP/WS API (proxied via Tornado `/live`) |
 | `8555/tcp` + `8555/udp` | Optional LAN | `go2rtc.exe` direct WebRTC ICE candidates (allow in Windows Defender Firewall for LAN clients) |
 | `55432/tcp` | `127.0.0.1` | TNS managed PostgreSQL 16 (`tns` DB, dedicated port avoids host `5432`) |
+| `3702/udp` | LAN multicast (`239.255.255.250`) | ONVIF WS-Discovery (`POST /api/v1/onvif/discover`) — allow Private-network UDP `3702` / Python discovery in Windows Defender Firewall |
 
 ---
 
@@ -130,7 +131,7 @@ All of the following were empirically hit and fixed on Windows — **never regre
 
 ---
 
-## 5. Implemented TNS Surveillance Features (Through Phase 5.6)
+## 5. Implemented TNS Surveillance Features (Through Phase 5.7)
 
 1. **Branding & Components Explorer (Phase 4):** `"TNS Surveillance"` branding + `/components` UI for all 24 user-facing components.
 2. **Surveillance UX Suite (Phase 5):** `4/8/16/32/48/64` Live Grid Matrix (`/live`), 3-tier RBAC (`Super Admin` / `Live View + Playback` / `Live View Only`) + Access Requests, Enhanced Logs (Latest Lines filter removed), System & Camera Health (`/settings/health`) + Header offline badge.
@@ -138,6 +139,9 @@ All of the following were empirically hit and fixed on Windows — **never regre
    - **+ Add Camera**, **Edit Credentials** (on healthy & failed cards), **+ Add NVR / DVR** (14+ vendor presets, concurrent `ffprobe` channel probe, atomic bulk import, non-disruptive hot-add). See `.gsd/NVR_DVR_TROUBLESHOOTING.md`.
 4. **Recording, Storage Directory & Playback Settings (Phase 5.6):**
    - **Settings → Recording & Storage** (`/settings/recording`): Windows drive/folder picker (`C:\`, `D:\`, etc., create folder, disk free/used GB bars, writability check), 7 recording modes + `custom`, Motion/YOLO/Lookback/Retention/Schedule/Per-camera overrides, **Restart TNS Now** banner on storage tier changes, Playback preferences store (`%LOCALAPPDATA%\TNS\config\.tns\recording_settings`), smart empty-state & disabled-recording guidance on `Events` and `Recordings`, and default trigger sync into `+ Add Camera` / `+ Add NVR / DVR`.
+5. **ONVIF Discovery, Stream-Through-ONVIF & Global ONVIF Enablement (Phase 5.7):**
+   - **API (`/api/v1/onvif/*`):** `POST /api/v1/onvif/discover` (WS-Discovery LAN scan over UDP `3702`), `POST /api/v1/onvif/profiles` (auto-port probing `[80, 8000, 8080, 8899]` + `CacheMode.MEM` Media `GetProfiles`/`GetStreamUri` RTSP extraction + multi-channel NVR `video_source_token` grouping + HTTP Digest fallback), and `POST /api/v1/onvif/enable-all` (enables `onvif:` for existing `config.yaml` cameras while preserving `!secret` tags and comments).
+   - **Onboarding & Cameras Toolbar:** Both **+ Add Camera** (`AddCameraDialog`) and **+ Add NVR / DVR** (`AddNvrDialog`) include **Scan LAN (ONVIF)** chips, **ONVIF Port** (`Auto [80, 8000, 8080, 8899]` vs `Manual`), **Fetch ONVIF Profiles** ("Stream through ONVIF" auto-filling main & substream RTSP paths and per-channel NVR mappings), and **Enable ONVIF** defaulted to **ON** (`enable_onvif: true`, `onvif_port: "auto"`). The Cameras admin toolbar includes a 1-click **Enable ONVIF** button invoking `/api/v1/onvif/enable-all`.
 
 ---
 
@@ -166,6 +170,8 @@ npm run build
 ---
 
 ## 7. Windows Change History (Keep Updated After Every Change)
+
+- **2026-12-08 (`Phase 5.7` — ONVIF Discovery, Stream-Through-ONVIF & Global Enablement):** Added `tns/helpers/onvif_discovery.py` (UDP `3702` WS-Discovery — allow Private-network discovery in Windows Defender Firewall, auto-port `[80, 8000, 8080, 8899]` probing, `CacheMode.MEM` RTSP profile extraction + Digest fallback, NVR multi-channel grouping, `!secret`-safe config upsert), hardened `onvif/__init__.py` hot-reload attachment/error isolation, added `/api/v1/onvif/discover`, `/api/v1/onvif/profiles`, `/api/v1/onvif/enable-all` (`onvif.py`), defaulted `enable_onvif: true` & `onvif_port: "auto"` in `cameras.py` and `nvr.py` (with per-channel RTSP overrides), and updated `AddCameraDialog`, `AddNvrDialog`, and `Cameras` 1-click `"Enable ONVIF"` toolbar button (`viseron/frontend/dist/` rebuilt).
 
 - **2026-12-05 (`Phase 1`–`Phase 5.6` + Post-Phase 5 items 1–17):** Initial canonical Windows guide consolidated covering PowerShell 5.1 discipline, native Tornado `:8888`, `go2rtc.exe` `:1984`, managed PostgreSQL `55432`, Windows `/files` path escaping, FFmpeg 8/9+ `-vsync` & `-hls_fmp4_init_filename`, `fragmenter_process` `index.m3u8` fast path, `signal.raise_signal` graceful self-restart supervisor, all 25 components, Phase 5 UX port, Phase 5.5 NVR/DVR bulk import & non-disruptive hot-add, and Phase 5.6 Recording/Storage Directory/Playback Settings.
 - **2026-12-08 (`Post-Phase 5 Item 31`):** Added `DELETE /api/v1/cameras/remove?identifiers=...` + bottom-right trash button with confirm dialog on camera / failed-camera cards (NVR cards can remove all channels) (`viseron/frontend/dist/` rebuilt).

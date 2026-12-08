@@ -1,5 +1,5 @@
 ---
-updated: 2026-12-05T10:10:00+05:30
+updated: 2026-12-08T17:10:00+05:30
 base_commit_viseron: 89eb9ad8
 repo_layout: unified single repo (tanmay328/tns)
 ---
@@ -245,3 +245,18 @@ pm run build with this vite.config.ts before packaging viseron/frontend/dist/.
    - **Why & Changes:** Added admin-only `DELETE /api/v1/cameras/remove?identifiers=a,b` that prunes identifiers from `ffmpeg.camera`, `nvr`, detector `cameras`, and `go2rtc.streams` in `config.yaml`, clears the source registry and hot-reloads. UI: trash button at the bottom-right of every camera / failed camera card with confirm dialog (NVR cards offer "Remove all N NVR / DVR channels"). Recordings stay on disk.
    - **NVR 401 finding:** channels 2–16 of NVR `192.168.11.75` were saved with `admin@123` (typo) while Ch1 had `admin@1234`; config corrected to `admin@1234` (URLs percent-encoded). The device itself still returned `401` at RTSP `OPTIONS` for `admin1`, so credentials or account lock must be checked on the NVR.
    - **Installer Note (Phase 6):** Rebuild `viseron/frontend/dist/` before packaging.
+
+32. **Phase 5.7 — ONVIF Discovery, Stream-Through-ONVIF & Global ONVIF Enablement**
+   - **Plans:** `.gsd/phases/5.7/5.7-1-PLAN.md` through `5.7-4-PLAN.md`
+   - **Commits:** `ada13c7`, `8a5c052`, `504fba0`, `b21d227`, `c101373`, `e5ee090`, `1d88d65`, `f98f87e`, `7a28103`, `d779e00`
+   - **Backend Files:** `viseron/tns/components/onvif/__init__.py`, `viseron/tns/helpers/onvif_discovery.py`, `viseron/tns/components/webserver/api/v1/onvif.py`, `viseron/tns/components/webserver/api/v1/__init__.py`, `viseron/tns/components/webserver/api/v1/cameras.py`, `viseron/tns/components/webserver/api/v1/nvr.py`, `viseron/tests/helpers/test_onvif_discovery.py`, `viseron/tests/components/onvif/test_init.py`, `viseron/tests/components/webserver/api/v1/test_onvif_api.py`, `viseron/tests/components/webserver/api/v1/test_cameras_add.py`, `viseron/tests/components/webserver/api/v1/test_nvr_api.py`
+   - **Frontend Files:** `viseron/frontend/src/lib/api/onvif.ts`, `viseron/frontend/src/lib/api/cameras.ts`, `viseron/frontend/src/lib/api/nvr.ts`, `viseron/frontend/src/components/camera/AddCameraDialog.tsx`, `viseron/frontend/src/components/camera/AddNvrDialog.tsx`, `viseron/frontend/src/components/camera/EditCredentialsDialog.tsx`, `viseron/frontend/src/pages/Cameras.tsx`, `viseron/frontend/tests/mocks/handlers.ts`, `viseron/frontend/tests/pages/AddCamera.test.tsx`, `viseron/frontend/tests/pages/AddNvrDialog.test.tsx` (and rebuilt `viseron/frontend/dist/`)
+   - **Why & Changes:**
+     - **Hardened ONVIF Component Lifecycle (`onvif/__init__.py`):** Supports hot-reload camera attachment (`EVENT_DOMAIN_REGISTERED` + existing cameras), unload cleanup, optional port/credential defaults, and per-camera exception isolation so one unreachable ONVIF device never blocks setup of other cameras.
+     - **ONVIF LAN Discovery, Auto-Port & Profile Extraction (`tns/helpers/onvif_discovery.py`):** Added `ONVIFDiscovery` WS-Discovery over UDP `3702`, `[80, 8000, 8080, 8899]` auto-port resolution (`DEFAULT_ONVIF_PORTS`), `CacheMode.MEM` Media `GetProfiles`/`GetStreamUri` RTSP probing with HTTP Digest fallback and Media2 fallback, multi-channel NVR `video_source_token` grouping, and `!secret`-safe `ruamel.yaml` config upserts (`enable_onvif_for_existing_cameras`).
+     - **ONVIF REST API & Default-ON Onboarding (`onvif.py`, `cameras.py`, `nvr.py`):** Added admin-only `OnvifAPIHandler` endpoints (`POST /api/v1/onvif/discover`, `POST /api/v1/onvif/profiles`, `POST /api/v1/onvif/enable-all`) and defaulted `enable_onvif: true` & `onvif_port: "auto"` in `POST /api/v1/cameras` and `POST /api/v1/nvr/bulk` (supporting per-channel `path` and `substream_path` overrides).
+     - **Frontend ONVIF Workflows & 1-Click Enablement (`onvif.ts`, `AddCameraDialog.tsx`, `AddNvrDialog.tsx`, `Cameras.tsx`):** Added **"Scan LAN (ONVIF)"** device chips, **"ONVIF Port"** (`Auto [80, 8000, 8080, 8899]` vs `Manual`), **"Fetch ONVIF Profiles"** ("Stream through ONVIF" main/substream RTSP auto-fill for single cameras and multi-channel NVRs), default-ON **"Enable ONVIF (PTZ / Imaging / Device)"** switch, and an Admin toolbar 1-click **"Enable ONVIF"** button on `Cameras.tsx` invoking `/api/v1/onvif/enable-all`.
+   - **Installer Notes (Phase 6):**
+     - No new pip packages required (`onvif-python` + `zeep` are already listed in `viseron/requirements.txt` / Python `.venv`).
+     - **Windows & Ubuntu Firewall / LAN Networking:** WS-Discovery sends multicast probes to `239.255.255.250:3702` (`UDP 3702`) and receives unicast UDP responses back on an ephemeral port. On Windows, ensure Windows Defender Firewall allows Private-network access (or allow outbound/unicast-reply UDP `3702` discovery for `python.exe` / TNS service). On Ubuntu Linux, ensure UFW / host LAN routing does not block WS-Discovery UDP `3702` multicast/responses across the camera subnet (do not isolate behind NAT-only bridges).
+     - Rebuild `viseron/frontend/dist/` (`npm run build`) before packaging.

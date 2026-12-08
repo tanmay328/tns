@@ -4,8 +4,8 @@ supported_targets:
   - Ubuntu 22.04 LTS (Jammy)
   - Ubuntu 24.04 LTS (Noble)
   - Debian-based x86_64 & aarch64 workstations/servers
-updated: 2026-12-05T10:15:00+05:30
-synced_through: Phase 5.6 + Post-Phase 5 Item 17
+updated: 2026-12-08T17:10:00+05:30
+synced_through: Phase 5.7 + Post-Phase 5 Item 32
 ---
 
 # TNS Surveillance — Linux Native Guide (GSD Reference)
@@ -132,12 +132,14 @@ Open `http://localhost:8888` (or `http://<linux-ip>:8888`).
 | `1984/tcp` | `127.0.0.1` | Native `go2rtc` HTTP/WS API (proxied via Tornado `/live`) |
 | `8555/tcp` + `8555/udp` | Optional LAN | `go2rtc` direct WebRTC ICE candidates (if needed across LAN subnets) |
 | `55432/tcp` | `127.0.0.1` | TNS managed PostgreSQL 16 (`tns` DB, dedicated port avoids host `5432`) |
+| `3702/udp` | LAN multicast (`239.255.255.250`) | ONVIF WS-Discovery (`POST /api/v1/onvif/discover`) LAN camera/NVR scan |
 
 ```bash
 sudo ufw allow 8888/tcp
 # Optional for direct LAN WebRTC:
 sudo ufw allow 8555/tcp
 sudo ufw allow 8555/udp
+# Ensure LAN subnet allows ONVIF WS-Discovery UDP 3702 multicast/replies (host networking, no NAT isolation)
 ```
 
 ---
@@ -187,7 +189,7 @@ sudo ufw allow 8555/udp
 
 ---
 
-## 5. Implemented TNS Surveillance Features (Through Phase 5.6)
+## 5. Implemented TNS Surveillance Features (Through Phase 5.7)
 
 All features work identically on Linux & Windows once the frontend is built (`viseron/frontend/dist/`):
 1. **Branding & Components Explorer (Phase 4):** Full `"TNS Surveillance"` branding, `/components` page (`GET/POST/PUT/DELETE /api/v1/components`) inspecting all 24 user-facing components, live status, missing-dependency diagnostics, and schema editors.
@@ -206,6 +208,9 @@ All features work identically on Linux & Windows once the frontend is built (`vi
      - Storage tier changes display a **Restart Required** banner with **Restart TNS Now** (`restart_tns` WS command).
    - Playback preferences store (`<CONFIG_DIR>/.tns/recording_settings`, `/api/v1/recording/playback`) configuring `Events.tsx`, `PlayerCard.tsx`, and `Recordings.tsx` defaults (`default_tab`, `default_playback_speed`, active mode/retention strip, smart empty-state guidance).
    - Default recording triggers/modes automatically sync into **+ Add Camera** and **+ Add NVR / DVR**.
+5. **ONVIF Discovery, Stream-Through-ONVIF & Global ONVIF Enablement (Phase 5.7):**
+   - **API (`/api/v1/onvif/*`):** `POST /api/v1/onvif/discover` (WS-Discovery LAN scan over UDP `3702`), `POST /api/v1/onvif/profiles` (auto-port probing `[80, 8000, 8080, 8899]` + `CacheMode.MEM` Media `GetProfiles`/`GetStreamUri` RTSP extraction + multi-channel NVR `video_source_token` grouping + HTTP Digest fallback), and `POST /api/v1/onvif/enable-all` (adds `onvif:` config for existing `config.yaml` cameras while preserving `!secret` tags and comments).
+   - **Onboarding & Cameras Toolbar:** Both **+ Add Camera** (`AddCameraDialog`) and **+ Add NVR / DVR** (`AddNvrDialog`) include **Scan LAN (ONVIF)** chips, **ONVIF Port** (`Auto [80, 8000, 8080, 8899]` vs `Manual`), **Fetch ONVIF Profiles** ("Stream through ONVIF" auto-filling main & substream RTSP paths and per-channel NVR mappings), and **Enable ONVIF** defaulted to **ON** (`enable_onvif: true`, `onvif_port: "auto"`). The Cameras admin toolbar includes a 1-click **Enable ONVIF** button invoking `/api/v1/onvif/enable-all`.
 
 ---
 
@@ -233,6 +238,8 @@ npm run build
 ---
 
 ## 7. Linux Change History (Keep Updated After Every Change)
+
+- **2026-12-08 (`Phase 5.7` — ONVIF Discovery, Stream-Through-ONVIF & Global Enablement):** Added `tns/helpers/onvif_discovery.py` (UDP `3702` WS-Discovery, auto-port `[80, 8000, 8080, 8899]` probing, `CacheMode.MEM` RTSP profile extraction + Digest fallback, NVR multi-channel grouping, `!secret`-safe config upsert), hardened `onvif/__init__.py` hot-reload attachment/error isolation, added `/api/v1/onvif/discover`, `/api/v1/onvif/profiles`, `/api/v1/onvif/enable-all` (`onvif.py`), defaulted `enable_onvif: true` & `onvif_port: "auto"` in `cameras.py` and `nvr.py` (with per-channel RTSP overrides), and updated `AddCameraDialog`, `AddNvrDialog`, and `Cameras` 1-click `"Enable ONVIF"` toolbar button (`viseron/frontend/dist/` rebuilt).
 
 - **2026-12-05 (`Phase 1`–`Phase 5.6` + Post-Phase 5 items 1–17):** Initial canonical Linux guide consolidated covering native Tornado `:8888`, `go2rtc` `:1984`, managed PostgreSQL `55432`, all 25 components, Phase 5 UX port, Phase 5.5 multi-vendor NVR/DVR bulk import & non-disruptive hot-add, Phase 5.6 Recording/Storage Directory/Playback Settings, and `.gsd/LINUX_VERIFICATION.md` gate.
 - **2026-12-08 (`Post-Phase 5 Item 31`):** Added `DELETE /api/v1/cameras/remove?identifiers=...` + bottom-right trash button with confirm dialog on camera / failed-camera cards (NVR cards can remove all channels); corrected mismatched NVR channel passwords in config (`viseron/frontend/dist/` rebuilt).
