@@ -1,5 +1,6 @@
 import {
   Demo,
+  FolderOpen,
   IntrusionPrevention,
   Renew,
   Roadmap,
@@ -37,6 +38,7 @@ import useOnScreen from "hooks/UseOnScreen";
 import { useCamera, useCameraStartStop } from "lib/api/camera";
 import { useRetryCamera } from "lib/api/cameras";
 import { BASE_PATH } from "lib/api/client";
+import { useOpenNativeDirectory } from "lib/api/recording";
 import * as types from "lib/types";
 
 type OnClick = (
@@ -81,6 +83,9 @@ function SuccessCameraCard({
 
   const cameraStartStop = useCameraStartStop();
   const retryCamera = useRetryCamera();
+  const openNativeDirectory = useOpenNativeDirectory();
+  const canOpenFileExplorer =
+    !auth.enabled || user?.role === "admin" || user?.role === "write";
 
   const generateSnapshotURL = useCallback(
     (width = null) =>
@@ -363,6 +368,30 @@ function SuccessCameraCard({
                     />
                   </IconButton>
                 </Tooltip>
+                {canOpenFileExplorer && (
+                  <Tooltip title="Open recordings folder in File Explorer">
+                    <span>
+                      <IconButton
+                        data-testid="open-file-explorer-button"
+                        disabled={openNativeDirectory.isPending}
+                        aria-label={`Open recordings folder for ${camera.name} in File Explorer`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openNativeDirectory.mutate({
+                            camera_identifier: camera.identifier,
+                          });
+                        }}
+                      >
+                        <FolderOpen
+                          style={{
+                            width: "clamp(16px, 3vw, 20px)",
+                            height: "clamp(16px, 3vw, 20px)",
+                          }}
+                        />
+                      </IconButton>
+                    </span>
+                  </Tooltip>
+                )}
                 <Tooltip title="Live View">
                   <IconButton
                     component={Link}

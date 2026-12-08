@@ -19,6 +19,7 @@ from watchdog.events import (
     FileCreatedEvent,
     FileDeletedEvent,
     FileModifiedEvent,
+    FileMovedEvent,
     FileSystemEvent,
     FileSystemEventHandler,
 )
@@ -110,6 +111,12 @@ def _src_path(event: FileSystemEvent) -> str:
     given as bytes. TNS always schedules str paths, so it is always a str.
     """
     return cast("str", event.src_path)
+
+
+def _is_temp_staging_file(path: str) -> bool:
+    """Return True if path is a hidden atomic-write temporary file."""
+    name = os.path.basename(path)
+    return name.startswith(".") and name.endswith(".tmp")
 
 
 class TierHandler(FileSystemEventHandler):
@@ -351,14 +358,39 @@ class TierHandler(FileSystemEventHandler):
                 self._on_created(event)
             elif isinstance(event, FileModifiedEvent):
                 self._on_modified(event)
+            elif isinstance(event, FileMovedEvent):
+                self._on_moved(event)
+
+    def _is_ignored_path(self, path: str) -> bool:
+        """Return True if path should be ignored by tier file tracking."""
+        return (
+            os.path.basename(path) in self._storage.ignored_files
+            or _is_temp_staging_file(path)
+        )
 
     def on_any_event(self, event: FileSystemEvent) -> None:
         """Handle file system events."""
-        src_path = _src_path(event)
+        if isinstance(event, FileMovedEvent):
+            src_path = _src_path(event)
+            dest_path = cast("str", event.dest_path)
+            if self._is_ignored_path(src_path) and self._is_ignored_path(dest_path):
+                return
+            self._event_queue.put(event)
+            return
 
-        if os.path.basename(src_path) in self._storage.ignored_files:
+        src_path = _src_path(event)
+        if self._is_ignored_path(src_path):
             return
         self._event_queue.put(event)
+
+    def _on_moved(self, event: FileMovedEvent) -> None:
+        """Handle atomic rename/move events within the watched directory."""
+        src_path = _src_path(event)
+        dest_path = cast("str", event.dest_path)
+        if not self._is_ignored_path(src_path):
+            self._on_deleted(FileDeletedEvent(src_path))
+        if not self._is_ignored_path(dest_path):
+            self._on_created(FileCreatedEvent(dest_path))
 
     def _on_created(self, event: FileCreatedEvent) -> None:
         """Insert into database when file is created."""

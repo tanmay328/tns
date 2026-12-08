@@ -32,6 +32,7 @@ import type {
   BrowseNativeDirectoryPayload,
   CameraRecordingConfig,
   CreateDirectoryPayload,
+  OpenNativeDirectoryPayload,
   PlaybackSettings,
   PlaybackSummary,
   RecordingFormat,
@@ -750,6 +751,74 @@ export const createHandlers = (
           headers: { "Content-Type": "image/jpeg" },
         });
       },
+    ),
+
+    // Continuous recordings & delete handlers
+    http.get(`${API_BASE_URL}/recordings/continuous`, () =>
+      HttpResponse.json({} as types.ContinuousRecordingsAll, { status: 200 }),
+    ),
+    http.get(
+      `${API_BASE_URL}/recordings/continuous/:camera_identifier`,
+      () =>
+        HttpResponse.json({} as types.ContinuousRecordingsByDate, {
+          status: 200,
+        }),
+    ),
+    http.get(
+      `${API_BASE_URL}/recordings/continuous/:camera_identifier/:date`,
+      () =>
+        HttpResponse.json({} as types.ContinuousRecordingsByDate, {
+          status: 200,
+        }),
+    ),
+    http.delete(
+      `${API_BASE_URL}/recordings/continuous/:camera_identifier`,
+      () =>
+        HttpResponse.json(
+          {
+            deleted_segments: 0,
+            deleted_files_on_disk: 0,
+          } as types.DeleteContinuousRecordingResponse,
+          { status: 200 },
+        ),
+    ),
+    http.delete(
+      `${API_BASE_URL}/recordings/continuous/:camera_identifier/:date`,
+      () =>
+        HttpResponse.json(
+          {
+            deleted_segments: 0,
+            deleted_files_on_disk: 0,
+          } as types.DeleteContinuousRecordingResponse,
+          { status: 200 },
+        ),
+    ),
+    http.delete(`${API_BASE_URL}/recordings`, () =>
+      HttpResponse.json(
+        {
+          deleted_recordings: 0,
+          deleted_segments: 0,
+          deleted_files_on_disk: 0,
+        } as types.DeleteAllRecordingsResponse,
+        { status: 200 },
+      ),
+    ),
+    http.delete(`${API_BASE_URL}/recordings/:camera_identifier`, () =>
+      HttpResponse.json({ success: true } as types.APISuccessResponse, {
+        status: 200,
+      }),
+    ),
+    http.delete(`${API_BASE_URL}/recordings/:camera_identifier/:date`, () =>
+      HttpResponse.json({ success: true } as types.APISuccessResponse, {
+        status: 200,
+      }),
+    ),
+    http.delete(
+      `${API_BASE_URL}/recordings/:camera_identifier/:date/:recording_id`,
+      () =>
+        HttpResponse.json({ success: true } as types.APISuccessResponse, {
+          status: 200,
+        }),
     ),
 
     // Recordings list
@@ -1662,6 +1731,29 @@ export const createHandlers = (
             path: selectedPath,
             writable: true,
             disk: { total_gb: 1000, used_gb: 250, free_gb: 750, percent: 25 },
+          },
+          { status: 200 },
+        );
+      },
+    ),
+
+    http.post(
+      `${API_BASE_URL}/recording/directories/open-native`,
+      async ({ request }) => {
+        const body = (await request
+          .json()
+          .catch(() => ({}))) as OpenNativeDirectoryPayload;
+        const basePath = recordingState.settings.storage.recorder_path;
+        const targetPath = body.path?.trim()
+          ? body.path.trim()
+          : body.camera_identifier
+            ? recordingState.joinMockPath(basePath, body.camera_identifier)
+            : basePath;
+        return HttpResponse.json(
+          {
+            supported: true,
+            opened: true,
+            path: targetPath,
           },
           { status: 200 },
         );

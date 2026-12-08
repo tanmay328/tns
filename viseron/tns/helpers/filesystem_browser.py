@@ -8,6 +8,7 @@ import re
 import shutil
 import string
 import subprocess
+import sys
 import uuid
 from typing import Any
 
@@ -585,4 +586,169 @@ def open_native_directory_dialog(initial_dir: str | None = None) -> dict[str, An
         "path": normalized,
         "writable": is_directory_writable(resolved),
         "disk": get_disk_metrics(resolved),
+    }
+
+
+_LINUX_FILE_MANAGERS = (
+    "xdg-open",
+    "nautilus",
+    "dolphin",
+    "thunar",
+    "nemo",
+    "pcmanfm",
+)
+
+
+def _resolve_existing_directory(target_dir: str) -> str | None:
+    """Resolve target_dir to an existing directory or its nearest existing ancestor."""
+    if not target_dir or not target_dir.strip():
+        return None
+    current = _normalize_browse_path(target_dir.strip())
+    while current:
+        if os.path.isdir(current):
+            return current
+        parent = os.path.dirname(current)
+        if parent == current:
+            break
+        current = parent
+    return None
+
+
+def open_native_directory_in_explorer(target_dir: str) -> dict[str, Any]:
+    """Open target_dir (or its nearest existing ancestor) in the host OS file explorer.
+
+    Args:
+        target_dir: Filesystem directory path to open.
+
+    Returns:
+        Dictionary with keys ``supported``, ``opened``, ``path``, and optional
+        ``error``.
+
+    Raises:
+        ValueError: If ``target_dir`` is a reserved temporary directory.
+    """
+    raw_stripped = target_dir.strip() if isinstance(target_dir, str) else ""
+    if not raw_stripped:
+        return {
+            "supported": True,
+            "opened": False,
+            "path": "",
+            "error": "Directory does not exist",
+        }
+
+    normalized_target = _normalize_browse_path(raw_stripped)
+    if _is_reserved_path(raw_stripped) or _is_reserved_path(normalized_target):
+        raise ValueError(
+            f"Path '{normalized_target}' is a reserved temporary directory "
+            "and cannot be used"
+        )
+
+    resolved_dir = _resolve_existing_directory(raw_stripped)
+    if not resolved_dir or _is_reserved_path(resolved_dir):
+        return {
+            "supported": True,
+            "opened": False,
+            "path": normalized_target,
+            "error": "Directory does not exist",
+        }
+
+    if sys.platform == "win32":
+        startfile = getattr(os, "startfile", None)
+        if callable(startfile):
+            try:
+                startfile(resolved_dir)
+                return {
+                    "supported": True,
+                    "opened": True,
+                    "path": resolved_dir,
+                }
+            except OSError:
+                pass
+        try:
+            subprocess.Popen(
+                ["explorer", resolved_dir],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError as err:
+            return {
+                "supported": True,
+                "opened": False,
+                "path": resolved_dir,
+                "error": f"Failed to open Windows Explorer: {err}",
+            }
+        return {
+            "supported": True,
+            "opened": True,
+            "path": resolved_dir,
+        }
+
+    if sys.platform == "darwin":
+        try:
+            subprocess.Popen(
+                ["open", resolved_dir],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except OSError as err:
+            return {
+                "supported": True,
+                "opened": False,
+                "path": resolved_dir,
+                "error": f"Failed to open Finder: {err}",
+            }
+        return {
+            "supported": True,
+            "opened": True,
+            "path": resolved_dir,
+        }
+
+    if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
+        return {
+            "supported": False,
+            "opened": False,
+            "path": resolved_dir,
+            "error": (
+                "No graphical desktop session detected "
+                "(DISPLAY/WAYLAND_DISPLAY not set)."
+            ),
+        }
+
+    opener = None
+    for candidate in _LINUX_FILE_MANAGERS:
+        opener = shutil.which(candidate)
+        if opener:
+            break
+
+    if not opener:
+        return {
+            "supported": False,
+            "opened": False,
+            "path": resolved_dir,
+            "error": (
+                "No supported file manager found "
+                f"(tried {', '.join(_LINUX_FILE_MANAGERS)})."
+            ),
+        }
+
+    try:
+        subprocess.Popen(
+            [opener, resolved_dir],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError as err:
+        return {
+            "supported": True,
+            "opened": False,
+            "path": resolved_dir,
+            "error": f"Failed to open file manager: {err}",
+        }
+
+    return {
+        "supported": True,
+        "opened": True,
+        "path": resolved_dir,
     }

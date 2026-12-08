@@ -21,6 +21,7 @@ from tns.helpers.filesystem_browser import (
     is_directory_writable,
     list_root_locations,
     open_native_directory_dialog,
+    open_native_directory_in_explorer,
 )
 from tns.helpers.recording_config import (
     DEFAULT_PLAYBACK_SETTINGS,
@@ -727,6 +728,151 @@ def test_open_native_directory_dialog_linux_headless_and_gui_fallbacks(
     assert win_tk["supported"] is True
     assert win_tk["cancelled"] is False
     assert win_tk["path"] == normalize_tier_path(str(chosen))
+
+
+def test_open_native_directory_in_explorer_cross_platform(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Explorer launcher handles Linux/headless/Windows/macOS, fallback, & reserved."""
+    recordings_dir = tmp_path / "recordings"
+    recordings_dir.mkdir()
+    missing_camera_dir = recordings_dir / "segments" / "cam_1"
+
+    # 1. Reserved path raises ValueError.
+    with pytest.raises(ValueError, match="reserved"):
+        open_native_directory_in_explorer(TEMP_DIR)
+
+    # 2. Empty path or no existing directory returns opened=False.
+    empty_res = open_native_directory_in_explorer("   ")
+    assert empty_res == {
+        "supported": True,
+        "opened": False,
+        "path": "",
+        "error": "Directory does not exist",
+    }
+
+    with patch(
+        "tns.helpers.filesystem_browser._resolve_existing_directory",
+        return_value=None,
+    ):
+        missing_res = open_native_directory_in_explorer(str(missing_camera_dir))
+    assert missing_res["supported"] is True
+    assert missing_res["opened"] is False
+    assert missing_res["error"] == "Directory does not exist"
+
+    # 3. Linux headless (no DISPLAY / WAYLAND_DISPLAY) -> supported=False.
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    with patch("tns.helpers.filesystem_browser.sys.platform", "linux"):
+        headless = open_native_directory_in_explorer(str(missing_camera_dir))
+    assert headless["supported"] is False
+    assert headless["opened"] is False
+    assert headless["path"] == os.path.abspath(str(recordings_dir))
+    assert "DISPLAY" in headless["error"]
+
+    # 4. Linux GUI with xdg-open launches detached and walks up to ancestor.
+    monkeypatch.setenv("DISPLAY", ":0")
+    with (
+        patch("tns.helpers.filesystem_browser.sys.platform", "linux"),
+        patch(
+            "tns.helpers.filesystem_browser.shutil.which",
+            side_effect=lambda name: (
+                "/usr/bin/xdg-open" if name == "xdg-open" else None
+            ),
+        ),
+        patch("tns.helpers.filesystem_browser.subprocess.Popen") as mock_popen,
+    ):
+        linux_ok = open_native_directory_in_explorer(str(missing_camera_dir))
+    assert linux_ok == {
+        "supported": True,
+        "opened": True,
+        "path": os.path.abspath(str(recordings_dir)),
+    }
+    mock_popen.assert_called_once_with(
+        ["/usr/bin/xdg-open", os.path.abspath(str(recordings_dir))],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+    # 5. Linux GUI falls back to nautilus when xdg-open is absent.
+    with (
+        patch("tns.helpers.filesystem_browser.sys.platform", "linux"),
+        patch(
+            "tns.helpers.filesystem_browser.shutil.which",
+            side_effect=lambda name: (
+                "/usr/bin/nautilus" if name == "nautilus" else None
+            ),
+        ),
+        patch("tns.helpers.filesystem_browser.subprocess.Popen") as mock_popen,
+    ):
+        nautilus_ok = open_native_directory_in_explorer(str(recordings_dir))
+    assert nautilus_ok["opened"] is True
+    mock_popen.assert_called_once_with(
+        ["/usr/bin/nautilus", os.path.abspath(str(recordings_dir))],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+    # 6. Linux GUI with no file manager found -> supported=False.
+    with (
+        patch("tns.helpers.filesystem_browser.sys.platform", "linux"),
+        patch("tns.helpers.filesystem_browser.shutil.which", return_value=None),
+    ):
+        no_fm = open_native_directory_in_explorer(str(recordings_dir))
+    assert no_fm["supported"] is False
+    assert no_fm["opened"] is False
+
+    # 7. Windows uses os.startfile first.
+    mock_startfile = MagicMock()
+    with (
+        patch("tns.helpers.filesystem_browser.sys.platform", "win32"),
+        patch(
+            "tns.helpers.filesystem_browser.os.startfile",
+            mock_startfile,
+            create=True,
+        ),
+    ):
+        win_ok = open_native_directory_in_explorer(str(recordings_dir))
+    assert win_ok == {
+        "supported": True,
+        "opened": True,
+        "path": os.path.abspath(str(recordings_dir)),
+    }
+    mock_startfile.assert_called_once_with(os.path.abspath(str(recordings_dir)))
+
+    # 8. Windows falls back to explorer subprocess when os.startfile fails.
+    with (
+        patch("tns.helpers.filesystem_browser.sys.platform", "win32"),
+        patch(
+            "tns.helpers.filesystem_browser.os.startfile",
+            side_effect=OSError("boom"),
+            create=True,
+        ),
+        patch("tns.helpers.filesystem_browser.subprocess.Popen") as mock_popen,
+    ):
+        win_fallback = open_native_directory_in_explorer(str(recordings_dir))
+    assert win_fallback["opened"] is True
+    mock_popen.assert_called_once_with(
+        ["explorer", os.path.abspath(str(recordings_dir))],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+    # 9. macOS uses `open` detached.
+    with (
+        patch("tns.helpers.filesystem_browser.sys.platform", "darwin"),
+        patch("tns.helpers.filesystem_browser.subprocess.Popen") as mock_popen,
+    ):
+        mac_ok = open_native_directory_in_explorer(str(recordings_dir))
+    assert mac_ok["opened"] is True
+    mock_popen.assert_called_once_with(
+        ["open", os.path.abspath(str(recordings_dir))],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
 
 
 def test_recording_format_presets_detection_and_preservation(

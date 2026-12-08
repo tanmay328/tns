@@ -1,10 +1,18 @@
-import { DocumentVideo, Error, Renew, SettingsEdit } from "@carbon/icons-react";
+import {
+  DocumentVideo,
+  Error,
+  FolderOpen,
+  Renew,
+  SettingsEdit,
+} from "@carbon/icons-react";
 import Button from "@mui/material/Button";
 import Card from "@mui/material/Card";
 import CardActionArea from "@mui/material/CardActionArea";
 import CardActions from "@mui/material/CardActions";
 import CardContent from "@mui/material/CardContent";
 import CardMedia from "@mui/material/CardMedia";
+import IconButton from "@mui/material/IconButton";
+import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
 import { useTheme } from "@mui/material/styles";
 
@@ -12,6 +20,7 @@ import { CardActionButtonLink } from "components/CardActionButton";
 import { EditCredentialsButton } from "components/camera/EditCredentialsDialog";
 import { useAuthContext } from "context/AuthContext";
 import { useRetryCamera } from "lib/api/cameras";
+import { useOpenNativeDirectory } from "lib/api/recording";
 import * as types from "lib/types";
 
 interface FailedCameraCardProps {
@@ -31,7 +40,10 @@ export function FailedCameraCard({
   const theme = useTheme();
   const { auth, user } = useAuthContext();
   const retryCamera = useRetryCamera();
+  const openNativeDirectory = useOpenNativeDirectory();
   const canManageCameras = !auth.enabled || user?.role === "admin";
+  const canOpenFileExplorer =
+    !auth.enabled || user?.role === "admin" || user?.role === "write";
 
   return (
     <Card
@@ -109,6 +121,26 @@ export function FailedCameraCard({
             target={`/recordings/${failedCamera.identifier}`}
             startIcon={<DocumentVideo size={16} />}
           />
+          {canOpenFileExplorer ? (
+            <Tooltip title="Open recordings folder in File Explorer">
+              <span>
+                <IconButton
+                  size="small"
+                  data-testid="open-file-explorer-button"
+                  disabled={openNativeDirectory.isPending}
+                  aria-label={`Open recordings folder for ${failedCamera.name} in File Explorer`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openNativeDirectory.mutate({
+                      camera_identifier: failedCamera.identifier,
+                    });
+                  }}
+                >
+                  <FolderOpen size={18} />
+                </IconButton>
+              </span>
+            </Tooltip>
+          ) : null}
           {canManageCameras ? (
             <Button
               size="small"

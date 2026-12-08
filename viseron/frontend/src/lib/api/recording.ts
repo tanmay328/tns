@@ -45,6 +45,18 @@ export interface BrowseNativeDirectoryResponse {
   error?: string;
 }
 
+export interface OpenNativeDirectoryPayload {
+  camera_identifier?: string;
+  path?: string;
+}
+
+export interface OpenNativeDirectoryResponse {
+  supported: boolean;
+  opened: boolean;
+  path: string;
+  error?: string;
+}
+
 export interface DiskMetrics {
   total_gb: number;
   used_gb: number;
@@ -381,6 +393,39 @@ export const useBrowseNativeDirectory = () => {
     onError: (error) => {
       toast.error(
         getApiErrorMessage(error, "Failed to open native folder browser"),
+      );
+    },
+  });
+};
+
+export const useOpenNativeDirectory = () => {
+  const toast = useToast();
+  return useMutation<
+    OpenNativeDirectoryResponse,
+    types.APIErrorResponse,
+    OpenNativeDirectoryPayload | undefined
+  >({
+    mutationFn: async (body) => {
+      const response = await viseronAPI.post<OpenNativeDirectoryResponse>(
+        "/recording/directories/open-native",
+        body ?? {},
+      );
+      return response.data;
+    },
+    onSuccess: (data) => {
+      if (!data.opened) {
+        toast.warning(
+          data.error ||
+            `Could not open File Explorer for ${data.path || "recordings folder"}`,
+        );
+      }
+    },
+    onError: (error) => {
+      toast.error(
+        getApiErrorMessage(
+          error,
+          "Failed to open recordings folder in File Explorer",
+        ),
       );
     },
   });

@@ -5,11 +5,14 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+import os
+import re
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
 
 import voluptuous as vol
 
+from tns.components.storage.const import TIER_SUBCATEGORY_SEGMENTS
 from tns.components.webserver.api.handlers import BaseAPIHandler
 from tns.components.webserver.auth import Role
 from tns.const import CONFIG_PATH
@@ -17,7 +20,9 @@ from tns.helpers.filesystem_browser import (
     browse_directory,
     create_directory_safe,
     open_native_directory_dialog,
+    open_native_directory_in_explorer,
 )
+from tns.helpers.platform import get_default_data_dir
 from tns.helpers.recording_config import (
     ALLOWED_PLAYBACK_SPEEDS,
     ALLOWED_PLAYBACK_TABS,
@@ -125,6 +130,15 @@ BROWSE_NATIVE_DIRECTORY_SCHEMA = vol.Schema(
     }
 )
 
+OPEN_NATIVE_DIRECTORY_SCHEMA = vol.Schema(
+    {
+        vol.Optional("camera_identifier"): vol.Maybe(str),
+        vol.Optional("path"): vol.Maybe(str),
+    }
+)
+
+_CAMERA_ID_RE = re.compile(r"^[A-Za-z0-9_]+$")
+
 CAMERA_RECORDING_SCHEMA = vol.Schema(
     {
         **_COMMON_PROFILE_FIELDS,
@@ -146,6 +160,32 @@ def _get_current_storage_path(vis: TNS, config_path: str) -> str | None:
     return None
 
 
+def _resolve_open_native_target(
+    vis: TNS,
+    config_path: str,
+    camera_identifier: str | None,
+    requested_path: str | None,
+) -> str:
+    """Resolve the target directory for POST /recording/directories/open-native."""
+    if camera_identifier:
+        recorder_path = os.path.normpath(
+            _get_current_storage_path(vis, config_path) or get_default_data_dir()
+        )
+        camera_segments_dir = os.path.join(
+            recorder_path, TIER_SUBCATEGORY_SEGMENTS, camera_identifier
+        )
+        if os.path.isdir(camera_segments_dir):
+            return camera_segments_dir
+        return recorder_path
+
+    if requested_path:
+        return requested_path
+
+    return os.path.normpath(
+        _get_current_storage_path(vis, config_path) or get_default_data_dir()
+    )
+
+
 def _format_reload_errors_text(errors: list[Any]) -> str:
     """Join reload error messages into a readable summary string."""
     messages = [
@@ -165,6 +205,12 @@ class RecordingAPIHandler(BaseAPIHandler):
             "supported_methods": ["POST"],
             "method": "post_browse_native_directory_endpoint",
             "requires_role": [Role.ADMIN],
+        },
+        {
+            "path_pattern": r"/recording/directories/open-native",
+            "supported_methods": ["POST"],
+            "method": "post_open_native_directory_endpoint",
+            "requires_role": [Role.ADMIN, Role.WRITE],
         },
         {
             "path_pattern": r"/recording/directories/create",
@@ -325,6 +371,86 @@ class RecordingAPIHandler(BaseAPIHandler):
             self.response_error(
                 HTTPStatus.INTERNAL_SERVER_ERROR,
                 reason="Failed to open native folder picker",
+            )
+            return
+
+        await self.response_success(response=result)
+
+    async def post_open_native_directory_endpoint(self) -> None:
+        """Open the recordings folder (or camera subfolder) in the host OS explorer."""
+        camera_identifier: str | None = None
+        requested_path: str | None = None
+
+        raw_body = (self.request.body or b"").strip()
+        if raw_body:
+            try:
+                parsed = json.loads(raw_body)
+            except json.JSONDecodeError:
+                self.response_error(
+                    HTTPStatus.BAD_REQUEST,
+                    reason="Invalid JSON in request body",
+                )
+                return
+            try:
+                validated = OPEN_NATIVE_DIRECTORY_SCHEMA(parsed)
+            except vol.Invalid as error:
+                self.response_error(HTTPStatus.BAD_REQUEST, reason=str(error))
+                return
+
+            raw_cam = validated.get("camera_identifier")
+            if isinstance(raw_cam, str) and raw_cam.strip():
+                camera_identifier = raw_cam.strip()
+            raw_path = validated.get("path")
+            if isinstance(raw_path, str) and raw_path.strip():
+                requested_path = raw_path.strip()
+
+        is_admin = not self.current_user or self.current_user.role == Role.ADMIN
+
+        if camera_identifier is not None:
+            if not _CAMERA_ID_RE.match(camera_identifier):
+                self.response_error(
+                    HTTPStatus.BAD_REQUEST,
+                    reason=f"Invalid camera_identifier '{camera_identifier}'",
+                )
+                return
+            if (
+                not is_admin
+                and self.current_user is not None
+                and self.current_user.assigned_cameras is not None
+                and camera_identifier not in self.current_user.assigned_cameras
+            ):
+                self.response_error(
+                    HTTPStatus.FORBIDDEN,
+                    reason=f"Access denied for camera '{camera_identifier}'",
+                )
+                return
+        elif requested_path is not None and not is_admin:
+            self.response_error(
+                HTTPStatus.FORBIDDEN,
+                reason="Only admins can open arbitrary directory paths",
+            )
+            return
+
+        target_dir = await self.run_in_executor(
+            _resolve_open_native_target,
+            self._vis,
+            CONFIG_PATH,
+            camera_identifier,
+            requested_path,
+        )
+
+        try:
+            result = await self.run_in_executor(
+                open_native_directory_in_explorer, target_dir
+            )
+        except ValueError as error:
+            self.response_error(HTTPStatus.BAD_REQUEST, reason=str(error))
+            return
+        except OSError as error:
+            LOGGER.error("Failed opening native file explorer: %s", error)
+            self.response_error(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                reason="Failed to open native file explorer",
             )
             return
 

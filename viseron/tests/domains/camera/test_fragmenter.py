@@ -479,21 +479,89 @@ class TestFragmenterWork:
             check=True,
         )
 
-    @patch("tns.domains.camera.fragmenter_process.shutil.move")
-    def test_move_to_segments_folder_mp4box(self, mock_shutil_move: Mock) -> None:
-        """Test that the files are moved to the segments folder."""
-        mock_shutil_move.return_value = MagicMock()
-        self.work._move_to_segments_folder_mp4box("test.mp4", utcnow())
-        mock_shutil_move.assert_any_call(
-            os.path.join(self.temp_segments_folder, "test", "clip_1.m4s"),
-            os.path.join(self.segments_folder, "test.m4s"),
-        )
+    def test_move_to_segments_folder_mp4box(self) -> None:
+        """MP4Box path writes standalone init+segment .mp4 and copies init.mp4."""
+        outdir = os.path.join(self.temp_segments_folder, "test")
+        os.makedirs(outdir, exist_ok=True)
+        init_src = os.path.join(outdir, "clip_init.mp4")
+        seg_src = os.path.join(outdir, "clip_1.m4s")
+        with open(init_src, "wb") as handle:
+            handle.write(b"INIT_MP4BOX_")
+        with open(seg_src, "wb") as handle:
+            handle.write(b"SEG_MP4BOX_DATA")
 
-        mock_shutil_move.assert_any_call(
-            os.path.join(self.temp_segments_folder, "test", "clip_init.mp4"),
-            os.path.join(self.segments_folder, "init.mp4"),
+        self.work._move_to_segments_folder_mp4box("test.mp4", utcnow())
+
+        dst_mp4 = os.path.join(self.segments_folder, "test.mp4")
+        dst_init = os.path.join(self.segments_folder, "init.mp4")
+        assert os.path.isfile(dst_mp4)
+        assert os.path.isfile(dst_init)
+        assert not os.path.exists(seg_src)
+        assert not any(
+            name.endswith(".m4s") or name.endswith(".tmp")
+            for name in os.listdir(self.segments_folder)
         )
-        assert mock_shutil_move.call_count == 2
+        with open(dst_mp4, "rb") as handle:
+            assert handle.read() == b"INIT_MP4BOX_SEG_MP4BOX_DATA"
+        with open(dst_init, "rb") as handle:
+            assert handle.read() == b"INIT_MP4BOX_"
+
+    def test_move_to_segments_folder_writes_standalone_mp4(self) -> None:
+        """Encoder path writes <stem>.mp4 = init + segment bytes, never .m4s."""
+        init_src = os.path.join(self.temp_segments_folder, "init.mp4")
+        seg_src = os.path.join(self.temp_segments_folder, "1723111156.m4s")
+        with open(init_src, "wb") as handle:
+            handle.write(b"FTYP_MOOV_")
+        with open(seg_src, "wb") as handle:
+            handle.write(b"MOOF_MDAT_BODY")
+
+        self.work._move_to_segments_folder("1723111156.m4s", utcnow())
+
+        dst_mp4 = os.path.join(self.segments_folder, "1723111156.mp4")
+        dst_init = os.path.join(self.segments_folder, "init.mp4")
+        assert os.path.isfile(dst_mp4)
+        assert os.path.isfile(dst_init)
+        assert not os.path.exists(seg_src)
+        assert os.path.isfile(init_src)
+        assert sorted(os.listdir(self.segments_folder)) == [
+            "1723111156.mp4",
+            "init.mp4",
+        ]
+        with open(dst_mp4, "rb") as handle:
+            assert handle.read() == b"FTYP_MOOV_MOOF_MDAT_BODY"
+        with open(dst_init, "rb") as handle:
+            assert handle.read() == b"FTYP_MOOV_"
+
+    def test_handle_m4s_sends_mp4_metadata_and_writes_standalone_mp4(self) -> None:
+        """_handle_m4s sends .mp4 path to metadata queue and stores playable .mp4."""
+        self.work.output_queue = MagicMock()
+        self.work._worker_event = MagicMock()
+        init_src = os.path.join(self.temp_segments_folder, "init.mp4")
+        seg_src = os.path.join(self.temp_segments_folder, "1723111156.m4s")
+        playlist_path = os.path.join(self.temp_segments_folder, "index.m3u8")
+        with open(init_src, "wb") as handle:
+            handle.write(b"INIT_HEADER_")
+        with open(seg_src, "wb") as handle:
+            handle.write(b"SEGMENT_DATA")
+        with open(playlist_path, "w", encoding="utf-8") as handle:
+            handle.write(PLAYLIST_CONTENT)
+
+        self.work._handle_m4s("1723111156.m4s")
+
+        expected_mp4 = os.path.join(self.segments_folder, "1723111156.mp4")
+        self.work.output_queue.put.assert_called_once_with(
+            {
+                "path": expected_mp4,
+                "orig_ctime": datetime.datetime(
+                    2024, 8, 8, 9, 59, 16, 199000, tzinfo=datetime.timezone.utc
+                ),
+                "duration": 5.02124,
+            }
+        )
+        assert os.path.isfile(expected_mp4)
+        assert not os.path.exists(seg_src)
+        with open(expected_mp4, "rb") as handle:
+            assert handle.read() == b"INIT_HEADER_SEGMENT_DATA"
 
 
 class TestFragmenter:
@@ -819,3 +887,4 @@ def test_timelapse_frame_metadata_uses_segment_orig_ctime(
     assert order.mock_calls.index(frame_meta) < order.mock_calls.index(frame_move)
     segment_meta = order.output_queue.put.call_args_list[0].args[0]
     assert segment_meta["orig_ctime"] == expected_orig_ctime
+    assert segment_meta["path"] == os.path.join("/segments", "1723111156.mp4")

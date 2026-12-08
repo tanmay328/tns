@@ -23,6 +23,7 @@ import { FilterMenu } from "components/events/FilterMenu";
 import { FloatingMenu } from "components/events/FloatingMenu";
 import { PlayerCard } from "components/events/PlayerCard";
 import { EventTable } from "components/events/events/EventTable";
+import { TimelineCameraSelect } from "components/events/timeline/TimelineCameraSelect";
 import { TimelineTable } from "components/events/timeline/TimelineTable";
 import {
   COLUMN_HEIGHT,
@@ -203,17 +204,17 @@ function Tabs({
         value="timeline"
         sx={{
           padding: 0,
-          paddingTop: "5px",
           paddingBottom: "50px",
           overflow: "auto",
           overflowX: "hidden",
           boxSizing: "border-box",
         }}
       >
+        <TimelineCameraSelect />
         {Object.keys(filteredCameras).length > 0 ? (
           <TimelineTable
-            // Force re-render when date changes
-            key={`${date?.unix().toString()}`}
+            // Force re-render when date or camera selection changes
+            key={`${date?.unix().toString()}-${Object.keys(filteredCameras).join(",")}`}
             parentRef={timelineRef}
             date={date}
           />

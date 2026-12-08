@@ -5,6 +5,7 @@ import {
   WatsonHealth3DMprToggle,
 } from "@carbon/icons-react";
 import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
 import Chip from "@mui/material/Chip";
 import IconButton from "@mui/material/IconButton";
 import Stack from "@mui/material/Stack";
@@ -23,6 +24,7 @@ interface RecordingHeaderDailyProps {
   camera: types.Camera | types.FailedCamera;
   date: string;
   totalVideos: number;
+  totalContinuousBlocks?: number;
   startTime: Dayjs | null;
   endTime: Dayjs | null;
   triggerTypeFilter: string[];
@@ -33,12 +35,15 @@ interface RecordingHeaderDailyProps {
     event: React.MouseEvent<HTMLElement>,
     types: string[],
   ) => void;
+  onDeleteDay?: () => void;
+  deleteDayPending?: boolean;
 }
 
 export function RecordingHeaderDaily({
   camera,
   date,
   totalVideos,
+  totalContinuousBlocks = 0,
   startTime,
   endTime,
   triggerTypeFilter,
@@ -46,6 +51,8 @@ export function RecordingHeaderDaily({
   onEndTimeChange,
   onClearTimes,
   onTriggerTypeChange,
+  onDeleteDay,
+  deleteDayPending = false,
 }: RecordingHeaderDailyProps) {
   const theme = useTheme();
 
@@ -113,6 +120,18 @@ export function RecordingHeaderDaily({
                 color="info"
               />
             </Tooltip>
+            {totalContinuousBlocks > 0 ? (
+              <Tooltip title="24/7 continuous hourly blocks">
+                <Chip
+                  label={`${totalContinuousBlocks} 24/7 ${
+                    totalContinuousBlocks === 1 ? "Block" : "Blocks"
+                  }`}
+                  size="small"
+                  variant="outlined"
+                  color="success"
+                />
+              </Tooltip>
+            ) : null}
           </Stack>
         </Stack>
 
@@ -146,6 +165,18 @@ export function RecordingHeaderDaily({
               color="info"
             />
           </Tooltip>
+          {totalContinuousBlocks > 0 ? (
+            <Tooltip title="24/7 continuous hourly blocks">
+              <Chip
+                label={`${totalContinuousBlocks} 24/7 ${
+                  totalContinuousBlocks === 1 ? "Block" : "Blocks"
+                }`}
+                size="small"
+                variant="outlined"
+                color="success"
+              />
+            </Tooltip>
+          ) : null}
         </Stack>
 
         <ToggleButtonGroup
@@ -230,6 +261,20 @@ export function RecordingHeaderDaily({
               </IconButton>
             </Tooltip>
           )}
+          {onDeleteDay ? (
+            <Button
+              variant="outlined"
+              color="error"
+              size="small"
+              startIcon={<TrashCan size={16} />}
+              loading={deleteDayPending}
+              data-testid="delete-day-recordings-button"
+              onClick={onDeleteDay}
+              sx={{ whiteSpace: "nowrap" }}
+            >
+              Delete All for This Day
+            </Button>
+          ) : null}
         </Stack>
       </Stack>
     </Box>

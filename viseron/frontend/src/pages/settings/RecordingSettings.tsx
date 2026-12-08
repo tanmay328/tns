@@ -2145,7 +2145,7 @@ export default function RecordingSettings() {
                           event.target.value as RecordingFormat,
                         )
                       }
-                      helperText={`${selectedFormatOption?.description ?? ""} Event .mp4 clips and exports use the selected codec while rolling .m4s fMP4 segments power Timeline scrubbing.`}
+                      helperText={`${selectedFormatOption?.description ?? ""} Recordings are saved directly as standalone playable .mp4 files in the selected codec (no .m4s segments stored).`}
                     >
                       {recordingFormats.map((option) => (
                         <MenuItem key={option.id} value={option.id}>

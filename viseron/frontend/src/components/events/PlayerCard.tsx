@@ -1,32 +1,13 @@
-import { Grid as GridIcon } from "@carbon/icons-react";
 import Image from "@jy95/material-ui-image";
 import Box from "@mui/material/Box";
-import Button from "@mui/material/Button";
 import Paper from "@mui/material/Paper";
-import Stack from "@mui/material/Stack";
-import ToggleButton from "@mui/material/ToggleButton";
-import ToggleButtonGroup from "@mui/material/ToggleButtonGroup";
-import Typography from "@mui/material/Typography";
 import { useTheme } from "@mui/material/styles";
-import {
-  Suspense,
-  lazy,
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef } from "react";
 import screenfull from "screenfull";
-import { useGridLayoutStore } from "stores/GridLayoutStore";
 import {
   getCameraSourceType,
   useSourceFilterStore,
 } from "stores/SourceFilterStore";
-import {
-  type GridLayoutType,
-  getNumericGridSlotCount,
-  isNumericGridLayout,
-} from "types/GridLayoutTypes";
 import { useShallow } from "zustand/react/shallow";
 
 import { CameraNameOverlay } from "components/camera/CameraNameOverlay";
@@ -40,10 +21,6 @@ import {
   useReferencePlayerStore,
 } from "components/events/utils";
 import { CustomControls } from "components/player/CustomControls";
-import CustomGridLayout from "components/player/grid/CustomGridLayout";
-import { GridLayoutSelectorDialog } from "components/player/grid/GridLayoutSelectorDialog";
-import { PlayerGrid } from "components/player/grid/PlayerGrid";
-import { SurveillanceGridMatrix } from "components/player/grid/SurveillanceGridMatrix";
 import { useVideoControls } from "components/player/hooks/useVideoControls";
 import VideoPlayerPlaceholder from "components/player/videoplayer/VideoPlayerPlaceholder";
 import { useCamerasAll } from "lib/api/cameras";
@@ -52,18 +29,26 @@ import * as types from "lib/types";
 
 const HlsPlayer = lazy(() => import("components/player/hlsplayer/HlsPlayer"));
 
-const EVENTS_GRID_PRESETS: ReadonlyArray<{
-  value: GridLayoutType;
-  label: string;
-}> = [
-  { value: "auto", label: "Auto" },
-  { value: "4", label: "4" },
-  { value: "8", label: "8" },
-  { value: "16", label: "16" },
-  { value: "32", label: "32" },
-  { value: "48", label: "48" },
-  { value: "64", label: "64" },
-];
+function getAutoGridDimensions(count: number): { cols: number; rows: number } {
+  if (count <= 1) {
+    return { cols: 1, rows: 1 };
+  }
+  if (count === 2) {
+    return { cols: 2, rows: 1 };
+  }
+  if (count <= 4) {
+    return { cols: 2, rows: 2 };
+  }
+  if (count <= 6) {
+    return { cols: 3, rows: 2 };
+  }
+  if (count <= 9) {
+    return { cols: 3, rows: 3 };
+  }
+  const cols = Math.ceil(Math.sqrt(count));
+  const rows = Math.ceil(count / cols);
+  return { cols, rows };
+}
 
 const usePlayerCardCallbacks = (
   paperRef: React.RefObject<HTMLDivElement | null>,
@@ -288,15 +273,6 @@ export function PlayerCard() {
   const theme = useTheme();
   const canHover = useCanHover();
   const paperRef: React.MutableRefObject<HTMLDivElement | null> = useRef(null);
-  const gridContainerRef = useRef<HTMLDivElement | null>(null);
-  const [gridLayoutDialogOpen, setGridLayoutDialogOpen] = useState(false);
-
-  const { currentLayout, setLayout } = useGridLayoutStore();
-  const numericSlotCount = getNumericGridSlotCount(currentLayout);
-  const quickPresetValue =
-    currentLayout === "auto" || isNumericGridLayout(currentLayout)
-      ? currentLayout
-      : null;
 
   const camerasAll = useCamerasAll();
   const sourceFilter = useSourceFilterStore((state) => state.sourceFilter);
@@ -325,6 +301,8 @@ export function PlayerCard() {
   } = usePlayerCardCallbacks(paperRef);
 
   const filteredCameras = useFilteredCameras();
+  const cameraList = Object.values(filteredCameras);
+  const { cols, rows } = getAutoGridDimensions(cameraList.length);
 
   const { requestedTimestamp } = useReferencePlayerStore(
     useShallow((state) => ({
@@ -368,34 +346,42 @@ export function PlayerCard() {
       : null;
   const src = camera && selectedEvent ? getSrc(selectedEvent) : undefined;
 
-  const renderTimelineGrid = () => {
-    if (numericSlotCount !== null) {
-      return (
-        <SurveillanceGridMatrix
-          slotCount={numericSlotCount}
-          cameras={filteredCameras}
-          renderPlayer={renderPlayer}
-        />
-      );
-    }
-    if (currentLayout !== "auto") {
-      return (
-        <CustomGridLayout
-          cameras={filteredCameras}
-          containerRef={gridContainerRef}
-          renderPlayer={renderPlayer}
-        />
-      );
-    }
-    return (
-      <PlayerGrid
-        cameras={filteredCameras}
-        containerRef={gridContainerRef}
-        renderPlayer={renderPlayer}
-        useDoubleColumnMobile
-      />
-    );
-  };
+  const renderTimelineGrid = () => (
+    <Box
+      data-testid="events-auto-grid"
+      data-camera-count={cameraList.length}
+      data-columns={cols}
+      sx={{
+        display: "grid",
+        gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
+        gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))`,
+        width: "100%",
+        height: "100%",
+        gap: 0.5,
+        p: 0.5,
+        boxSizing: "border-box",
+      }}
+    >
+      {cameraList.map((cam) => (
+        <Box
+          key={cam.identifier}
+          data-testid={`events-grid-camera-${cam.identifier}`}
+          sx={{
+            position: "relative",
+            width: "100%",
+            height: "100%",
+            minWidth: 0,
+            minHeight: 0,
+            overflow: "hidden",
+            borderRadius: 0.5,
+            backgroundColor: theme.palette.background.default,
+          }}
+        >
+          {renderPlayer(cam)}
+        </Box>
+      ))}
+    </Box>
+  );
 
   return (
     <SyncManager>
@@ -416,76 +402,7 @@ export function PlayerCard() {
           overflow: "hidden",
         }}
       >
-        {requestedTimestamp > 0 ? (
-          <Box
-            data-testid="events-grid-toolbar"
-            sx={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              flexWrap: "wrap",
-              gap: 1,
-              px: 1.25,
-              py: 0.5,
-              borderBottom: `1px solid ${theme.palette.divider}`,
-              backgroundColor: theme.palette.background.paper,
-              flexShrink: 0,
-              zIndex: 2,
-            }}
-          >
-            <Stack
-              direction="row"
-              spacing={1}
-              alignItems="center"
-              flexWrap="wrap"
-              useFlexGap
-            >
-              <Typography
-                variant="caption"
-                sx={{
-                  fontWeight: 700,
-                  letterSpacing: 0.5,
-                  color: "text.secondary",
-                  display: { xs: "none", sm: "block" },
-                }}
-              >
-                Grid Layout:
-              </Typography>
-              <ToggleButtonGroup
-                size="small"
-                exclusive
-                value={quickPresetValue}
-                onChange={(_event, nextLayout: GridLayoutType | null) => {
-                  if (nextLayout !== null) {
-                    setLayout(nextLayout);
-                  }
-                }}
-                aria-label="Events grid layout presets"
-              >
-                {EVENTS_GRID_PRESETS.map((preset) => (
-                  <ToggleButton
-                    key={preset.value}
-                    value={preset.value}
-                    sx={{ px: 1.1, py: 0.2, fontSize: "0.75rem" }}
-                  >
-                    {preset.label}
-                  </ToggleButton>
-                ))}
-              </ToggleButtonGroup>
-            </Stack>
-            <Button
-              size="small"
-              variant="outlined"
-              startIcon={<GridIcon size={15} />}
-              onClick={() => setGridLayoutDialogOpen(true)}
-              sx={{ textTransform: "none", py: 0.25 }}
-            >
-              Layouts
-            </Button>
-          </Box>
-        ) : null}
         <Box
-          ref={gridContainerRef}
           sx={{
             flexGrow: 1,
             minHeight: 0,
@@ -511,11 +428,6 @@ export function PlayerCard() {
                 </>
               )}
         </Box>
-        <GridLayoutSelectorDialog
-          open={gridLayoutDialogOpen}
-          onClose={() => setGridLayoutDialogOpen(false)}
-          cameras={filteredCameras}
-        />
         <CustomControls
           isPlaying={isPlaying}
           onPlayPause={handlePlayPause}

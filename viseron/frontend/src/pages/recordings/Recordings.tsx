@@ -1,4 +1,4 @@
-import { DataBase, Video } from "@carbon/icons-react";
+import { DataBase, TrashCan, Video } from "@carbon/icons-react";
 import Alert from "@mui/material/Alert";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
@@ -8,7 +8,7 @@ import Grow from "@mui/material/Grow";
 import Paper from "@mui/material/Paper";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   countCamerasBySource,
@@ -18,6 +18,7 @@ import {
 
 import { NoCamerasConfigured } from "components/camera/NoCamerasConfigured";
 import { SourceFilterToggle } from "components/camera/SourceFilterToggle";
+import ConfirmDeleteDialog from "components/dialog/ConfirmDeleteDialog";
 import { Loading } from "components/loading/Loading";
 import RecordingCardLatest from "components/recording/RecordingCardLatest";
 import { RecordingModeBanner } from "components/recording/RecordingModeBanner";
@@ -26,6 +27,7 @@ import { useHasCamerasConfigured } from "hooks/UseHasCamerasConfigured";
 import { useTitle } from "hooks/UseTitle";
 import { useCameras, useCamerasFailed } from "lib/api/cameras";
 import { useRecordingPlayback, useRecordingSettings } from "lib/api/recording";
+import { useDeleteAllRecordings } from "lib/api/recordings";
 import { objHasValues } from "lib/helpers";
 
 function GridItem({
@@ -65,6 +67,8 @@ function Recordings() {
   const isAdmin = !auth.enabled || user?.role === "admin";
   const playbackQuery = useRecordingPlayback(canReadPlayback);
   const settingsQuery = useRecordingSettings(isAdmin);
+  const deleteAllRecordings = useDeleteAllRecordings();
+  const [deleteAllOpen, setDeleteAllOpen] = useState(false);
 
   const cameras = useCameras({});
   const failedCameras = useCamerasFailed({});
@@ -113,8 +117,17 @@ function Recordings() {
 
   const filteredCameraIds = Object.keys(filteredCameras).sort();
   const filteredFailedCameraIds = Object.keys(filteredFailedCameras).sort();
-  const hasVisibleCameras =
-    filteredCameraIds.length > 0 || filteredFailedCameraIds.length > 0;
+  const visibleCameraIds = [...filteredFailedCameraIds, ...filteredCameraIds];
+  const totalCameraCount = sourceCounts.camera + sourceCounts.nvr;
+  const isFilteredSubset =
+    visibleCameraIds.length > 0 && visibleCameraIds.length < totalCameraCount;
+  const hasVisibleCameras = visibleCameraIds.length > 0;
+
+  const deleteAllScopeLabel = isFilteredSubset
+    ? `${visibleCameraIds.length} visible ${
+        sourceFilter === "nvr" ? "NVR / DVR" : "standalone"
+      } ${visibleCameraIds.length === 1 ? "camera" : "cameras"}`
+    : `all ${totalCameraCount} ${totalCameraCount === 1 ? "camera" : "cameras"}`;
 
   return (
     <Container sx={{ paddingX: { xs: 1, md: 2 }, paddingY: 0.5 }}>
@@ -132,7 +145,40 @@ function Recordings() {
           cameraCount={sourceCounts.camera}
           nvrCount={sourceCounts.nvr}
         />
+        {canReadPlayback && hasVisibleCameras ? (
+          <Button
+            variant="outlined"
+            color="error"
+            size="small"
+            startIcon={<TrashCan size={16} />}
+            data-testid="delete-all-recordings-button"
+            onClick={() => setDeleteAllOpen(true)}
+          >
+            Delete All Recordings
+          </Button>
+        ) : null}
       </Box>
+
+      {canReadPlayback ? (
+        <ConfirmDeleteDialog
+          open={deleteAllOpen}
+          onClose={() => setDeleteAllOpen(false)}
+          onConfirm={() => {
+            deleteAllRecordings.mutate(
+              isFilteredSubset
+                ? {
+                    camera_identifiers: visibleCameraIds,
+                    include_continuous: true,
+                  }
+                : { include_continuous: true },
+              { onSuccess: () => setDeleteAllOpen(false) },
+            );
+          }}
+          isPending={deleteAllRecordings.isPending}
+          title="Delete all recordings"
+          description={`This will permanently delete all event recordings and 24/7 continuous segments for ${deleteAllScopeLabel}. This action cannot be undone.`}
+        />
+      ) : null}
 
       {showModeBanner && summary ? (
         <RecordingModeBanner

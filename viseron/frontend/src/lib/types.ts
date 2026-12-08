@@ -204,6 +204,43 @@ export interface RecordingsCamera {
   };
 }
 
+export interface ContinuousRecordingBlock {
+  id: string;
+  camera_identifier: string;
+  date: string;
+  hour: number;
+  start_time: string;
+  end_time: string;
+  start_timestamp: number;
+  end_timestamp: number;
+  duration_seconds: number;
+  segment_count: number;
+  size_bytes: number;
+  hls_url: string;
+  thumbnail_path: string;
+}
+
+export type ContinuousRecordingsByDate = Record<
+  string,
+  ContinuousRecordingBlock[]
+>;
+
+export type ContinuousRecordingsAll = Record<
+  string,
+  ContinuousRecordingsByDate
+>;
+
+export interface DeleteContinuousRecordingResponse {
+  deleted_segments: number;
+  deleted_files_on_disk: number;
+}
+
+export interface DeleteAllRecordingsResponse {
+  deleted_recordings: number;
+  deleted_segments: number;
+  deleted_files_on_disk: number;
+}
+
 export type CameraSourceType = "camera" | "nvr";
 
 export interface Camera {

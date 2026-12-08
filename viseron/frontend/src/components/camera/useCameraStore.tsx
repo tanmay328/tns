@@ -17,6 +17,7 @@ interface CameraState {
   selectedCameras: string[];
   toggleCamera: (cameraIdentifier: string) => void;
   selectSingleCamera: (cameraIdentifier: string) => void;
+  selectAllCameras: (cameraIdentifiers: string[]) => void;
   clearSelectedCameras: () => void;
   selectionOrder: string[];
   setSelectedCameras: (cameras: string[]) => void;
@@ -56,10 +57,27 @@ export const useCameraStore = create<CameraState>()(
           Object.keys(newCameras).forEach((key) => {
             newCameras[key] = key === cameraIdentifier;
           });
+          newCameras[cameraIdentifier] = true;
           return {
             cameras: newCameras,
             selectedCameras: [cameraIdentifier],
             selectionOrder: [cameraIdentifier],
+          };
+        });
+      },
+      selectAllCameras: (cameraIdentifiers) => {
+        set((state) => {
+          const newCameras = { ...state.cameras };
+          Object.keys(newCameras).forEach((key) => {
+            newCameras[key] = false;
+          });
+          cameraIdentifiers.forEach((cameraId) => {
+            newCameras[cameraId] = true;
+          });
+          return {
+            cameras: newCameras,
+            selectedCameras: [...cameraIdentifiers],
+            selectionOrder: [...cameraIdentifiers],
           };
         });
       },

@@ -9,13 +9,14 @@ import shutil
 import threading
 import time
 from dataclasses import dataclass
+from queue import Queue
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 from unittest.mock import MagicMock, Mock, patch
 
 import numpy as np
 import pytest
 from sqlalchemy import event, insert, select, text
-from watchdog.events import FileCreatedEvent, FileDeletedEvent
+from watchdog.events import FileCreatedEvent, FileDeletedEvent, FileMovedEvent
 
 from tns.components.storage import TIER_CATEGORIES, Storage
 from tns.components.storage.config import RecorderTier, Tier
@@ -1191,6 +1192,7 @@ def test_new_files_get_distinct_file_keys(
     vis: MockTNS, db_storage: Mock, tmp_path: Path
 ) -> None:
     """Test that new files get fresh keys, including those with fragmenter meta."""
+    db_storage.ignored_files = ["init.mp4"]
     tier0 = _make_bare_tier_handler(
         TierHandler,
         vis,
@@ -1325,6 +1327,7 @@ def test_snapshot_references_deleted_with_snapshot(
     values: dict[str, Any],
 ) -> None:
     """Test that detector rows are deleted when their snapshot leaves the last tier."""
+    db_storage.ignored_files = ["init.mp4"]
     tier0 = _make_bare_tier_handler(
         SnapshotTierHandler,
         vis,
@@ -1382,3 +1385,53 @@ def test_snapshot_references_untouched_on_move_failure(
     callback(DataItemMoveFile(cmd="move_file", src=src, dst=dst, error="boom"))
 
     assert _snapshot_paths(db_storage, model) == [src]
+
+
+def test_tier_handler_ignores_tmp_and_indexes_atomic_rename(
+    vis: MockTNS,
+    db_storage: Mock,
+    tmp_path: Path,
+) -> None:
+    """Atomic .tmp -> .mp4 rename ignores .tmp events and inserts the .mp4 row."""
+    db_storage.ignored_files = ["init.mp4"]
+    tier0 = _make_bare_tier_handler(
+        SegmentsTierHandler,
+        vis,
+        db_storage,
+        0,
+        os.path.join(tmp_path, "tier0"),
+        TIER_CATEGORY_RECORDER,
+        TIER_SUBCATEGORY_SEGMENTS,
+    )
+    tier0._event_queue = Queue()
+    seg_path = _tier_file(tier0, "1723111156.mp4")
+    tmp_file = os.path.join(os.path.dirname(seg_path), ".1723111156.mp4.tmp")
+    os.makedirs(os.path.dirname(seg_path), exist_ok=True)
+    with open(tmp_file, "wb") as handle:
+        handle.write(b"FTYP_MOOV_MOOF_MDAT")
+    orig_ctime = datetime.datetime(
+        2026, 12, 7, 10, 0, 0, tzinfo=datetime.timezone.utc
+    )
+    db_storage.temporary_files_meta[seg_path] = FilesMeta(
+        orig_ctime=orig_ctime, duration=5.0
+    )
+
+    # Hidden .tmp creation events are ignored before entering the queue.
+    tier0.on_any_event(FileCreatedEvent(tmp_file))
+    assert tier0._event_queue.empty()
+
+    # Atomic rename from hidden .tmp to final .mp4 is queued and indexed cleanly.
+    os.replace(tmp_file, seg_path)
+    move_event = FileMovedEvent(tmp_file, seg_path)
+    tier0.on_any_event(move_event)
+    assert tier0._event_queue.get_nowait() is move_event
+
+    tier0._on_moved(move_event)
+
+    with db_storage.get_session() as session:
+        rows = session.execute(select(Files)).scalars().all()
+    assert len(rows) == 1
+    assert rows[0].path == seg_path
+    assert rows[0].filename == "1723111156.mp4"
+    assert rows[0].duration == 5.0
+    assert rows[0].orig_ctime == orig_ctime

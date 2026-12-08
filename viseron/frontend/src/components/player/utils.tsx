@@ -1,5 +1,6 @@
 import { Suspense, lazy } from "react";
 
+import type { PlayableRecording } from "components/player/hlsplayer/HlsVodPlayer";
 import VideoPlayerPlaceholder from "components/player/videoplayer/VideoPlayerPlaceholder";
 import { objHasValues } from "lib/helpers";
 import * as types from "lib/types";
@@ -10,7 +11,7 @@ const HlsVodPlayer = lazy(
 
 export function getVideoElement(
   camera: types.Camera | types.FailedCamera,
-  recording: types.Recording | null | undefined,
+  recording: PlayableRecording | null | undefined,
 ) {
   if (!objHasValues(recording) || !recording) {
     return (

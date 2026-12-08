@@ -149,6 +149,40 @@ def _read_segment_payload(init_path: str, segment_path: str) -> bytes:
     return init_bytes + segment_bytes
 
 
+def _segment_mp4_filename(file: str) -> str:
+    """Return the standalone .mp4 destination filename for a segment."""
+    if file.lower().endswith(".mp4"):
+        return file
+    return f"{os.path.splitext(file)[0]}.mp4"
+
+
+def _write_standalone_mp4(
+    init_path: str,
+    segment_path: str,
+    segments_folder: str,
+    mp4_filename: str,
+) -> str:
+    """Concatenate init.mp4 and segment bytes atomically into a playable .mp4."""
+    dst_path = os.path.join(segments_folder, mp4_filename)
+    tmp_path = os.path.join(segments_folder, f".{mp4_filename}.tmp")
+    try:
+        with (
+            open(init_path, "rb") as init_file,
+            open(segment_path, "rb") as segment_file,
+            open(tmp_path, "wb") as out_file,
+        ):
+            shutil.copyfileobj(init_file, out_file)
+            shutil.copyfileobj(segment_file, out_file)
+        os.replace(tmp_path, dst_path)
+    except Exception:
+        try:
+            os.remove(tmp_path)
+        except FileNotFoundError:
+            pass
+        raise
+    return dst_path
+
+
 def fragmenter_logger_names(camera_identifier: str) -> tuple[str, str]:
     """Return the names of the loggers the fragmenter child process creates.
 
@@ -356,42 +390,60 @@ class FragmenterWork(ChildProcessWork):
     def _move_to_segments_folder_mp4box(
         self, file: str, orig_ctime: datetime.datetime
     ) -> None:
-        """Move fragmented mp4 created by mp4box to segments folder."""
+        """Write standalone playable .mp4 created by mp4box to segments folder."""
+        if os.path.basename(file) == "init.mp4":
+            return
         self._segment_hook_mp4box(file, orig_ctime)
+        outdir_name = file.split(".", maxsplit=1)[0]
+        mp4_file = _segment_mp4_filename(file)
+        init_src = os.path.join(
+            self.temp_segments_folder, outdir_name, "clip_init.mp4"
+        )
+        seg_src = os.path.join(self.temp_segments_folder, outdir_name, "clip_1.m4s")
         try:
-            shutil.move(
-                os.path.join(
-                    self.temp_segments_folder,
-                    file.split(".", maxsplit=1)[0],
-                    "clip_1.m4s",
-                ),
-                os.path.join(
-                    self.segments_folder, file.split(".", maxsplit=1)[0] + ".m4s"
-                ),
-            )
-            shutil.move(
-                os.path.join(
-                    self.temp_segments_folder,
-                    file.split(".", maxsplit=1)[0],
-                    "clip_init.mp4",
-                ),
+            _write_standalone_mp4(init_src, seg_src, self.segments_folder, mp4_file)
+            try:
+                os.remove(seg_src)
+            except FileNotFoundError:
+                pass
+            shutil.copy(
+                init_src,
                 os.path.join(self.segments_folder, "init.mp4"),
             )
         except FileNotFoundError:
             self._logger.debug(f"{file} not found")
+        except OSError as err:
+            if err.errno == errno.ENOSPC:
+                self._logger.error(
+                    "No space left on device, trigger tier check",
+                    exc_info=err,
+                )
+                self._worker_event.clear()
+                self.output_queue.put(
+                    {
+                        "error": "no_space_left",
+                    }
+                )
+                self._worker_event.wait(timeout=1)
 
     def _move_to_segments_folder(
         self, file: str, orig_ctime: datetime.datetime
     ) -> None:
-        """Move fragmented mp4 created by encoder to segments folder."""
+        """Write standalone playable .mp4 created by encoder to segments folder."""
+        if os.path.basename(file) == "init.mp4":
+            return
         self._segment_hook(file, orig_ctime)
+        mp4_file = _segment_mp4_filename(file)
+        init_src = os.path.join(self.temp_segments_folder, "init.mp4")
+        seg_src = os.path.join(self.temp_segments_folder, file)
         try:
-            shutil.move(
-                os.path.join(self.temp_segments_folder, file),
-                os.path.join(self.segments_folder, file),
-            )
+            _write_standalone_mp4(init_src, seg_src, self.segments_folder, mp4_file)
+            try:
+                os.remove(seg_src)
+            except FileNotFoundError:
+                pass
             shutil.copy(
-                os.path.join(self.temp_segments_folder, "init.mp4"),
+                init_src,
                 os.path.join(self.segments_folder, "init.mp4"),
             )
         except FileNotFoundError:
@@ -454,11 +506,9 @@ class FragmenterWork(ChildProcessWork):
                 )
                 if extinf:
                     orig_ctime = _get_orig_ctime(file, None)
+                    mp4_file = _segment_mp4_filename(file)
                     self._send_files_metadata(
-                        os.path.join(
-                            self.segments_folder,
-                            file.split(".", maxsplit=1)[0] + ".m4s",
-                        ),
+                        os.path.join(self.segments_folder, mp4_file),
                         orig_ctime,
                         extinf,
                     )
@@ -484,8 +534,9 @@ class FragmenterWork(ChildProcessWork):
             program_date_time = _extract_program_date_time(m3u8, file)
             if extinf:
                 orig_ctime = _get_orig_ctime(file, program_date_time)
+                mp4_file = _segment_mp4_filename(file)
                 self._send_files_metadata(
-                    os.path.join(self.segments_folder, file), orig_ctime, extinf
+                    os.path.join(self.segments_folder, mp4_file), orig_ctime, extinf
                 )
                 self._move_to_segments_folder(file, orig_ctime)
             else:

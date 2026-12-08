@@ -112,13 +112,21 @@ class TestRecordingAPI(TestAppBaseAuth):
         with open(self.secrets_path, "w", encoding="utf-8") as secrets_file:
             secrets_file.write("cam_1_pass: secret_pw\n")
 
-    def _fetch_as_role(self, role: Role, path: str, **kwargs: Any) -> HTTPResponse:
+    def _fetch_as_role(
+        self,
+        role: Role,
+        path: str,
+        *,
+        assigned_cameras: list[str] | None = None,
+        **kwargs: Any,
+    ) -> HTTPResponse:
         """Issue an authenticated API request impersonating a specific Role."""
         user = User(
             name=f"User {role.value}",
             username=f"user_{role.value}",
             password="pw",
             role=role,
+            assigned_cameras=assigned_cameras,
         )
         with (
             patch(
@@ -699,6 +707,135 @@ class TestRecordingAPI(TestAppBaseAuth):
                     body="{}",
                 )
                 assert bad_path.code == HTTPStatus.BAD_REQUEST
+
+    def test_open_native_directory_endpoint_rbac_and_resolution(self) -> None:
+        """POST /recording/directories/open-native enforces RBAC and resolves paths."""
+        cam1_segments = os.path.join(self.storage_root, "segments", "cam_1")
+        os.makedirs(cam1_segments, exist_ok=True)
+
+        with patch(RECORDING_CONFIG_PATH_TARGET, self.config_path):
+            # Role.READ is forbidden.
+            assert (
+                self._fetch_as_role(
+                    Role.READ,
+                    "/api/v1/recording/directories/open-native",
+                    method="POST",
+                    body="{}",
+                ).code
+                == HTTPStatus.FORBIDDEN
+            )
+
+            # Role.WRITE cannot open an unassigned camera or arbitrary path.
+            assert (
+                self._fetch_as_role(
+                    Role.WRITE,
+                    "/api/v1/recording/directories/open-native",
+                    assigned_cameras=["cam_1"],
+                    method="POST",
+                    body=json.dumps({"camera_identifier": "cam_2"}),
+                ).code
+                == HTTPStatus.FORBIDDEN
+            )
+            assert (
+                self._fetch_as_role(
+                    Role.WRITE,
+                    "/api/v1/recording/directories/open-native",
+                    assigned_cameras=["cam_1"],
+                    method="POST",
+                    body=json.dumps({"path": self.alt_storage_root}),
+                ).code
+                == HTTPStatus.FORBIDDEN
+            )
+
+            # Invalid JSON or traversal camera_identifier returns 400.
+            assert (
+                self.fetch_with_auth(
+                    "/api/v1/recording/directories/open-native",
+                    method="POST",
+                    body="{bad-json",
+                ).code
+                == HTTPStatus.BAD_REQUEST
+            )
+            assert (
+                self.fetch_with_auth(
+                    "/api/v1/recording/directories/open-native",
+                    method="POST",
+                    body=json.dumps({"camera_identifier": "../escape"}),
+                ).code
+                == HTTPStatus.BAD_REQUEST
+            )
+
+            with patch(
+                "tns.components.webserver.api.v1.recording.open_native_directory_in_explorer",
+                side_effect=lambda target: {
+                    "supported": True,
+                    "opened": True,
+                    "path": target,
+                },
+            ) as mock_open:
+                # WRITE user opening assigned camera hits segments/cam_1.
+                write_cam1 = self._fetch_as_role(
+                    Role.WRITE,
+                    "/api/v1/recording/directories/open-native",
+                    assigned_cameras=["cam_1"],
+                    method="POST",
+                    body=json.dumps({"camera_identifier": "cam_1"}),
+                )
+                assert write_cam1.code == HTTPStatus.OK
+                assert json.loads(write_cam1.body) == {
+                    "supported": True,
+                    "opened": True,
+                    "path": cam1_segments,
+                }
+                mock_open.assert_called_once_with(cam1_segments)
+
+                # Missing camera subfolder falls back to <recorder_path>.
+                mock_open.reset_mock()
+                admin_cam2 = self.fetch_with_auth(
+                    "/api/v1/recording/directories/open-native",
+                    method="POST",
+                    body=json.dumps({"camera_identifier": "cam_2"}),
+                )
+                assert admin_cam2.code == HTTPStatus.OK
+                assert json.loads(admin_cam2.body)["path"] == self.storage_root
+                mock_open.assert_called_once_with(self.storage_root)
+
+                # Admin opening explicit path uses that path.
+                mock_open.reset_mock()
+                admin_path = self.fetch_with_auth(
+                    "/api/v1/recording/directories/open-native",
+                    method="POST",
+                    body=json.dumps({"path": self.alt_storage_root}),
+                )
+                assert admin_path.code == HTTPStatus.OK
+                assert json.loads(admin_path.body)["path"] == self.alt_storage_root
+                mock_open.assert_called_once_with(self.alt_storage_root)
+
+                # Empty body opens configured <recorder_path>.
+                mock_open.reset_mock()
+                empty_resp = self.fetch_with_auth(
+                    "/api/v1/recording/directories/open-native",
+                    method="POST",
+                    body="",
+                )
+                assert empty_resp.code == HTTPStatus.OK
+                assert json.loads(empty_resp.body)["path"] == self.storage_root
+                mock_open.assert_called_once_with(self.storage_root)
+
+            # Reserved path error surfaces as 400.
+            with patch(
+                "tns.components.webserver.api.v1.recording"
+                ".open_native_directory_in_explorer",
+                side_effect=ValueError(
+                    "Path '/tmp/tns' is a reserved temporary directory"
+                ),
+            ):
+                reserved_resp = self.fetch_with_auth(
+                    "/api/v1/recording/directories/open-native",
+                    method="POST",
+                    body=json.dumps({"path": "/tmp/tns"}),
+                )
+                assert reserved_resp.code == HTTPStatus.BAD_REQUEST
 
     def test_put_settings_recording_format_and_snapshots_sync(self) -> None:
         """recording_format updates codec/output_args and propagates to new cameras."""
