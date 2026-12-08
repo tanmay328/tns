@@ -1,4 +1,4 @@
-import { Renew, View, ViewOff } from "@carbon/icons-react";
+import { Renew, Search, View, ViewOff } from "@carbon/icons-react";
 import Alert from "@mui/material/Alert";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
@@ -18,6 +18,7 @@ import MenuItem from "@mui/material/MenuItem";
 import Stack from "@mui/material/Stack";
 import Switch from "@mui/material/Switch";
 import TextField from "@mui/material/TextField";
+import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
 import { FormEvent, useMemo, useState } from "react";
 
@@ -29,6 +30,14 @@ import {
   useNvrPresets,
   useProbeNvrChannels,
 } from "lib/api/nvr";
+import {
+  OnvifChannelProfiles,
+  OnvifDiscoveredDevice,
+  OnvifProfilesResponse,
+  extractOnvifErrorMessage,
+  useDiscoverOnvif,
+  useFetchOnvifProfiles,
+} from "lib/api/onvif";
 import { useRecordingSettings } from "lib/api/recording";
 
 interface AddNvrDialogProps {
@@ -37,7 +46,23 @@ interface AddNvrDialogProps {
   existingCameraIds?: string[];
 }
 
+type OnvifPortMode = "auto" | "manual";
+
+interface ChannelOnvifPathInfo {
+  path: string;
+  substream_path: string;
+}
+
 const CHANNEL_COUNT_PRESETS = [4, 8, 16, 32];
+
+function formatDeviceChipLabel(device: OnvifDiscoveredDevice): string {
+  const primary = (device.name || device.hardware || device.host).trim();
+  const endpoint = `${device.host}:${device.port}`;
+  if (primary === device.host) {
+    return endpoint;
+  }
+  return `${primary} (${endpoint})`;
+}
 
 function slugifyPrefix(value: string): string {
   return value
@@ -68,6 +93,8 @@ export function AddNvrDialog({
   const settingsQuery = useRecordingSettings(open);
   const probeMutation = useProbeNvrChannels();
   const addNvrMutation = useAddNvrBulk();
+  const discoverOnvif = useDiscoverOnvif();
+  const fetchProfiles = useFetchOnvifProfiles();
 
   const [nvrName, setNvrName] = useState("");
   const [prefix, setPrefix] = useState("");
@@ -103,6 +130,20 @@ export function AddNvrDialog({
     BulkNvrPayload["motion_detector"] | null
   >(null);
   const [enableGo2rtc, setEnableGo2rtc] = useState(true);
+  const [enableOnvif, setEnableOnvif] = useState(true);
+  const [onvifPortMode, setOnvifPortMode] = useState<OnvifPortMode>("auto");
+  const [onvifManualPort, setOnvifManualPort] = useState("80");
+  const [discoveredDevices, setDiscoveredDevices] = useState<
+    OnvifDiscoveredDevice[]
+  >([]);
+  const [hasScannedOnvif, setHasScannedOnvif] = useState(false);
+  const [discoverError, setDiscoverError] = useState<string | null>(null);
+  const [onvifProfilesResult, setOnvifProfilesResult] =
+    useState<OnvifProfilesResponse | null>(null);
+  const [profilesError, setProfilesError] = useState<string | null>(null);
+  const [channelOnvifPaths, setChannelOnvifPaths] = useState<
+    Record<number, ChannelOnvifPathInfo>
+  >({});
   const [enableYoloOverride, setEnableYoloOverride] = useState<boolean | null>(
     null,
   );
@@ -145,6 +186,23 @@ export function AddNvrDialog({
   const parsedPort = Number.parseInt(port, 10);
   const isPortValid =
     Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535;
+  const trimmedManualOnvifPort = onvifManualPort.trim();
+  const parsedOnvifPort = Number.parseInt(trimmedManualOnvifPort, 10);
+  const isOnvifPortValid =
+    /^\d+$/.test(trimmedManualOnvifPort) &&
+    Number.isInteger(parsedOnvifPort) &&
+    parsedOnvifPort >= 1 &&
+    parsedOnvifPort <= 65535;
+
+  const hasOnvifSubstream = useMemo(
+    () =>
+      Object.values(channelOnvifPaths).some((entry) =>
+        Boolean(entry.substream_path),
+      ),
+    [channelOnvifPaths],
+  );
+  const hasAnySubstreamSource =
+    subPathTemplate.trim().length > 0 || hasOnvifSubstream;
 
   const parsedStart = Math.max(
     1,
@@ -178,14 +236,17 @@ export function AddNvrDialog({
   );
 
   const previewUrl = useMemo(() => {
-    if (!host.trim() || !pathTemplate.trim()) return "";
+    const onvifSample = channelOnvifPaths[parsedStart]?.path;
+    if (!host.trim() || (!pathTemplate.trim() && !onvifSample)) return "";
     const scheme = streamFormat === "mjpeg" ? "http" : streamFormat;
-    const samplePath = renderTemplatePreview(pathTemplate, parsedStart);
+    const samplePath =
+      onvifSample || renderTemplatePreview(pathTemplate, parsedStart);
     const authPart = username.trim()
       ? `${encodeURIComponent(username.trim())}${password ? ":••••••" : ""}@`
       : "";
     return `${scheme}://${authPart}${host.trim()}:${isPortValid ? parsedPort : 554}${samplePath}`;
   }, [
+    channelOnvifPaths,
     host,
     isPortValid,
     parsedPort,
@@ -219,6 +280,9 @@ export function AddNvrDialog({
       setStreamFormat(found.default_stream_format);
       setProbeMap({});
       setAuthFailed(false);
+      setChannelOnvifPaths({});
+      setOnvifProfilesResult(null);
+      setProfilesError(null);
     }
   };
 
@@ -271,6 +335,156 @@ export function AddNvrDialog({
     );
   };
 
+  const handleScanLan = () => {
+    setDiscoverError(null);
+    discoverOnvif.mutate(
+      {},
+      {
+        onSuccess: (data) => {
+          setDiscoveredDevices(data.devices || []);
+          setHasScannedOnvif(true);
+        },
+        onError: (error) => {
+          setHasScannedOnvif(false);
+          setDiscoverError(
+            extractOnvifErrorMessage(
+              error,
+              "Unable to scan the LAN for ONVIF devices.",
+            ),
+          );
+        },
+      },
+    );
+  };
+
+  const handleSelectDiscoveredDevice = (device: OnvifDiscoveredDevice) => {
+    setHost(device.host);
+    if (device.port > 0) {
+      setOnvifPortMode("manual");
+      setOnvifManualPort(String(device.port));
+    }
+    const candidateName = (
+      device.name ||
+      device.hardware ||
+      device.hostname ||
+      device.host
+    ).trim();
+    if (!nvrName.trim() && candidateName) {
+      setNvrName(candidateName);
+    }
+    if (prefixEdited && !prefix.trim() && candidateName) {
+      setPrefix(slugifyPrefix(candidateName) || "nvr");
+    }
+    if (onvifProfilesResult && onvifProfilesResult.host !== device.host) {
+      setOnvifProfilesResult(null);
+      setChannelOnvifPaths({});
+    }
+    setProfilesError(null);
+  };
+
+  const handleFetchOnvifProfiles = () => {
+    if (!host.trim() || fetchProfiles.isPending) {
+      return;
+    }
+    if (onvifPortMode === "manual" && !isOnvifPortValid) {
+      setProfilesError("Enter a valid ONVIF port between 1 and 65535.");
+      return;
+    }
+    setProfilesError(null);
+    fetchProfiles.mutate(
+      {
+        host: host.trim(),
+        port: onvifPortMode === "auto" ? "auto" : parsedOnvifPort,
+        username: username.trim(),
+        password,
+      },
+      {
+        onSuccess: (data) => {
+          setOnvifProfilesResult(data);
+          setProfilesError(null);
+          if (data.resolved_port > 0) {
+            setOnvifPortMode("manual");
+            setOnvifManualPort(String(data.resolved_port));
+          }
+          setEnableOnvif(true);
+
+          if (data.channels.length > 0) {
+            const nextPaths: Record<number, ChannelOnvifPathInfo> = {};
+            const detectedIndices: number[] = [];
+            let detectedSubstream = false;
+
+            data.channels.forEach((ch: OnvifChannelProfiles, idx: number) => {
+              const chNum =
+                ch.channel_index > 0 ? ch.channel_index : idx + 1;
+              const mainPath = (ch.main_path || "").trim();
+              const subPath = (ch.substream_path || "").trim();
+              if (mainPath || subPath) {
+                nextPaths[chNum] = {
+                  path: mainPath,
+                  substream_path: subPath,
+                };
+              }
+              if (subPath) {
+                detectedSubstream = true;
+              }
+              if (chNum >= 1 && chNum <= 64) {
+                detectedIndices.push(chNum);
+              }
+            });
+
+            setChannelOnvifPaths(nextPaths);
+            if (detectedIndices.length > 0) {
+              const maxDetected = Math.min(
+                64,
+                Math.max(data.channels.length, ...detectedIndices),
+              );
+              setStartChannel("1");
+              setEndChannel(String(maxDetected));
+              setSelectedChannels(detectedIndices);
+              setProbeMap({});
+              setAuthFailed(false);
+            }
+            if (detectedSubstream) {
+              setUseSubstream(true);
+              if (!subPathTemplate.trim() && data.recommended_substream_path) {
+                setSubPathTemplate(data.recommended_substream_path);
+              }
+            }
+            if (!pathTemplate.trim() && data.recommended_main_path) {
+              setPathTemplate(data.recommended_main_path);
+            }
+          } else if (data.recommended_main_path) {
+            setChannelOnvifPaths({});
+            setPathTemplate(data.recommended_main_path);
+            if (data.recommended_substream_path) {
+              setSubPathTemplate(data.recommended_substream_path);
+              setUseSubstream(true);
+            }
+          } else {
+            setChannelOnvifPaths({});
+          }
+        },
+        onError: (error) => {
+          const status = error.response?.status;
+          const errCode = error.response?.data?.error;
+          const message = extractOnvifErrorMessage(
+            error,
+            "Failed to probe ONVIF profiles.",
+          );
+          if (status === 401 || errCode === "onvif_auth_failed") {
+            setProfilesError(
+              `Authentication failed: ${message} Check the Username and Password fields above.`,
+            );
+          } else {
+            setProfilesError(
+              `ONVIF connection failed: ${message} Verify the Host/IP or try switching ONVIF Port between Auto and Manual.`,
+            );
+          }
+        },
+      },
+    );
+  };
+
   const resetRecordingOverrides = () => {
     setMotionDetectorOverride(null);
     setEnableYoloOverride(null);
@@ -289,6 +503,17 @@ export function AddNvrDialog({
     setProbeMap({});
     setAuthFailed(false);
     setEnableGo2rtc(true);
+    setEnableOnvif(true);
+    setOnvifPortMode("auto");
+    setOnvifManualPort("80");
+    setDiscoveredDevices([]);
+    setHasScannedOnvif(false);
+    setDiscoverError(null);
+    setOnvifProfilesResult(null);
+    setProfilesError(null);
+    setChannelOnvifPaths({});
+    discoverOnvif.reset();
+    fetchProfiles.reset();
     resetRecordingOverrides();
     applyChannelRange(1, 4);
   };
@@ -299,12 +524,16 @@ export function AddNvrDialog({
     pathTemplate.trim().length > 0 &&
     isPrefixValid &&
     isPortValid &&
+    (!enableOnvif || onvifPortMode === "auto" || isOnvifPortValid) &&
     activeSelectedInRange.length > 0 &&
     !addNvrMutation.isPending;
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
     if (!canSubmit) return;
+    if (enableOnvif && onvifPortMode === "manual" && !isOnvifPortValid) {
+      return;
+    }
     const sorted = [...activeSelectedInRange].sort((a, b) => a - b);
     addNvrMutation.mutate(
       {
@@ -316,15 +545,28 @@ export function AddNvrDialog({
         stream_format: streamFormat,
         path_template: pathTemplate.trim(),
         substream_path_template: subPathTemplate.trim(),
-        use_substream: useSubstream && subPathTemplate.trim().length > 0,
+        use_substream: useSubstream && hasAnySubstreamSource,
         username: username.trim(),
         password,
-        channels: sorted.map((ch) => ({
-          channel: ch,
-          name: (channelNames[ch] || "").trim() || `${nvrName.trim()} Ch ${ch}`,
-          identifier: `${effectivePrefix}_ch${ch}`,
-        })),
+        channels: sorted.map((ch) => {
+          const onvifPaths = channelOnvifPaths[ch];
+          return {
+            channel: ch,
+            name:
+              (channelNames[ch] || "").trim() || `${nvrName.trim()} Ch ${ch}`,
+            identifier: `${effectivePrefix}_ch${ch}`,
+            ...(onvifPaths?.path ? { path: onvifPaths.path } : {}),
+            ...(onvifPaths?.substream_path
+              ? { substream_path: onvifPaths.substream_path }
+              : {}),
+          };
+        }),
         enable_go2rtc: enableGo2rtc,
+        enable_onvif: enableOnvif,
+        onvif_port:
+          onvifPortMode === "auto" || !isOnvifPortValid
+            ? "auto"
+            : parsedOnvifPort,
         motion_detector: motionDetector,
         enable_yolo: enableYolo,
         trigger_motion_recording:
@@ -351,6 +593,13 @@ export function AddNvrDialog({
   const onlineCount = Object.values(probeMap).filter(
     (item) => item.status === "online",
   ).length;
+  const onvifDeviceSummary = useMemo(() => {
+    if (!onvifProfilesResult?.device_info) {
+      return "";
+    }
+    const { manufacturer, model } = onvifProfilesResult.device_info;
+    return [manufacturer, model].filter(Boolean).join(" ");
+  }, [onvifProfilesResult]);
 
   return (
     <Dialog open={open} onClose={handleClose} maxWidth="md" fullWidth>
@@ -358,6 +607,92 @@ export function AddNvrDialog({
         <DialogTitle>Add NVR / DVR (Multi-Channel)</DialogTitle>
         <DialogContent dividers>
           <Stack spacing={2}>
+            <Stack spacing={1}>
+              <Stack
+                direction="row"
+                spacing={1}
+                alignItems="center"
+                justifyContent="space-between"
+                flexWrap="wrap"
+                useFlexGap
+              >
+                <Typography variant="subtitle2">
+                  NVR / DVR Connection &amp; ONVIF Discovery
+                </Typography>
+                <Button
+                  variant="outlined"
+                  size="small"
+                  onClick={handleScanLan}
+                  disabled={discoverOnvif.isPending}
+                  startIcon={
+                    discoverOnvif.isPending ? (
+                      <CircularProgress size={14} />
+                    ) : (
+                      <Search size={16} />
+                    )
+                  }
+                >
+                  {discoverOnvif.isPending
+                    ? "Scanning LAN..."
+                    : "Scan LAN (ONVIF)"}
+                </Button>
+              </Stack>
+
+              {discoverError ? (
+                <Alert severity="error" onClose={() => setDiscoverError(null)}>
+                  {discoverError}
+                </Alert>
+              ) : null}
+
+              {hasScannedOnvif && discoveredDevices.length === 0 ? (
+                <Alert severity="info">
+                  No ONVIF devices responded on the local network. Enter the NVR
+                  / DVR Host / IP manually below to probe channels or fetch
+                  ONVIF profiles.
+                </Alert>
+              ) : null}
+
+              {discoveredDevices.length > 0 ? (
+                <Box
+                  sx={{
+                    p: 1.25,
+                    borderRadius: 1,
+                    border: 1,
+                    borderColor: "divider",
+                    bgcolor: "action.hover",
+                  }}
+                >
+                  <Typography
+                    variant="caption"
+                    color="text.secondary"
+                    sx={{ display: "block", mb: 0.75 }}
+                  >
+                    Discovered ONVIF devices ({discoveredDevices.length}) —
+                    click a device to auto-fill:
+                  </Typography>
+                  <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+                    {discoveredDevices.map((device) => {
+                      const isSelected =
+                        host.trim() === device.host &&
+                        onvifPortMode === "manual" &&
+                        onvifManualPort === String(device.port);
+                      return (
+                        <Chip
+                          key={`${device.host}:${device.port}`}
+                          label={formatDeviceChipLabel(device)}
+                          clickable
+                          size="small"
+                          color={isSelected ? "primary" : "default"}
+                          variant={isSelected ? "filled" : "outlined"}
+                          onClick={() => handleSelectDiscoveredDevice(device)}
+                        />
+                      );
+                    })}
+                  </Stack>
+                </Box>
+              ) : null}
+            </Stack>
+
             <Grid container spacing={2}>
               <Grid size={{ xs: 12, sm: 6 }}>
                 <TextField
@@ -513,6 +848,47 @@ export function AddNvrDialog({
                   helperText="Recommended for 8/16/32-channel NVRs"
                 />
               </Grid>
+
+              <Grid
+                size={{
+                  xs: 12,
+                  sm: onvifPortMode === "manual" ? 6 : 12,
+                }}
+              >
+                <Tooltip title="Auto-probes common ONVIF ports [80, 8000, 8080, 8899], or select Manual to specify an ONVIF port.">
+                  <TextField
+                    select
+                    label="ONVIF Port"
+                    value={onvifPortMode}
+                    onChange={(e) =>
+                      setOnvifPortMode(e.target.value as OnvifPortMode)
+                    }
+                    fullWidth
+                    size="small"
+                    helperText="Auto tries 80, 8000, 8080, 8899 (or use Manual)"
+                  >
+                    <MenuItem value="auto">
+                      Auto (80, 8000, 8080, 8899)
+                    </MenuItem>
+                    <MenuItem value="manual">Manual</MenuItem>
+                  </TextField>
+                </Tooltip>
+              </Grid>
+
+              {onvifPortMode === "manual" ? (
+                <Grid size={{ xs: 12, sm: 6 }}>
+                  <TextField
+                    label="Manual ONVIF Port"
+                    type="number"
+                    value={onvifManualPort}
+                    onChange={(e) => setOnvifManualPort(e.target.value)}
+                    fullWidth
+                    size="small"
+                    error={!isOnvifPortValid}
+                    helperText={!isOnvifPortValid ? "Port 1-65535" : undefined}
+                  />
+                </Grid>
+              ) : null}
             </Grid>
 
             {previewUrl ? (
@@ -593,24 +969,73 @@ export function AddNvrDialog({
                   />
                 </Stack>
 
-                <Button
-                  variant="outlined"
-                  size="small"
-                  startIcon={
-                    probeMutation.isPending ? (
-                      <CircularProgress size={14} />
-                    ) : (
-                      <Renew size={16} />
-                    )
-                  }
-                  disabled={!canProbe}
-                  onClick={handleProbe}
-                >
-                  {probeMutation.isPending
-                    ? "Probing..."
-                    : "Probe Online Channels"}
-                </Button>
+                <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+                  <Tooltip title="Stream through ONVIF: auto-detect per-channel main & substream RTSP paths and resolve ONVIF port">
+                    <span>
+                      <Button
+                        variant="outlined"
+                        size="small"
+                        startIcon={
+                          fetchProfiles.isPending ? (
+                            <CircularProgress size={14} />
+                          ) : (
+                            <Renew size={16} />
+                          )
+                        }
+                        disabled={!host.trim() || fetchProfiles.isPending}
+                        onClick={handleFetchOnvifProfiles}
+                      >
+                        {fetchProfiles.isPending
+                          ? "Fetching Profiles..."
+                          : "Fetch ONVIF Profiles"}
+                      </Button>
+                    </span>
+                  </Tooltip>
+                  <Button
+                    variant="outlined"
+                    size="small"
+                    startIcon={
+                      probeMutation.isPending ? (
+                        <CircularProgress size={14} />
+                      ) : (
+                        <Renew size={16} />
+                      )
+                    }
+                    disabled={!canProbe}
+                    onClick={handleProbe}
+                  >
+                    {probeMutation.isPending
+                      ? "Probing..."
+                      : "Probe Online Channels"}
+                  </Button>
+                </Stack>
               </Stack>
+
+              {profilesError ? (
+                <Alert severity="error" onClose={() => setProfilesError(null)}>
+                  {profilesError}
+                </Alert>
+              ) : null}
+
+              {onvifProfilesResult ? (
+                onvifProfilesResult.channels.length > 0 ||
+                onvifProfilesResult.recommended_main_path ? (
+                  <Alert severity="success">
+                    Resolved ONVIF port: {onvifProfilesResult.resolved_port}
+                    {onvifDeviceSummary ? ` · ${onvifDeviceSummary}` : ""}
+                    {onvifProfilesResult.ptz_supported ? " · PTZ supported" : ""}
+                    {onvifProfilesResult.channels.length > 0
+                      ? ` · ${onvifProfilesResult.channels.length} channel${onvifProfilesResult.channels.length === 1 ? "" : "s"} mapped via ONVIF`
+                      : " · Applied recommended RTSP paths from ONVIF"}
+                  </Alert>
+                ) : (
+                  <Alert severity="warning">
+                    Connected on ONVIF port {onvifProfilesResult.resolved_port},
+                    but no RTSP media profiles were returned. Enter the stream
+                    templates manually above.
+                  </Alert>
+                )
+              ) : null}
 
               {authFailed ? (
                 <Alert severity="error">
@@ -672,6 +1097,7 @@ export function AddNvrDialog({
                     const checked =
                       !alreadyExists && selectedChannels.includes(ch);
                     const probe = probeMap[ch];
+                    const onvifChannelPaths = channelOnvifPaths[ch];
                     const defaultLabel = nvrName.trim()
                       ? `${nvrName.trim()} Ch ${ch}`
                       : `Channel ${ch}`;
@@ -679,9 +1105,7 @@ export function AddNvrDialog({
                     return (
                       <Grid size={{ xs: 12, sm: 6 }} key={ch}>
                         <Stack
-                          direction="row"
-                          spacing={1}
-                          alignItems="center"
+                          spacing={0.25}
                           sx={{
                             p: 0.5,
                             borderRadius: 1,
@@ -690,61 +1114,109 @@ export function AddNvrDialog({
                               : "transparent",
                           }}
                         >
-                          <Checkbox
-                            size="small"
-                            checked={checked}
-                            disabled={alreadyExists}
-                            onChange={() => toggleChannel(ch)}
-                            slotProps={{
-                              input: {
-                                "aria-label": `Select channel ${ch}`,
-                              },
-                            }}
-                          />
-                          <TextField
-                            size="small"
-                            variant="standard"
-                            disabled={alreadyExists}
-                            placeholder={defaultLabel}
-                            value={channelNames[ch] ?? ""}
-                            onChange={(e) =>
-                              setChannelNames((prev) => ({
-                                ...prev,
-                                [ch]: e.target.value,
-                              }))
-                            }
-                            sx={{ flexGrow: 1 }}
-                          />
-                          {alreadyExists ? (
-                            <Chip label="Exists" size="small" />
-                          ) : probe ? (
-                            <Chip
+                          <Stack
+                            direction="row"
+                            spacing={1}
+                            alignItems="center"
+                          >
+                            <Checkbox
                               size="small"
-                              color={
-                                probe.status === "online"
-                                  ? "success"
-                                  : probe.status === "auth_error"
-                                    ? "error"
-                                    : "default"
-                              }
-                              label={
-                                probe.status === "online"
-                                  ? probe.width && probe.height
-                                    ? `${probe.width}x${probe.height}`
-                                    : "Online"
-                                  : probe.status === "auth_error"
-                                    ? "401"
-                                    : "Offline"
-                              }
+                              checked={checked}
+                              disabled={alreadyExists}
+                              onChange={() => toggleChannel(ch)}
+                              slotProps={{
+                                input: {
+                                  "aria-label": `Select channel ${ch}`,
+                                },
+                              }}
                             />
-                          ) : (
+                            <TextField
+                              size="small"
+                              variant="standard"
+                              disabled={alreadyExists}
+                              placeholder={defaultLabel}
+                              value={channelNames[ch] ?? ""}
+                              onChange={(e) =>
+                                setChannelNames((prev) => ({
+                                  ...prev,
+                                  [ch]: e.target.value,
+                                }))
+                              }
+                              sx={{ flexGrow: 1 }}
+                            />
+                            {alreadyExists ? (
+                              <Chip label="Exists" size="small" />
+                            ) : (
+                              <Stack
+                                direction="row"
+                                spacing={0.5}
+                                alignItems="center"
+                              >
+                                {onvifChannelPaths?.path ? (
+                                  <Tooltip
+                                    title={
+                                      onvifChannelPaths.substream_path
+                                        ? `Main: ${onvifChannelPaths.path} | Sub: ${onvifChannelPaths.substream_path}`
+                                        : `Main: ${onvifChannelPaths.path}`
+                                    }
+                                  >
+                                    <Chip
+                                      size="small"
+                                      color="info"
+                                      variant="outlined"
+                                      label={
+                                        onvifChannelPaths.substream_path
+                                          ? "ONVIF Main+Sub"
+                                          : "ONVIF RTSP"
+                                      }
+                                    />
+                                  </Tooltip>
+                                ) : null}
+                                {probe ? (
+                                  <Chip
+                                    size="small"
+                                    color={
+                                      probe.status === "online"
+                                        ? "success"
+                                        : probe.status === "auth_error"
+                                          ? "error"
+                                          : "default"
+                                    }
+                                    label={
+                                      probe.status === "online"
+                                        ? probe.width && probe.height
+                                          ? `${probe.width}x${probe.height}`
+                                          : "Online"
+                                        : probe.status === "auth_error"
+                                          ? "401"
+                                          : "Offline"
+                                    }
+                                  />
+                                ) : !onvifChannelPaths?.path ? (
+                                  <Typography
+                                    variant="caption"
+                                    color="text.secondary"
+                                  >
+                                    Ch {ch}
+                                  </Typography>
+                                ) : null}
+                              </Stack>
+                            )}
+                          </Stack>
+                          {onvifChannelPaths?.path ? (
                             <Typography
                               variant="caption"
                               color="text.secondary"
+                              noWrap
+                              sx={{ pl: 4.5 }}
+                              title={onvifChannelPaths.path}
                             >
-                              Ch {ch}
+                              {onvifChannelPaths.path}
+                              {onvifChannelPaths.substream_path
+                                ? ` · Sub: ${onvifChannelPaths.substream_path}`
+                                : ""}
                             </Typography>
-                          )}
+                          ) : null}
                         </Stack>
                       </Grid>
                     );
@@ -763,7 +1235,7 @@ export function AddNvrDialog({
                 flexWrap="wrap"
               >
                 <Typography variant="subtitle2">
-                  Detection &amp; Recording
+                  Detection, ONVIF &amp; Recording
                 </Typography>
                 <Chip
                   size="small"
@@ -804,10 +1276,8 @@ export function AddNvrDialog({
                     <FormControlLabel
                       control={
                         <Switch
-                          checked={
-                            useSubstream && subPathTemplate.trim().length > 0
-                          }
-                          disabled={subPathTemplate.trim().length === 0}
+                          checked={useSubstream && hasAnySubstreamSource}
+                          disabled={!hasAnySubstreamSource}
                           onChange={(e) => setUseSubstream(e.target.checked)}
                           size="small"
                         />
@@ -823,6 +1293,16 @@ export function AddNvrDialog({
                         />
                       }
                       label="Enable Live View (go2rtc)"
+                    />
+                    <FormControlLabel
+                      control={
+                        <Switch
+                          checked={enableOnvif}
+                          onChange={(e) => setEnableOnvif(e.target.checked)}
+                          size="small"
+                        />
+                      }
+                      label="Enable ONVIF (PTZ / Imaging / Device)"
                     />
                     <FormControlLabel
                       control={
