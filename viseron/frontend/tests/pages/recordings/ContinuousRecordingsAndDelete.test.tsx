@@ -656,94 +656,170 @@ describe("Continuous 24/7 recordings and delete workflows", () => {
     ).toBeInTheDocument();
   });
 
-  test("ContinuousRecordingCard shows H.265+ and 1h MP4 badges and plays direct MP4 video with download button when consolidated, vs Live Hour and HlsVodPlayer when unconsolidated", async () => {
+  test("ContinuousRecordingCard disables playback for in-progress Live Hour and offers multi-format Download menu for completed recordings", async () => {
     const consolidatedBlock: types.ContinuousRecordingBlock = {
       ...BLOCK_14,
       consolidated: true,
+      in_progress: false,
       video_url: "/files/recordings/camera3/2026-04-10/2026-04-10_14-00.mp4",
       recording_format: "h265_plus",
     };
     const liveHourBlock: types.ContinuousRecordingBlock = {
       ...BLOCK_15,
       consolidated: false,
+      in_progress: true,
       video_url: null,
-      recording_format: "mp4",
+      recording_format: "h265_plus",
     };
 
-    server.use(
-      http.get(`${API_BASE_URL}/recordings/camera3/2026-04-10`, () =>
-        HttpResponse.json({}, { status: 200 }),
-      ),
-      http.get(
-        `${API_BASE_URL}/recordings/continuous/camera3/2026-04-10`,
-        () =>
-          HttpResponse.json(
-            {
-              "2026-04-10": [consolidatedBlock, liveHourBlock],
-            } as types.ContinuousRecordingsByDate,
-            { status: 200 },
-          ),
-      ),
-    );
+    const requestedDownloadFormats: string[] = [];
+    const createObjectURLSpy = vi
+      .spyOn(window.URL, "createObjectURL")
+      .mockReturnValue("blob:mock-recording");
+    const revokeObjectURLSpy = vi
+      .spyOn(window.URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
 
-    renderWithContext(
-      <Routes>
-        <Route
-          path="/recordings/:camera_identifier/:date"
-          element={<CameraRecordingsDaily />}
-        />
-      </Routes>,
-      {
-        user: adminUser,
-        queryClient,
-        initialEntries: ["/recordings/camera3/2026-04-10"],
-      },
-    );
+    try {
+      server.use(
+        http.get(`${API_BASE_URL}/recordings/camera3/2026-04-10`, () =>
+          HttpResponse.json({}, { status: 200 }),
+        ),
+        http.get(
+          `${API_BASE_URL}/recordings/continuous/camera3/2026-04-10`,
+          () =>
+            HttpResponse.json(
+              {
+                "2026-04-10": [liveHourBlock, consolidatedBlock],
+              } as types.ContinuousRecordingsByDate,
+              { status: 200 },
+            ),
+        ),
+        http.get(
+          `${API_BASE_URL}/recordings/continuous/camera3/download`,
+          ({ request }) => {
+            const url = new URL(request.url);
+            const fmt = url.searchParams.get("format") ?? "missing";
+            requestedDownloadFormats.push(fmt);
+            return new HttpResponse(new Uint8Array([0, 0, 0, 24]), {
+              status: 200,
+              headers: {
+                "Content-Type": "video/mp4",
+                "Content-Disposition": `attachment; filename="camera3_2026-04-10_14-00_${fmt}.mp4"`,
+              },
+            });
+          },
+        ),
+      );
 
-    const consolidatedCard = await screen.findByTestId(
-      `continuous-block-card-${consolidatedBlock.id}`,
-    );
-    expect(within(consolidatedCard).getByText("H.265+")).toBeInTheDocument();
-    expect(within(consolidatedCard).getByText("1h MP4")).toBeInTheDocument();
+      renderWithContext(
+        <Routes>
+          <Route
+            path="/recordings/:camera_identifier/:date"
+            element={<CameraRecordingsDaily />}
+          />
+        </Routes>,
+        {
+          user: adminUser,
+          queryClient,
+          initialEntries: ["/recordings/camera3/2026-04-10"],
+        },
+      );
 
-    const liveCard = screen.getByTestId(
-      `continuous-block-card-${liveHourBlock.id}`,
-    );
-    expect(within(liveCard).getByText("MP4 (H.264)")).toBeInTheDocument();
-    expect(within(liveCard).getByText("Live Hour")).toBeInTheDocument();
+      const consolidatedCard = await screen.findByTestId(
+        `continuous-block-card-${consolidatedBlock.id}`,
+      );
+      expect(within(consolidatedCard).getByText("H.265+")).toBeInTheDocument();
+      expect(within(consolidatedCard).getByText("1h MP4")).toBeInTheDocument();
 
-    // Open consolidated block -> renders native <video> + Download MP4 button
-    fireEvent.click(
-      within(consolidatedCard).getByTestId(
-        `play-continuous-${consolidatedBlock.id}`,
-      ),
-    );
-    const mp4Video = await screen.findByTestId("continuous-mp4-video");
-    expect(mp4Video.tagName).toBe("VIDEO");
-    expect(mp4Video).toHaveAttribute("src", consolidatedBlock.video_url);
-    expect(screen.queryByTestId("mock-hls-vod-player")).toBeNull();
+      // Live in-progress hour (first card) is NOT playable
+      const liveCard = screen.getByTestId(
+        `continuous-block-card-${liveHourBlock.id}`,
+      );
+      expect(within(liveCard).getByText("Live Hour")).toBeInTheDocument();
+      expect(
+        within(liveCard).getByTestId(
+          `recording-in-progress-badge-${liveHourBlock.id}`,
+        ),
+      ).toHaveTextContent("Recording in progress");
+      const livePlayBtn = within(liveCard).getByTestId(
+        `play-continuous-${liveHourBlock.id}`,
+      );
+      expect(livePlayBtn).toBeDisabled();
+      expect(livePlayBtn).toHaveTextContent("Recording...");
+      // Clicking the in-progress thumbnail does not open a player dialog
+      fireEvent.click(
+        within(liveCard).getByTestId(
+          `recording-in-progress-badge-${liveHourBlock.id}`,
+        ),
+      );
+      expect(
+        screen.queryByTestId(`continuous-player-dialog-${liveHourBlock.id}`),
+      ).toBeNull();
+      // Timeline button remains available on the live hour card
+      expect(
+        within(liveCard).getByTestId(`timeline-continuous-${liveHourBlock.id}`),
+      ).toBeEnabled();
 
-    const downloadBtn = screen.getByTestId("continuous-download-mp4-button");
-    expect(downloadBtn).toHaveAttribute("href", consolidatedBlock.video_url);
-    expect(downloadBtn).toHaveAttribute("download");
+      // Open consolidated block -> renders native <video> + multi-format Download menu
+      fireEvent.click(
+        within(consolidatedCard).getByTestId(
+          `play-continuous-${consolidatedBlock.id}`,
+        ),
+      );
+      const mp4Video = await screen.findByTestId("continuous-mp4-video");
+      expect(mp4Video.tagName).toBe("VIDEO");
+      expect(mp4Video).toHaveAttribute("src", consolidatedBlock.video_url);
+      expect(screen.queryByTestId("mock-hls-vod-player")).toBeNull();
+      expect(screen.queryByTestId("continuous-download-mp4-button")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Close player" }));
+      // Open Download format menu and verify all 4 recording formats are offered
+      const downloadMenuBtn = screen.getByTestId(
+        "continuous-download-menu-button",
+      );
+      fireEvent.click(downloadMenuBtn);
+      const formatMenu = await screen.findByTestId(
+        "continuous-download-format-menu",
+      );
+      expect(
+        within(formatMenu).getByTestId("download-format-option-copy"),
+      ).toHaveTextContent("Stream Copy (Original)");
+      expect(
+        within(formatMenu).getByTestId("download-format-option-mp4"),
+      ).toHaveTextContent("MP4 (H.264)");
+      expect(
+        within(formatMenu).getByTestId("download-format-option-h265"),
+      ).toHaveTextContent("H.265 (HEVC)");
+      const h265PlusOption = within(formatMenu).getByTestId(
+        "download-format-option-h265_plus",
+      );
+      expect(h265PlusOption).toHaveTextContent("H.265+ (High Compression)");
+      expect(h265PlusOption).toHaveTextContent("Recorded");
 
-    // Open live hour block -> falls back to HlsVodPlayer
-    fireEvent.click(
-      within(liveCard).getByTestId(`play-continuous-${liveHourBlock.id}`),
-    );
-    const liveDialog = await screen.findByTestId(
-      `continuous-player-dialog-${liveHourBlock.id}`,
-    );
-    const hlsPlayer = await within(liveDialog).findByTestId(
-      "mock-hls-vod-player",
-    );
-    expect(hlsPlayer).toHaveAttribute("data-hls-url", liveHourBlock.hls_url);
-    expect(within(liveDialog).queryByTestId("continuous-mp4-video")).toBeNull();
-    expect(
-      within(liveDialog).queryByTestId("continuous-download-mp4-button"),
-    ).toBeNull();
+      // Select H.265+ download
+      fireEvent.click(h265PlusOption);
+      await waitFor(() => {
+        expect(requestedDownloadFormats).toEqual(["h265_plus"]);
+        expect(downloadMenuBtn).toBeEnabled();
+      });
+
+      // Re-open menu and select MP4 (H.264) download
+      fireEvent.click(downloadMenuBtn);
+      const mp4Option = await screen.findByTestId("download-format-option-mp4");
+      fireEvent.click(mp4Option);
+      await waitFor(() => {
+        expect(requestedDownloadFormats).toEqual(["h265_plus", "mp4"]);
+        expect(downloadMenuBtn).toBeEnabled();
+      });
+      expect(anchorClickSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      createObjectURLSpy.mockRestore();
+      revokeObjectURLSpy.mockRestore();
+      anchorClickSpy.mockRestore();
+    }
   });
 
   test("Recordings overview hides recording-type filter and inline video player, links card directly to camera recordings, and CameraRecordingsDaily filters cleanly", async () => {

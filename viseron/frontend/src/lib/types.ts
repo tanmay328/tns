@@ -204,6 +204,8 @@ export interface RecordingsCamera {
   };
 }
 
+export type RecordingFormatId = "copy" | "mp4" | "h265" | "h265_plus";
+
 export interface ContinuousRecordingBlock {
   id: string;
   camera_identifier: string;
@@ -219,8 +221,9 @@ export interface ContinuousRecordingBlock {
   hls_url: string;
   thumbnail_path: string;
   consolidated?: boolean;
+  in_progress?: boolean;
   video_url?: string | null;
-  recording_format?: "copy" | "mp4" | "h265" | "h265_plus";
+  recording_format?: RecordingFormatId;
 }
 
 export type ContinuousRecordingsByDate = Record<

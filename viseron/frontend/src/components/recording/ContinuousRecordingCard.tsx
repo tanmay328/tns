@@ -1,4 +1,11 @@
-import { Close, Download, Play, Time, TrashCan } from "@carbon/icons-react";
+import {
+  ChevronDown,
+  Close,
+  Download,
+  Play,
+  Time,
+  TrashCan,
+} from "@carbon/icons-react";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import Card from "@mui/material/Card";
@@ -6,15 +13,19 @@ import CardActions from "@mui/material/CardActions";
 import CardContent from "@mui/material/CardContent";
 import CardMedia from "@mui/material/CardMedia";
 import Chip from "@mui/material/Chip";
+import CircularProgress from "@mui/material/CircularProgress";
 import Dialog from "@mui/material/Dialog";
 import DialogContent from "@mui/material/DialogContent";
 import DialogTitle from "@mui/material/DialogTitle";
 import IconButton from "@mui/material/IconButton";
+import ListItemText from "@mui/material/ListItemText";
+import Menu from "@mui/material/Menu";
+import MenuItem from "@mui/material/MenuItem";
 import Stack from "@mui/material/Stack";
 import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
 import { useTheme } from "@mui/material/styles";
-import { Suspense, lazy, useState } from "react";
+import { MouseEvent, Suspense, lazy, useState } from "react";
 import { Link } from "react-router-dom";
 
 import MutationIconButton from "components/buttons/MutationIconButton";
@@ -25,7 +36,11 @@ import {
   formatDuration,
 } from "components/recording/utils";
 import { useAuthContext } from "context/AuthContext";
-import { useDeleteContinuousRecording } from "lib/api/recordings";
+import { useToast } from "hooks/UseToast";
+import {
+  downloadContinuousRecording,
+  useDeleteContinuousRecording,
+} from "lib/api/recordings";
 import { formatBytes } from "lib/helpers";
 import * as types from "lib/types";
 
@@ -33,15 +48,39 @@ const HlsVodPlayer = lazy(
   () => import("components/player/hlsplayer/HlsVodPlayer"),
 );
 
-const RECORDING_FORMAT_LABELS: Record<
-  NonNullable<types.ContinuousRecordingBlock["recording_format"]>,
-  string
-> = {
+const RECORDING_FORMAT_LABELS: Record<types.RecordingFormatId, string> = {
   h265_plus: "H.265+",
   h265: "H.265",
   mp4: "MP4 (H.264)",
   copy: "Original",
 };
+
+const DOWNLOAD_FORMAT_OPTIONS: Array<{
+  id: types.RecordingFormatId;
+  label: string;
+  description: string;
+}> = [
+  {
+    id: "copy",
+    label: "Stream Copy (Original)",
+    description: "Download as recorded with no re-encoding",
+  },
+  {
+    id: "mp4",
+    label: "MP4 (H.264)",
+    description: "Maximum browser & media player compatibility",
+  },
+  {
+    id: "h265",
+    label: "H.265 (HEVC)",
+    description: "Smaller file size with HEVC compression",
+  },
+  {
+    id: "h265_plus",
+    label: "H.265+ (High Compression)",
+    description: "Long-GOP HEVC for minimum file size",
+  },
+];
 
 interface ContinuousRecordingCardProps {
   camera: types.Camera | types.FailedCamera;
@@ -53,10 +92,15 @@ export default function ContinuousRecordingCard({
   block,
 }: ContinuousRecordingCardProps) {
   const theme = useTheme();
+  const toast = useToast();
   const { user } = useAuthContext();
   const deleteContinuous = useDeleteContinuousRecording();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [playerOpen, setPlayerOpen] = useState(false);
+  const [downloadMenuAnchor, setDownloadMenuAnchor] =
+    useState<HTMLElement | null>(null);
+  const [downloadingFormat, setDownloadingFormat] =
+    useState<types.RecordingFormatId | null>(null);
 
   const canDelete = !user || user.role === "admin" || user.role === "write";
   const timeRange = formatBlockTimeRange(block);
@@ -65,8 +109,70 @@ export default function ContinuousRecordingCard({
   const formatLabel = block.recording_format
     ? RECORDING_FORMAT_LABELS[block.recording_format]
     : null;
+  const isRecordingInProgress =
+    block.in_progress ?? block.consolidated === false;
   const hasDirectMp4 = Boolean(block.consolidated && block.video_url);
   const timelineHref = `/events?tab=timeline&date=${encodeURIComponent(block.date)}&camera=${encodeURIComponent(camera.identifier)}`;
+
+  const handleOpenPlayer = () => {
+    if (!isRecordingInProgress) {
+      setPlayerOpen(true);
+    }
+  };
+
+  const handleOpenDownloadMenu = (event: MouseEvent<HTMLButtonElement>) => {
+    setDownloadMenuAnchor(event.currentTarget);
+  };
+
+  const handleCloseDownloadMenu = () => {
+    setDownloadMenuAnchor(null);
+  };
+
+  const handleDownloadFormat = async (format: types.RecordingFormatId) => {
+    setDownloadMenuAnchor(null);
+    if (downloadingFormat !== null) {
+      return;
+    }
+
+    const option = DOWNLOAD_FORMAT_OPTIONS.find((item) => item.id === format);
+    const label = option?.label ?? format;
+    const isInstant =
+      block.consolidated === true &&
+      (format === "copy" || format === block.recording_format);
+    const toastId = toast.info(
+      isInstant
+        ? `${camera.name}: Downloading ${label}...`
+        : `${camera.name}: Converting and preparing ${label} download...`,
+      { autoClose: false },
+    );
+
+    setDownloadingFormat(format);
+    try {
+      await downloadContinuousRecording({
+        camera_identifier: camera.identifier,
+        start_timestamp: block.start_timestamp,
+        end_timestamp: block.end_timestamp,
+        format,
+        date: block.date,
+        failed: camera.failed,
+      });
+      toast.update(toastId, {
+        type: "success",
+        render: `${camera.name}: ${label} download complete`,
+        autoClose: 4000,
+      });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : String(error);
+      toast.update(toastId, {
+        type: "error",
+        render: `${camera.name}: Download failed (${message})`,
+        autoClose: 5000,
+      });
+    } finally {
+      setDownloadingFormat(null);
+    }
+  };
 
   return (
     <Card
@@ -109,16 +215,24 @@ export default function ContinuousRecordingCard({
 
       <CardMedia>
         <Box
-          onClick={() => setPlayerOpen(true)}
-          role="button"
-          tabIndex={0}
-          aria-label={`Play continuous recording ${timeRange}`}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              setPlayerOpen(true);
-            }
-          }}
+          onClick={isRecordingInProgress ? undefined : handleOpenPlayer}
+          role={isRecordingInProgress ? undefined : "button"}
+          tabIndex={isRecordingInProgress ? undefined : 0}
+          aria-label={
+            isRecordingInProgress
+              ? `Continuous recording ${timeRange} is currently in progress`
+              : `Play continuous recording ${timeRange}`
+          }
+          onKeyDown={
+            isRecordingInProgress
+              ? undefined
+              : (e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    handleOpenPlayer();
+                  }
+                }
+          }
           sx={{
             position: "relative",
             width: "100%",
@@ -126,10 +240,12 @@ export default function ContinuousRecordingCard({
             maxHeight: 200,
             overflow: "hidden",
             backgroundColor: theme.palette.background.default,
-            cursor: "pointer",
-            "&:hover .continuous-play-overlay": {
-              backgroundColor: "rgba(0, 0, 0, 0.45)",
-            },
+            cursor: isRecordingInProgress ? "default" : "pointer",
+            ...(!isRecordingInProgress && {
+              "&:hover .continuous-play-overlay": {
+                backgroundColor: "rgba(0, 0, 0, 0.45)",
+              },
+            }),
           }}
         >
           <Box
@@ -144,33 +260,73 @@ export default function ContinuousRecordingCard({
               display: "block",
             }}
           />
-          <Box
-            className="continuous-play-overlay"
-            sx={{
-              position: "absolute",
-              inset: 0,
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              backgroundColor: "rgba(0, 0, 0, 0.25)",
-              transition: "background-color 150ms ease",
-            }}
-          >
+          {isRecordingInProgress ? (
             <Box
+              data-testid={`recording-in-progress-badge-${block.id}`}
               sx={{
-                width: 48,
-                height: 48,
-                borderRadius: "50%",
-                backgroundColor: "rgba(0, 0, 0, 0.65)",
-                color: "#fff",
+                position: "absolute",
+                inset: 0,
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
+                backgroundColor: "rgba(0, 0, 0, 0.35)",
               }}
             >
-              <Play size={24} />
+              <Stack
+                direction="row"
+                spacing={1}
+                alignItems="center"
+                sx={{
+                  px: 1.5,
+                  py: 0.75,
+                  borderRadius: 999,
+                  backgroundColor: "rgba(0, 0, 0, 0.78)",
+                  border: `1px solid ${theme.palette.warning.main}`,
+                  color: "#fff",
+                }}
+              >
+                <Box
+                  sx={{
+                    width: 8,
+                    height: 8,
+                    borderRadius: "50%",
+                    backgroundColor: theme.palette.error.main,
+                  }}
+                />
+                <Typography variant="caption" sx={{ fontWeight: 600 }}>
+                  Recording in progress
+                </Typography>
+              </Stack>
             </Box>
-          </Box>
+          ) : (
+            <Box
+              className="continuous-play-overlay"
+              sx={{
+                position: "absolute",
+                inset: 0,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                backgroundColor: "rgba(0, 0, 0, 0.25)",
+                transition: "background-color 150ms ease",
+              }}
+            >
+              <Box
+                sx={{
+                  width: 48,
+                  height: 48,
+                  borderRadius: "50%",
+                  backgroundColor: "rgba(0, 0, 0, 0.65)",
+                  color: "#fff",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <Play size={24} />
+              </Box>
+            </Box>
+          )}
         </Box>
       </CardMedia>
 
@@ -232,15 +388,31 @@ export default function ContinuousRecordingCard({
           sx={{ width: "100%" }}
         >
           <Stack direction="row" spacing={1}>
-            <Button
-              size="small"
-              variant="contained"
-              startIcon={<Play size={16} />}
-              data-testid={`play-continuous-${block.id}`}
-              onClick={() => setPlayerOpen(true)}
-            >
-              Play
-            </Button>
+            {isRecordingInProgress ? (
+              <Tooltip title="Recording is currently in progress. Wait for this hour to complete or open Timeline.">
+                <span>
+                  <Button
+                    size="small"
+                    variant="contained"
+                    disabled
+                    startIcon={<Play size={16} />}
+                    data-testid={`play-continuous-${block.id}`}
+                  >
+                    Recording...
+                  </Button>
+                </span>
+              </Tooltip>
+            ) : (
+              <Button
+                size="small"
+                variant="contained"
+                startIcon={<Play size={16} />}
+                data-testid={`play-continuous-${block.id}`}
+                onClick={handleOpenPlayer}
+              >
+                Play
+              </Button>
+            )}
             <Tooltip title="Open in Timeline">
               <Button
                 size="small"
@@ -295,7 +467,7 @@ export default function ContinuousRecordingCard({
       </CardActions>
 
       <Dialog
-        open={playerOpen}
+        open={playerOpen && !isRecordingInProgress}
         onClose={() => setPlayerOpen(false)}
         maxWidth="md"
         fullWidth
@@ -340,19 +512,72 @@ export default function ContinuousRecordingCard({
             </Typography>
           </Stack>
           <Stack direction="row" spacing={1} alignItems="center">
-            {hasDirectMp4 && block.video_url ? (
-              <Button
-                component="a"
-                href={block.video_url}
-                download
-                size="small"
-                variant="outlined"
-                startIcon={<Download size={16} />}
-                data-testid="continuous-download-mp4-button"
-              >
-                Download MP4
-              </Button>
-            ) : null}
+            <Button
+              size="small"
+              variant="outlined"
+              disabled={downloadingFormat !== null}
+              startIcon={
+                downloadingFormat !== null ? (
+                  <CircularProgress size={14} color="inherit" />
+                ) : (
+                  <Download size={16} />
+                )
+              }
+              endIcon={<ChevronDown size={16} />}
+              onClick={handleOpenDownloadMenu}
+              aria-haspopup="menu"
+              aria-expanded={Boolean(downloadMenuAnchor)}
+              data-testid="continuous-download-menu-button"
+            >
+              {downloadingFormat !== null ? "Downloading..." : "Download"}
+            </Button>
+            <Menu
+              anchorEl={downloadMenuAnchor}
+              open={Boolean(downloadMenuAnchor)}
+              onClose={handleCloseDownloadMenu}
+              data-testid="continuous-download-format-menu"
+            >
+              {DOWNLOAD_FORMAT_OPTIONS.map((option) => {
+                const isRecordedFormat = block.recording_format === option.id;
+                const secondaryText =
+                  option.id === "copy" && formatLabel && block.recording_format !== "copy"
+                    ? `Original (${formatLabel}) — instant, no re-encoding`
+                    : isRecordedFormat
+                      ? `${option.description} — instant`
+                      : option.description;
+                return (
+                  <MenuItem
+                    key={option.id}
+                    onClick={() => {
+                      handleDownloadFormat(option.id);
+                    }}
+                    data-testid={`download-format-option-${option.id}`}
+                  >
+                    <ListItemText
+                      primary={
+                        <Stack
+                          direction="row"
+                          spacing={1}
+                          alignItems="center"
+                          justifyContent="space-between"
+                        >
+                          <span>{option.label}</span>
+                          {isRecordedFormat ? (
+                            <Chip
+                              label="Recorded"
+                              size="small"
+                              color="primary"
+                              variant="outlined"
+                            />
+                          ) : null}
+                        </Stack>
+                      }
+                      secondary={secondaryText}
+                    />
+                  </MenuItem>
+                );
+              })}
+            </Menu>
             <IconButton
               aria-label="Close player"
               onClick={() => setPlayerOpen(false)}
@@ -362,7 +587,7 @@ export default function ContinuousRecordingCard({
           </Stack>
         </DialogTitle>
         <DialogContent sx={{ p: 0 }}>
-          {playerOpen ? (
+          {playerOpen && !isRecordingInProgress ? (
             hasDirectMp4 && block.video_url ? (
               <video
                 data-testid="continuous-mp4-video"

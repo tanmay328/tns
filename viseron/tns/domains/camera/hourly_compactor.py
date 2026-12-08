@@ -8,12 +8,14 @@ removing the superseded 5-second files cleanly.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import datetime
 import logging
 import os
 import re
 import subprocess as sp
 from typing import TYPE_CHECKING
+import uuid
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -23,7 +25,7 @@ from tns.components.storage.const import (
     TIER_SUBCATEGORY_SEGMENTS,
 )
 from tns.components.storage.models import FILE_KEY_SEQUENCE, Files, FilesMeta
-from tns.const import CAMERA_SEGMENT_DURATION
+from tns.const import CAMERA_SEGMENT_DURATION, TEMP_DIR
 from tns.domains.camera.fragmenter import Fragment, generate_playlist
 from tns.helpers import utcnow
 from tns.helpers.platform import find_ffmpeg_binary
@@ -487,3 +489,322 @@ def compact_completed_hours(
         "segments_merged": segments_merged,
         "files_removed": files_removed,
     }
+
+
+DOWNLOAD_FORMAT_SUFFIXES: dict[str, str] = {
+    "copy": "original",
+    "mp4": "h264",
+    "h265": "h265",
+    "h265_plus": "h265_plus",
+}
+
+
+@dataclass(frozen=True)
+class ContinuousDownloadArtifact:
+    """Resolved file path and download metadata for a continuous recording export."""
+
+    file_path: str
+    download_filename: str
+    delete_after_send: bool
+
+
+def _video_codec_args(requested_format: str) -> list[str]:
+    """Build FFmpeg video encoder arguments for a recording format preset."""
+    from tns.helpers.recording_config import (  # noqa: PLC0415
+        DEFAULT_RECORDING_FORMAT,
+        RECORDING_FORMAT_PRESETS,
+    )
+
+    preset = RECORDING_FORMAT_PRESETS.get(
+        requested_format, RECORDING_FORMAT_PRESETS[DEFAULT_RECORDING_FORMAT]
+    )
+    codec = preset.get("codec")
+    if not codec:
+        return ["-c:v", "copy"]
+    return ["-c:v", str(codec), *[str(arg) for arg in preset.get("output_args", [])]]
+
+
+def _sanitize_download_filename(filename: str) -> str:
+    """Return a header-safe download filename ending in .mp4."""
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", filename).strip("._")
+    if not cleaned:
+        return "recording.mp4"
+    if not cleaned.lower().endswith(".mp4"):
+        cleaned = f"{cleaned}.mp4"
+    return cleaned
+
+
+def _build_download_filename(
+    camera_identifier: str,
+    rows: list[Files],
+    utc_offset: datetime.timedelta,
+    requested_format: str,
+) -> str:
+    """Build a descriptive attachment filename for a downloaded continuous block."""
+    if len(rows) == 1 and HOURLY_FILENAME_RE.match(rows[0].filename):
+        stem = os.path.splitext(rows[0].filename)[0]
+    else:
+        earliest_utc = min(_ensure_utc(row.orig_ctime) for row in rows)
+        local_dt = earliest_utc + utc_offset
+        stem = local_dt.strftime("%Y-%m-%d_%H-%M")
+    suffix = DOWNLOAD_FORMAT_SUFFIXES.get(requested_format, "original")
+    return _sanitize_download_filename(f"{camera_identifier}_{stem}_{suffix}.mp4")
+
+
+def _run_ffmpeg_export(
+    ffmpeg_cmd: list[str],
+    output_path: str,
+    *,
+    stdin_bytes: bytes | None = None,
+) -> bool:
+    """Execute FFmpeg export command and verify non-empty output file."""
+    try:
+        proc = sp.run(
+            ffmpeg_cmd,
+            input=stdin_bytes,
+            capture_output=True,
+            timeout=FFMPEG_COMPACT_TIMEOUT,
+            check=False,
+        )
+    except (OSError, sp.SubprocessError) as err:
+        LOGGER.warning("FFmpeg continuous download export failed: %s", err)
+        _safe_unlink(output_path)
+        return False
+
+    if proc.returncode == 0 and _is_valid_output(output_path):
+        return True
+
+    stderr_text = proc.stderr.decode("utf-8", errors="replace").strip()
+    LOGGER.debug(
+        "FFmpeg continuous download export exited %s: %s",
+        proc.returncode,
+        stderr_text,
+    )
+    _safe_unlink(output_path)
+    return False
+
+
+def _transcode_single_file(
+    ffmpeg_bin: str,
+    source_path: str,
+    video_args: list[str],
+    output_path: str,
+) -> bool:
+    """Transcode a single MP4 recording into output_path using video_args."""
+    for audio_codec in ("copy", "aac"):
+        cmd = [
+            ffmpeg_bin,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            source_path,
+            *video_args,
+            "-c:a",
+            audio_codec,
+            "-movflags",
+            "+faststart",
+            "-f",
+            "mp4",
+            "-y",
+            output_path,
+        ]
+        if _run_ffmpeg_export(cmd, output_path):
+            return True
+    return False
+
+
+def _merge_and_encode_multiple(
+    ffmpeg_bin: str,
+    rows: list[Files],
+    segments_folder: str,
+    video_args: list[str],
+    temp_dir: str,
+    output_path: str,
+) -> bool:
+    """Merge multiple continuous segments into output_path with video_args."""
+    first_dir = rows[0].directory or segments_folder
+    init_path = _find_init_file(first_dir, segments_folder)
+    if init_path:
+        fragments = [
+            Fragment(
+                filename=row.filename,
+                path=_ffmpeg_path(row.path),
+                duration=(
+                    float(row.duration)
+                    if row.duration is not None and row.duration > 0
+                    else float(CAMERA_SEGMENT_DURATION)
+                ),
+                creation_time=_ensure_utc(row.orig_ctime),
+            )
+            for row in rows
+        ]
+        playlist = generate_playlist(
+            fragments,
+            _ffmpeg_path(init_path),
+            end=True,
+            file_directive=True,
+        ).encode("utf-8")
+        for audio_codec in ("copy", "aac"):
+            hls_cmd = [
+                ffmpeg_bin,
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "hls",
+                "-protocol_whitelist",
+                "file,pipe,fd",
+                "-i",
+                "-",
+                *video_args,
+                "-c:a",
+                audio_codec,
+                "-movflags",
+                "+faststart",
+                "-f",
+                "mp4",
+                "-y",
+                output_path,
+            ]
+            if _run_ffmpeg_export(hls_cmd, output_path, stdin_bytes=playlist):
+                return True
+
+    concat_list_path = os.path.join(
+        temp_dir, f"tns_download_{uuid.uuid4().hex}.concat.txt"
+    )
+    try:
+        with open(concat_list_path, "w", encoding="utf-8") as list_file:
+            for row in rows:
+                escaped = _ffmpeg_path(row.path).replace("'", "'\\''")
+                list_file.write(f"file '{escaped}'\n")
+        for audio_codec in ("copy", "aac"):
+            concat_cmd = [
+                ffmpeg_bin,
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "concat",
+                "-safe",
+                "0",
+                "-i",
+                concat_list_path,
+                *video_args,
+                "-c:a",
+                audio_codec,
+                "-movflags",
+                "+faststart",
+                "-f",
+                "mp4",
+                "-y",
+                output_path,
+            ]
+            if _run_ffmpeg_export(concat_cmd, output_path):
+                return True
+    finally:
+        _safe_unlink(concat_list_path)
+    return False
+
+
+def prepare_continuous_download(
+    get_session: Callable[[], Session],
+    camera_identifier: str,
+    start_timestamp: int,
+    end_timestamp: int,
+    *,
+    requested_format: str = "copy",
+    stored_format: str = "copy",
+    utc_offset: datetime.timedelta | None = None,
+    segments_folder: str = "",
+    temp_dir: str = TEMP_DIR,
+) -> ContinuousDownloadArtifact | None:
+    """Resolve or transcode a continuous recording block for download.
+
+    Uses zero-CPU direct file streaming when a single file already matches the
+    requested format (or ``"copy"`` is requested), and invokes FFmpeg using
+    ``RECORDING_FORMAT_PRESETS`` when transcoding or segment merging is needed.
+
+    Args:
+        get_session: Callable returning a SQLAlchemy database session.
+        camera_identifier: Target camera identifier.
+        start_timestamp: Inclusive UTC epoch seconds start of block.
+        end_timestamp: Inclusive UTC epoch seconds end of block.
+        requested_format: One of ``VALID_RECORDING_FORMATS``.
+        stored_format: The camera's configured recording format preset.
+        utc_offset: Local timezone offset for generating the download filename.
+        segments_folder: Optional camera segments directory for locating init.mp4.
+        temp_dir: Scratch directory for temporary transcoded downloads.
+
+    Returns:
+        ``ContinuousDownloadArtifact`` when matching footage exists, or ``None``
+        if no segments were found on disk for the requested window.
+
+    Raises:
+        RuntimeError: If FFmpeg fails to produce the requested output file.
+    """
+    resolved_offset = _resolve_utc_offset(utc_offset)
+    start_dt = datetime.datetime.fromtimestamp(
+        start_timestamp, tz=datetime.timezone.utc
+    ) - datetime.timedelta(seconds=1)
+    end_dt = datetime.datetime.fromtimestamp(end_timestamp, tz=datetime.timezone.utc)
+
+    stmt = (
+        select(Files)
+        .where(Files.camera_identifier == camera_identifier)
+        .where(Files.category == TIER_CATEGORY_RECORDER)
+        .where(Files.subcategory == TIER_SUBCATEGORY_SEGMENTS)
+        .where(Files.filename != INIT_SEGMENT_FILENAME)
+        .where(Files.orig_ctime >= start_dt)
+        .where(Files.orig_ctime <= end_dt)
+        .order_by(Files.orig_ctime.asc(), Files.tier_id.asc())
+    )
+    with get_session() as session:
+        rows = list(session.execute(stmt).scalars().all())
+
+    existing_rows = _dedupe_existing_rows(rows)
+    if not existing_rows:
+        return None
+
+    download_filename = _build_download_filename(
+        camera_identifier, existing_rows, resolved_offset, requested_format
+    )
+
+    # Zero-CPU fast path when a single MP4 already matches the requested codec
+    if len(existing_rows) == 1 and requested_format in ("copy", stored_format):
+        return ContinuousDownloadArtifact(
+            file_path=existing_rows[0].path,
+            download_filename=download_filename,
+            delete_after_send=False,
+        )
+
+    os.makedirs(temp_dir, exist_ok=True)
+    output_path = os.path.join(temp_dir, f"tns_download_{uuid.uuid4().hex}.mp4")
+    ffmpeg_bin = find_ffmpeg_binary() or "ffmpeg"
+    video_args = _video_codec_args(requested_format)
+
+    if len(existing_rows) == 1:
+        ok = _transcode_single_file(
+            ffmpeg_bin, existing_rows[0].path, video_args, output_path
+        )
+    else:
+        ok = _merge_and_encode_multiple(
+            ffmpeg_bin,
+            existing_rows,
+            segments_folder,
+            video_args,
+            temp_dir,
+            output_path,
+        )
+
+    if not ok:
+        _safe_unlink(output_path)
+        raise RuntimeError(
+            f"Failed to export recording in format '{requested_format}'"
+        )
+
+    return ContinuousDownloadArtifact(
+        file_path=output_path,
+        download_filename=download_filename,
+        delete_after_send=True,
+    )

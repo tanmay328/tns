@@ -18,6 +18,7 @@ import { useTheme } from "@mui/material/styles";
 
 import { CardActionButtonLink } from "components/CardActionButton";
 import { EditCredentialsButton } from "components/camera/EditCredentialsDialog";
+import { RemoveCameraButton } from "components/camera/RemoveCameraButton";
 import { useAuthContext } from "context/AuthContext";
 import { useRetryCamera } from "lib/api/cameras";
 import { useOpenNativeDirectory } from "lib/api/recording";
@@ -161,6 +162,11 @@ export function FailedCameraCard({
             title="Edit Config"
             target="/settings/configuration"
             startIcon={<SettingsEdit size={16} />}
+          />
+          <RemoveCameraButton
+            cameraIdentifier={failedCamera.identifier}
+            cameraName={failedCamera.name}
+            sourceType={failedCamera.source_type}
           />
         </CardActions>
       )}

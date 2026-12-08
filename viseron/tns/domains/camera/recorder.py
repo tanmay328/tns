@@ -74,6 +74,7 @@ if TYPE_CHECKING:
 
 LOGGER = logging.getLogger(__name__)
 INIT_SEGMENT_FILENAME = "init.mp4"
+IN_PROGRESS_GRACE_SECONDS = 120
 ZERO_UTC_OFFSET = datetime.timedelta(0)
 
 
@@ -735,6 +736,11 @@ def get_continuous_recordings(
 
         grouped.setdefault(date_str, {}).setdefault(local_dt.hour, []).append(file_row)
 
+    now_utc = utcnow()
+    now_local = now_utc + utc_offset
+    current_local_date = now_local.date().isoformat()
+    current_local_hour = now_local.hour
+
     result: dict[str, list[dict[str, Any]]] = {}
     for date_str in sorted(grouped.keys(), reverse=True):
         blocks: list[dict[str, Any]] = []
@@ -783,6 +789,10 @@ def get_continuous_recordings(
             consolidated = len(bucket) == 1 and bool(
                 HOURLY_FILENAME_RE.match(bucket[0].filename)
             )
+            in_progress = (not consolidated) and (
+                (date_str == current_local_date and hour == current_local_hour)
+                or (now_utc.timestamp() - end_ts) < IN_PROGRESS_GRACE_SECONDS
+            )
             video_url = to_files_url(subpath, bucket[0].path) if consolidated else None
 
             blocks.append(
@@ -801,6 +811,7 @@ def get_continuous_recordings(
                     "segment_count": len(bucket),
                     "size_bytes": total_size,
                     "consolidated": consolidated,
+                    "in_progress": in_progress,
                     "video_url": video_url,
                     "recording_format": recording_format,
                     "hls_url": (

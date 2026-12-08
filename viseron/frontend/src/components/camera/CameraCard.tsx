@@ -32,6 +32,7 @@ import { CameraNameOverlay } from "components/camera/CameraNameOverlay";
 import { CameraUptime } from "components/camera/CameraUptime";
 import { EditCredentialsButton } from "components/camera/EditCredentialsDialog";
 import { FailedCameraCard } from "components/camera/FailedCameraCard";
+import { RemoveCameraButton } from "components/camera/RemoveCameraButton";
 import { useAuthContext } from "context/AuthContext";
 import { ViseronContext } from "context/ViseronContext";
 import useOnScreen from "hooks/UseOnScreen";
@@ -442,6 +443,11 @@ function SuccessCameraCard({
                   </Tooltip>
                 )}
               </Stack>
+              <RemoveCameraButton
+                cameraIdentifier={camera.identifier}
+                cameraName={camera.name}
+                sourceType={camera.source_type}
+              />
             </Stack>
           </CardActions>
         )}

@@ -344,3 +344,74 @@ export const useDeleteAllRecordings = () => {
     },
   });
 };
+
+export type DownloadContinuousRecordingParams = {
+  camera_identifier: string;
+  start_timestamp: number;
+  end_timestamp: number;
+  format: types.RecordingFormatId;
+  date?: string;
+  failed?: boolean;
+};
+
+function extractDownloadFilename(
+  contentDisposition: unknown,
+  fallback: string,
+): string {
+  if (typeof contentDisposition === "string") {
+    const quotedMatch = contentDisposition.match(/filename="([^"]+)"/i);
+    if (quotedMatch && quotedMatch[1]) {
+      return quotedMatch[1];
+    }
+    const bareMatch = contentDisposition.match(/filename=([^;\s]+)/i);
+    if (bareMatch && bareMatch[1]) {
+      return bareMatch[1];
+    }
+  }
+  return fallback;
+}
+
+export async function downloadContinuousRecording({
+  camera_identifier,
+  start_timestamp,
+  end_timestamp,
+  format,
+  date,
+  failed,
+}: DownloadContinuousRecordingParams): Promise<string> {
+  const params: Record<string, string | number | boolean> = {
+    start_timestamp,
+    end_timestamp,
+    format,
+  };
+  if (failed) {
+    params.failed = true;
+  }
+
+  const response = await viseronAPI.get(
+    `recordings/continuous/${camera_identifier}/download`,
+    {
+      params,
+      responseType: "blob",
+    },
+  );
+
+  const fallbackName = `${camera_identifier}_${date ?? start_timestamp}_${format}.mp4`;
+  const filename = extractDownloadFilename(
+    response.headers["content-disposition"],
+    fallbackName,
+  );
+  const contentType = response.headers["content-type"];
+  const blob = new Blob([response.data], {
+    type: typeof contentType === "string" ? contentType : "video/mp4",
+  });
+  const url = window.URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.setAttribute("download", filename);
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.URL.revokeObjectURL(url);
+  return filename;
+}

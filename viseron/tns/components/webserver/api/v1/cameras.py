@@ -27,6 +27,7 @@ from tns.components.webserver.auth import Role
 from tns.const import CONFIG_PATH
 from tns.helpers.camera_sources import (
     record_camera_sources_safe,
+    remove_camera_sources_safe,
     resolve_camera_source_types,
 )
 from tns.helpers.notifications import (
@@ -79,6 +80,59 @@ ADD_CAMERA_SCHEMA = vol.Schema(
         vol.Optional("recording_format"): vol.Maybe(vol.In(VALID_RECORDING_FORMATS)),
     }
 )
+
+
+def remove_cameras_from_config(
+    config_path: str, identifiers: list[str]
+) -> list[str]:
+    """Remove camera identifiers from every section of config.yaml.
+
+    Args:
+        config_path: Path to config.yaml.
+        identifiers: Camera identifiers to remove.
+
+    Returns:
+        Identifiers that were found and removed in ``ffmpeg``-style camera maps.
+    """
+    if not os.path.isfile(config_path):
+        return []
+    yaml_rt = YAML(typ="rt")
+    yaml_rt.preserve_quotes = True
+    with open(config_path, encoding="utf-8") as cfg_file:
+        data = yaml_rt.load(cfg_file)
+    if not isinstance(data, dict):
+        return []
+
+    ids = set(identifiers)
+    removed: set[str] = set()
+
+    def _prune(mapping: Any, track: bool = False) -> None:
+        if not isinstance(mapping, dict):
+            return
+        for cam_id in list(mapping.keys()):
+            if cam_id in ids:
+                del mapping[cam_id]
+                if track:
+                    removed.add(cam_id)
+
+    for comp_name, comp_cfg in data.items():
+        if not isinstance(comp_cfg, dict):
+            continue
+        if comp_name == "nvr":
+            _prune(comp_cfg)
+            continue
+        if comp_name == "go2rtc":
+            _prune(comp_cfg.get("streams"))
+            continue
+        _prune(comp_cfg.get("camera"), track=True)
+        _prune(comp_cfg.get("cameras"))
+        for domain_cfg in comp_cfg.values():
+            if isinstance(domain_cfg, dict):
+                _prune(domain_cfg.get("cameras"))
+
+    with open(config_path, "w", encoding="utf-8") as cfg_file:
+        yaml_rt.dump(data, cfg_file)
+    return sorted(removed)
 
 
 def _build_stream_url(
@@ -408,6 +462,15 @@ class CamerasAPIHandler(BaseAPIHandler):
             "requires_role": [Role.ADMIN],
         },
         {
+            "path_pattern": r"/cameras/remove",
+            "supported_methods": ["DELETE"],
+            "method": "remove_cameras_endpoint",
+            "requires_role": [Role.ADMIN],
+            "request_arguments_schema": vol.Schema(
+                {vol.Required("identifiers"): vol.All(str, vol.Length(min=1))}
+            ),
+        },
+        {
             "path_pattern": r"/cameras/notifications",
             "supported_methods": ["POST"],
             "method": "post_notifications_endpoint",
@@ -631,6 +694,40 @@ class CamerasAPIHandler(BaseAPIHandler):
 
         await self.response_success(
             response={"cameras": [camera.as_dict() for camera in orphaned]}
+        )
+
+    async def remove_cameras_endpoint(self) -> None:
+        """Remove one or more cameras / NVR channels from config.yaml."""
+        raw = str(self.request_arguments["identifiers"])
+        identifiers = [
+            item.strip() for item in raw.split(",") if _CAMERA_ID_RE.match(item.strip())
+        ]
+        if not identifiers:
+            self.response_error(
+                HTTPStatus.BAD_REQUEST, reason="No valid camera identifiers"
+            )
+            return
+
+        try:
+            removed = await self.run_in_executor(
+                remove_cameras_from_config, CONFIG_PATH, identifiers
+            )
+        except OSError as error:
+            LOGGER.error("Failed removing cameras: %s", error, exc_info=True)
+            self.response_error(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                reason="Failed writing configuration",
+            )
+            return
+
+        await self.run_in_executor(remove_camera_sources_safe, self._vis, identifiers)
+        try:
+            await self.run_in_executor(reload_config, self._vis)
+        except Exception as error:  # pylint: disable=broad-except
+            LOGGER.warning("Cameras removed, but config reload failed: %s", error)
+
+        await self.response_success(
+            response={"removed": removed, "requested": identifiers}
         )
 
     async def delete_orphaned_camera_endpoint(self, camera_identifier: str) -> None:

@@ -129,6 +129,19 @@ def record_camera_sources_safe(
         LOGGER.warning("Failed persisting camera source metadata: %s", error)
 
 
+def remove_camera_sources_safe(vis: TNS | None, identifiers: list[str]) -> None:
+    """Drop persisted source metadata for removed cameras (best effort)."""
+    if not identifiers:
+        return
+    try:
+        current = load_camera_sources(vis)
+        remaining = {k: v for k, v in current.items() if k not in set(identifiers)}
+        if len(remaining) != len(current):
+            Storage(vis, CAMERA_SOURCES_STORAGE_KEY).save(remaining)  # type: ignore[arg-type]
+    except (StorageWriteError, OSError) as error:
+        LOGGER.warning("Failed pruning camera source metadata: %s", error)
+
+
 def _extract_camera_name_and_host(camera: Any) -> tuple[str, str]:
     """Safely extract (name, normalized_host) from a camera object or dict."""
     name = ""

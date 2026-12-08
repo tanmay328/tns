@@ -352,6 +352,43 @@ export const useRetryCamera = () => {
   });
 };
 
+interface RemoveCamerasResponse {
+  removed: string[];
+  requested: string[];
+}
+
+export const useRemoveCameras = () => {
+  const toast = useToast();
+  return useMutation<RemoveCamerasResponse, types.APIErrorResponse, string[]>({
+    mutationFn: async (identifiers) => {
+      const response = await viseronAPI.delete<RemoveCamerasResponse>(
+        "/cameras/remove",
+        { params: { identifiers: identifiers.join(",") } },
+      );
+      return response.data;
+    },
+    onSuccess: async (_data, identifiers) => {
+      toast.success(
+        identifiers.length === 1
+          ? `Removed '${identifiers[0]}'`
+          : `Removed ${identifiers.length} cameras`,
+      );
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["cameras"] }),
+        queryClient.invalidateQueries({ queryKey: ["cameras", "failed"] }),
+        queryClient.invalidateQueries({ queryKey: ["config"] }),
+      ]);
+    },
+    onError: (error) => {
+      toast.error(
+        error.response && error.response.data.error
+          ? `Failed to remove: ${error.response.data.error}`
+          : `Failed to remove: ${error.message}`,
+      );
+    },
+  });
+};
+
 export const useRetryAllCameras = () => {
   const toast = useToast();
   return useMutation<RetryCameraResponse, types.APIErrorResponse, void>({

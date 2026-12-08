@@ -5,6 +5,8 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import shutil
+import subprocess as sp
 import tempfile
 from collections.abc import Callable, Iterator
 from http import HTTPStatus
@@ -27,13 +29,15 @@ from tns.components.storage.const import (
 from tns.components.storage.models import Files, Recordings
 from tns.components.webserver.auth import Role, User
 from tns.domains.camera.const import CONFIG_RECORDER
+from tns.domains.camera.hourly_compactor import prepare_continuous_download
 from tns.domains.camera.recorder import (
     RecorderBase,
     delete_all_recordings,
     delete_continuous_segments,
     get_continuous_recordings,
 )
-from tns.helpers.platform import to_files_url
+from tns.helpers import utcnow
+from tns.helpers.platform import find_ffmpeg_binary, to_files_url
 
 from tests.common import MockCamera
 from tests.components.webserver.common import TestAppBaseAuth, TestAppBaseNoAuth
@@ -914,6 +918,211 @@ class TestContinuousAndDeleteAllAPI(TestAppBaseNoAuth):
         assert not os.path.exists(data["p_thumb"])
         assert os.path.exists(data["p_init"])
 
+    def test_in_progress_flag_distinguishes_live_hour_from_completed(self) -> None:
+        """Current live hour has in_progress=True; compacted/old hours False."""
+        now_utc = utcnow()
+        current_hour_start = now_utc.replace(minute=0, second=5, microsecond=0)
+        past_hour_start = current_hour_start - datetime.timedelta(hours=3)
+        past_date = past_hour_start.date().isoformat()
+        past_hour = past_hour_start.hour
+
+        with self.db_sessionmaker() as session:
+            _insert_segment(
+                session,
+                camera_identifier="cam1",
+                path=os.path.join(
+                    self.tmp_dir.name, "segments", "cam1", "live_seg.mp4"
+                ),
+                filename="live_seg.mp4",
+                orig_ctime=current_hour_start,
+                duration=5.0,
+            )
+            _insert_segment(
+                session,
+                camera_identifier="cam1",
+                path=os.path.join(
+                    self.tmp_dir.name,
+                    "segments",
+                    "cam1",
+                    f"{past_date}_{past_hour:02d}-00.mp4",
+                ),
+                filename=f"{past_date}_{past_hour:02d}-00.mp4",
+                orig_ctime=past_hour_start,
+                duration=3600.0,
+            )
+            session.commit()
+
+        resp = self.fetch(
+            "/api/v1/recordings/continuous/cam1",
+            headers={"X-Client-UTC-Offset": "0"},
+        )
+        assert resp.code == HTTPStatus.OK
+        payload = json.loads(resp.body)
+        all_blocks = [
+            block for blocks in payload.values() for block in blocks
+        ]
+        by_consolidated = {blk["consolidated"]: blk for blk in all_blocks}
+        assert by_consolidated[False]["in_progress"] is True
+        assert by_consolidated[True]["in_progress"] is False
+
+    def test_download_continuous_recording_fast_path_and_transcode(self) -> None:
+        """Continuous download supports copy, matching format, and transcoding."""
+        ffmpeg_bin = find_ffmpeg_binary() or shutil.which("ffmpeg")
+        ffprobe_bin = shutil.which("ffprobe")
+        if not ffmpeg_bin:
+            pytest.skip("ffmpeg not available")
+
+        # Configure cam1 as H.265+
+        self.cam1.config = {
+            CONFIG_RECORDER: {
+                "codec": "libx265",
+                "output_args": [
+                    "-preset",
+                    "faster",
+                    "-crf",
+                    "28",
+                    "-tag:v",
+                    "hvc1",
+                    "-x265-params",
+                    "keyint=150:min-keyint=25:scenecut=40:bframes=4",
+                ],
+            }
+        }
+
+        t0 = datetime.datetime(2025, 8, 10, 14, 0, 0, tzinfo=datetime.timezone.utc)
+        src_path = os.path.join(
+            self.tmp_dir.name, "segments", "cam1", "2025-08-10_14-00.mp4"
+        )
+        os.makedirs(os.path.dirname(src_path), exist_ok=True)
+        # Generate a tiny 1-second HEVC MP4 clip
+        gen_proc = sp.run(
+            [
+                ffmpeg_bin,
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=blue:s=160x120:d=1",
+                "-c:v",
+                "libx265",
+                "-preset",
+                "ultrafast",
+                "-tag:v",
+                "hvc1",
+                "-y",
+                src_path,
+            ],
+            capture_output=True,
+            check=False,
+        )
+        assert gen_proc.returncode == 0, gen_proc.stderr.decode(
+            "utf-8", errors="replace"
+        )
+
+        with self.db_sessionmaker() as session:
+            _insert_segment(
+                session,
+                camera_identifier="cam1",
+                path=src_path,
+                filename="2025-08-10_14-00.mp4",
+                orig_ctime=t0,
+                duration=1.0,
+                size=os.path.getsize(src_path),
+            )
+            session.commit()
+
+        start_ts = int(t0.timestamp())
+        end_ts = start_ts + 5
+
+        # 1. Fast path: stored format (h265_plus) returns original bytes directly
+        artifact = prepare_continuous_download(
+            self.db_sessionmaker,
+            "cam1",
+            start_ts,
+            end_ts,
+            requested_format="h265_plus",
+            stored_format="h265_plus",
+            utc_offset=datetime.timedelta(0),
+            temp_dir=self.tmp_dir.name,
+        )
+        assert artifact is not None
+        assert artifact.file_path == src_path
+        assert artifact.delete_after_send is False
+        assert artifact.download_filename == "cam1_2025-08-10_14-00_h265_plus.mp4"
+
+        # 2. HTTP download matching format (h265_plus)
+        resp_match = self.fetch(
+            f"/api/v1/recordings/continuous/cam1/download"
+            f"?start_timestamp={start_ts}&end_timestamp={end_ts}&format=h265_plus",
+            headers={"X-Client-UTC-Offset": "0"},
+        )
+        assert resp_match.code == HTTPStatus.OK
+        assert resp_match.headers["Content-Type"] == "video/mp4"
+        assert (
+            'filename="cam1_2025-08-10_14-00_h265_plus.mp4"'
+            in resp_match.headers["Content-Disposition"]
+        )
+        with open(src_path, "rb") as src_handle:
+            assert resp_match.body == src_handle.read()
+
+        # 3. HTTP download transcoding HEVC -> H.264 MP4 (format=mp4)
+        resp_h264 = self.fetch(
+            f"/api/v1/recordings/continuous/cam1/download"
+            f"?start_timestamp={start_ts}&end_timestamp={end_ts}&format=mp4",
+            headers={"X-Client-UTC-Offset": "0"},
+        )
+        assert resp_h264.code == HTTPStatus.OK
+        assert resp_h264.headers["Content-Type"] == "video/mp4"
+        assert (
+            'filename="cam1_2025-08-10_14-00_h264.mp4"'
+            in resp_h264.headers["Content-Disposition"]
+        )
+        assert len(resp_h264.body) > 0
+        if ffprobe_bin:
+            probe_file = os.path.join(self.tmp_dir.name, "probed_h264.mp4")
+            with open(probe_file, "wb") as out_handle:
+                out_handle.write(resp_h264.body)
+            probe = sp.run(
+                [
+                    ffprobe_bin,
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "v:0",
+                    "-show_entries",
+                    "stream=codec_name",
+                    "-of",
+                    "default=noprint_wrappers=1:nokey=1",
+                    probe_file,
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert probe.returncode == 0
+            assert probe.stdout.strip() == "h264"
+
+        # 4. Invalid format -> 400; inverted timestamps -> 400; empty range -> 404
+        resp_bad_fmt = self.fetch(
+            f"/api/v1/recordings/continuous/cam1/download"
+            f"?start_timestamp={start_ts}&end_timestamp={end_ts}&format=avi",
+        )
+        assert resp_bad_fmt.code == HTTPStatus.BAD_REQUEST
+
+        resp_bad_range = self.fetch(
+            f"/api/v1/recordings/continuous/cam1/download"
+            f"?start_timestamp={end_ts}&end_timestamp={start_ts}&format=copy",
+        )
+        assert resp_bad_range.code == HTTPStatus.BAD_REQUEST
+
+        resp_missing = self.fetch(
+            "/api/v1/recordings/continuous/cam1/download"
+            "?start_timestamp=1000&end_timestamp=2000&format=copy",
+        )
+        assert resp_missing.code == HTTPStatus.NOT_FOUND
+
 
 class TestContinuousAndDeleteAllRBAC(TestAppBaseAuth):
     """RBAC tests verifying READ=403 and WRITE/ADMIN=200 on new endpoints."""
@@ -1047,3 +1256,45 @@ class TestContinuousAndDeleteAllRBAC(TestAppBaseAuth):
         with self.db_sessionmaker() as session:
             remaining = session.execute(select(Files.camera_identifier)).scalars().all()
             assert remaining == ["cam2"]
+
+    def test_download_continuous_rbac_and_assigned_cameras(self) -> None:
+        """Download endpoint enforces READ=403 and assigned_cameras for WRITE."""
+        tmp_dir = tempfile.mkdtemp(prefix="tns_dl_rbac_")
+        try:
+            t0 = datetime.datetime(2025, 9, 1, 10, 0, 0, tzinfo=datetime.timezone.utc)
+            seg_path = _touch_file(
+                os.path.join(tmp_dir, "2025-09-01_10-00.mp4"), b"ftypmp42"
+            )
+            with self.db_sessionmaker() as session:
+                _insert_segment(
+                    session,
+                    camera_identifier="cam2",
+                    path=seg_path,
+                    filename="2025-09-01_10-00.mp4",
+                    orig_ctime=t0,
+                    size=8,
+                )
+                session.commit()
+
+            start_ts = int(t0.timestamp())
+            end_ts = start_ts + 5
+            url = (
+                f"/api/v1/recordings/continuous/cam2/download"
+                f"?start_timestamp={start_ts}&end_timestamp={end_ts}&format=copy"
+            )
+
+            read_resp = self._fetch_as_role(Role.READ, url, method="GET")
+            assert read_resp.code == HTTPStatus.FORBIDDEN
+
+            unassigned_write = self._fetch_as_role(
+                Role.WRITE, url, assigned_cameras=["cam1"], method="GET"
+            )
+            assert unassigned_write.code == HTTPStatus.FORBIDDEN
+
+            assigned_write = self._fetch_as_role(
+                Role.WRITE, url, assigned_cameras=["cam2"], method="GET"
+            )
+            assert assigned_write.code == HTTPStatus.OK
+            assert assigned_write.body == b"ftypmp42"
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
