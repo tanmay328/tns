@@ -768,7 +768,7 @@ class ONVIF:
         And will use asyncio to initialize services concurrently.
         """
         try:
-            prev_loop: asyncio.AbstractEventLoop | None = asyncio.get_event_loop()
+            prev_loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
         except RuntimeError:
             prev_loop = None
 
