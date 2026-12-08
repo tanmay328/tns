@@ -28,6 +28,12 @@ import type {
 } from "lib/api/actions/onvif/types";
 import type { LogsResponse } from "lib/api/logger";
 import type {
+  OnvifDiscoverResponse,
+  OnvifEnableAllResponse,
+  OnvifProfilesRequest,
+  OnvifProfilesResponse,
+} from "lib/api/onvif";
+import type {
   BrowseDirectoriesResponse,
   BrowseNativeDirectoryPayload,
   CameraRecordingConfig,
@@ -1263,6 +1269,147 @@ export const createHandlers = (
         HttpResponse.json({ success: true } as types.APISuccessResponse, {
           status: 200,
         }),
+    ),
+
+    // ONVIF Discovery, Profile Probing & Global Enablement
+    http.post(`${API_BASE_URL}/onvif/discover`, () =>
+      HttpResponse.json(
+        {
+          devices: [
+            {
+              host: "192.168.11.30",
+              port: 8899,
+              use_https: false,
+              hostname: "front-gate-cam",
+              name: "Front Gate ONVIF",
+              hardware: "IPC-HDW2431T",
+              location: null,
+              xaddrs: ["http://192.168.11.30:8899/onvif/device_service"],
+              scopes: [
+                "onvif://www.onvif.org/name/Front%20Gate%20ONVIF",
+                "onvif://www.onvif.org/hardware/IPC-HDW2431T",
+              ],
+              types: ["dn:NetworkVideoTransmitter"],
+              services: [],
+            },
+            {
+              host: "192.168.11.75",
+              port: 80,
+              use_https: false,
+              hostname: "nvr-office",
+              name: "Office NVR",
+              hardware: "DS-7616NI",
+              location: null,
+              xaddrs: ["http://192.168.11.75:80/onvif/device_service"],
+              scopes: [
+                "onvif://www.onvif.org/name/Office%20NVR",
+                "onvif://www.onvif.org/hardware/DS-7616NI",
+              ],
+              types: ["dn:NetworkVideoTransmitter"],
+              services: [],
+            },
+          ],
+          count: 2,
+        } as OnvifDiscoverResponse,
+        { status: 200 },
+      ),
+    ),
+
+    http.post(`${API_BASE_URL}/onvif/profiles`, async ({ request }) => {
+      const body = (await request
+        .json()
+        .catch(() => ({}))) as Partial<OnvifProfilesRequest>;
+      const host = body.host?.trim();
+      if (!host) {
+        return HttpResponse.json(
+          { status: 400, error: "Invalid body: required key not provided" },
+          { status: 400 },
+        );
+      }
+
+      let resolvedPort = 8899;
+      if (typeof body.port === "number" && body.port > 0) {
+        resolvedPort = body.port;
+      } else if (
+        typeof body.port === "string" &&
+        body.port.trim() &&
+        body.port.trim().toLowerCase() !== "auto"
+      ) {
+        const parsed = Number.parseInt(body.port.trim(), 10);
+        if (Number.isInteger(parsed) && parsed > 0) {
+          resolvedPort = parsed;
+        }
+      }
+
+      const mainProfile = {
+        token: "Profile_Main",
+        name: "MainStream",
+        video_source_token: "VideoSource_1",
+        encoding: "H264",
+        width: 1920,
+        height: 1080,
+        fps: 25,
+        bitrate: 4096,
+        has_ptz: true,
+        rtsp_url: `rtsp://${host}:554/cam/realmonitor?channel=1&subtype=0`,
+        rtsp_path: "/cam/realmonitor?channel=1&subtype=0",
+      };
+      const subProfile = {
+        token: "Profile_Sub",
+        name: "SubStream",
+        video_source_token: "VideoSource_1",
+        encoding: "H264",
+        width: 640,
+        height: 480,
+        fps: 15,
+        bitrate: 512,
+        has_ptz: true,
+        rtsp_url: `rtsp://${host}:554/cam/realmonitor?channel=1&subtype=1`,
+        rtsp_path: "/cam/realmonitor?channel=1&subtype=1",
+      };
+
+      const payload: OnvifProfilesResponse = {
+        host,
+        resolved_port: resolvedPort,
+        use_https: Boolean(body.use_https),
+        device_info: {
+          manufacturer: "Dahua",
+          model: "IPC-HDW2431T",
+          firmware_version: "2.820.0",
+          serial_number: "SN123456",
+        },
+        ptz_supported: true,
+        profiles: [mainProfile, subProfile],
+        channels: [
+          {
+            video_source_token: "VideoSource_1",
+            channel_index: 1,
+            main_profile: mainProfile.token,
+            substream_profile: subProfile.token,
+            main_path: mainProfile.rtsp_path,
+            substream_path: subProfile.rtsp_path,
+            profiles: [mainProfile, subProfile],
+          },
+        ],
+        recommended_main_profile: mainProfile.token,
+        recommended_substream_profile: subProfile.token,
+        recommended_main_path: mainProfile.rtsp_path,
+        recommended_substream_path: subProfile.rtsp_path,
+      };
+      return HttpResponse.json(payload, { status: 200 });
+    }),
+
+    http.post(`${API_BASE_URL}/onvif/enable-all`, () =>
+      HttpResponse.json(
+        {
+          added: ["camera1", "camera3"],
+          skipped: ["camera2"],
+          failed: [],
+          total_configured: 3,
+          reloaded: true,
+        } as OnvifEnableAllResponse,
+        { status: 200 },
+      ),
     ),
 
     // Timelapse

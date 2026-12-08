@@ -51,7 +51,11 @@ export interface BulkNvrChannelSpec {
   channel: number;
   name?: string;
   identifier?: string;
+  path?: string;
+  substream_path?: string;
 }
+
+export type BulkNvrChannelPayload = BulkNvrChannelSpec;
 
 export interface BulkNvrPayload {
   nvr_name: string;
@@ -74,6 +78,10 @@ export interface BulkNvrPayload {
   lookback?: number;
   idle_timeout?: number;
   create_event_clip?: boolean;
+  enable_onvif?: boolean;
+  onvif_port?: "auto" | number;
+  onvif_username?: string;
+  onvif_password?: string;
 }
 
 export interface BulkNvrResponse {
@@ -90,6 +98,8 @@ export interface BulkNvrResponse {
     reason: string;
   }>;
   message: string;
+  onvif_enabled?: boolean;
+  onvif_port?: number | null;
 }
 
 export const FALLBACK_NVR_PRESETS: NvrBrandPreset[] = [
