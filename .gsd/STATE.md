@@ -1,5 +1,5 @@
 ---
-updated: 2026-12-05T10:15:00+05:30
+updated: 2026-12-08T17:35:00+05:30
 ---
 
 # Project State
@@ -7,9 +7,9 @@ updated: 2026-12-05T10:15:00+05:30
 ## Current Position
 
 **Milestone:** v1.0-native
-**Phase:** 5.7 - ONVIF Discovery, Stream-Through-ONVIF & Global ONVIF Enablement
-**Status:** Plans created (5.7.1–5.7.4 across 4 waves, checker passed) — ready for `/execute 5.7` (Phase 6 installers queued after)
-**Plan:** 5.7.1 (ready to execute)
+**Phase:** 5.7 - ONVIF Discovery, Stream-Through-ONVIF & Global ONVIF Enablement (completed)
+**Status:** Verified (`12/12` must-haves PASS in `.gsd/phases/5.7/VERIFICATION.md`) — ready for `/plan 6`
+**Plan:** All Phase 5.7 plans complete (5.7.1–5.7.4)
 
 ## Last Action
 
@@ -25,12 +25,18 @@ updated: 2026-12-05T10:15:00+05:30
   - Wave 4 (`056c82d` + doc sync): Added `RecordingSettings.test.tsx` & `PlaybackGuidance.test.tsx`, passed all `45/45` frontend Vitest files (`265/265` tests), `tsc --noEmit`, `npm run build` (fresh `viseron/frontend/dist/`), `ruff check tns tests`, and `97/97` Phase 5.6/reload backend pytest tests (full suite: `2,183` passed, with `47` failures / `5` errors in pre-existing Linux-only `forkserver`/`SIGHUP`/`NamedTemporaryFile`/POSIX-slash tests and missing optional `pytest_alembic`/`hailo_platform`).
   - Documented full file list & Phase 6 installer notes in `.gsd/POST_PHASE_5_CHANGES.md` (Item 15).
 - **Platform-Specific GSD Guides Created (Item 17):** Added dedicated `.gsd/LINUX_GUIDE.md` and `.gsd/WINDOWS_GUIDE.md` documenting OS setup, paths, env vars, ports, all 25 components, all features through Phase 5.6, and test/verification procedures, and bound them into `.gemini/rules/viseron-native.md` so every future change updates both OS guides alongside `.gsd/POST_PHASE_5_CHANGES.md`.
+- **Phase 5.7 Complete (`ONVIF Discovery, Stream-Through-ONVIF & Global ONVIF Enablement`, Plans `5.7.1`–`5.7.4`):**
+  - Wave 1 (`ada13c7`, `8a5c052`, `504fba0`, `276b41f`): Hardened `tns/components/onvif/__init__.py` (graceful per-camera setup, hot-reload existing camera attachment, unload cleanup) and built `tns/helpers/onvif_discovery.py` + unit tests (`test_onvif_discovery.py`, `test_init.py`).
+  - Wave 2 (`b21d227`, `c101373`, `e5ee090`, `30d1e97`): Added `OnvifAPIHandler` (`/api/v1/onvif/discover`, `/api/v1/onvif/profiles`, `/api/v1/onvif/enable-all`), defaulted ONVIF on in `POST /api/v1/cameras` and `POST /api/v1/nvr/bulk` with auto-port resolution & per-channel RTSP overrides, and added backend API tests.
+  - Wave 3 (`1d88d65`, `f98f87e`, `80fbf26`): Added frontend `onvif.ts` API hooks/types, updated `cameras.ts` / `nvr.ts` & MSW handlers, and upgraded `AddCameraDialog.tsx` with LAN ONVIF scan, auto/manual ONVIF port, Stream-through-ONVIF profile fetch, and default-ON Enable ONVIF switch.
+  - Wave 4 (`7a28103`, `d779e00`, `602e0ae`, `cee8d32`): Upgraded `AddNvrDialog.tsx` and `Cameras.tsx` (1-click Enable ONVIF), extended Vitest coverage, verified full backend + frontend build (`viseron/frontend/dist`), and synced `.gsd/POST_PHASE_5_CHANGES.md`, `.gsd/LINUX_GUIDE.md`, and `.gsd/WINDOWS_GUIDE.md`.
+  - Independent verification (`gsd-verifier`): `12/12` must-haves PASS in `.gsd/phases/5.7/VERIFICATION.md`.
 
 ## Next Steps
 
 1. Continue live testing & user refinements — **always update `.gsd/POST_PHASE_5_CHANGES.md`, `.gsd/LINUX_GUIDE.md`, and `.gsd/WINDOWS_GUIDE.md` in the same commit as every change**.
 2. **Linux Workstation Bootstrap & Verification Gate:** When pulling onto Ubuntu Linux, read `.gsd/LINUX_GUIDE.md` first for full setup (Python 3.11/3.12 venv, `apt` deps, `opencv-python`, `go2rtc` Linux binary, `frontend/dist` build, non-root PostgreSQL `55432`), then follow `.gsd/LINUX_VERIFICATION.md` — ensure `localhost:55432` has no live PostgreSQL running during `pytest`, run `cd viseron && pytest tests` (plus `test_migrations.py` with `pytest-alembic` and `test_hailo_process.py` where applicable), and verify all `47 failed, 5 errors` deferred Windows checks pass on Linux.
-3. When ready for packaging, run `/plan 6` (or `/research-phase 6`) — **must read `.gsd/POST_PHASE_5_CHANGES.md`, `.gsd/LINUX_GUIDE.md`, `.gsd/WINDOWS_GUIDE.md`, and `.gsd/LINUX_VERIFICATION.md` alongside Phases 1–5.6** — to plan **Phase 6: Windows & Ubuntu Linux Installers** (`TNS-Surveillance-Setup.exe` and `tns-surveillance.deb` / `install.sh` + `systemd`).
+3. When ready for packaging, run `/plan 6` (or `/research-phase 6`) — **must read `.gsd/POST_PHASE_5_CHANGES.md`, `.gsd/LINUX_GUIDE.md`, `.gsd/WINDOWS_GUIDE.md`, and `.gsd/LINUX_VERIFICATION.md` alongside Phases 1–5.7** — to plan **Phase 6: Windows & Ubuntu Linux Installers** (`TNS-Surveillance-Setup.exe` and `tns-surveillance.deb` / `install.sh` + `systemd`).
 
 ## Active Decisions
 
