@@ -199,12 +199,15 @@ class TestOnvifAPI(TestAppBaseAuth):
                     "has_ptz": True,
                     "rtsp_url": "rtsp://192.168.1.25:554/Streaming/Channels/101",
                     "rtsp_path": "/Streaming/Channels/101",
+                    "rtsp_port": 554,
                 }
             ],
             "channels": [
                 {
                     "video_source_token": "vs_1",
                     "channel_index": 1,
+                    "channel_name": "Front Gate",
+                    "rtsp_port": 554,
                     "main_profile": "Profile_1",
                     "substream_profile": "Profile_2",
                     "main_path": "/Streaming/Channels/101",
@@ -216,6 +219,7 @@ class TestOnvifAPI(TestAppBaseAuth):
             "recommended_substream_profile": "Profile_2",
             "recommended_main_path": "/Streaming/Channels/101",
             "recommended_substream_path": "/Streaming/Channels/102",
+            "recommended_rtsp_port": 554,
         }
 
         with patch(
@@ -239,8 +243,12 @@ class TestOnvifAPI(TestAppBaseAuth):
             assert data["resolved_port"] == 8899
             assert data["recommended_main_path"] == "/Streaming/Channels/101"
             assert data["recommended_substream_path"] == "/Streaming/Channels/102"
+            assert data["recommended_rtsp_port"] == 554
             assert len(data["profiles"]) == 1
+            assert data["profiles"][0]["rtsp_port"] == 554
             assert len(data["channels"]) == 1
+            assert data["channels"][0]["channel_name"] == "Front Gate"
+            assert data["channels"][0]["rtsp_port"] == 554
             mock_probe.assert_called_once_with(
                 host="192.168.1.25",
                 port="auto",

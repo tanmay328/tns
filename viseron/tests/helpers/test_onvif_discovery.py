@@ -11,6 +11,7 @@ import pytest
 import requests
 from onvif import CacheMode, ONVIFOperationException
 from ruamel.yaml import YAML
+from zeep.exceptions import Fault
 
 from tns.helpers.onvif_discovery import (
     DEFAULT_ONVIF_PORTS,
@@ -19,6 +20,7 @@ from tns.helpers.onvif_discovery import (
     discover_onvif_devices,
     enable_onvif_for_existing_cameras,
     extract_rtsp_path,
+    extract_rtsp_port,
     parse_onvif_port,
     probe_onvif_profiles,
     redact_rtsp_credentials,
@@ -608,3 +610,254 @@ def test_enable_onvif_backfills_missing_port_on_existing_dict(
         parsed = yaml_rt.load(handle)
     assert parsed["onvif"]["cameras"]["cam_1"]["port"] == 8899
     assert parsed["onvif"]["cameras"]["cam_1"]["username"] == "admin"
+
+
+def test_discover_onvif_devices_sorts_by_ip_and_port() -> None:
+    """discover_onvif_devices sorts IPv4 numerically, then port, then hostnames."""
+    mock_discovery = MagicMock()
+    mock_discovery.discover.return_value = [
+        {"host": "192.168.11.100", "port": 80, "scopes": []},
+        {"host": "cam-host.local", "port": 80, "scopes": []},
+        {"host": "192.168.11.9", "port": 80, "scopes": []},
+        {"host": "192.168.11.75", "port": 8000, "scopes": []},
+        {"host": "192.168.11.75", "port": 80, "scopes": []},
+    ]
+
+    with patch(
+        "tns.helpers.onvif_discovery.ONVIFDiscovery",
+        return_value=mock_discovery,
+    ):
+        devices = discover_onvif_devices()
+
+    assert [(d["host"], d["port"]) for d in devices] == [
+        ("192.168.11.9", 80),
+        ("192.168.11.75", 80),
+        ("192.168.11.75", 8000),
+        ("192.168.11.100", 80),
+        ("cam-host.local", 80),
+    ]
+
+
+def _make_cp_vnr_profile(
+    *,
+    token: str,
+    name: str,
+    width: int | None,
+    height: int | None,
+    channel: int | None,
+) -> SimpleNamespace:
+    """Build a synthetic CP-VNR-3216 Media v1 profile object."""
+    vsc = (
+        SimpleNamespace(
+            token=f"00{channel}00",
+            SourceToken=f"00{channel}00",
+            Name=f"VideoSourceConfig_Channel{channel}",
+        )
+        if channel is not None
+        else None
+    )
+    resolution = (
+        SimpleNamespace(Width=width, Height=height)
+        if width is not None and height is not None
+        else None
+    )
+    return SimpleNamespace(
+        token=token,
+        Name=name,
+        VideoSourceConfiguration=vsc,
+        VideoEncoderConfiguration=SimpleNamespace(
+            Encoding="H264",
+            Resolution=resolution,
+            RateControl=SimpleNamespace(FrameRateLimit=25.0, BitrateLimit=2048),
+        ),
+        PTZConfiguration=None,
+    )
+
+
+def test_probe_onvif_profiles_cp_vnr_ordering_ranking_osd_and_rtsp_port() -> None:
+    """Reproduces CP-VNR-3216 quirks: bogus Ch0, ordering, 0x0 MainStream, OSD, port."""
+    assert extract_rtsp_port("rtsp://192.168.1.75:554/unicast/c1/s0/live") == 554
+    assert extract_rtsp_port("rtsp://192.168.1.75:8554/unicast/c8/s0/live") == 8554
+    assert extract_rtsp_port("rtsp://192.168.1.75/unicast/c2/s0/live") is None
+
+    profiles = [
+        # Bogus global/zero profile with VideoSourceConfiguration=None, Resolution=None
+        _make_cp_vnr_profile(
+            token="00000",
+            name="ZeroProfile",
+            width=None,
+            height=None,
+            channel=None,
+        ),
+        # Out-of-order & mismatched resolutions across channels 8, 2, 10, 11, 1.
+        _make_cp_vnr_profile(
+            token="ch8_main",
+            name="MainStream",
+            width=3840,
+            height=2160,
+            channel=8,
+        ),
+        _make_cp_vnr_profile(
+            token="ch2_main",
+            name="MainStream",
+            width=1920,
+            height=1080,
+            channel=2,
+        ),
+        _make_cp_vnr_profile(
+            token="ch10_main",
+            name="MainStream",
+            width=1280,
+            height=720,
+            channel=10,
+        ),
+        _make_cp_vnr_profile(
+            token="ch11_main",
+            name="MainStream",
+            width=1920,
+            height=1080,
+            channel=11,
+        ),
+        # Ch 1 SubStream2 (0x0), SubStream1 (352x288), MainStream (0x0)
+        _make_cp_vnr_profile(
+            token="ch1_sub2",
+            name="SubStream2",
+            width=0,
+            height=0,
+            channel=1,
+        ),
+        _make_cp_vnr_profile(
+            token="ch1_sub1",
+            name="SubStream1",
+            width=352,
+            height=288,
+            channel=1,
+        ),
+        _make_cp_vnr_profile(
+            token="00100",
+            name="MainStream",
+            width=0,
+            height=0,
+            channel=1,
+        ),
+    ]
+
+    uris = {
+        "00000": "rtsp://admin:pw@192.168.11.75:554/unicast/c0/s0/live",
+        "ch8_main": "rtsp://admin:pw@192.168.11.75:8554/unicast/c8/s0/live",
+        "ch2_main": "rtsp://admin:pw@192.168.11.75/unicast/c2/s0/live",
+        "ch10_main": "rtsp://admin:pw@192.168.11.75:554/unicast/c10/s0/live",
+        "ch11_main": "rtsp://admin:pw@192.168.11.75:554/unicast/c11/s0/live",
+        "ch1_sub2": "rtsp://admin:pw@192.168.11.75:554/unicast/c1/s2/live",
+        "ch1_sub1": "rtsp://admin:pw@192.168.11.75:554/unicast/c1/s1/live",
+        "00100": "rtsp://admin:pw@192.168.11.75:554/unicast/c1/s0/live",
+    }
+
+    def _fake_get_osds(**kw: Any) -> list[SimpleNamespace]:
+        config_token = kw["ConfigurationToken"]
+        if config_token == "00100":
+            return [
+                SimpleNamespace(
+                    Type="Text",
+                    TextString=SimpleNamespace(Type="DateAndTime", PlainText=None),
+                ),
+                SimpleNamespace(
+                    Type="Text",
+                    TextString=SimpleNamespace(
+                        Type="Plain", PlainText="TRANING ENTRY"
+                    ),
+                ),
+            ]
+        if config_token == "00800":
+            return [
+                SimpleNamespace(
+                    Type="Text",
+                    TextString=SimpleNamespace(Type="DateAndTime", PlainText=None),
+                ),
+                SimpleNamespace(
+                    Type="Text",
+                    TextString=SimpleNamespace(Type="Plain", PlainText="MAIN ENTRY"),
+                ),
+            ]
+        return [
+            SimpleNamespace(
+                Type="Text",
+                TextString=SimpleNamespace(Type="DateAndTime", PlainText=None),
+            )
+        ]
+
+    media_mock = MagicMock()
+    media_mock.GetProfiles.return_value = profiles
+    media_mock.GetStreamUri.side_effect = lambda **kw: SimpleNamespace(
+        Uri=uris[kw["ProfileToken"]]
+    )
+    media_mock.GetOSDs.side_effect = _fake_get_osds
+
+    client_mock = MagicMock()
+    client_mock.devicemgmt.return_value.GetDeviceInformation.return_value = None
+    client_mock.media.return_value = media_mock
+
+    with patch("tns.helpers.onvif_discovery.ONVIFClient", return_value=client_mock):
+        result = probe_onvif_profiles(
+            "192.168.11.75", port=80, username="admin", password="pw"
+        )
+
+    assert len(result["channels"]) == 5
+    assert all(ch["video_source_token"] is not None for ch in result["channels"])
+    assert all(p["video_source_token"] is not None for p in result["profiles"])
+    assert [ch["channel_index"] for ch in result["channels"]] == [1, 2, 8, 10, 11]
+
+    by_ch = {ch["channel_index"]: ch for ch in result["channels"]}
+    assert by_ch[1]["main_profile"] == "00100"
+    assert by_ch[1]["main_path"] == "/unicast/c1/s0/live"
+    assert by_ch[1]["substream_profile"] == "ch1_sub1"
+    assert by_ch[1]["substream_path"] == "/unicast/c1/s1/live"
+    assert by_ch[1]["channel_name"] == "TRANING ENTRY"
+    assert by_ch[1]["rtsp_port"] == 554
+    assert by_ch[2]["rtsp_port"] is None
+    assert by_ch[8]["channel_name"] == "MAIN ENTRY"
+    assert by_ch[8]["rtsp_port"] == 8554
+    assert by_ch[10]["channel_name"] is None
+    assert result["recommended_rtsp_port"] == 554
+
+    # GetOSDs called once per unique VSC token (5 channels, despite 3 profiles on Ch 1).
+    called_tokens = [
+        call.kwargs["ConfigurationToken"]
+        for call in media_mock.GetOSDs.call_args_list
+    ]
+    assert len(called_tokens) == 5
+    assert set(called_tokens) == {"00100", "00200", "00800", "001000", "001100"}
+
+
+def test_probe_onvif_profiles_get_osds_fault_resilience() -> None:
+    """GetOSDs Fault and ONVIFOperationException fall back to channel_name=None."""
+    profile = _make_cp_vnr_profile(
+        token="ch1_main",
+        name="MainStream",
+        width=1920,
+        height=1080,
+        channel=1,
+    )
+
+    for exc in (
+        Fault("ActionNotSupported"),
+        ONVIFOperationException("GetOSDs", RuntimeError("osd failed")),
+    ):
+        media_mock = MagicMock()
+        media_mock.GetProfiles.return_value = [profile]
+        media_mock.GetStreamUri.return_value = SimpleNamespace(
+            Uri="rtsp://192.168.11.75:554/unicast/c1/s0/live"
+        )
+        media_mock.GetOSDs.side_effect = exc
+
+        client_mock = MagicMock()
+        client_mock.devicemgmt.return_value.GetDeviceInformation.return_value = None
+        client_mock.media.return_value = media_mock
+
+        with patch("tns.helpers.onvif_discovery.ONVIFClient", return_value=client_mock):
+            result = probe_onvif_profiles("192.168.11.75", port=80)
+
+        assert len(result["channels"]) == 1
+        assert result["channels"][0]["channel_name"] is None
+        assert result["channels"][0]["main_path"] == "/unicast/c1/s0/live"
+        assert result["channels"][0]["rtsp_port"] == 554
