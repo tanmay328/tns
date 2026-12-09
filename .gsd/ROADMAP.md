@@ -1,13 +1,13 @@
 ---
 milestone: v1.0-native
 version: 1.0.0
-updated: 2026-12-04T22:48:00+05:30
+updated: 2026-12-09T06:20:00Z
 ---
 
 # Roadmap
 
-> **Current Phase:** 6 - Windows & Ubuntu Linux Installers (Phase 5.6 Complete)
-> **Status:** ready to plan
+> **Current Phase:** 5.8 - ONVIF UX Polish, Channel Ordering/Names Sync, Exclusive ONVIF Mode & Accurate Channel Probing
+> **Status:** planned (ready for `/execute 5.8`)
 
 ## Must-Haves (from SPEC)
 
@@ -138,6 +138,18 @@ updated: 2026-12-04T22:48:00+05:30
 
 ---
 
+### Phase 5.8: ONVIF UX Polish, Channel Ordering/Names Sync, Exclusive ONVIF Mode & Accurate Channel Probing
+**Status:** 📋 Planned
+**Objective:** Fix live-verified ONVIF NVR/camera onboarding defects and polish UX: (1) Backend IP-sorted WS-Discovery, exclusion of bogus `video_source_token=None` profiles, pre-ranking channel grouping with natural numeric channel ordering (`1..16`), Main/Substream hint-aware ranking (`0x0` MainStream outranking `352x288` SubStream1), ONVIF `GetOSDs(ConfigurationToken=vsc.token)` real channel name extraction (`channel_name`) + `rtsp_port` parsing, and `channel_paths` explicit probing + template-optional NVR probe/bulk APIs; (2) Frontend exclusive `ONVIF` vs `Manual RTSP` mode (default `ONVIF` hiding manual RTSP fields), searchable MUI `Autocomplete` device/profile dropdowns, full device/profile field sync on switch, OSD channel names + channel search bar, non-wrapping toolbar alignment, and ONVIF-aware `Probe Online Channels`; (3) Comprehensive backend/frontend tests, Vite `dist` rebuild, and dual-OS + GSD changelog sync.
+**Depends on:** Phase 5.7
+
+**Plans:**
+- [ ] Plan 5.8.1: Backend ONVIF discovery IP sorting, channel ordering, OSD `channel_name`, Main/Sub ranking & explicit-path NVR probe/bulk (Wave 1)
+- [ ] Plan 5.8.2: Frontend exclusive `ONVIF` mode, searchable `Autocomplete` selectors, field sync, OSD channel names, search bar & toolbar polish (Wave 2)
+- [ ] Plan 5.8.3: Backend/Frontend verification suites, `npm run build`, and `POST_PHASE_5_CHANGES.md` / `LINUX_GUIDE.md` / `WINDOWS_GUIDE.md` sync (Wave 3)
+
+---
+
 ### Phase 6: Windows & Ubuntu Linux Installers
 **Status:** ⬜ Not Started
 **Objective:** Build reproducible, turnkey native installers for Windows (`TNS-Surveillance-Setup.exe` via Inno Setup + PowerShell bootstrapper + `TNS` Windows Service/launcher) and Ubuntu Linux (`tns-surveillance.deb` / `install.sh` + `tns.service` `systemd` units + `tns` system user), bundling or provisioning Python runtime, PostgreSQL, FFmpeg, go2rtc, and built UI.
@@ -163,6 +175,7 @@ updated: 2026-12-04T22:48:00+05:30
 | 5.5 | ✅ | 3/3 | 100% |
 | 5.6 | ✅ | 7/7 | 100% |
 | 5.7 | ✅ | 4/4 | 100% |
+| 5.8 | 📋 | 0/3 | 0% |
 | 6 | ⬜ | 0/3 | 0% |
 
 ---
@@ -179,4 +192,5 @@ updated: 2026-12-04T22:48:00+05:30
 | 5.5 | 2026-12-04 | 2026-12-04 | — |
 | 5.6 | 2026-12-04 | 2026-12-04 | — |
 | 5.7 | 2026-12-08 | 2026-12-08 | — |
+| 5.8 | 2026-12-09 | — | — |
 | 6 | — | — | — |
