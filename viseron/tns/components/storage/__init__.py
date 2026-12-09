@@ -42,7 +42,6 @@ from tns.components.storage.const import (
     CONFIG_TIERS,
     CONFIG_TIMELAPSE,
     DEFAULT_TIER_PATH,
-    ENGINE,
     TIER_CATEGORY_RECORDER,
     TIER_CATEGORY_SNAPSHOTS,
     TIER_CATEGORY_TIMELAPSE,
@@ -58,6 +57,8 @@ from tns.components.storage.const import (
     TIMELAPSE_RENDER_MANAGER,
     TIMELAPSE_SEGMENT_CACHE_PATH,
     TIMELAPSE_SEGMENT_ENCODER,
+    dispose_engines,
+    get_engine,
 )
 from tns.components.storage.jobs import CleanupManager
 from tns.components.storage.models import (
@@ -224,11 +225,13 @@ def setup(vis: TNS, config: StorageRoot) -> bool:
 
     # Check database readiness before initializing storage
     try:
-        ready = _check_database_readiness(ENGINE)
+        ready = _check_database_readiness(get_engine())
     except Exception:
+        dispose_engines()
         postgres_manager.stop()
         raise
     if not ready:
+        dispose_engines()
         postgres_manager.stop()
         raise ComponentNotReady("Database is not ready for connections")
 
@@ -241,6 +244,7 @@ def setup(vis: TNS, config: StorageRoot) -> bool:
         vis.data.pop(COMPONENT, None)
         if storage is not None and getattr(storage, "engine", None):
             storage.engine.dispose()
+        dispose_engines()
         postgres_manager.stop()
         raise
     return True
@@ -304,7 +308,7 @@ class Storage:
         self.camera_requested_files_count: dict[str, RequestedFilesCount] = {}
 
         self.ignored_files: list[str] = []
-        self.engine = ENGINE
+        self.engine = get_engine()
         self._get_session: Callable[[], Session] | None = None
 
         self.temporary_files_meta: dict[str, FilesMeta] = {}
@@ -870,8 +874,15 @@ class Storage:
                     LOGGER.debug("Failed removing compaction job %s", job_id)
         self._timelapse_render_manager.stop()
         self._timelapse_segment_encoder.stop()
+        if self._get_session is not None and hasattr(self._get_session, "remove"):
+            self._get_session.remove()
+        if getattr(self, "_get_session_expire", None) is not None and hasattr(
+            self._get_session_expire, "remove"
+        ):
+            self._get_session_expire.remove()
         if self.engine:
             self.engine.dispose()
+        dispose_engines()
         if self._postgres_manager:
             self._postgres_manager.stop()
 
