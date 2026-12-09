@@ -40,6 +40,7 @@ if TYPE_CHECKING:
 LOGGER = logging.getLogger(__name__)
 
 _CAMERA_ID_RE = re.compile(r"^[a-z0-9_]+$")
+_MAX_NVR_CHANNELS = 64
 
 PROBE_NVR_SCHEMA = vol.Schema(
     {
@@ -50,12 +51,17 @@ PROBE_NVR_SCHEMA = vol.Schema(
         vol.Optional("stream_format", default="rtsp"): vol.In(
             ["rtsp", "rtmp", "mjpeg"]
         ),
-        vol.Required("path_template"): vol.All(str, vol.Length(min=1, max=512)),
+        vol.Optional("path_template", default=""): vol.All(str, vol.Length(max=512)),
+        vol.Optional("channel_paths"): vol.Maybe(
+            vol.Schema(
+                {vol.Any(int, str): vol.All(str, vol.Length(min=1, max=512))}
+            )
+        ),
         vol.Optional("username", default=""): str,
         vol.Optional("password", default=""): str,
         vol.Required("channels"): vol.All(
-            [vol.All(vol.Coerce(int), vol.Range(min=1, max=64))],
-            vol.Length(min=1, max=32),
+            [vol.All(vol.Coerce(int), vol.Range(min=1, max=_MAX_NVR_CHANNELS))],
+            vol.Length(min=1, max=_MAX_NVR_CHANNELS),
         ),
         vol.Optional("timeout_seconds", default=5.0): vol.All(
             vol.Coerce(float), vol.Range(min=1.0, max=15.0)
@@ -65,11 +71,16 @@ PROBE_NVR_SCHEMA = vol.Schema(
 
 BULK_NVR_CHANNEL_SCHEMA = vol.Schema(
     {
-        vol.Required("channel"): vol.All(vol.Coerce(int), vol.Range(min=1, max=64)),
+        vol.Required("channel"): vol.All(
+            vol.Coerce(int), vol.Range(min=1, max=_MAX_NVR_CHANNELS)
+        ),
         vol.Optional("name", default=""): str,
         vol.Optional("identifier", default=""): str,
         vol.Optional("path", default=""): str,
         vol.Optional("substream_path", default=""): str,
+        vol.Optional("port"): vol.Maybe(
+            vol.All(vol.Coerce(int), vol.Range(min=1, max=65535))
+        ),
     }
 )
 
@@ -85,14 +96,14 @@ BULK_NVR_SCHEMA = vol.Schema(
         vol.Optional("stream_format", default="rtsp"): vol.In(
             ["rtsp", "rtmp", "mjpeg"]
         ),
-        vol.Required("path_template"): vol.All(str, vol.Length(min=1, max=512)),
+        vol.Optional("path_template", default=""): vol.All(str, vol.Length(max=512)),
         vol.Optional("substream_path_template", default=""): str,
         vol.Optional("use_substream"): bool,
         vol.Optional("username", default=""): str,
         vol.Optional("password", default=""): str,
         vol.Required("channels"): vol.All(
             [BULK_NVR_CHANNEL_SCHEMA],
-            vol.Length(min=1, max=64),
+            vol.Length(min=1, max=_MAX_NVR_CHANNELS),
         ),
         vol.Optional("enable_go2rtc", default=True): bool,
         vol.Optional("motion_detector", default="background_subtractor"): vol.In(
@@ -165,7 +176,16 @@ def _add_nvr_channels_to_config(
     host = payload["host"].strip()
     port = int(payload.get("port", 554))
     stream_format = payload.get("stream_format", "rtsp")
-    path_template = payload["path_template"].strip()
+    path_template = (payload.get("path_template") or "").strip()
+    if not path_template:
+        for ch_spec in payload["channels"]:
+            ch_num = int(ch_spec["channel"])
+            explicit_main = _normalize_rtsp_path(str(ch_spec.get("path") or ""))
+            if not explicit_main:
+                raise ValueError(
+                    f"Channel {ch_num} requires an explicit 'path' when "
+                    "'path_template' is omitted"
+                )
     sub_template = (payload.get("substream_path_template") or "").strip()
     use_substream_explicit_false = (
         "use_substream" in payload and payload["use_substream"] is False
@@ -243,11 +263,13 @@ def _add_nvr_channels_to_config(
             if explicit_main
             else render_channel_path(path_template, channel_num)
         )
+        raw_ch_port = ch_spec.get("port")
+        ch_port = int(raw_ch_port) if raw_ch_port else port
 
         cam_entry = CommentedMap()
         cam_entry["name"] = display_name
         cam_entry["host"] = host
-        cam_entry["port"] = port
+        cam_entry["port"] = ch_port
         cam_entry["path"] = main_path
         if username:
             cam_entry["username"] = username
@@ -265,7 +287,7 @@ def _add_nvr_channels_to_config(
         if sub_path:
             sub_entry = CommentedMap()
             sub_entry["path"] = sub_path
-            sub_entry["port"] = port
+            sub_entry["port"] = ch_port
             sub_entry["stream_format"] = stream_format
             cam_entry["substream"] = sub_entry
 
@@ -296,7 +318,7 @@ def _add_nvr_channels_to_config(
         if streams_cfg is not None:
             streams_cfg[identifier] = [
                 build_stream_url(
-                    stream_format, host, port, main_path, username, password
+                    stream_format, host, ch_port, main_path, username, password
                 )
             ]
 
@@ -395,12 +417,61 @@ class NvrAPIHandler(BaseAPIHandler):
     async def post_probe_endpoint(self) -> None:
         """Concurrently probe selected NVR channels via ffprobe."""
         body = self.json_body
+        path_template = (body.get("path_template") or "").strip()
+        raw_channel_paths = body.get("channel_paths") or {}
+        normalized_paths: dict[int, str] = {}
+        for raw_key, raw_val in raw_channel_paths.items():
+            if isinstance(raw_key, bool):
+                self.response_error(
+                    HTTPStatus.BAD_REQUEST,
+                    reason=f"Invalid channel number in channel_paths: {raw_key!r}",
+                )
+                return
+            try:
+                ch_num = int(raw_key)
+            except (TypeError, ValueError):
+                self.response_error(
+                    HTTPStatus.BAD_REQUEST,
+                    reason=f"Invalid channel number in channel_paths: {raw_key!r}",
+                )
+                return
+            if ch_num < 1 or ch_num > _MAX_NVR_CHANNELS:
+                self.response_error(
+                    HTTPStatus.BAD_REQUEST,
+                    reason=(
+                        f"Channel number out of range (1-{_MAX_NVR_CHANNELS}): "
+                        f"{ch_num}"
+                    ),
+                )
+                return
+            cleaned_val = str(raw_val).strip()
+            if not cleaned_val:
+                self.response_error(
+                    HTTPStatus.BAD_REQUEST,
+                    reason=f"Channel {ch_num} path in channel_paths cannot be empty",
+                )
+                return
+            normalized_paths[ch_num] = _normalize_rtsp_path(cleaned_val)
+
+        if not path_template and any(
+            int(ch) not in normalized_paths for ch in body["channels"]
+        ):
+            self.response_error(
+                HTTPStatus.BAD_REQUEST,
+                reason=(
+                    "Either 'path_template' or explicit 'channel_paths' for every "
+                    "channel is required"
+                ),
+            )
+            return
+
         result = await self.run_in_executor(
             lambda: probe_nvr_channels(
                 host=body["host"].strip(),
                 port=int(body.get("port", 554)),
                 stream_format=body.get("stream_format", "rtsp"),
-                path_template=body["path_template"],
+                path_template=path_template,
+                channel_paths=normalized_paths,
                 username=(body.get("username") or "").strip(),
                 password=body.get("password") or "",
                 channels=body["channels"],
