@@ -1,5 +1,5 @@
 ---
-updated: 2026-12-08T18:00:00+05:30
+updated: 2026-12-09T07:15:00Z
 base_commit_viseron: 89eb9ad8
 repo_layout: unified single repo (tanmay328/tns)
 ---
@@ -267,3 +267,25 @@ pm run build with this vite.config.ts before packaging viseron/frontend/dist/.
      - **Unresolved `!secret` Safe-Mode Crash:** Enabling components from `/components` (such as `onvif`) persisted starter `yaml_template` entries containing `!secret ...` tags (`!secret onvif_user` / `!secret onvif_pass`) because `_resolve_for_validation()` fell back to plain strings when `secrets.yaml` was missing. On the next reload/restart, `load_config()` raised `ValueError` and dropped TNS into Safe Mode (`No cameras configured`). Added `_find_unresolved_secrets()` in `components.py` so `PUT /api/v1/components/<name>` and `POST /api/v1/components/<name>/config` reject missing `secrets.yaml` / undefined secret keys with HTTP `400` before modifying `config.yaml`, and replaced `!secret` placeholders in all 6 starter `yaml_template` defaults in `registry.py` (`compreface`, `discord`, `gotify`, `mqtt`, `onvif`, `telegram`) with safe literal placeholders.
      - **Safe-Mode `KeyError: 'storage'` Race:** Ordered `DEFAULT_COMPONENTS` in `activate_safe_mode()` (`tns/components/__init__.py`) so `storage` always initializes before `webserver`, eliminating `KeyError: 'storage'` in `TNSRequestHandler.initialize()` when browser WebSockets reconnect during safe-mode boot.
    - **Installer Note (Phase 6):** No new dependencies or frontend rebuild required (backend-only fix).
+
+34. **Phase 5.8 — ONVIF UX Polish, Channel Ordering/Names Sync, Exclusive ONVIF Mode & Accurate Channel Probing**
+    - **Plans:** `.gsd/phases/5.8/5.8-1-PLAN.md` through `5.8-3-PLAN.md`
+    - **Commits:** `3a240cf`, `265535d`, `d9aad07`, `92eb648`, `67fb114`, `31ba65c`, `890c8eb`
+    - **Backend Files:** `viseron/tns/helpers/onvif_discovery.py`, `viseron/tns/helpers/nvr_presets.py`, `viseron/tns/components/webserver/api/v1/nvr.py`, `viseron/tests/helpers/test_onvif_discovery.py`, `viseron/tests/components/webserver/api/v1/test_onvif_api.py`, `viseron/tests/components/webserver/api/v1/test_nvr_api.py`
+    - **Frontend Files:** `viseron/frontend/src/lib/api/onvif.ts`, `viseron/frontend/src/lib/api/nvr.ts`, `viseron/frontend/src/components/camera/AddNvrDialog.tsx`, `viseron/frontend/src/components/camera/AddCameraDialog.tsx`, `viseron/frontend/tests/mocks/handlers.ts`, `viseron/frontend/tests/pages/AddNvrDialog.test.tsx`, `viseron/frontend/tests/pages/AddCamera.test.tsx` (and rebuilt `viseron/frontend/dist/`)
+    - **Why & Changes:**
+      - **ONVIF Discovery Sorting, Null-Source Exclusion, Natural Channel Ordering, Main/Sub Ranking & `GetOSDs` Names (`onvif_discovery.py`):**
+        - Sorted `discover_onvif_devices()` results numerically by IPv4 address (`_discovery_sort_key()`), then IPv6, then hostnames, ordered by port.
+        - Excluded bogus/unlinked profiles (`video_source_token=None`, e.g., CP-VNR-3216 profile `0` `/unicast/c0/s0/live` causing a phantom 17th channel) whenever real `video_source_token` profiles exist.
+        - Grouped profiles by `video_source_token` before ranking and extracted natural numeric channel ordering (`_extract_channel_number()`: `VideoSourceConfig_Channel{N}`, RTSP path patterns, `SourceToken`) so multi-channel NVRs return channels in `[1, 2, ..., 16]` order rather than resolution-scrambled or lexicographical `1, 10, 11, 2...` order.
+        - Ranked stream role hints (`_stream_role_score()`: `MainStream`/`_main`/`s0`/`subtype=0` > Neutral > `SubStream`/`_sub`/`s1`) ahead of raw pixel resolution so `MainStream (0x0)` outranks `SubStream1 (352x288)` instead of inverting main and substream paths.
+        - Extracted per-channel OSD labels via Media `GetOSDs(ConfigurationToken=...)` once per unique `VideoSourceConfiguration.token` (skipping `DateAndTime`/timestamp OSDs, degrading gracefully on `Fault`/`ONVIFOperationException`) into `channel_name`, and parsed `rtsp_port` (`extract_rtsp_port()`) on profiles, channels, and `recommended_rtsp_port`.
+      - **Explicit `channel_paths` Probing & Template-Optional NVR API (`nvr_presets.py`, `nvr.py`):**
+        - Added `channel_paths` support and optional `path_template` to `probe_nvr_channels()` and `POST /api/v1/nvr/probe` (validating that every requested channel has either `channel_paths[ch]` or a `path_template`, returning HTTP `400` otherwise) so ONVIF-mode NVR probing tests exact ONVIF RTSP paths instead of failing with HTTP `401` on mismatched Hikvision/Dahua templates.
+        - Made `path_template` optional in `POST /api/v1/nvr/bulk` when every channel specifies an explicit `path` (plus optional per-channel `port` and `substream_path`).
+      - **Exclusive `ONVIF` vs `Manual RTSP` Mode, Searchable `Autocomplete` & Full UI Sync (`onvif.ts`, `nvr.ts`, `AddNvrDialog.tsx`, `AddCameraDialog.tsx`):**
+        - Added an exclusive `ONVIF` (default) vs `Manual RTSP` `ToggleButtonGroup` in both `AddCameraDialog` and `AddNvrDialog`, hiding `Format`, manual `Stream Path`/`Substream Path`, `Brand Preset`, `Port`, and `Main/Substream Path Template` in `ONVIF` mode until the user switches to `Manual RTSP`.
+        - Replaced discovered device chips with searchable MUI `Autocomplete` selectors (`Discovered ONVIF Devices`) and added searchable `ONVIF Main Profile` / `ONVIF Substream Profile` `Autocomplete` dropdowns in `AddCameraDialog`.
+        - Fixed device/profile switching so changing devices updates Name (`nameAutoFilled`), ID/ID Prefix, Host, and ONVIF Port while resetting stale profiles/probes/search state, and switching `ONVIF Main Profile` updates `path`, `port` (`rtsp_port`), and `Stream URL` preview immediately.
+        - Populated editable channel names from `GetOSDs` `channel_name`, added a `Search Channels` filter bar (matching channel number, OSD name, RTSP path, or probe status), aligned `Fetch ONVIF Profiles` and `Probe Online Channels` buttons cleanly on one line (`flexShrink: 0`, `whiteSpace: "nowrap"`), and wired `Probe Online Channels` + submit in ONVIF mode to explicit `channel_paths` without a manual RTSP template fallback.
+    - **Installer Note (Phase 6):** Rebuild `viseron/frontend/dist/` (`npm run build`) before packaging; no new Python or npm dependencies were introduced.

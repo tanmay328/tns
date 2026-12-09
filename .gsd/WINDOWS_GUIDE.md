@@ -3,8 +3,8 @@ platform: windows
 supported_targets:
   - Windows 10 (64-bit)
   - Windows 11 (64-bit)
-updated: 2026-12-08T18:00:00+05:30
-synced_through: Phase 5.7 + Post-Phase 5 Item 33
+updated: 2026-12-09T07:15:00Z
+synced_through: Phase 5.8
 ---
 
 # TNS Surveillance — Windows Native Guide (GSD Reference)
@@ -131,7 +131,7 @@ All of the following were empirically hit and fixed on Windows — **never regre
 
 ---
 
-## 5. Implemented TNS Surveillance Features (Through Phase 5.7)
+## 5. Implemented TNS Surveillance Features (Through Phase 5.8)
 
 1. **Branding & Components Explorer (Phase 4):** `"TNS Surveillance"` branding + `/components` UI for all 24 user-facing components.
 2. **Surveillance UX Suite (Phase 5):** `4/8/16/32/48/64` Live Grid Matrix (`/live`), 3-tier RBAC (`Super Admin` / `Live View + Playback` / `Live View Only`) + Access Requests, Enhanced Logs (Latest Lines filter removed), System & Camera Health (`/settings/health`) + Header offline badge.
@@ -139,9 +139,9 @@ All of the following were empirically hit and fixed on Windows — **never regre
    - **+ Add Camera**, **Edit Credentials** (on healthy & failed cards), **+ Add NVR / DVR** (14+ vendor presets, concurrent `ffprobe` channel probe, atomic bulk import, non-disruptive hot-add). See `.gsd/NVR_DVR_TROUBLESHOOTING.md`.
 4. **Recording, Storage Directory & Playback Settings (Phase 5.6):**
    - **Settings → Recording & Storage** (`/settings/recording`): Windows drive/folder picker (`C:\`, `D:\`, etc., create folder, disk free/used GB bars, writability check), 7 recording modes + `custom`, Motion/YOLO/Lookback/Retention/Schedule/Per-camera overrides, **Restart TNS Now** banner on storage tier changes, Playback preferences store (`%LOCALAPPDATA%\TNS\config\.tns\recording_settings`), smart empty-state & disabled-recording guidance on `Events` and `Recordings`, and default trigger sync into `+ Add Camera` / `+ Add NVR / DVR`.
-5. **ONVIF Discovery, Stream-Through-ONVIF & Global ONVIF Enablement (Phase 5.7):**
-   - **API (`/api/v1/onvif/*`):** `POST /api/v1/onvif/discover` (WS-Discovery LAN scan over UDP `3702`), `POST /api/v1/onvif/profiles` (auto-port probing `[80, 8000, 8080, 8899]` + `CacheMode.MEM` Media `GetProfiles`/`GetStreamUri` RTSP extraction + multi-channel NVR `video_source_token` grouping + HTTP Digest fallback), and `POST /api/v1/onvif/enable-all` (enables `onvif:` for existing `config.yaml` cameras while preserving `!secret` tags and comments).
-   - **Onboarding & Cameras Toolbar:** Both **+ Add Camera** (`AddCameraDialog`) and **+ Add NVR / DVR** (`AddNvrDialog`) include **Scan LAN (ONVIF)** chips, **ONVIF Port** (`Auto [80, 8000, 8080, 8899]` vs `Manual`), **Fetch ONVIF Profiles** ("Stream through ONVIF" auto-filling main & substream RTSP paths and per-channel NVR mappings), and **Enable ONVIF** defaulted to **ON** (`enable_onvif: true`, `onvif_port: "auto"`). The Cameras admin toolbar includes a 1-click **Enable ONVIF** button invoking `/api/v1/onvif/enable-all`.
+5. **ONVIF Discovery, Stream-Through-ONVIF, Exclusive Mode & OSD Sync (Phase 5.7 – Phase 5.8):**
+   - **API (`/api/v1/onvif/*` & `/api/v1/nvr/*`):** `POST /api/v1/onvif/discover` (IP-sorted WS-Discovery LAN scan over UDP `3702`), `POST /api/v1/onvif/profiles` (auto-port probing `[80, 8000, 8080, 8899]`, `CacheMode.MEM` Media `GetProfiles`/`GetStreamUri` RTSP extraction, exclusion of `video_source_token=None` profiles, grouping before natural numeric channel ordering, `Main`/`Sub` hint ranking overriding `0x0` resolutions, `GetOSDs` `channel_name` extraction with fault fallback, `rtsp_port` parsing, and HTTP Digest fallback), `POST /api/v1/onvif/enable-all`, and template-optional `POST /api/v1/nvr/probe` / `POST /api/v1/nvr/bulk` supporting explicit per-channel ONVIF `channel_paths` and per-channel `port` overrides.
+   - **Onboarding & Cameras Toolbar:** Both **+ Add Camera** (`AddCameraDialog`) and **+ Add NVR / DVR** (`AddNvrDialog`) default to an exclusive **ONVIF** mode (`ONVIF` vs `Manual RTSP` toggle), feature searchable `Autocomplete` device/profile selectors with full field sync & stale-state reset on device/profile switch, populate NVR channel names from `GetOSDs`, provide a **Search Channels** filter bar with single-line side-by-side toolbar actions, and probe exact ONVIF `channel_paths`. The Cameras admin toolbar includes a 1-click **Enable ONVIF** button invoking `/api/v1/onvif/enable-all`.
 
 ---
 
@@ -171,6 +171,7 @@ npm run build
 
 ## 7. Windows Change History (Keep Updated After Every Change)
 
+- **2026-12-09 (`Phase 5.8` — ONVIF UX Polish, Channel Ordering/OSD Names, Exclusive Mode & Explicit Probing):** Sorted `discover_onvif_devices()` numerically by IP/port (`onvif_discovery.py`); filtered out `video_source_token=None` bogus profiles, grouped by `video_source_token` before natural numeric channel ordering, ranked `Main`/`Sub` hints ahead of `0x0` pixel size, and extracted `GetOSDs` `channel_name` + `rtsp_port`; added explicit `channel_paths` probing and optional `path_template` in `nvr_presets.py` & `nvr.py`; updated `AddNvrDialog` and `AddCameraDialog` with exclusive `ONVIF` vs `Manual RTSP` mode, searchable `Autocomplete` selectors, full device/profile sync, OSD channel names, `Search Channels`, and aligned action toolbars (`viseron/frontend/dist/` rebuilt).
 - **2026-12-08 (`Post-Phase 5 Item 33` — Prevent Unresolved `!secret` Safe Mode & Order Safe-Mode Startup):** Added `_find_unresolved_secrets()` validation in `ComponentsAPIHandler.update_component()` (`components.py`) rejecting unresolved `!secret` tags with HTTP `400` before modifying `config.yaml`, replaced `!secret` placeholders in 6 component starter `yaml_template` defaults (`registry.py`: `compreface`, `discord`, `gotify`, `mqtt`, `onvif`, `telegram`) with safe literal placeholders, and ordered `storage` before `webserver` in `activate_safe_mode()` (`tns/components/__init__.py`) to prevent `KeyError: 'storage'` on reconnect.
 - **2026-12-08 (`Phase 5.7` — ONVIF Discovery, Stream-Through-ONVIF & Global Enablement):** Added `tns/helpers/onvif_discovery.py` (UDP `3702` WS-Discovery — allow Private-network discovery in Windows Defender Firewall, auto-port `[80, 8000, 8080, 8899]` probing, `CacheMode.MEM` RTSP profile extraction + Digest fallback, NVR multi-channel grouping, `!secret`-safe config upsert), hardened `onvif/__init__.py` hot-reload attachment/error isolation, added `/api/v1/onvif/discover`, `/api/v1/onvif/profiles`, `/api/v1/onvif/enable-all` (`onvif.py`), defaulted `enable_onvif: true` & `onvif_port: "auto"` in `cameras.py` and `nvr.py` (with per-channel RTSP overrides), and updated `AddCameraDialog`, `AddNvrDialog`, and `Cameras` 1-click `"Enable ONVIF"` toolbar button (`viseron/frontend/dist/` rebuilt).
 
