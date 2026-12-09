@@ -1,18 +1,15 @@
-"""FFmpeg frame reader, executed in a child process.
-
-This module is the entrypoint of the frame reader child process. It deliberately
-depends on nothing that reaches back into the running TNS instance. Keeping it
-this way means we can use the forkserver approach to save memory.
-"""
+"""FFmpeg frame reader, executed in an in-process thread or child process."""
 
 from __future__ import annotations
 
 import contextlib
 import logging
+import queue
+import threading
 import time
 from dataclasses import dataclass
 from queue import Full
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import setproctitle
 
@@ -56,19 +53,23 @@ def frame_reader_logger_name(camera_identifier: str) -> str:
     return f"tns.components.ffmpeg.stream.{camera_identifier}"
 
 
-def run_frame_reader(
-    config: FrameReaderConfig,
-    frame_queue: Queue[bytes],  # pylint: disable=unsubscriptable-object
-    capture_frames: Event,
-    decode_error: Event,
+def _attach_unhelpful_log_filter(
+    logger: logging.Logger, recoverable_errors: list[str]
 ) -> None:
-    """Read frames from FFmpeg and put them on the queue."""
-    setproctitle.setproctitle(f"tns.camera.{config.camera_identifier}.read_frames")
-    enable_child_logging(config.sensitive_strings, config.log_level)
+    """Attach UnhelpfullLogFilter to logger once without duplicating filters."""
+    if not any(isinstance(flt, UnhelpfullLogFilter) for flt in logger.filters):
+        logger.addFilter(UnhelpfullLogFilter(recoverable_errors))
 
-    logger = logging.getLogger(frame_reader_logger_name(config.camera_identifier))
-    logger.addFilter(UnhelpfullLogFilter(config.recoverable_errors))
 
+def _read_frames_loop(
+    config: FrameReaderConfig,
+    frame_queue: Any,
+    capture_frames: Any,
+    decode_error: Any,
+    logger: logging.Logger,
+    stop_event: threading.Event | None = None,
+) -> None:
+    """Read frames from FFmpegPipe and push them onto frame_queue."""
     pipe = FFmpegPipe(
         config.camera_identifier,
         logger,
@@ -84,43 +85,90 @@ def run_frame_reader(
 
     pipe.start()
 
-    while capture_frames.is_set():
-        if decode_error.is_set():
-            # A dead or unreachable camera would otherwise spawn a new decode
-            # process every few seconds indefinitely. Back off exponentially so
-            # the retry rate drops quickly once failures are clearly persistent.
-            logger.warning(
-                "Camera failed to produce frames, restarting in %s seconds",
-                restart_delay,
-            )
-            time.sleep(restart_delay)
-            logger.error("Restarting frame pipe")
-            pipe.close()
-            pipe.start()
-            decode_error.clear()
-            empty_frames = 0
-            restart_delay = min(restart_delay * 2, MAX_RESTART_DELAY)
+    try:
+        while capture_frames.is_set() and (
+            stop_event is None or not stop_event.is_set()
+        ):
+            if decode_error.is_set():
+                # A dead or unreachable camera would otherwise spawn a new decode
+                # process every few seconds indefinitely. Back off exponentially so
+                # the retry rate drops quickly once failures are clearly persistent.
+                logger.warning(
+                    "Camera failed to produce frames, restarting in %s seconds",
+                    restart_delay,
+                )
+                if stop_event is not None:
+                    if stop_event.wait(restart_delay) or not capture_frames.is_set():
+                        break
+                else:
+                    time.sleep(restart_delay)
+                logger.error("Restarting frame pipe")
+                pipe.close()
+                pipe.start()
+                decode_error.clear()
+                empty_frames = 0
+                restart_delay = min(restart_delay * 2, MAX_RESTART_DELAY)
 
-        frame_bytes = pipe.read(config.frame_bytes_size)
-        if frame_bytes:
-            restart_delay = DEFAULT_RESTART_DELAY
-            empty_frames = 0
-            # Dont queue frames if consumer is not ready
-            with contextlib.suppress(Full):
-                frame_queue.put_nowait(frame_bytes)
-            continue
+            frame_bytes = pipe.read(config.frame_bytes_size)
+            if frame_bytes:
+                restart_delay = DEFAULT_RESTART_DELAY
+                empty_frames = 0
+                # Dont queue frames if consumer is not ready
+                with contextlib.suppress(Full):
+                    frame_queue.put_nowait(frame_bytes)
+                continue
 
-        if pipe.poll() is not None:
-            logger.error("Frame reader process has exited")
-            decode_error.set()
-            continue
+            if stop_event is not None and stop_event.is_set():
+                break
 
-        empty_frames += 1
-        if empty_frames >= MAX_EMPTY_FRAMES:
-            logger.error("Did not receive a frame")
-            decode_error.set()
+            if pipe.poll() is not None:
+                logger.error("Frame reader process has exited")
+                decode_error.set()
+                continue
 
-    pipe.close()
+            empty_frames += 1
+            if empty_frames >= MAX_EMPTY_FRAMES:
+                logger.error("Did not receive a frame")
+                decode_error.set()
+    finally:
+        pipe.close()
+
+
+def run_frame_reader_thread(
+    config: FrameReaderConfig,
+    frame_queue: queue.Queue[bytes],
+    capture_frames: threading.Event,
+    decode_error: threading.Event,
+    stop_event: threading.Event | None = None,
+) -> None:
+    """Read frames from FFmpeg in-process and put them on frame_queue."""
+    logger = logging.getLogger(frame_reader_logger_name(config.camera_identifier))
+    _attach_unhelpful_log_filter(logger, config.recoverable_errors)
+    _read_frames_loop(
+        config,
+        frame_queue,
+        capture_frames,
+        decode_error,
+        logger,
+        stop_event=stop_event,
+    )
+    logger.debug("Frame reader thread stopped")
+
+
+def run_frame_reader(
+    config: FrameReaderConfig,
+    frame_queue: Queue[bytes],  # pylint: disable=unsubscriptable-object
+    capture_frames: Event,
+    decode_error: Event,
+) -> None:
+    """Read frames from FFmpeg and put them on the queue."""
+    setproctitle.setproctitle(f"tns.camera.{config.camera_identifier}.read_frames")
+    enable_child_logging(config.sensitive_strings, config.log_level)
+
+    logger = logging.getLogger(frame_reader_logger_name(config.camera_identifier))
+    _attach_unhelpful_log_filter(logger, config.recoverable_errors)
+    _read_frames_loop(config, frame_queue, capture_frames, decode_error, logger)
+
     frame_queue.close()
     logger.debug("Frame reader stopped")
     force_exit_process()

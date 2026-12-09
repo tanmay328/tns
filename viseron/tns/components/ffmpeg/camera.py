@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import logging
-import multiprocessing as mp
 import os
+import queue
+import threading
 import time
 from queue import Empty
 from typing import TYPE_CHECKING, Any
@@ -22,10 +23,6 @@ from tns.domains.camera.config import (
 from tns.domains.camera.shared_frames import SharedFrame
 from tns.exceptions import DomainNotReady, FFprobeError, FFprobeTimeout
 from tns.helpers import escape_string, utcnow
-from tns.helpers.child_process_context import (
-    CHILD_PROCESS_START_METHOD,
-    get_child_process_context,
-)
 from tns.helpers.logs import SensitiveInformationFilter
 from tns.helpers.platform import is_windows
 from tns.helpers.validators import (
@@ -35,7 +32,6 @@ from tns.helpers.validators import (
     Deprecated,
     Maybe,
 )
-from tns.watchdog.process_watchdog import RestartableProcess
 from tns.watchdog.thread_watchdog import RestartableThread
 
 from .const import (
@@ -142,8 +138,7 @@ from .const import (
 )
 from .frame_reader import (
     FrameReaderConfig,
-    frame_reader_logger_name,
-    run_frame_reader,
+    run_frame_reader_thread,
 )
 from .recorder import Recorder
 from .stream import Stream
@@ -378,7 +373,7 @@ class Camera(AbstractCamera):
             )
 
         self._poll_timer = utcnow().timestamp()
-        self._frame_reader: RestartableProcess | None = None
+        self._frame_reader: RestartableThread | None = None
         self._frame_relay: RestartableThread | None = None
         # Stream must be initialized before super().__init__ is called as it raises
         # FFprobeError/FFprobeTimeout which is caught in setup() and re-raised as
@@ -386,13 +381,11 @@ class Camera(AbstractCamera):
         self.stream = Stream(config, self, identifier, attempt)
 
         super().__init__(vis, COMPONENT, config, identifier)
-        self._mp_context = get_child_process_context()
-        self._frame_queue: mp.Queue[  # pylint: disable=unsubscriptable-object
-            bytes
-        ] = self._mp_context.Queue(maxsize=2)
-        self._capture_frames = self._mp_context.Event()
+        self._frame_queue: queue.Queue[bytes] = queue.Queue(maxsize=2)
+        self._capture_frames = threading.Event()
+        self._frame_reader_stop_event = threading.Event()
         self.resolution = self.stream.width, self.stream.height
-        self.decode_error = self._mp_context.Event()
+        self.decode_error = threading.Event()
 
         if cv2.ocl.haveOpenCL():
             cv2.ocl.setUseOpenCL(True)
@@ -408,14 +401,19 @@ class Camera(AbstractCamera):
 
     @property
     def _frame_reader_name(self) -> str:
-        """Return the name of the frame reader process."""
+        """Return the name of the frame reader thread."""
         return "tns.camera." + self.identifier
 
-    def _create_frame_reader(self) -> tuple[RestartableProcess, RestartableThread]:
-        """Return a frame reader process and its relay thread."""
-        if self._frame_queue:
-            self._frame_queue.close()
-        self._frame_queue = self._mp_context.Queue(maxsize=2)
+    def _stop_frame_reader(self) -> bool:
+        """Signal the frame reader thread to stop."""
+        self._capture_frames.clear()
+        self._frame_reader_stop_event.set()
+        return True
+
+    def _create_frame_reader(self) -> tuple[RestartableThread, RestartableThread]:
+        """Return an in-process frame reader thread and its relay thread."""
+        self._frame_queue = queue.Queue(maxsize=2)
+        self._frame_reader_stop_event.clear()
 
         frame_reader_config = FrameReaderConfig(
             camera_identifier=self.identifier,
@@ -436,21 +434,19 @@ class Camera(AbstractCamera):
             log_level=logging.getLogger().level,
         )
 
-        # Start watchdogs for this process since it spawns a RestartablePopen
-        return RestartableProcess(
+        return RestartableThread(
             name=self._frame_reader_name,
             args=(
                 frame_reader_config,
                 self._frame_queue,
                 self._capture_frames,
                 self.decode_error,
+                self._frame_reader_stop_event,
             ),
-            target=run_frame_reader,
+            target=run_frame_reader_thread,
             daemon=True,
             register=True,
-            start_watchdogs=True,
-            context=CHILD_PROCESS_START_METHOD,
-            child_logger_names=(frame_reader_logger_name(self.identifier),),
+            stop_target=self._stop_frame_reader,
         ), RestartableThread(
             name=self._frame_reader_name + ".relay_frame",
             target=self.relay_frame,
@@ -501,7 +497,7 @@ class Camera(AbstractCamera):
                 self.still_image_available = self.still_image_configured
 
             try:
-                frame_bytes = self._frame_queue.get(timeout=1)
+                frame_bytes = self._frame_queue.get(timeout=0.5)
             except Empty:
                 continue
 
@@ -568,6 +564,7 @@ class Camera(AbstractCamera):
     def _start_camera(self) -> None:
         """Start capturing frames from camera."""
         self._capture_frames.set()
+        self._frame_reader_stop_event.clear()
         if self._config[CONFIG_RECORD_ONLY]:
             self._start_recording_only()
             return
@@ -582,20 +579,18 @@ class Camera(AbstractCamera):
     def _stop_camera(self) -> None:
         """Release the connection to the camera."""
         self._capture_frames.clear()
+        self._frame_reader_stop_event.set()
         if self._frame_relay:
             self._logger.debug("Stopping capture thread")
             self._frame_relay.stop()
             self._frame_relay.join(timeout=5)
+            self._frame_relay = None
 
         if self._frame_reader:
-            self._logger.debug("Stopping frame reader process")
+            self._logger.debug("Stopping frame reader thread")
             self._frame_reader.stop()
             self._frame_reader.join(timeout=5)
-            if self._frame_reader.is_alive():
-                self._logger.debug("Timed out trying to stop camera. Killing pipe")
-                self._frame_reader.kill()
-                self._frame_reader.join(timeout=5)
-                self._frame_reader = None
+            self._frame_reader = None
 
         if self._config[CONFIG_RECORD_ONLY] and self._check_segment_process_thread:
             self._logger.debug("Stopping record-only process")
