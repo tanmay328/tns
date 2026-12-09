@@ -1,5 +1,6 @@
-import { Renew, Search, View, ViewOff } from "@carbon/icons-react";
+import { Close, Renew, Search, View, ViewOff } from "@carbon/icons-react";
 import Alert from "@mui/material/Alert";
+import Autocomplete from "@mui/material/Autocomplete";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import Checkbox from "@mui/material/Checkbox";
@@ -18,9 +19,11 @@ import MenuItem from "@mui/material/MenuItem";
 import Stack from "@mui/material/Stack";
 import Switch from "@mui/material/Switch";
 import TextField from "@mui/material/TextField";
+import ToggleButton from "@mui/material/ToggleButton";
+import ToggleButtonGroup from "@mui/material/ToggleButtonGroup";
 import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
-import { FormEvent, useMemo, useState } from "react";
+import { FormEvent, createElement, useMemo, useState } from "react";
 
 import {
   BulkNvrPayload,
@@ -46,22 +49,25 @@ interface AddNvrDialogProps {
   existingCameraIds?: string[];
 }
 
+type ConnectionMode = "onvif" | "manual";
 type OnvifPortMode = "auto" | "manual";
 
 interface ChannelOnvifPathInfo {
   path: string;
   substream_path: string;
+  rtsp_port?: number | null;
 }
 
 const CHANNEL_COUNT_PRESETS = [4, 8, 16, 32];
 
-function formatDeviceChipLabel(device: OnvifDiscoveredDevice): string {
+function formatDiscoveredDeviceLabel(device: OnvifDiscoveredDevice): string {
   const primary = (device.name || device.hardware || device.host).trim();
-  const endpoint = `${device.host}:${device.port}`;
-  if (primary === device.host) {
-    return endpoint;
+  const portSuffix =
+    device.port && device.port !== 80 ? ` (ONVIF :${device.port})` : "";
+  if (primary !== device.host) {
+    return `${primary} — ${device.host}${portSuffix}`;
   }
-  return `${primary} (${endpoint})`;
+  return `${device.host}${portSuffix}`;
 }
 
 function slugifyPrefix(value: string): string {
@@ -96,7 +102,9 @@ export function AddNvrDialog({
   const discoverOnvif = useDiscoverOnvif();
   const fetchProfiles = useFetchOnvifProfiles();
 
+  const [connectionMode, setConnectionMode] = useState<ConnectionMode>("onvif");
   const [nvrName, setNvrName] = useState("");
+  const [nameAutoFilled, setNameAutoFilled] = useState(false);
   const [prefix, setPrefix] = useState("");
   const [prefixEdited, setPrefixEdited] = useState(false);
   const [brandId, setBrandId] = useState("hikvision");
@@ -121,6 +129,7 @@ export function AddNvrDialog({
     1, 2, 3, 4,
   ]);
   const [channelNames, setChannelNames] = useState<Record<number, string>>({});
+  const [channelSearch, setChannelSearch] = useState("");
   const [probeMap, setProbeMap] = useState<Record<number, ProbedChannelResult>>(
     {},
   );
@@ -136,6 +145,8 @@ export function AddNvrDialog({
   const [discoveredDevices, setDiscoveredDevices] = useState<
     OnvifDiscoveredDevice[]
   >([]);
+  const [selectedDiscoveredDevice, setSelectedDiscoveredDevice] =
+    useState<OnvifDiscoveredDevice | null>(null);
   const [hasScannedOnvif, setHasScannedOnvif] = useState(false);
   const [discoverError, setDiscoverError] = useState<string | null>(null);
   const [onvifProfilesResult, setOnvifProfilesResult] =
@@ -202,7 +213,9 @@ export function AddNvrDialog({
     [channelOnvifPaths],
   );
   const hasAnySubstreamSource =
-    subPathTemplate.trim().length > 0 || hasOnvifSubstream;
+    connectionMode === "onvif"
+      ? hasOnvifSubstream
+      : subPathTemplate.trim().length > 0;
 
   const parsedStart = Math.max(
     1,
@@ -221,38 +234,109 @@ export function AddNvrDialog({
     return list;
   }, [parsedStart, parsedEnd]);
 
+  const onvifChannels = useMemo(
+    () =>
+      Object.keys(channelOnvifPaths)
+        .map(Number)
+        .filter((n) => Number.isInteger(n) && n >= 1 && n <= 64)
+        .sort((a, b) => a - b),
+    [channelOnvifPaths],
+  );
+
+  const channelList =
+    connectionMode === "onvif" ? onvifChannels : rangeChannels;
+
+  const filteredChannels = useMemo(() => {
+    const q = channelSearch.trim().toLowerCase();
+    if (!q) {
+      return channelList;
+    }
+    return channelList.filter((ch) => {
+      const defaultLabel = nvrName.trim()
+        ? `${nvrName.trim()} Ch ${ch}`
+        : `Channel ${ch}`;
+      const chName = (channelNames[ch] || defaultLabel).toLowerCase();
+      const mainPath = (channelOnvifPaths[ch]?.path || "").toLowerCase();
+      const subPath = (
+        channelOnvifPaths[ch]?.substream_path || ""
+      ).toLowerCase();
+      const probeStatus = (probeMap[ch]?.status || "").toLowerCase();
+      return (
+        String(ch).includes(q) ||
+        `ch ${ch}`.includes(q) ||
+        `ch${ch}`.includes(q) ||
+        chName.includes(q) ||
+        mainPath.includes(q) ||
+        subPath.includes(q) ||
+        probeStatus.includes(q)
+      );
+    });
+  }, [
+    channelList,
+    channelNames,
+    channelOnvifPaths,
+    channelSearch,
+    nvrName,
+    probeMap,
+  ]);
+
   const existingSet = useMemo(
     () => new Set(existingCameraIds.map((id) => id.toLowerCase())),
     [existingCameraIds],
   );
 
-  const activeSelectedInRange = useMemo(
+  const channelListSet = useMemo(() => new Set(channelList), [channelList]);
+
+  const activeSelectedChannels = useMemo(
     () =>
-      selectedChannels.filter((ch) => {
-        if (ch < parsedStart || ch > parsedEnd) return false;
-        return !existingSet.has(`${effectivePrefix}_ch${ch}`);
-      }),
-    [effectivePrefix, existingSet, parsedEnd, parsedStart, selectedChannels],
+      selectedChannels.filter(
+        (ch) =>
+          channelListSet.has(ch) &&
+          !existingSet.has(`${effectivePrefix}_ch${ch}`),
+      ),
+    [channelListSet, effectivePrefix, existingSet, selectedChannels],
   );
 
+  const previewSampleChannel =
+    connectionMode === "onvif" ? channelList[0] : parsedStart;
+
   const previewUrl = useMemo(() => {
-    const onvifSample = channelOnvifPaths[parsedStart]?.path;
-    if (!host.trim() || (!pathTemplate.trim() && !onvifSample)) return "";
-    const scheme = streamFormat === "mjpeg" ? "http" : streamFormat;
-    const samplePath =
-      onvifSample || renderTemplatePreview(pathTemplate, parsedStart);
+    const trimmedHost = host.trim();
+    if (!trimmedHost) return "";
     const authPart = username.trim()
       ? `${encodeURIComponent(username.trim())}${password ? ":••••••" : ""}@`
       : "";
-    return `${scheme}://${authPart}${host.trim()}:${isPortValid ? parsedPort : 554}${samplePath}`;
+
+    if (connectionMode === "onvif") {
+      if (!previewSampleChannel) return "";
+      const onvifInfo = channelOnvifPaths[previewSampleChannel];
+      if (!onvifInfo?.path) return "";
+      const rtspPort =
+        onvifInfo.rtsp_port && onvifInfo.rtsp_port > 0
+          ? onvifInfo.rtsp_port
+          : isPortValid
+            ? parsedPort
+            : 554;
+      const samplePath = onvifInfo.path.startsWith("/")
+        ? onvifInfo.path
+        : `/${onvifInfo.path}`;
+      return `rtsp://${authPart}${trimmedHost}:${rtspPort}${samplePath}`;
+    }
+
+    if (!pathTemplate.trim()) return "";
+    const scheme = streamFormat === "mjpeg" ? "http" : streamFormat;
+    const samplePath = renderTemplatePreview(pathTemplate, parsedStart);
+    return `${scheme}://${authPart}${trimmedHost}:${isPortValid ? parsedPort : 554}${samplePath}`;
   }, [
     channelOnvifPaths,
+    connectionMode,
     host,
     isPortValid,
     parsedPort,
     parsedStart,
     password,
     pathTemplate,
+    previewSampleChannel,
     streamFormat,
     username,
   ]);
@@ -286,6 +370,26 @@ export function AddNvrDialog({
     }
   };
 
+  const handleConnectionModeChange = (
+    _event: unknown,
+    nextMode: ConnectionMode | null,
+  ) => {
+    if (!nextMode || nextMode === connectionMode) {
+      return;
+    }
+    setConnectionMode(nextMode);
+    setProfilesError(null);
+    setProbeMap({});
+    setAuthFailed(false);
+    setDiscoverError(null);
+    probeMutation.reset();
+    if (nextMode === "manual") {
+      setSelectedChannels(rangeChannels);
+    } else if (onvifChannels.length > 0) {
+      setSelectedChannels(onvifChannels);
+    }
+  };
+
   const toggleChannel = (ch: number) => {
     setSelectedChannels((prev) =>
       prev.includes(ch) ? prev.filter((item) => item !== ch) : [...prev, ch],
@@ -293,17 +397,64 @@ export function AddNvrDialog({
   };
 
   const canProbe =
-    host.trim().length > 0 &&
-    pathTemplate.trim().length > 0 &&
-    isPortValid &&
-    rangeChannels.length > 0 &&
-    rangeChannels.length <= 32 &&
-    !probeMutation.isPending &&
-    !addNvrMutation.isPending;
+    connectionMode === "onvif"
+      ? host.trim().length > 0 &&
+        channelList.length > 0 &&
+        channelList.length <= 64 &&
+        !probeMutation.isPending &&
+        !addNvrMutation.isPending
+      : host.trim().length > 0 &&
+        pathTemplate.trim().length > 0 &&
+        isPortValid &&
+        rangeChannels.length > 0 &&
+        rangeChannels.length <= 32 &&
+        !probeMutation.isPending &&
+        !addNvrMutation.isPending;
 
   const handleProbe = () => {
     if (!canProbe) return;
     setAuthFailed(false);
+
+    if (connectionMode === "onvif") {
+      const channelPaths: Record<string, string> = {};
+      channelList.forEach((ch) => {
+        const chPath = channelOnvifPaths[ch]?.path?.trim();
+        if (chPath) {
+          channelPaths[String(ch)] = chPath;
+        }
+      });
+      probeMutation.mutate(
+        {
+          host: host.trim(),
+          port: isPortValid ? parsedPort : 554,
+          stream_format: "rtsp",
+          channel_paths: channelPaths,
+          username: username.trim(),
+          password,
+          channels: channelList,
+          timeout_seconds: 5,
+        },
+        {
+          onSuccess: (res) => {
+            const nextMap: Record<number, ProbedChannelResult> = {};
+            const onlineChs: number[] = [];
+            res.channels.forEach((item) => {
+              nextMap[item.channel] = item;
+              if (item.status === "online") {
+                onlineChs.push(item.channel);
+              }
+            });
+            setProbeMap(nextMap);
+            setAuthFailed(res.auth_failed);
+            if (onlineChs.length > 0) {
+              setSelectedChannels(onlineChs);
+            }
+          },
+        },
+      );
+      return;
+    }
+
     probeMutation.mutate(
       {
         host: host.trim(),
@@ -337,6 +488,7 @@ export function AddNvrDialog({
 
   const handleScanLan = () => {
     setDiscoverError(null);
+    setSelectedDiscoveredDevice(null);
     discoverOnvif.mutate(
       {},
       {
@@ -358,28 +510,54 @@ export function AddNvrDialog({
   };
 
   const handleSelectDiscoveredDevice = (device: OnvifDiscoveredDevice) => {
+    setSelectedDiscoveredDevice(device);
     setHost(device.host);
-    if (device.port > 0) {
-      setOnvifPortMode("manual");
-      setOnvifManualPort(String(device.port));
-    }
+    setOnvifPortMode("manual");
+    setOnvifManualPort(String(device.port || 80));
+
     const candidateName = (
       device.name ||
       device.hardware ||
       device.hostname ||
       device.host
     ).trim();
-    if (!nvrName.trim() && candidateName) {
+    if ((!nvrName.trim() || nameAutoFilled) && candidateName) {
       setNvrName(candidateName);
+      setNameAutoFilled(true);
     }
     if (prefixEdited && !prefix.trim() && candidateName) {
       setPrefix(slugifyPrefix(candidateName) || "nvr");
     }
-    if (onvifProfilesResult && onvifProfilesResult.host !== device.host) {
+
+    setOnvifProfilesResult(null);
+    setChannelOnvifPaths({});
+    setChannelNames({});
+    setProbeMap({});
+    setAuthFailed(false);
+    setProfilesError(null);
+    setChannelSearch("");
+    setPort("554");
+    fetchProfiles.reset();
+    probeMutation.reset();
+  };
+
+  const handleHostChange = (nextHost: string) => {
+    setHost(nextHost);
+    const trimmed = nextHost.trim();
+    if (selectedDiscoveredDevice && trimmed !== selectedDiscoveredDevice.host) {
+      setSelectedDiscoveredDevice(null);
+    }
+    if (onvifProfilesResult && trimmed !== onvifProfilesResult.host) {
       setOnvifProfilesResult(null);
       setChannelOnvifPaths({});
+      setChannelNames({});
+      setProbeMap({});
+      setAuthFailed(false);
+      setProfilesError(null);
+      setChannelSearch("");
+      fetchProfiles.reset();
+      probeMutation.reset();
     }
-    setProfilesError(null);
   };
 
   const handleFetchOnvifProfiles = () => {
@@ -402,67 +580,82 @@ export function AddNvrDialog({
         onSuccess: (data) => {
           setOnvifProfilesResult(data);
           setProfilesError(null);
+          setChannelSearch("");
           if (data.resolved_port > 0) {
             setOnvifPortMode("manual");
             setOnvifManualPort(String(data.resolved_port));
           }
           setEnableOnvif(true);
 
-          if (data.channels.length > 0) {
-            const nextPaths: Record<number, ChannelOnvifPathInfo> = {};
-            const detectedIndices: number[] = [];
-            let detectedSubstream = false;
+          const nextPaths: Record<number, ChannelOnvifPathInfo> = {};
+          const nextNames: Record<number, string> = {};
+          const detectedIndices: number[] = [];
+          let detectedSubstream = false;
+          let resolvedRtspPort =
+            data.recommended_rtsp_port && data.recommended_rtsp_port > 0
+              ? data.recommended_rtsp_port
+              : null;
 
+          if (data.channels.length > 0) {
             data.channels.forEach((ch: OnvifChannelProfiles, idx: number) => {
-              const chNum =
-                ch.channel_index > 0 ? ch.channel_index : idx + 1;
-              const mainPath = (ch.main_path || "").trim();
-              const subPath = (ch.substream_path || "").trim();
-              if (mainPath || subPath) {
-                nextPaths[chNum] = {
-                  path: mainPath,
-                  substream_path: subPath,
-                };
+              const chNum = ch.channel_index > 0 ? ch.channel_index : idx + 1;
+              const rawMain = (ch.main_path || "").trim();
+              const rawSub = (ch.substream_path || "").trim();
+              const effectiveMain = rawMain || rawSub;
+              const effectiveSub = rawMain ? rawSub : "";
+              const chRtspPort =
+                ch.rtsp_port && ch.rtsp_port > 0
+                  ? ch.rtsp_port
+                  : resolvedRtspPort;
+              if (!resolvedRtspPort && chRtspPort) {
+                resolvedRtspPort = chRtspPort;
               }
+              if (effectiveMain) {
+                nextPaths[chNum] = {
+                  path: effectiveMain,
+                  substream_path: effectiveSub,
+                  rtsp_port: chRtspPort,
+                };
+                if (chNum >= 1 && chNum <= 64) {
+                  detectedIndices.push(chNum);
+                }
+              }
+              if (ch.channel_name?.trim()) {
+                nextNames[chNum] = ch.channel_name.trim();
+              }
+              if (effectiveSub) {
+                detectedSubstream = true;
+              }
+            });
+          } else if (data.recommended_main_path) {
+            const mainPath = data.recommended_main_path.trim();
+            const subPath = (data.recommended_substream_path || "").trim();
+            if (mainPath) {
+              nextPaths[1] = {
+                path: mainPath,
+                substream_path: subPath,
+                rtsp_port: resolvedRtspPort,
+              };
+              detectedIndices.push(1);
               if (subPath) {
                 detectedSubstream = true;
               }
-              if (chNum >= 1 && chNum <= 64) {
-                detectedIndices.push(chNum);
-              }
-            });
-
-            setChannelOnvifPaths(nextPaths);
-            if (detectedIndices.length > 0) {
-              const maxDetected = Math.min(
-                64,
-                Math.max(data.channels.length, ...detectedIndices),
-              );
-              setStartChannel("1");
-              setEndChannel(String(maxDetected));
-              setSelectedChannels(detectedIndices);
-              setProbeMap({});
-              setAuthFailed(false);
             }
-            if (detectedSubstream) {
-              setUseSubstream(true);
-              if (!subPathTemplate.trim() && data.recommended_substream_path) {
-                setSubPathTemplate(data.recommended_substream_path);
-              }
-            }
-            if (!pathTemplate.trim() && data.recommended_main_path) {
-              setPathTemplate(data.recommended_main_path);
-            }
-          } else if (data.recommended_main_path) {
-            setChannelOnvifPaths({});
-            setPathTemplate(data.recommended_main_path);
-            if (data.recommended_substream_path) {
-              setSubPathTemplate(data.recommended_substream_path);
-              setUseSubstream(true);
-            }
-          } else {
-            setChannelOnvifPaths({});
           }
+
+          setChannelOnvifPaths(nextPaths);
+          setChannelNames(nextNames);
+          if (resolvedRtspPort && resolvedRtspPort > 0) {
+            setPort(String(resolvedRtspPort));
+          }
+          if (detectedIndices.length > 0) {
+            setSelectedChannels(detectedIndices);
+            setProbeMap({});
+            setAuthFailed(false);
+          } else {
+            setSelectedChannels([]);
+          }
+          setUseSubstream(detectedSubstream);
         },
         onError: (error) => {
           const status = error.response?.status;
@@ -493,13 +686,23 @@ export function AddNvrDialog({
   };
 
   const resetForm = () => {
+    setConnectionMode("onvif");
     setNvrName("");
+    setNameAutoFilled(false);
     setPrefix("");
     setPrefixEdited(false);
+    setBrandId("hikvision");
     setHost("");
+    setPort("554");
+    setStreamFormat("rtsp");
+    setPathTemplate("/Streaming/Channels/{ch}01");
+    setSubPathTemplate("/Streaming/Channels/{ch}02");
+    setUseSubstream(true);
+    setUsername("admin");
     setPassword("");
     setShowPassword(false);
     setChannelNames({});
+    setChannelSearch("");
     setProbeMap({});
     setAuthFailed(false);
     setEnableGo2rtc(true);
@@ -507,6 +710,7 @@ export function AddNvrDialog({
     setOnvifPortMode("auto");
     setOnvifManualPort("80");
     setDiscoveredDevices([]);
+    setSelectedDiscoveredDevice(null);
     setHasScannedOnvif(false);
     setDiscoverError(null);
     setOnvifProfilesResult(null);
@@ -514,19 +718,30 @@ export function AddNvrDialog({
     setChannelOnvifPaths({});
     discoverOnvif.reset();
     fetchProfiles.reset();
+    probeMutation.reset();
     resetRecordingOverrides();
     applyChannelRange(1, 4);
   };
 
   const canSubmit =
-    nvrName.trim().length > 0 &&
-    host.trim().length > 0 &&
-    pathTemplate.trim().length > 0 &&
-    isPrefixValid &&
-    isPortValid &&
-    (!enableOnvif || onvifPortMode === "auto" || isOnvifPortValid) &&
-    activeSelectedInRange.length > 0 &&
-    !addNvrMutation.isPending;
+    connectionMode === "onvif"
+      ? nvrName.trim().length > 0 &&
+        host.trim().length > 0 &&
+        isPrefixValid &&
+        (!enableOnvif || onvifPortMode === "auto" || isOnvifPortValid) &&
+        activeSelectedChannels.length > 0 &&
+        activeSelectedChannels.every((ch) =>
+          Boolean(channelOnvifPaths[ch]?.path?.trim()),
+        ) &&
+        !addNvrMutation.isPending
+      : nvrName.trim().length > 0 &&
+        host.trim().length > 0 &&
+        pathTemplate.trim().length > 0 &&
+        isPrefixValid &&
+        isPortValid &&
+        (!enableOnvif || onvifPortMode === "auto" || isOnvifPortValid) &&
+        activeSelectedChannels.length > 0 &&
+        !addNvrMutation.isPending;
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
@@ -534,7 +749,60 @@ export function AddNvrDialog({
     if (enableOnvif && onvifPortMode === "manual" && !isOnvifPortValid) {
       return;
     }
-    const sorted = [...activeSelectedInRange].sort((a, b) => a - b);
+    const sorted = [...activeSelectedChannels].sort((a, b) => a - b);
+
+    if (connectionMode === "onvif") {
+      addNvrMutation.mutate(
+        {
+          nvr_name: nvrName.trim(),
+          identifier_prefix: effectivePrefix,
+          brand: "onvif",
+          host: host.trim(),
+          port: isPortValid ? parsedPort : 554,
+          stream_format: "rtsp",
+          path_template: "",
+          substream_path_template: "",
+          use_substream: useSubstream && hasOnvifSubstream,
+          username: username.trim(),
+          password,
+          channels: sorted.map((ch) => {
+            const onvifPaths = channelOnvifPaths[ch];
+            return {
+              channel: ch,
+              name:
+                (channelNames[ch] || "").trim() || `${nvrName.trim()} Ch ${ch}`,
+              identifier: `${effectivePrefix}_ch${ch}`,
+              path: onvifPaths.path,
+              ...(onvifPaths.substream_path
+                ? { substream_path: onvifPaths.substream_path }
+                : {}),
+              ...(onvifPaths.rtsp_port && onvifPaths.rtsp_port > 0
+                ? { port: onvifPaths.rtsp_port }
+                : {}),
+            };
+          }),
+          enable_go2rtc: enableGo2rtc,
+          enable_onvif: enableOnvif,
+          onvif_port:
+            onvifPortMode === "auto" || !isOnvifPortValid
+              ? "auto"
+              : parsedOnvifPort,
+          motion_detector: motionDetector,
+          enable_yolo: enableYolo,
+          trigger_motion_recording:
+            motionDetector !== "none" && triggerMotionRecording,
+          continuous_recording: continuousRecording,
+        },
+        {
+          onSuccess: () => {
+            resetForm();
+            onClose();
+          },
+        },
+      );
+      return;
+    }
+
     addNvrMutation.mutate(
       {
         nvr_name: nvrName.trim(),
@@ -545,22 +813,14 @@ export function AddNvrDialog({
         stream_format: streamFormat,
         path_template: pathTemplate.trim(),
         substream_path_template: subPathTemplate.trim(),
-        use_substream: useSubstream && hasAnySubstreamSource,
+        use_substream: useSubstream && subPathTemplate.trim().length > 0,
         username: username.trim(),
         password,
-        channels: sorted.map((ch) => {
-          const onvifPaths = channelOnvifPaths[ch];
-          return {
-            channel: ch,
-            name:
-              (channelNames[ch] || "").trim() || `${nvrName.trim()} Ch ${ch}`,
-            identifier: `${effectivePrefix}_ch${ch}`,
-            ...(onvifPaths?.path ? { path: onvifPaths.path } : {}),
-            ...(onvifPaths?.substream_path
-              ? { substream_path: onvifPaths.substream_path }
-              : {}),
-          };
-        }),
+        channels: sorted.map((ch) => ({
+          channel: ch,
+          name: (channelNames[ch] || "").trim() || `${nvrName.trim()} Ch ${ch}`,
+          identifier: `${effectivePrefix}_ch${ch}`,
+        })),
         enable_go2rtc: enableGo2rtc,
         enable_onvif: enableOnvif,
         onvif_port:
@@ -607,99 +867,154 @@ export function AddNvrDialog({
         <DialogTitle>Add NVR / DVR (Multi-Channel)</DialogTitle>
         <DialogContent dividers>
           <Stack spacing={2}>
-            <Stack spacing={1}>
-              <Stack
-                direction="row"
-                spacing={1}
-                alignItems="center"
-                justifyContent="space-between"
-                flexWrap="wrap"
-                useFlexGap
-              >
-                <Typography variant="subtitle2">
-                  NVR / DVR Connection &amp; ONVIF Discovery
-                </Typography>
-                <Button
-                  variant="outlined"
-                  size="small"
-                  onClick={handleScanLan}
-                  disabled={discoverOnvif.isPending}
-                  startIcon={
-                    discoverOnvif.isPending ? (
-                      <CircularProgress size={14} />
-                    ) : (
-                      <Search size={16} />
-                    )
-                  }
+            <ToggleButtonGroup
+              value={connectionMode}
+              exclusive
+              size="small"
+              fullWidth
+              color="primary"
+              aria-label="NVR connection mode"
+              onChange={handleConnectionModeChange}
+              sx={{
+                "& .MuiToggleButton-root": {
+                  textTransform: "none",
+                  fontWeight: 600,
+                },
+              }}
+            >
+              <ToggleButton value="onvif">ONVIF</ToggleButton>
+              <ToggleButton value="manual">Manual RTSP</ToggleButton>
+            </ToggleButtonGroup>
+
+            {connectionMode === "onvif" ? (
+              <Stack spacing={1}>
+                <Stack
+                  direction="row"
+                  spacing={1}
+                  alignItems="center"
+                  justifyContent="space-between"
+                  flexWrap="wrap"
+                  useFlexGap
                 >
-                  {discoverOnvif.isPending
-                    ? "Scanning LAN..."
-                    : "Scan LAN (ONVIF)"}
-                </Button>
-              </Stack>
-
-              {discoverError ? (
-                <Alert severity="error" onClose={() => setDiscoverError(null)}>
-                  {discoverError}
-                </Alert>
-              ) : null}
-
-              {hasScannedOnvif && discoveredDevices.length === 0 ? (
-                <Alert severity="info">
-                  No ONVIF devices responded on the local network. Enter the NVR
-                  / DVR Host / IP manually below to probe channels or fetch
-                  ONVIF profiles.
-                </Alert>
-              ) : null}
-
-              {discoveredDevices.length > 0 ? (
-                <Box
-                  sx={{
-                    p: 1.25,
-                    borderRadius: 1,
-                    border: 1,
-                    borderColor: "divider",
-                    bgcolor: "action.hover",
-                  }}
-                >
-                  <Typography
-                    variant="caption"
-                    color="text.secondary"
-                    sx={{ display: "block", mb: 0.75 }}
-                  >
-                    Discovered ONVIF devices ({discoveredDevices.length}) —
-                    click a device to auto-fill:
+                  <Typography variant="subtitle2">
+                    NVR / DVR Connection &amp; ONVIF Discovery
                   </Typography>
-                  <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
-                    {discoveredDevices.map((device) => {
-                      const isSelected =
-                        host.trim() === device.host &&
-                        onvifPortMode === "manual" &&
-                        onvifManualPort === String(device.port);
-                      return (
-                        <Chip
-                          key={`${device.host}:${device.port}`}
-                          label={formatDeviceChipLabel(device)}
-                          clickable
-                          size="small"
-                          color={isSelected ? "primary" : "default"}
-                          variant={isSelected ? "filled" : "outlined"}
-                          onClick={() => handleSelectDiscoveredDevice(device)}
-                        />
+                  <Button
+                    variant="outlined"
+                    size="small"
+                    onClick={handleScanLan}
+                    disabled={discoverOnvif.isPending}
+                    startIcon={
+                      discoverOnvif.isPending ? (
+                        <CircularProgress size={14} />
+                      ) : (
+                        <Search size={16} />
+                      )
+                    }
+                  >
+                    {discoverOnvif.isPending
+                      ? "Scanning LAN..."
+                      : "Scan LAN (ONVIF)"}
+                  </Button>
+                </Stack>
+
+                {discoverError ? (
+                  <Alert
+                    severity="error"
+                    onClose={() => setDiscoverError(null)}
+                  >
+                    {discoverError}
+                  </Alert>
+                ) : null}
+
+                {hasScannedOnvif && discoveredDevices.length === 0 ? (
+                  <Alert severity="info">
+                    No ONVIF devices responded on the local network. Enter the
+                    NVR / DVR Host / IP manually below to fetch ONVIF profiles,
+                    or switch to Manual RTSP.
+                  </Alert>
+                ) : null}
+
+                {discoveredDevices.length > 0 ? (
+                  <Autocomplete<OnvifDiscoveredDevice>
+                    size="small"
+                    options={discoveredDevices}
+                    value={selectedDiscoveredDevice}
+                    onChange={(_event, nextDevice) => {
+                      if (nextDevice) {
+                        handleSelectDiscoveredDevice(nextDevice);
+                      } else {
+                        setSelectedDiscoveredDevice(null);
+                      }
+                    }}
+                    isOptionEqualToValue={(option, value) =>
+                      option.host === value.host && option.port === value.port
+                    }
+                    getOptionLabel={formatDiscoveredDeviceLabel}
+                    filterOptions={(options, { inputValue }) => {
+                      const q = inputValue.trim().toLowerCase();
+                      if (
+                        !q ||
+                        (selectedDiscoveredDevice &&
+                          q ===
+                            formatDiscoveredDeviceLabel(
+                              selectedDiscoveredDevice,
+                            ).toLowerCase())
+                      ) {
+                        return options;
+                      }
+                      return options.filter((dev) =>
+                        [
+                          dev.host,
+                          dev.name ?? "",
+                          dev.hardware ?? "",
+                          dev.hostname ?? "",
+                          dev.location ?? "",
+                          String(dev.port),
+                        ].some((field) => field.toLowerCase().includes(q)),
                       );
-                    })}
-                  </Stack>
-                </Box>
-              ) : null}
-            </Stack>
+                    }}
+                    renderOption={(optionProps, option) =>
+                      createElement(
+                        "li",
+                        optionProps,
+                        <Stack spacing={0.15} sx={{ py: 0.25 }}>
+                          <Typography variant="body2" fontWeight={500}>
+                            {(
+                              option.name ||
+                              option.hardware ||
+                              option.host
+                            ).trim()}
+                          </Typography>
+                          <Typography variant="caption" color="text.secondary">
+                            {`IP: ${option.host} · ONVIF port ${option.port}${option.hardware ? ` · ${option.hardware}` : ""}`}
+                          </Typography>
+                        </Stack>,
+                      )
+                    }
+                    renderInput={(params) => (
+                      <TextField
+                        {...params}
+                        label={`Discovered ONVIF Devices (${discoveredDevices.length})`}
+                        placeholder="Search by IP, name, or model..."
+                        size="small"
+                      />
+                    )}
+                  />
+                ) : null}
+              </Stack>
+            ) : null}
 
             <Grid container spacing={2}>
               <Grid size={{ xs: 12, sm: 6 }}>
                 <TextField
                   label="NVR / DVR Name"
-                  placeholder="e.g. Office Hikvision NVR"
+                  placeholder="e.g. Office NVR"
                   value={nvrName}
-                  onChange={(e) => setNvrName(e.target.value)}
+                  onChange={(e) => {
+                    setNvrName(e.target.value);
+                    setNameAutoFilled(false);
+                  }}
                   fullWidth
                   required
                   autoFocus
@@ -726,65 +1041,77 @@ export function AddNvrDialog({
                 />
               </Grid>
 
-              <Grid size={{ xs: 12 }}>
-                <TextField
-                  select
-                  label="NVR / DVR Company (Brand Preset)"
-                  value={brandId}
-                  onChange={(e) => handleBrandChange(e.target.value)}
-                  fullWidth
-                  size="small"
-                  helperText={activePreset?.notes}
-                >
-                  {presets.map((preset) => (
-                    <MenuItem key={preset.id} value={preset.id}>
-                      {preset.label}
-                    </MenuItem>
-                  ))}
-                </TextField>
-              </Grid>
+              {connectionMode === "manual" ? (
+                <Grid size={{ xs: 12 }}>
+                  <TextField
+                    select
+                    label="NVR / DVR Company (Brand Preset)"
+                    value={brandId}
+                    onChange={(e) => handleBrandChange(e.target.value)}
+                    fullWidth
+                    size="small"
+                    helperText={activePreset?.notes}
+                  >
+                    {presets.map((preset) => (
+                      <MenuItem key={preset.id} value={preset.id}>
+                        {preset.label}
+                      </MenuItem>
+                    ))}
+                  </TextField>
+                </Grid>
+              ) : null}
 
-              <Grid size={{ xs: 12, sm: 6 }}>
+              <Grid
+                size={{
+                  xs: 12,
+                  sm: connectionMode === "onvif" ? 12 : 6,
+                }}
+              >
                 <TextField
                   label="NVR Host / IP Address"
                   placeholder="e.g. 192.168.1.100"
                   value={host}
-                  onChange={(e) => setHost(e.target.value)}
+                  onChange={(e) => handleHostChange(e.target.value)}
                   fullWidth
                   required
                   size="small"
                 />
               </Grid>
-              <Grid size={{ xs: 6, sm: 3 }}>
-                <TextField
-                  label="Port"
-                  type="number"
-                  value={port}
-                  onChange={(e) => setPort(e.target.value)}
-                  fullWidth
-                  required
-                  size="small"
-                  error={!isPortValid}
-                />
-              </Grid>
-              <Grid size={{ xs: 6, sm: 3 }}>
-                <TextField
-                  select
-                  label="Format"
-                  value={streamFormat}
-                  onChange={(e) =>
-                    setStreamFormat(
-                      e.target.value as BulkNvrPayload["stream_format"],
-                    )
-                  }
-                  fullWidth
-                  size="small"
-                >
-                  <MenuItem value="rtsp">RTSP</MenuItem>
-                  <MenuItem value="rtmp">RTMP</MenuItem>
-                  <MenuItem value="mjpeg">MJPEG</MenuItem>
-                </TextField>
-              </Grid>
+
+              {connectionMode === "manual" ? (
+                <>
+                  <Grid size={{ xs: 6, sm: 3 }}>
+                    <TextField
+                      label="Port"
+                      type="number"
+                      value={port}
+                      onChange={(e) => setPort(e.target.value)}
+                      fullWidth
+                      required
+                      size="small"
+                      error={!isPortValid}
+                    />
+                  </Grid>
+                  <Grid size={{ xs: 6, sm: 3 }}>
+                    <TextField
+                      select
+                      label="Format"
+                      value={streamFormat}
+                      onChange={(e) =>
+                        setStreamFormat(
+                          e.target.value as BulkNvrPayload["stream_format"],
+                        )
+                      }
+                      fullWidth
+                      size="small"
+                    >
+                      <MenuItem value="rtsp">RTSP</MenuItem>
+                      <MenuItem value="rtmp">RTMP</MenuItem>
+                      <MenuItem value="mjpeg">MJPEG</MenuItem>
+                    </TextField>
+                  </Grid>
+                </>
+              ) : null}
 
               <Grid size={{ xs: 12, sm: 6 }}>
                 <TextField
@@ -827,27 +1154,31 @@ export function AddNvrDialog({
                 />
               </Grid>
 
-              <Grid size={{ xs: 12, sm: 6 }}>
-                <TextField
-                  label="Main Stream Path Template"
-                  value={pathTemplate}
-                  onChange={(e) => setPathTemplate(e.target.value)}
-                  fullWidth
-                  required
-                  size="small"
-                  helperText="Use {ch} (1, 2...) or {ch:02d} (01, 02...)"
-                />
-              </Grid>
-              <Grid size={{ xs: 12, sm: 6 }}>
-                <TextField
-                  label="Substream Path Template (Optional)"
-                  value={subPathTemplate}
-                  onChange={(e) => setSubPathTemplate(e.target.value)}
-                  fullWidth
-                  size="small"
-                  helperText="Recommended for 8/16/32-channel NVRs"
-                />
-              </Grid>
+              {connectionMode === "manual" ? (
+                <>
+                  <Grid size={{ xs: 12, sm: 6 }}>
+                    <TextField
+                      label="Main Stream Path Template"
+                      value={pathTemplate}
+                      onChange={(e) => setPathTemplate(e.target.value)}
+                      fullWidth
+                      required
+                      size="small"
+                      helperText="Use {ch} (1, 2...) or {ch:02d} (01, 02...)"
+                    />
+                  </Grid>
+                  <Grid size={{ xs: 12, sm: 6 }}>
+                    <TextField
+                      label="Substream Path Template (Optional)"
+                      value={subPathTemplate}
+                      onChange={(e) => setSubPathTemplate(e.target.value)}
+                      fullWidth
+                      size="small"
+                      helperText="Recommended for 8/16/32-channel NVRs"
+                    />
+                  </Grid>
+                </>
+              ) : null}
 
               <Grid
                 size={{
@@ -901,7 +1232,7 @@ export function AddNvrDialog({
                 }}
               >
                 <Typography variant="caption" color="text.secondary">
-                  Ch {parsedStart} Preview: {previewUrl}
+                  Ch {previewSampleChannel} Preview: {previewUrl}
                 </Typography>
               </Box>
             ) : null}
@@ -909,88 +1240,134 @@ export function AddNvrDialog({
             <Divider />
 
             <Stack spacing={1.5}>
-              <Stack
-                direction={{ xs: "column", sm: "row" }}
-                spacing={1.5}
-                alignItems={{ xs: "stretch", sm: "center" }}
-                justifyContent="space-between"
-              >
+              {connectionMode === "onvif" ? (
                 <Stack
-                  direction="row"
-                  spacing={1}
-                  alignItems="center"
-                  flexWrap="wrap"
+                  direction={{ xs: "column", sm: "row" }}
+                  spacing={1.5}
+                  alignItems={{ xs: "stretch", sm: "center" }}
+                  justifyContent="space-between"
                 >
-                  <Typography variant="subtitle2">Channels:</Typography>
-                  {CHANNEL_COUNT_PRESETS.map((count) => (
-                    <Chip
-                      key={count}
-                      label={`${count} ch`}
-                      size="small"
-                      color={
-                        parsedStart === 1 && parsedEnd === count
-                          ? "primary"
-                          : "default"
-                      }
-                      onClick={() => applyChannelRange(1, count)}
-                    />
-                  ))}
-                  <TextField
-                    label="From"
-                    type="number"
-                    size="small"
-                    value={startChannel}
-                    onChange={(e) => {
-                      const val = Number.parseInt(e.target.value, 10);
-                      setStartChannel(e.target.value);
-                      if (Number.isInteger(val) && val >= 1 && val <= 64) {
-                        applyChannelRange(val, Math.max(val, parsedEnd));
-                      }
-                    }}
-                    sx={{ width: 76 }}
-                  />
-                  <TextField
-                    label="To"
-                    type="number"
-                    size="small"
-                    value={endChannel}
-                    onChange={(e) => {
-                      const val = Number.parseInt(e.target.value, 10);
-                      setEndChannel(e.target.value);
-                      if (
-                        Number.isInteger(val) &&
-                        val >= parsedStart &&
-                        val <= 64
-                      ) {
-                        applyChannelRange(parsedStart, val);
-                      }
-                    }}
-                    sx={{ width: 76 }}
-                  />
-                </Stack>
+                  <Typography variant="subtitle2">
+                    {channelList.length > 0
+                      ? `Detected Channels (${channelList.length})`
+                      : "ONVIF Channel Discovery"}
+                  </Typography>
 
-                <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
-                  <Tooltip title="Stream through ONVIF: auto-detect per-channel main & substream RTSP paths and resolve ONVIF port">
-                    <span>
-                      <Button
-                        variant="outlined"
+                  <Stack
+                    direction="row"
+                    spacing={1}
+                    alignItems="center"
+                    sx={{ flexShrink: 0 }}
+                  >
+                    <Tooltip title="Stream through ONVIF: auto-detect per-channel main & substream RTSP paths, OSD camera names, and ONVIF port">
+                      <span>
+                        <Button
+                          variant="outlined"
+                          size="small"
+                          startIcon={
+                            fetchProfiles.isPending ? (
+                              <CircularProgress size={14} />
+                            ) : (
+                              <Renew size={16} />
+                            )
+                          }
+                          disabled={!host.trim() || fetchProfiles.isPending}
+                          onClick={handleFetchOnvifProfiles}
+                          sx={{ whiteSpace: "nowrap", flexShrink: 0 }}
+                        >
+                          {fetchProfiles.isPending
+                            ? "Fetching Profiles..."
+                            : "Fetch ONVIF Profiles"}
+                        </Button>
+                      </span>
+                    </Tooltip>
+                    <Button
+                      variant="outlined"
+                      size="small"
+                      startIcon={
+                        probeMutation.isPending ? (
+                          <CircularProgress size={14} />
+                        ) : (
+                          <Renew size={16} />
+                        )
+                      }
+                      disabled={!canProbe}
+                      onClick={handleProbe}
+                      sx={{ whiteSpace: "nowrap", flexShrink: 0 }}
+                    >
+                      {probeMutation.isPending
+                        ? "Probing..."
+                        : "Probe Online Channels"}
+                    </Button>
+                  </Stack>
+                </Stack>
+              ) : (
+                <Stack
+                  direction={{ xs: "column", sm: "row" }}
+                  spacing={1.5}
+                  alignItems={{ xs: "stretch", sm: "center" }}
+                  justifyContent="space-between"
+                >
+                  <Stack
+                    direction="row"
+                    spacing={0.75}
+                    alignItems="center"
+                    flexWrap={{ xs: "wrap", sm: "nowrap" }}
+                    useFlexGap
+                  >
+                    <Typography
+                      variant="subtitle2"
+                      sx={{ whiteSpace: "nowrap" }}
+                    >
+                      Channels:
+                    </Typography>
+                    {CHANNEL_COUNT_PRESETS.map((count) => (
+                      <Chip
+                        key={count}
+                        label={`${count} ch`}
                         size="small"
-                        startIcon={
-                          fetchProfiles.isPending ? (
-                            <CircularProgress size={14} />
-                          ) : (
-                            <Renew size={16} />
-                          )
+                        color={
+                          parsedStart === 1 && parsedEnd === count
+                            ? "primary"
+                            : "default"
                         }
-                        disabled={!host.trim() || fetchProfiles.isPending}
-                        onClick={handleFetchOnvifProfiles}
-                      >
-                        {fetchProfiles.isPending
-                          ? "Fetching Profiles..."
-                          : "Fetch ONVIF Profiles"}
-                      </Button>
-                    </span>
-                  </Tooltip>
+                        onClick={() => applyChannelRange(1, count)}
+                      />
+                    ))}
+                    <TextField
+                      label="From"
+                      type="number"
+                      size="small"
+                      value={startChannel}
+                      onChange={(e) => {
+                        const val = Number.parseInt(e.target.value, 10);
+                        setStartChannel(e.target.value);
+                        if (Number.isInteger(val) && val >= 1 && val <= 64) {
+                          applyChannelRange(val, Math.max(val, parsedEnd));
+                        }
+                      }}
+                      sx={{ width: 68, flexShrink: 0 }}
+                    />
+                    <TextField
+                      label="To"
+                      type="number"
+                      size="small"
+                      value={endChannel}
+                      onChange={(e) => {
+                        const val = Number.parseInt(e.target.value, 10);
+                        setEndChannel(e.target.value);
+                        if (
+                          Number.isInteger(val) &&
+                          val >= parsedStart &&
+                          val <= 64
+                        ) {
+                          applyChannelRange(parsedStart, val);
+                        }
+                      }}
+                      sx={{ width: 68, flexShrink: 0 }}
+                    />
+                  </Stack>
+
                   <Button
                     variant="outlined"
                     size="small"
@@ -1003,27 +1380,30 @@ export function AddNvrDialog({
                     }
                     disabled={!canProbe}
                     onClick={handleProbe}
+                    sx={{ whiteSpace: "nowrap", flexShrink: 0 }}
                   >
                     {probeMutation.isPending
                       ? "Probing..."
                       : "Probe Online Channels"}
                   </Button>
                 </Stack>
-              </Stack>
+              )}
 
-              {profilesError ? (
+              {connectionMode === "onvif" && profilesError ? (
                 <Alert severity="error" onClose={() => setProfilesError(null)}>
                   {profilesError}
                 </Alert>
               ) : null}
 
-              {onvifProfilesResult ? (
+              {connectionMode === "onvif" && onvifProfilesResult ? (
                 onvifProfilesResult.channels.length > 0 ||
                 onvifProfilesResult.recommended_main_path ? (
                   <Alert severity="success">
                     Resolved ONVIF port: {onvifProfilesResult.resolved_port}
                     {onvifDeviceSummary ? ` · ${onvifDeviceSummary}` : ""}
-                    {onvifProfilesResult.ptz_supported ? " · PTZ supported" : ""}
+                    {onvifProfilesResult.ptz_supported
+                      ? " · PTZ supported"
+                      : ""}
                     {onvifProfilesResult.channels.length > 0
                       ? ` · ${onvifProfilesResult.channels.length} channel${onvifProfilesResult.channels.length === 1 ? "" : "s"} mapped via ONVIF`
                       : " · Applied recommended RTSP paths from ONVIF"}
@@ -1031,8 +1411,8 @@ export function AddNvrDialog({
                 ) : (
                   <Alert severity="warning">
                     Connected on ONVIF port {onvifProfilesResult.resolved_port},
-                    but no RTSP media profiles were returned. Enter the stream
-                    templates manually above.
+                    but no RTSP media profiles were returned. Switch to Manual
+                    RTSP to enter stream templates manually.
                   </Alert>
                 )
               ) : null}
@@ -1049,180 +1429,242 @@ export function AddNvrDialog({
                   Found {onlineCount} online channel
                   {onlineCount === 1 ? "" : "s"} out of {probedCount} probed.
                   {onlineCount === 0
-                    ? " Try a different Brand Preset or verify the NVR IP/port."
+                    ? connectionMode === "onvif"
+                      ? " Verify the NVR IP, credentials, or ONVIF paths."
+                      : " Try a different Brand Preset or verify the NVR IP/port."
                     : " Online channels have been auto-selected below."}
                 </Alert>
               ) : null}
 
-              <Stack direction="row" spacing={1} alignItems="center">
-                <Button
-                  size="small"
-                  onClick={() => setSelectedChannels(rangeChannels)}
-                >
-                  Select All ({rangeChannels.length})
-                </Button>
-                {onlineCount > 0 ? (
-                  <Button
+              {connectionMode === "onvif" &&
+              channelList.length === 0 &&
+              !onvifProfilesResult ? (
+                <Alert severity="info">
+                  Click &quot;Fetch ONVIF Profiles&quot; above to detect NVR
+                  channels, RTSP paths, and OSD camera names, or switch to
+                  Manual RTSP.
+                </Alert>
+              ) : null}
+
+              {channelList.length > 0 ? (
+                <>
+                  <TextField
                     size="small"
-                    onClick={() =>
-                      setSelectedChannels(
-                        Object.values(probeMap)
-                          .filter((r) => r.status === "online")
-                          .map((r) => r.channel),
-                      )
-                    }
+                    fullWidth
+                    label="Search Channels"
+                    placeholder="Filter by channel #, camera name, or stream path..."
+                    value={channelSearch}
+                    onChange={(e) => setChannelSearch(e.target.value)}
+                    slotProps={{
+                      input: {
+                        startAdornment: (
+                          <InputAdornment position="start">
+                            <Search size={16} />
+                          </InputAdornment>
+                        ),
+                        endAdornment: channelSearch ? (
+                          <InputAdornment position="end">
+                            <IconButton
+                              aria-label="Clear channel search"
+                              size="small"
+                              onClick={() => setChannelSearch("")}
+                              edge="end"
+                            >
+                              <Close size={14} />
+                            </IconButton>
+                          </InputAdornment>
+                        ) : undefined,
+                      },
+                    }}
+                  />
+
+                  <Stack direction="row" spacing={1} alignItems="center">
+                    <Button
+                      size="small"
+                      onClick={() => setSelectedChannels(channelList)}
+                    >
+                      Select All ({channelList.length})
+                    </Button>
+                    {onlineCount > 0 ? (
+                      <Button
+                        size="small"
+                        onClick={() =>
+                          setSelectedChannels(
+                            Object.values(probeMap)
+                              .filter((r) => r.status === "online")
+                              .map((r) => r.channel),
+                          )
+                        }
+                      >
+                        Select Online ({onlineCount})
+                      </Button>
+                    ) : null}
+                    <Button
+                      size="small"
+                      onClick={() => setSelectedChannels([])}
+                    >
+                      Clear
+                    </Button>
+                  </Stack>
+
+                  <Box
+                    sx={{
+                      maxHeight: 220,
+                      overflowY: "auto",
+                      border: 1,
+                      borderColor: "divider",
+                      borderRadius: 1,
+                      p: 1,
+                    }}
                   >
-                    Select Online ({onlineCount})
-                  </Button>
-                ) : null}
-                <Button size="small" onClick={() => setSelectedChannels([])}>
-                  Clear
-                </Button>
-              </Stack>
+                    {filteredChannels.length === 0 ? (
+                      <Typography
+                        variant="body2"
+                        color="text.secondary"
+                        sx={{ py: 2, textAlign: "center" }}
+                      >
+                        No channels match your search.
+                      </Typography>
+                    ) : (
+                      <Grid container spacing={1}>
+                        {filteredChannels.map((ch) => {
+                          const chId = `${effectivePrefix}_ch${ch}`;
+                          const alreadyExists = existingSet.has(chId);
+                          const checked =
+                            !alreadyExists && selectedChannels.includes(ch);
+                          const probe = probeMap[ch];
+                          const onvifChannelPaths =
+                            connectionMode === "onvif"
+                              ? channelOnvifPaths[ch]
+                              : undefined;
+                          const defaultLabel = nvrName.trim()
+                            ? `${nvrName.trim()} Ch ${ch}`
+                            : `Channel ${ch}`;
 
-              <Box
-                sx={{
-                  maxHeight: 220,
-                  overflowY: "auto",
-                  border: 1,
-                  borderColor: "divider",
-                  borderRadius: 1,
-                  p: 1,
-                }}
-              >
-                <Grid container spacing={1}>
-                  {rangeChannels.map((ch) => {
-                    const chId = `${effectivePrefix}_ch${ch}`;
-                    const alreadyExists = existingSet.has(chId);
-                    const checked =
-                      !alreadyExists && selectedChannels.includes(ch);
-                    const probe = probeMap[ch];
-                    const onvifChannelPaths = channelOnvifPaths[ch];
-                    const defaultLabel = nvrName.trim()
-                      ? `${nvrName.trim()} Ch ${ch}`
-                      : `Channel ${ch}`;
-
-                    return (
-                      <Grid size={{ xs: 12, sm: 6 }} key={ch}>
-                        <Stack
-                          spacing={0.25}
-                          sx={{
-                            p: 0.5,
-                            borderRadius: 1,
-                            bgcolor: checked
-                              ? "action.selected"
-                              : "transparent",
-                          }}
-                        >
-                          <Stack
-                            direction="row"
-                            spacing={1}
-                            alignItems="center"
-                          >
-                            <Checkbox
-                              size="small"
-                              checked={checked}
-                              disabled={alreadyExists}
-                              onChange={() => toggleChannel(ch)}
-                              slotProps={{
-                                input: {
-                                  "aria-label": `Select channel ${ch}`,
-                                },
-                              }}
-                            />
-                            <TextField
-                              size="small"
-                              variant="standard"
-                              disabled={alreadyExists}
-                              placeholder={defaultLabel}
-                              value={channelNames[ch] ?? ""}
-                              onChange={(e) =>
-                                setChannelNames((prev) => ({
-                                  ...prev,
-                                  [ch]: e.target.value,
-                                }))
-                              }
-                              sx={{ flexGrow: 1 }}
-                            />
-                            {alreadyExists ? (
-                              <Chip label="Exists" size="small" />
-                            ) : (
+                          return (
+                            <Grid size={{ xs: 12, sm: 6 }} key={ch}>
                               <Stack
-                                direction="row"
-                                spacing={0.5}
-                                alignItems="center"
+                                spacing={0.25}
+                                sx={{
+                                  p: 0.5,
+                                  borderRadius: 1,
+                                  bgcolor: checked
+                                    ? "action.selected"
+                                    : "transparent",
+                                }}
                               >
-                                {onvifChannelPaths?.path ? (
-                                  <Tooltip
-                                    title={
-                                      onvifChannelPaths.substream_path
-                                        ? `Main: ${onvifChannelPaths.path} | Sub: ${onvifChannelPaths.substream_path}`
-                                        : `Main: ${onvifChannelPaths.path}`
-                                    }
-                                  >
-                                    <Chip
-                                      size="small"
-                                      color="info"
-                                      variant="outlined"
-                                      label={
-                                        onvifChannelPaths.substream_path
-                                          ? "ONVIF Main+Sub"
-                                          : "ONVIF RTSP"
-                                      }
-                                    />
-                                  </Tooltip>
-                                ) : null}
-                                {probe ? (
-                                  <Chip
+                                <Stack
+                                  direction="row"
+                                  spacing={1}
+                                  alignItems="center"
+                                >
+                                  <Checkbox
                                     size="small"
-                                    color={
-                                      probe.status === "online"
-                                        ? "success"
-                                        : probe.status === "auth_error"
-                                          ? "error"
-                                          : "default"
-                                    }
-                                    label={
-                                      probe.status === "online"
-                                        ? probe.width && probe.height
-                                          ? `${probe.width}x${probe.height}`
-                                          : "Online"
-                                        : probe.status === "auth_error"
-                                          ? "401"
-                                          : "Offline"
-                                    }
+                                    checked={checked}
+                                    disabled={alreadyExists}
+                                    onChange={() => toggleChannel(ch)}
+                                    slotProps={{
+                                      input: {
+                                        "aria-label": `Select channel ${ch}`,
+                                      },
+                                    }}
                                   />
-                                ) : !onvifChannelPaths?.path ? (
+                                  <TextField
+                                    size="small"
+                                    variant="standard"
+                                    disabled={alreadyExists}
+                                    placeholder={defaultLabel}
+                                    value={channelNames[ch] ?? ""}
+                                    onChange={(e) =>
+                                      setChannelNames((prev) => ({
+                                        ...prev,
+                                        [ch]: e.target.value,
+                                      }))
+                                    }
+                                    sx={{ flexGrow: 1 }}
+                                  />
+                                  {alreadyExists ? (
+                                    <Chip label="Exists" size="small" />
+                                  ) : (
+                                    <Stack
+                                      direction="row"
+                                      spacing={0.5}
+                                      alignItems="center"
+                                    >
+                                      {onvifChannelPaths?.path ? (
+                                        <Tooltip
+                                          title={
+                                            onvifChannelPaths.substream_path
+                                              ? `Main: ${onvifChannelPaths.path} | Sub: ${onvifChannelPaths.substream_path}`
+                                              : `Main: ${onvifChannelPaths.path}`
+                                          }
+                                        >
+                                          <Chip
+                                            size="small"
+                                            color="info"
+                                            variant="outlined"
+                                            label={
+                                              onvifChannelPaths.substream_path
+                                                ? "ONVIF Main+Sub"
+                                                : "ONVIF RTSP"
+                                            }
+                                          />
+                                        </Tooltip>
+                                      ) : null}
+                                      {probe ? (
+                                        <Chip
+                                          size="small"
+                                          color={
+                                            probe.status === "online"
+                                              ? "success"
+                                              : probe.status === "auth_error"
+                                                ? "error"
+                                                : "default"
+                                          }
+                                          label={
+                                            probe.status === "online"
+                                              ? probe.width && probe.height
+                                                ? `${probe.width}x${probe.height}`
+                                                : "Online"
+                                              : probe.status === "auth_error"
+                                                ? "401"
+                                                : "Offline"
+                                          }
+                                        />
+                                      ) : !onvifChannelPaths?.path ? (
+                                        <Typography
+                                          variant="caption"
+                                          color="text.secondary"
+                                        >
+                                          Ch {ch}
+                                        </Typography>
+                                      ) : null}
+                                    </Stack>
+                                  )}
+                                </Stack>
+                                {onvifChannelPaths?.path ? (
                                   <Typography
                                     variant="caption"
                                     color="text.secondary"
+                                    noWrap
+                                    sx={{ pl: 4.5 }}
+                                    title={onvifChannelPaths.path}
                                   >
-                                    Ch {ch}
+                                    {onvifChannelPaths.path}
+                                    {onvifChannelPaths.substream_path
+                                      ? ` · Sub: ${onvifChannelPaths.substream_path}`
+                                      : ""}
                                   </Typography>
                                 ) : null}
                               </Stack>
-                            )}
-                          </Stack>
-                          {onvifChannelPaths?.path ? (
-                            <Typography
-                              variant="caption"
-                              color="text.secondary"
-                              noWrap
-                              sx={{ pl: 4.5 }}
-                              title={onvifChannelPaths.path}
-                            >
-                              {onvifChannelPaths.path}
-                              {onvifChannelPaths.substream_path
-                                ? ` · Sub: ${onvifChannelPaths.substream_path}`
-                                : ""}
-                            </Typography>
-                          ) : null}
-                        </Stack>
+                            </Grid>
+                          );
+                        })}
                       </Grid>
-                    );
-                  })}
-                </Grid>
-              </Box>
+                    )}
+                  </Box>
+                </>
+              ) : null}
             </Stack>
 
             <Divider />
@@ -1367,7 +1809,7 @@ export function AddNvrDialog({
           <Button type="submit" variant="contained" disabled={!canSubmit}>
             {addNvrMutation.isPending
               ? "Adding Channels..."
-              : `Add ${activeSelectedInRange.length} Channel${activeSelectedInRange.length === 1 ? "" : "s"}`}
+              : `Add ${activeSelectedChannels.length} Channel${activeSelectedChannels.length === 1 ? "" : "s"}`}
           </Button>
         </DialogActions>
       </form>
