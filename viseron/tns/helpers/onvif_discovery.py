@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import os
 import re
@@ -41,8 +42,82 @@ LOGGER = logging.getLogger(__name__)
 
 DEFAULT_ONVIF_PORTS: tuple[int, ...] = (80, 8000, 8080, 8899)
 _MAX_PORT = 65535
+_MAX_NVR_CHANNELS = 64
+_STREAM_ROLE_MAIN = 2
+_STREAM_ROLE_NEUTRAL = 1
+_STREAM_ROLE_SUB = 0
 _CAMERA_ID_RE = re.compile(r"^[a-z0-9_]+$")
 _HTTP_401_RE = re.compile(r"\b40[13]\b")
+_SUB_WORD_RE = re.compile(r"(?:^|[^a-z])sub(?:\d*|[^a-z]|$)")
+_SUB_ALT_WORD_RE = re.compile(
+    r"(?:^|[^a-z])(?:third|minor|mobile)(?:stream|\d*|[^a-z]|$)"
+)
+_MAIN_WORD_RE = re.compile(r"(?:^|[^a-z])main(?:\d*|[^a-z]|$)")
+_SUB_PATH_RE = re.compile(
+    r"(?:"
+    r"/s[1-9]\d*(?:/|$|\?)"
+    r"|[?&]subtype=[1-9]\d*\b"
+    r"|/streaming/channels/\d+0[2-9](?:/|$|\?)"
+    r"|streamtype=sub\b"
+    r"|_sub(?:/|$|\?)"
+    r"|/sub(?:/|$|\?)"
+    r"|/ch\d+/[1-9]\d*(?:/|$|\?)"
+    r"|/stream[2-9]\d*(?:/|\?|$)"
+    r")"
+)
+_MAIN_PATH_RE = re.compile(
+    r"(?:"
+    r"/s0(?:/|$|\?)"
+    r"|[?&]subtype=0\b"
+    r"|/streaming/channels/\d+01(?:/|$|\?)"
+    r"|streamtype=main\b"
+    r"|_main(?:/|$|\?)"
+    r"|/main(?:/|$|\?)"
+    r"|/ch\d+/0(?:/|$|\?)"
+    r"|/stream1(?:/|\?|$)"
+    r")"
+)
+_VSC_CHANNEL_NAME_RE = re.compile(r"(?:channel|chan|ch)[ _-]*(\d+)", re.IGNORECASE)
+_TRAILING_DIGITS_RE = re.compile(r"(\d+)$")
+_PATH_CHANNEL_RES: tuple[re.Pattern[str], ...] = (
+    re.compile(r"/unicast/c(\d+)/", re.IGNORECASE),
+    re.compile(r"[?&](?:channel|ch)=(\d+)", re.IGNORECASE),
+    re.compile(r"/streaming/channels/(\d+)0\d(?:/|\?|$)", re.IGNORECASE),
+    re.compile(r"/ch(?:id=)?(\d+)(?:/|&|\?|$)", re.IGNORECASE),
+)
+_SOURCE_TOKEN_CH_RE = re.compile(
+    r"(?:video_?source|channel|ch|vs)[ _-]*(\d+)", re.IGNORECASE
+)
+_DIGITS_RE = re.compile(r"\d+")
+_OSD_STRFTIME_RE = re.compile(r"%[YmdHMSyIpaAbB]")
+_OSD_FORMAT_RE = re.compile(
+    r"\b(?:"
+    r"y{2,4}[-/.]m{1,2}[-/.]d{1,2}"
+    r"|d{1,2}[-/.]m{1,2}[-/.]y{2,4}"
+    r"|m{1,2}[-/.]d{1,2}[-/.]y{2,4}"
+    r"|h{1,2}:m{2}(?::s{2})?"
+    r")\b",
+    re.IGNORECASE,
+)
+_OSD_NUMERIC_DATETIME_RES: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"^\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:[\sT]+\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]m)?)?$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^\d{1,2}[-/]\d{1,2}[-/]\d{2,4}(?:\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]m)?)?$",
+        re.IGNORECASE,
+    ),
+    re.compile(r"^\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]m)?$", re.IGNORECASE),
+)
+_UNSUPPORTED_OSD_PHRASES: tuple[str, ...] = (
+    "actionnotsupported",
+    "not implemented",
+    "notimplemented",
+    "methodnotfound",
+    "not supported",
+    "unsupported",
+)
 _AUTH_FAULT_SUBCODES: frozenset[str] = frozenset(
     {
         "NotAuthorized",
@@ -314,6 +389,25 @@ def _extract_scope_metadata(scopes: list[str]) -> tuple[str, str, str]:
     return name, hardware, location
 
 
+def _discovery_sort_key(device: dict[str, Any]) -> tuple[int, int | str, int]:
+    """Return sort key placing IPv4 numerically first, then IPv6, then hostnames."""
+    host = str(device.get("host") or "").strip()
+    port = int(device.get("port") or 0)
+    cleaned_host = host.strip("[]")
+    try:
+        ip_obj = ipaddress.ip_address(cleaned_host)
+    except ValueError:
+        if "%" in cleaned_host:
+            with suppress(ValueError):
+                ip_obj = ipaddress.ip_address(cleaned_host.split("%", 1)[0])
+                tier = 0 if isinstance(ip_obj, ipaddress.IPv4Address) else 1
+                return (tier, int(ip_obj), port)
+        return (2, host.lower(), port)
+
+    tier = 0 if isinstance(ip_obj, ipaddress.IPv4Address) else 1
+    return (tier, int(ip_obj), port)
+
+
 def discover_onvif_devices(
     timeout: float = 4.0,
     interface: str | None = None,
@@ -327,7 +421,8 @@ def discover_onvif_devices(
         search: Optional case-insensitive filter matched against types/scopes.
 
     Returns:
-        Deduplicated list of discovered ONVIF device metadata dicts.
+        Deduplicated list of discovered ONVIF device metadata dicts sorted
+        numerically by IP address and port.
 
     Raises:
         OnvifDiscoveryError: If ``onvif-python`` is not installed.
@@ -387,7 +482,38 @@ def discover_onvif_devices(
             }
         )
 
+    results.sort(key=_discovery_sort_key)
     return results
+
+
+def extract_rtsp_port(rtsp_url: str) -> int | None:
+    """Extract a validated RTSP port from a stream URL, or None if absent.
+
+    Args:
+        rtsp_url: Full RTSP stream URI returned by an ONVIF device.
+
+    Returns:
+        Port integer in ``1..65535`` when explicitly present and valid, else
+        ``None``.
+    """
+    if not isinstance(rtsp_url, str):
+        return None
+    stripped = rtsp_url.strip()
+    if not stripped:
+        return None
+
+    parts = urlsplit(stripped)
+    if not parts.scheme or not parts.netloc:
+        return None
+
+    try:
+        port = parts.port
+    except ValueError:
+        return None
+
+    if port is not None and 1 <= port <= _MAX_PORT:
+        return port
+    return None
 
 
 def extract_rtsp_path(rtsp_url: str) -> str:
@@ -518,6 +644,8 @@ def _extract_profile_record(
         ptz_cfg = getattr(profile, "PTZConfiguration", None)
 
     video_source_token = _optional_str(getattr(vsc, "SourceToken", None))
+    video_source_config_token = _optional_str(getattr(vsc, "token", None))
+    video_source_name = _optional_str(getattr(vsc, "Name", None))
     encoding = _optional_str(getattr(vec, "Encoding", None))
     resolution = getattr(vec, "Resolution", None)
     width = _safe_int(getattr(resolution, "Width", None))
@@ -528,6 +656,7 @@ def _extract_profile_record(
 
     redacted_url = redact_rtsp_credentials(stream_uri)
     rtsp_path = extract_rtsp_path(stream_uri)
+    rtsp_port = extract_rtsp_port(stream_uri)
 
     return {
         "token": token,
@@ -541,14 +670,48 @@ def _extract_profile_record(
         "has_ptz": ptz_cfg is not None,
         "rtsp_url": redacted_url,
         "rtsp_path": rtsp_path,
+        "rtsp_port": rtsp_port,
+        "_vsc_config_token": video_source_config_token,
+        "_video_source_name": video_source_name,
+        "_is_media2": is_media2,
     }
 
 
-def _profile_rank_key(profile: dict[str, Any]) -> tuple[int, int, int, float]:
-    """Return descending sort key prioritizing streamable higher-res profiles."""
+def _stream_role_score(profile: dict[str, Any]) -> int:
+    """Score explicit stream role hints: Main (2), Neutral (1), or Sub (0)."""
+    name = str(profile.get("name") or "").lower()
+    token = str(profile.get("token") or "").lower()
+    path = str(profile.get("rtsp_path") or "").lower()
+    label_text = f"{name} {token}".strip()
+
+    if (
+        "substream" in label_text
+        or "sub_stream" in label_text
+        or "sub-stream" in label_text
+        or _SUB_WORD_RE.search(label_text)
+        or _SUB_ALT_WORD_RE.search(label_text)
+        or (path and _SUB_PATH_RE.search(path))
+    ):
+        return _STREAM_ROLE_SUB
+
+    if (
+        "mainstream" in label_text
+        or "main_stream" in label_text
+        or "main-stream" in label_text
+        or _MAIN_WORD_RE.search(label_text)
+        or (path and _MAIN_PATH_RE.search(path))
+    ):
+        return _STREAM_ROLE_MAIN
+
+    return _STREAM_ROLE_NEUTRAL
+
+
+def _profile_rank_key(profile: dict[str, Any]) -> tuple[int, int, int, int, float]:
+    """Return descending sort key prioritizing streamable Main/higher-res profiles."""
     pixels = (profile.get("width") or 0) * (profile.get("height") or 0)
     return (
         1 if profile.get("rtsp_path") else 0,
+        _stream_role_score(profile),
         pixels,
         profile.get("bitrate") or 0,
         profile.get("fps") or 0.0,
@@ -663,25 +826,232 @@ def _collect_profiles_from_client(client: Any) -> list[dict[str, Any]]:
     return records
 
 
+def _is_timestamp_like_osd(text: str) -> bool:
+    """Return True if an OSD string looks like a date/time format or timestamp."""
+    stripped = text.strip()
+    if not stripped:
+        return True
+    if _OSD_STRFTIME_RE.search(stripped) or _OSD_FORMAT_RE.search(stripped):
+        return True
+    return any(pattern.match(stripped) for pattern in _OSD_NUMERIC_DATETIME_RES)
+
+
+def _extract_osd_vsc_ref(osd: Any) -> str | None:
+    """Extract optional VideoSourceConfigurationToken reference from an OSD."""
+    ref = getattr(osd, "VideoSourceConfigurationToken", None)
+    if ref is None:
+        return None
+    direct = _optional_str(ref)
+    if direct is not None:
+        return direct
+    return _optional_str(getattr(ref, "_value_1", None)) or _optional_str(
+        getattr(ref, "token", None)
+    )
+
+
+def _extract_osd_text(osd: Any, target_vsc_token: str) -> str | None:
+    """Extract a valid non-timestamp channel label from a single ONVIF OSD."""
+    osd_type = (_optional_str(getattr(osd, "Type", None)) or "").lower()
+    if osd_type == "image":
+        return None
+
+    osd_vsc_ref = _extract_osd_vsc_ref(osd)
+    if osd_vsc_ref is not None and osd_vsc_ref != target_vsc_token:
+        return None
+
+    text_obj = getattr(osd, "TextString", None)
+    if text_obj is not None:
+        text_type = (_optional_str(getattr(text_obj, "Type", None)) or "").lower()
+        if text_type in {"date", "time", "dateandtime"}:
+            return None
+        candidate = _optional_str(getattr(text_obj, "PlainText", None))
+        if candidate is None:
+            candidate = _optional_str(getattr(osd, "PlainText", None))
+    else:
+        candidate = _optional_str(getattr(osd, "PlainText", None))
+
+    if not candidate or _is_timestamp_like_osd(candidate):
+        return None
+    return candidate
+
+
+def _is_unsupported_osd_fault(err: BaseException) -> bool:
+    """Return True when GetOSDs error indicates the action is unsupported."""
+    orig = _unwrap_exception(err)
+    combined = f"{err} {orig}".lower()
+    return any(phrase in combined for phrase in _UNSUPPORTED_OSD_PHRASES)
+
+
+def _fetch_osd_names(
+    media_client: Any,
+    vsc_tokens: list[str],
+) -> dict[str, str | None]:
+    """Query GetOSDs once per unique VideoSourceConfiguration.token safely."""
+    unique_tokens = list(dict.fromkeys(tok for tok in vsc_tokens if tok))
+    if not unique_tokens or media_client is None:
+        return {}
+
+    get_osds = getattr(media_client, "GetOSDs", None)
+    if not callable(get_osds):
+        return {}
+
+    osd_names: dict[str, str | None] = {}
+    for vsc_token in unique_tokens:
+        try:
+            raw_osds = get_osds(ConfigurationToken=vsc_token)
+        except Exception as err:  # pylint: disable=broad-except
+            LOGGER.debug("GetOSDs failed for VSC token %s: %s", vsc_token, err)
+            if _is_unsupported_osd_fault(err):
+                break
+            continue
+
+        if isinstance(raw_osds, (list, tuple)):
+            osd_items = raw_osds
+        else:
+            wrapped = getattr(raw_osds, "OSDs", None)
+            if not isinstance(wrapped, (list, tuple)):
+                wrapped = getattr(raw_osds, "OSD", None)
+            osd_items = wrapped if isinstance(wrapped, (list, tuple)) else ()
+
+        for osd in osd_items:
+            label = _extract_osd_text(osd, vsc_token)
+            if label is not None:
+                osd_names[vsc_token] = label
+                break
+
+    return osd_names
+
+
+def _extract_channel_number(
+    source_token: str,
+    group_profiles: list[dict[str, Any]],
+) -> tuple[int | None, tuple[int, tuple[int, ...], str]]:
+    """Extract explicit 1..64 channel number and deterministic sort key."""
+    # 1. VideoSourceConfiguration.Name (e.g., VideoSourceConfig_Channel1..16)
+    for prof in group_profiles:
+        vsc_name = _optional_str(
+            prof.get("_video_source_name") or prof.get("video_source_name")
+        )
+        if not vsc_name:
+            continue
+        match = _VSC_CHANNEL_NAME_RE.search(vsc_name)
+        if match:
+            num = int(match.group(1))
+            if 1 <= num <= _MAX_NVR_CHANNELS:
+                return num, (0, (num,), source_token.lower())
+        trailing = _TRAILING_DIGITS_RE.search(vsc_name)
+        if trailing:
+            num = int(trailing.group(1))
+            if 1 <= num <= _MAX_NVR_CHANNELS:
+                return num, (0, (num,), source_token.lower())
+
+    # 2. RTSP path across profiles in this channel group
+    for prof in group_profiles:
+        rtsp_path = str(prof.get("rtsp_path") or "")
+        if not rtsp_path:
+            continue
+        for pattern in _PATH_CHANNEL_RES:
+            match = pattern.search(rtsp_path)
+            if match:
+                num = int(match.group(1))
+                if 1 <= num <= _MAX_NVR_CHANNELS:
+                    return num, (0, (num,), source_token.lower())
+
+    # 3. SourceToken (e.g., VideoSource_1, vs_2, or numeric 00100..01600)
+    if source_token and source_token != "__default__":
+        match = _SOURCE_TOKEN_CH_RE.search(source_token)
+        if match:
+            num = int(match.group(1))
+            if 1 <= num <= _MAX_NVR_CHANNELS:
+                return num, (0, (num,), source_token.lower())
+        digit_tokens = tuple(int(tok) for tok in _DIGITS_RE.findall(source_token))
+        if digit_tokens:
+            return None, (1, digit_tokens, source_token.lower())
+        return None, (2, (), source_token.lower())
+
+    return None, (2, (), "")
+
+
 def _build_channel_groups(
     profiles: list[dict[str, Any]],
+    osd_names_by_vsc: dict[str, str | None] | None = None,
 ) -> list[dict[str, Any]]:
-    """Group profiles by ``video_source_token`` and rank each channel."""
+    """Group profiles by ``video_source_token``, sort naturally, and rank channels."""
+    has_real_sources = any(p.get("video_source_token") for p in profiles)
+    filtered_profiles = (
+        [p for p in profiles if p.get("video_source_token")]
+        if has_real_sources
+        else list(profiles)
+    )
+
     groups: dict[str, list[dict[str, Any]]] = {}
-    for prof in profiles:
+    for prof in filtered_profiles:
         key = prof.get("video_source_token") or "__default__"
         groups.setdefault(key, []).append(prof)
 
+    grouped_entries: list[
+        tuple[
+            tuple[int, tuple[int, ...], str],
+            int,
+            int | None,
+            str,
+            list[dict[str, Any]],
+        ]
+    ] = []
+    for orig_idx, (source_token, group_profiles) in enumerate(groups.items()):
+        explicit_num, sort_key = _extract_channel_number(source_token, group_profiles)
+        grouped_entries.append(
+            (sort_key, orig_idx, explicit_num, source_token, group_profiles)
+        )
+
+    grouped_entries.sort(key=lambda item: (item[0], item[1]))
+
+    explicit_nums = [item[2] for item in grouped_entries]
+    use_explicit_indices = (
+        bool(grouped_entries)
+        and all(num is not None for num in explicit_nums)
+        and len(set(explicit_nums)) == len(grouped_entries)
+        and (len(grouped_entries) > 1 or explicit_nums[0] == 1)
+    )
+
+    osd_lookup = osd_names_by_vsc or {}
     channels: list[dict[str, Any]] = []
-    for idx, (source_token, group_profiles) in enumerate(groups.items(), start=1):
+    for seq_idx, (_sort_key, _orig_idx, explicit_num, source_token, group_profiles) in (
+        enumerate(grouped_entries, start=1)
+    ):
+        channel_index = (
+            explicit_num if use_explicit_indices and explicit_num else seq_idx
+        )
         ranked = sorted(group_profiles, key=_profile_rank_key, reverse=True)
         main_prof, sub_prof = _select_main_and_substream(ranked)
+
+        vsc_config_token = next(
+            (
+                tok
+                for tok in (
+                    _optional_str(
+                        p.get("_vsc_config_token")
+                        or p.get("video_source_config_token")
+                    )
+                    for p in group_profiles
+                )
+                if tok
+            ),
+            None,
+        )
+        osd_key = vsc_config_token or (
+            None if source_token == "__default__" else source_token
+        )
+        channel_name = osd_lookup.get(osd_key) if osd_key else None
+
         channels.append(
             {
                 "video_source_token": (
                     None if source_token == "__default__" else source_token
                 ),
-                "channel_index": idx,
+                "channel_index": channel_index,
+                "channel_name": channel_name,
+                "rtsp_port": main_prof.get("rtsp_port") if main_prof else None,
                 "main_profile": main_prof["token"] if main_prof else None,
                 "substream_profile": sub_prof["token"] if sub_prof else None,
                 "main_path": main_prof["rtsp_path"] if main_prof else "",
@@ -724,8 +1094,36 @@ def _probe_single_port(
 
         device_info = _read_device_info(client)
         profiles = _collect_profiles_from_client(client)
-        ranked_profiles = sorted(profiles, key=_profile_rank_key, reverse=True)
-        channels = _build_channel_groups(ranked_profiles)
+        has_real_sources = any(p.get("video_source_token") for p in profiles)
+        real_profiles = (
+            [p for p in profiles if p.get("video_source_token")]
+            if has_real_sources
+            else profiles
+        )
+
+        osd_names: dict[str, str | None] = {}
+        is_media2_result = bool(real_profiles) and all(
+            bool(p.get("_is_media2")) for p in real_profiles
+        )
+        vsc_tokens = [
+            str(p["_vsc_config_token"])
+            for p in real_profiles
+            if p.get("_vsc_config_token")
+        ]
+        if vsc_tokens and not is_media2_result:
+            try:
+                media_client = client.media()
+            except Exception as err:  # pylint: disable=broad-except
+                LOGGER.debug("Skipping GetOSDs because media() failed: %s", err)
+                media_client = None
+            osd_names = _fetch_osd_names(media_client, vsc_tokens)
+
+        channels = _build_channel_groups(real_profiles, osd_names_by_vsc=osd_names)
+        ranked_profiles = sorted(real_profiles, key=_profile_rank_key, reverse=True)
+
+        for prof in profiles:
+            for private_key in [k for k in prof if k.startswith("_")]:
+                prof.pop(private_key, None)
 
         if channels:
             chosen_channel = next(
@@ -736,12 +1134,14 @@ def _probe_single_port(
             rec_sub_profile = chosen_channel["substream_profile"]
             rec_main_path = chosen_channel["main_path"]
             rec_sub_path = chosen_channel["substream_path"]
+            rec_rtsp_port = chosen_channel.get("rtsp_port")
         else:
             rec_main, rec_sub = _select_main_and_substream(ranked_profiles)
             rec_main_profile = rec_main["token"] if rec_main else None
             rec_sub_profile = rec_sub["token"] if rec_sub else None
             rec_main_path = rec_main["rtsp_path"] if rec_main else ""
             rec_sub_path = rec_sub["rtsp_path"] if rec_sub else ""
+            rec_rtsp_port = rec_main.get("rtsp_port") if rec_main else None
 
         return {
             "host": host,
@@ -755,6 +1155,7 @@ def _probe_single_port(
             "recommended_substream_profile": rec_sub_profile,
             "recommended_main_path": rec_main_path,
             "recommended_substream_path": rec_sub_path,
+            "recommended_rtsp_port": rec_rtsp_port,
         }
 
     try:
@@ -787,7 +1188,8 @@ def probe_onvif_profiles(
         Dictionary containing ``host``, ``resolved_port``, ``use_https``,
         ``device_info``, ``ptz_supported``, ``profiles``, ``channels``,
         ``recommended_main_profile``, ``recommended_substream_profile``,
-        ``recommended_main_path``, and ``recommended_substream_path``.
+        ``recommended_main_path``, ``recommended_substream_path``, and
+        ``recommended_rtsp_port``.
 
     Raises:
         OnvifDiscoveryError: If ``onvif-python`` is not installed.
