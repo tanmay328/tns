@@ -1353,6 +1353,7 @@ export const createHandlers = (
         has_ptz: true,
         rtsp_url: `rtsp://${host}:554/cam/realmonitor?channel=1&subtype=0`,
         rtsp_path: "/cam/realmonitor?channel=1&subtype=0",
+        rtsp_port: 554,
       };
       const subProfile = {
         token: "Profile_Sub",
@@ -1366,6 +1367,7 @@ export const createHandlers = (
         has_ptz: true,
         rtsp_url: `rtsp://${host}:554/cam/realmonitor?channel=1&subtype=1`,
         rtsp_path: "/cam/realmonitor?channel=1&subtype=1",
+        rtsp_port: 554,
       };
 
       const payload: OnvifProfilesResponse = {
@@ -1384,10 +1386,12 @@ export const createHandlers = (
           {
             video_source_token: "VideoSource_1",
             channel_index: 1,
+            channel_name: "Front Gate",
             main_profile: mainProfile.token,
             substream_profile: subProfile.token,
             main_path: mainProfile.rtsp_path,
             substream_path: subProfile.rtsp_path,
+            rtsp_port: 554,
             profiles: [mainProfile, subProfile],
           },
         ],
@@ -1395,6 +1399,7 @@ export const createHandlers = (
         recommended_substream_profile: subProfile.token,
         recommended_main_path: mainProfile.rtsp_path,
         recommended_substream_path: subProfile.rtsp_path,
+        recommended_rtsp_port: 554,
       };
       return HttpResponse.json(payload, { status: 200 });
     }),

@@ -45,15 +45,18 @@ export interface OnvifProfileInfo {
   has_ptz: boolean;
   rtsp_url: string;
   rtsp_path: string;
+  rtsp_port?: number | null;
 }
 
 export interface OnvifChannelProfiles {
   video_source_token: string | null;
   channel_index: number;
+  channel_name?: string | null;
   main_profile: string | null;
   substream_profile: string | null;
   main_path: string;
   substream_path: string;
+  rtsp_port?: number | null;
   profiles: OnvifProfileInfo[];
 }
 
@@ -86,6 +89,7 @@ export interface OnvifProfilesResponse {
   recommended_substream_profile?: string | null;
   recommended_main_path: string;
   recommended_substream_path: string;
+  recommended_rtsp_port?: number | null;
 }
 
 export interface OnvifEnableAllRequest {

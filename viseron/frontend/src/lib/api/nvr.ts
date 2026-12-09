@@ -23,7 +23,8 @@ export interface ProbeNvrPayload {
   host: string;
   port: number;
   stream_format: "rtsp" | "rtmp" | "mjpeg";
-  path_template: string;
+  path_template?: string;
+  channel_paths?: Record<string, string>;
   username: string;
   password: string;
   channels: number[];
@@ -53,6 +54,7 @@ export interface BulkNvrChannelSpec {
   identifier?: string;
   path?: string;
   substream_path?: string;
+  port?: number;
 }
 
 export type BulkNvrChannelPayload = BulkNvrChannelSpec;
@@ -64,8 +66,8 @@ export interface BulkNvrPayload {
   host: string;
   port: number;
   stream_format: "rtsp" | "rtmp" | "mjpeg";
-  path_template: string;
-  substream_path_template: string;
+  path_template?: string;
+  substream_path_template?: string;
   use_substream: boolean;
   username: string;
   password: string;
