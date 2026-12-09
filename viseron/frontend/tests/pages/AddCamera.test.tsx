@@ -22,7 +22,7 @@ beforeAll(() => {
 });
 
 describe("Cameras Add Camera button and dialog", () => {
-  it("opens AddCameraDialog from top-right button and submits POST /api/v1/cameras", async () => {
+  it("opens AddCameraDialog in Manual RTSP mode and submits POST /api/v1/cameras", async () => {
     let submittedBody: Record<string, unknown> | null = null;
     server.use(
       http.post("/api/v1/cameras", async ({ request }) => {
@@ -55,7 +55,13 @@ describe("Cameras Add Camera button and dialog", () => {
     });
     fireEvent.click(addButton);
 
-    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toBeInTheDocument();
+
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: /^manual rtsp$/i }),
+    );
+    expect(within(dialog).getByLabelText(/^format$/i)).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText(/camera name/i), {
       target: { value: "Lobby Cam" },
@@ -138,24 +144,60 @@ describe("Cameras Add Camera button and dialog", () => {
     ).toHaveTextContent("Enabled ONVIF on 2 cameras (1 already configured)");
   });
 
-  it("scans LAN for ONVIF cameras, fetches ONVIF profiles, and supports manual/disabled ONVIF options", async () => {
-    let profilePayload: Record<string, unknown> | null = null;
+  it("defaults to ONVIF mode, syncs Autocomplete devices & profiles, updates preview immediately, and submits ONVIF camera", async () => {
+    const profilePayloads: Array<Record<string, unknown>> = [];
     const submittedPayloads: Array<Record<string, unknown>> = [];
 
     server.use(
       http.post("/api/v1/onvif/profiles", async ({ request }) => {
-        profilePayload = (await request.json()) as Record<string, unknown>;
+        const body = (await request.json()) as Record<string, unknown>;
+        profilePayloads.push(body);
+        if (body.host === "192.168.11.30") {
+          return HttpResponse.json(
+            {
+              host: body.host,
+              resolved_port: 8899,
+              use_https: false,
+              device_info: {
+                manufacturer: "Dahua",
+                model: "IPC-HDW2431T",
+              },
+              ptz_supported: true,
+              profiles: [
+                {
+                  token: "Profile_Old",
+                  name: "OldMain",
+                  video_source_token: "VideoSource_1",
+                  encoding: "H264",
+                  width: 1920,
+                  height: 1080,
+                  fps: 25,
+                  bitrate: 4096,
+                  has_ptz: true,
+                  rtsp_url: "rtsp://192.168.11.30:554/old/live",
+                  rtsp_path: "/old/live",
+                  rtsp_port: 554,
+                },
+              ],
+              channels: [],
+              recommended_main_profile: "Profile_Old",
+              recommended_substream_profile: null,
+              recommended_main_path: "/old/live",
+              recommended_substream_path: "",
+              recommended_rtsp_port: 554,
+            },
+            { status: 200 },
+          );
+        }
+
         return HttpResponse.json(
           {
-            host: profilePayload.host,
-            resolved_port:
-              typeof profilePayload.port === "number"
-                ? profilePayload.port
-                : 8899,
+            host: body.host,
+            resolved_port: typeof body.port === "number" ? body.port : 8899,
             use_https: false,
             device_info: {
-              manufacturer: "Dahua",
-              model: "IPC-HDW2431T",
+              manufacturer: "CP Plus",
+              model: "CP-VNR-3216",
             },
             ptz_supported: true,
             profiles: [
@@ -169,8 +211,25 @@ describe("Cameras Add Camera button and dialog", () => {
                 fps: 25,
                 bitrate: 4096,
                 has_ptz: true,
-                rtsp_url: "rtsp://192.168.11.30:554/cam/realmonitor?channel=1&subtype=0",
+                rtsp_url:
+                  "rtsp://192.168.11.75:554/cam/realmonitor?channel=1&subtype=0",
                 rtsp_path: "/cam/realmonitor?channel=1&subtype=0",
+                rtsp_port: 554,
+              },
+              {
+                token: "Profile_Alt",
+                name: "MainStream Ch2",
+                video_source_token: "VideoSource_2",
+                encoding: "H265",
+                width: 2560,
+                height: 1440,
+                fps: 25,
+                bitrate: 6144,
+                has_ptz: true,
+                rtsp_url:
+                  "rtsp://192.168.11.75:8554/cam/realmonitor?channel=2&subtype=0",
+                rtsp_path: "/cam/realmonitor?channel=2&subtype=0",
+                rtsp_port: 8554,
               },
               {
                 token: "Profile_Sub",
@@ -182,8 +241,10 @@ describe("Cameras Add Camera button and dialog", () => {
                 fps: 15,
                 bitrate: 512,
                 has_ptz: true,
-                rtsp_url: "rtsp://192.168.11.30:554/cam/realmonitor?channel=1&subtype=1",
+                rtsp_url:
+                  "rtsp://192.168.11.75:554/cam/realmonitor?channel=1&subtype=1",
                 rtsp_path: "/cam/realmonitor?channel=1&subtype=1",
+                rtsp_port: 554,
               },
             ],
             channels: [],
@@ -191,6 +252,7 @@ describe("Cameras Add Camera button and dialog", () => {
             recommended_substream_profile: "Profile_Sub",
             recommended_main_path: "/cam/realmonitor?channel=1&subtype=0",
             recommended_substream_path: "/cam/realmonitor?channel=1&subtype=1",
+            recommended_rtsp_port: 554,
           },
           { status: 200 },
         );
@@ -222,22 +284,53 @@ describe("Cameras Add Camera button and dialog", () => {
     });
 
     fireEvent.click(await screen.findByRole("button", { name: /add camera/i }));
-    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toBeInTheDocument();
+
+    // Defaults to ONVIF mode and hides Manual RTSP fields; submit disabled until profiles fetched.
+    expect(
+      within(dialog).getByRole("button", { name: /^onvif$/i }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(
+      within(dialog).queryByLabelText(/^format$/i),
+    ).not.toBeInTheDocument();
+    expect(
+      within(dialog).queryByLabelText(/^stream path/i),
+    ).not.toBeInTheDocument();
+    expect(
+      within(dialog).queryByLabelText(/substream path/i),
+    ).not.toBeInTheDocument();
+    expect(
+      within(dialog).getByRole("button", { name: /^add camera$/i }),
+    ).toBeDisabled();
 
     const onvifSwitch = screen.getByLabelText(
       /enable onvif \(ptz \/ imaging \/ device\)/i,
     ) as HTMLInputElement;
     expect(onvifSwitch.checked).toBe(true);
 
-    // 1. Scan LAN (ONVIF) and select a discovered camera chip
+    // 1. Scan LAN (ONVIF), select Device A via searchable Autocomplete, and fetch profiles.
     fireEvent.click(
       screen.getByRole("button", { name: /scan lan \(onvif\)/i }),
     );
-    const chip = await screen.findByRole("button", {
-      name: /front gate onvif \(192\.168\.11\.30:8899\)/i,
+    const deviceCombobox = await screen.findByRole("combobox", {
+      name: /discovered onvif devices/i,
     });
-    fireEvent.click(chip);
+    fireEvent.focus(deviceCombobox);
+    fireEvent.change(deviceCombobox, { target: { value: "Front" } });
+    const listboxA = await screen.findByRole("listbox");
+    expect(within(listboxA).getByText(/front gate onvif/i)).toBeInTheDocument();
+    expect(within(listboxA).queryByText(/office nvr/i)).not.toBeInTheDocument();
+    fireEvent.click(
+      within(listboxA).getByRole("option", { name: /front gate onvif/i }),
+    );
 
+    expect(
+      (screen.getByLabelText(/camera name/i) as HTMLInputElement).value,
+    ).toBe("Front Gate ONVIF");
+    expect(
+      (screen.getByLabelText(/camera id/i) as HTMLInputElement).value,
+    ).toBe("front_gate_onvif");
     expect(
       (screen.getByLabelText(/host \/ ip address/i) as HTMLInputElement).value,
     ).toBe("192.168.11.30");
@@ -245,12 +338,50 @@ describe("Cameras Add Camera button and dialog", () => {
       (screen.getByLabelText(/manual onvif port/i) as HTMLInputElement).value,
     ).toBe("8899");
 
-    // 2. Switch ONVIF Port back to Auto and Fetch ONVIF Profiles
-    fireEvent.mouseDown(
-      screen.getByRole("combobox", { name: /^onvif port/i }),
-    );
     fireEvent.click(
-      within(screen.getByRole("listbox")).getByText(/auto \(80, 8000, 8080, 8899\)/i),
+      screen.getByRole("button", { name: /fetch onvif profiles/i }),
+    );
+    expect(
+      await screen.findByText(/resolved onvif port: 8899/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/stream url: rtsp:\/\/192\.168\.11\.30:554\/old\/live/i),
+    ).toBeInTheDocument();
+
+    // 2. Switch to Device B (Office NVR) and verify name, ID, host, port sync + stale profiles clear.
+    fireEvent.mouseDown(
+      screen.getByRole("combobox", { name: /discovered onvif devices/i }),
+    );
+    const listboxB = await screen.findByRole("listbox");
+    fireEvent.click(
+      within(listboxB).getByRole("option", { name: /office nvr/i }),
+    );
+
+    expect(
+      (screen.getByLabelText(/camera name/i) as HTMLInputElement).value,
+    ).toBe("Office NVR");
+    expect(
+      (screen.getByLabelText(/camera id/i) as HTMLInputElement).value,
+    ).toBe("office_nvr");
+    expect(
+      (screen.getByLabelText(/host \/ ip address/i) as HTMLInputElement).value,
+    ).toBe("192.168.11.75");
+    expect(
+      (screen.getByLabelText(/manual onvif port/i) as HTMLInputElement).value,
+    ).toBe("80");
+    expect(
+      screen.queryByRole("combobox", { name: /onvif main profile/i }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(dialog).getByRole("button", { name: /^add camera$/i }),
+    ).toBeDisabled();
+
+    // 3. Switch ONVIF Port to Auto and Fetch ONVIF Profiles.
+    fireEvent.mouseDown(screen.getByRole("combobox", { name: /^onvif port/i }));
+    fireEvent.click(
+      within(screen.getByRole("listbox")).getByText(
+        /auto \(80, 8000, 8080, 8899\)/i,
+      ),
     );
     fireEvent.click(
       screen.getByRole("button", { name: /fetch onvif profiles/i }),
@@ -259,38 +390,74 @@ describe("Cameras Add Camera button and dialog", () => {
     expect(
       await screen.findByText(/resolved onvif port: 8899/i),
     ).toBeInTheDocument();
-    expect(profilePayload).toMatchObject({
-      host: "192.168.11.30",
+    expect(profilePayloads[1]).toMatchObject({
+      host: "192.168.11.75",
       port: "auto",
     });
-    expect(
-      (screen.getByLabelText(/^stream path/i) as HTMLInputElement).value,
-    ).toBe("/cam/realmonitor?channel=1&subtype=0");
-    expect(
-      (screen.getByLabelText(/substream path/i) as HTMLInputElement).value,
-    ).toBe("/cam/realmonitor?channel=1&subtype=1");
 
-    // Override manual ONVIF port to 8080 and submit
+    // Searchable ONVIF Main & Substream Profile Autocomplete selectors + immediate preview.
+    const mainProfileInput = screen.getByRole("combobox", {
+      name: /onvif main profile/i,
+    });
+    expect(
+      screen.getByRole("combobox", { name: /onvif substream profile/i }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /stream url: rtsp:\/\/192\.168\.11\.75:554\/cam\/realmonitor\?channel=1&subtype=0/i,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /substream url: rtsp:\/\/192\.168\.11\.75:554\/cam\/realmonitor\?channel=1&subtype=1/i,
+      ),
+    ).toBeInTheDocument();
+
+    // Filter ONVIF Main Profile by resolution and switch to Profile_Alt (port 8554).
+    fireEvent.focus(mainProfileInput);
+    fireEvent.change(mainProfileInput, { target: { value: "2560" } });
+    const profListbox = await screen.findByRole("listbox");
+    expect(
+      within(profListbox).getByText(/mainstream ch2/i),
+    ).toBeInTheDocument();
+    expect(
+      within(profListbox).queryByText(/substream/i),
+    ).not.toBeInTheDocument();
+    fireEvent.click(
+      within(profListbox).getByRole("option", { name: /mainstream ch2/i }),
+    );
+
+    expect(
+      screen.getByText(
+        /stream url: rtsp:\/\/192\.168\.11\.75:8554\/cam\/realmonitor\?channel=2&subtype=0/i,
+      ),
+    ).toBeInTheDocument();
+
+    // Override manual ONVIF port to 8080 and submit.
     fireEvent.change(screen.getByLabelText(/manual onvif port/i), {
       target: { value: "8080" },
     });
 
-    let submitButtons = screen.getAllByRole("button", { name: /add camera/i });
-    fireEvent.click(submitButtons[submitButtons.length - 1]);
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: /^add camera$/i }),
+    );
 
     await waitFor(() => {
       expect(submittedPayloads.length).toBe(1);
     });
     expect(submittedPayloads[0]).toMatchObject({
-      host: "192.168.11.30",
-      path: "/cam/realmonitor?channel=1&subtype=0",
+      identifier: "office_nvr",
+      name: "Office NVR",
+      host: "192.168.11.75",
+      port: 8554,
+      path: "/cam/realmonitor?channel=2&subtype=0",
       substream_path: "/cam/realmonitor?channel=1&subtype=1",
       enable_onvif: true,
       onvif_port: 8080,
     });
   });
 
-  it("allows disabling Enable ONVIF switch before submitting AddCameraDialog", async () => {
+  it("allows disabling Enable ONVIF switch before submitting AddCameraDialog in Manual RTSP mode", async () => {
     let submittedBody: Record<string, unknown> | null = null;
     server.use(
       http.post("/api/v1/cameras", async ({ request }) => {
@@ -319,7 +486,12 @@ describe("Cameras Add Camera button and dialog", () => {
     });
 
     fireEvent.click(await screen.findByRole("button", { name: /add camera/i }));
-    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toBeInTheDocument();
+
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: /^manual rtsp$/i }),
+    );
 
     fireEvent.change(screen.getByLabelText(/camera name/i), {
       target: { value: "Side Gate" },
@@ -331,10 +503,9 @@ describe("Cameras Add Camera button and dialog", () => {
       screen.getByLabelText(/enable onvif \(ptz \/ imaging \/ device\)/i),
     );
 
-    const submitButtons = screen.getAllByRole("button", {
-      name: /add camera/i,
-    });
-    fireEvent.click(submitButtons[submitButtons.length - 1]);
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: /^add camera$/i }),
+    );
 
     await waitFor(() => {
       expect(submittedBody).toMatchObject({

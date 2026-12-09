@@ -763,12 +763,10 @@ export const createHandlers = (
     http.get(`${API_BASE_URL}/recordings/continuous`, () =>
       HttpResponse.json({} as types.ContinuousRecordingsAll, { status: 200 }),
     ),
-    http.get(
-      `${API_BASE_URL}/recordings/continuous/:camera_identifier`,
-      () =>
-        HttpResponse.json({} as types.ContinuousRecordingsByDate, {
-          status: 200,
-        }),
+    http.get(`${API_BASE_URL}/recordings/continuous/:camera_identifier`, () =>
+      HttpResponse.json({} as types.ContinuousRecordingsByDate, {
+        status: 200,
+      }),
     ),
     http.get(
       `${API_BASE_URL}/recordings/continuous/:camera_identifier/:date`,
