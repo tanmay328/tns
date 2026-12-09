@@ -13,7 +13,7 @@ import numpy as np
 from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.orm import scoped_session, sessionmaker
 
-from tns.components.storage.const import TIER_SUBCATEGORY_EVENT_CLIPS, get_worker_engine
+from tns.components.storage.const import ENGINE, TIER_SUBCATEGORY_EVENT_CLIPS
 from tns.components.storage.models import Files, Recordings
 from tns.const import CAMERA_SEGMENT_DURATION
 from tns.domains.camera.schedule import schedule_state_changes
@@ -76,7 +76,7 @@ class Worker:
         self,
     ) -> None:
         self._get_session: Callable[[], Session] = scoped_session(
-            sessionmaker(bind=get_worker_engine())
+            sessionmaker(bind=ENGINE)
         )
         self._last_call: dict[str, float] = {}
         self._check_locks: dict[str, threading.Lock] = {}

@@ -1,5 +1,5 @@
 ---
-updated: 2026-12-09T07:32:00Z
+updated: 2026-12-09T16:22:00+05:30
 ---
 
 # Project State
@@ -7,9 +7,9 @@ updated: 2026-12-09T07:32:00Z
 ## Current Position
 
 **Milestone:** v1.0-native
-**Phase:** 5.8 - ONVIF UX Polish, Channel Ordering/Names Sync, Exclusive ONVIF Mode & Accurate Channel Probing (completed & verified)
-**Status:** Completed & verified (`14/14` must-haves PASS in `.gsd/phases/5.8/VERIFICATION.md`) — ready for `/plan 6`
-**Plan:** All Phase 5.8 plans (`5.8-1` through `5.8-3`) executed, summarized, and verified
+**Phase:** 5.9 - Multi-Channel NVR Scalability, ONVIF/RTSP Smart Mode Gate, View-First Idle & Resource Optimization
+**Status:** Planned (updated via `/grill-me` — Strict ONVIF Boot Gate, Global Mode Switch & Everything Off by Default) — ready for `/execute 5.9`
+**Plan:** Phase 5.9 planned (`5.9-1` through `5.9-4` across 4 waves)
 
 ## Last Action
 
@@ -37,10 +37,15 @@ updated: 2026-12-09T07:32:00Z
   - Wave 2 (`d9aad07`, `92eb648`, `67fb114`, `1ceddf1`): Upgraded `AddNvrDialog.tsx` and `AddCameraDialog.tsx` with exclusive `ONVIF` (default) vs `Manual RTSP` toggle, searchable `Autocomplete` device & profile selectors, full device/profile switch sync & reset, OSD channel names, `Search Channels`, single-line aligned toolbars, and explicit `channel_paths` probing/submission.
   - Wave 3 (`31ba65c`, `890c8eb`, `204e91c`, `047c1ad`): Added comprehensive backend unit/API tests (`41/41` passed, Ruff `0` errors) and frontend Vitest coverage (`49/49` files, `294/294` tests passed), passed Prettier/ESLint/`tsc --noEmit`/`npm run build` (`viseron/frontend/dist/`), and synced `.gsd/POST_PHASE_5_CHANGES.md` (Item 34), `.gsd/LINUX_GUIDE.md`, and `.gsd/WINDOWS_GUIDE.md`.
   - Independent verification (`gsd-verifier`): `14/14` must-haves PASS in `.gsd/phases/5.8/VERIFICATION.md`.
+- **Phase 5.9 Planned (`5.9-1` through `5.9-4` across Waves 1–4):**
+  - Wave 1 (`5.9-1`): Lazy SQLAlchemy engine (`get_engine()`/`get_worker_engine()`/`dispose_engines()`), lightweight in-process `FragmenterThreadPoolWorker` + FFmpeg `frame_reader` `RestartableThread` & `queue.Queue(maxsize=2)` (`AbstractMotionDetectorScanner` untouched), max-3 per-host RTSP `acquire_host_slot` throttle, and shared `ONVIFClient` + WSDL cache + `ThreadWatchDog` clean `unload()`.
+  - Wave 2 (`5.9-2`): View-First Smart Idle lifecycle + skipped boot `ffprobe` (`Stream(..., lazy_probe=True)` waking via `ensure_probed()` on manual recording), zero-burst cached `GET /snapshot` + zero-CPU browser JPEG upload `POST /snapshot/cache` (no `go2rtc /api/frame.jpeg` spawn), NVR `"none"` + `continuous_recording: false` defaults, and `recording_config.py` bidirectional `"none"` engine sync.
+  - Wave 3 (`5.9-3`): Zero-interval View-First `CameraCard`, browser `<canvas>` last-preview upload in `LivePlayer`, `AddNvrDialog` `"none"` fallback default, and `RecordingSettings` preset deactivation (`engine: "none"` + `scan_on_motion_only: false`).
+  - Wave 4 (`5.9-4`): Backend pytest & Ruff suites, frontend MSW/Vitest + Vite production build (`viseron/frontend/dist/`), and mandatory 3-document Dual-OS GSD sync.
 
 ## Next Steps
 
-1. Continue live testing & user refinements — **always update `.gsd/POST_PHASE_5_CHANGES.md`, `.gsd/LINUX_GUIDE.md`, and `.gsd/WINDOWS_GUIDE.md` in the same commit as every change**.
+1. Run `/execute 5.9` to execute Plans `5.9-1` through `5.9-4` across Waves 1–4, then `/verify 5.9`.
 2. **Linux Workstation Bootstrap & Verification Gate:** When pulling onto Ubuntu Linux, read `.gsd/LINUX_GUIDE.md` first for full setup (Python 3.11/3.12 venv, `apt` deps, `opencv-python`, `go2rtc` Linux binary, `frontend/dist` build, non-root PostgreSQL `55432`), then follow `.gsd/LINUX_VERIFICATION.md` — ensure `localhost:55432` has no live PostgreSQL running during `pytest`, run `cd viseron && pytest tests` (plus `test_migrations.py` with `pytest-alembic` and `test_hailo_process.py` where applicable), and verify all `47 failed, 5 errors` deferred Windows checks pass on Linux.
 3. When ready for packaging, run `/plan 6` (or `/research-phase 6`) — **must read `.gsd/POST_PHASE_5_CHANGES.md`, `.gsd/LINUX_GUIDE.md`, `.gsd/WINDOWS_GUIDE.md`, and `.gsd/LINUX_VERIFICATION.md` alongside Phases 1–5.8** — to plan **Phase 6: Windows & Ubuntu Linux Installers** (`TNS-Surveillance-Setup.exe` and `tns-surveillance.deb` / `install.sh` + `systemd`).
 
