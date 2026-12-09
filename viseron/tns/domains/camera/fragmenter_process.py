@@ -1,8 +1,7 @@
-"""Segment fragmenter, executed in the child process of the fragmenter worker.
+"""Segment fragmenter worker logic.
 
-Deliberately depends on nothing that reaches back into the running TNS instance,
-so that the child process can be created with the forkserver start method to reduce
-memory usage.
+Executes in-process on a bounded thread pool without reaching back into TNS
+core internals.
 """
 
 from __future__ import annotations
@@ -14,19 +13,25 @@ import os
 import re
 import shutil
 import subprocess as sp
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Protocol
 
 import psutil
 from path import Path
 
 from tns.domains.camera.const import MP4BOX_PATH
 from tns.helpers import get_utc_offset
-from tns.helpers.child_process_worker import ChildProcessWork
 from tns.helpers.logs import LogPipe
 from tns.helpers.platform import find_ffmpeg_binary, find_mp4box_binary
 
 if TYPE_CHECKING:
-    from multiprocessing.synchronize import Event
+    import threading
+
+
+class OutputQueue(Protocol):
+    """Minimal queue interface required by FragmenterWork."""
+
+    def put(self, item: dict[str, Any]) -> Any:
+        """Enqueue a fragmenter output message."""
 
 TIMELAPSE_FFMPEG_TIMEOUT = 10
 _STRFTIME_SEGMENT_STEM_LENGTH = 14
@@ -196,8 +201,8 @@ def fragmenter_logger_names(camera_identifier: str) -> tuple[str, str]:
     )
 
 
-class FragmenterWork(ChildProcessWork):
-    """Fragment the segments of a camera inside the child process."""
+class FragmenterWork:
+    """Fragment the segments of a camera."""
 
     def __init__(
         self,
@@ -206,7 +211,7 @@ class FragmenterWork(ChildProcessWork):
         segments_folder: str,
         timelapse_folder: str | None,
         temp_timelapse_folder: str | None,
-        worker_event: Event,
+        worker_event: threading.Event | None = None,
     ) -> None:
         self._camera_identifier = camera_identifier
         self.temp_segments_folder = temp_segments_folder
@@ -216,6 +221,7 @@ class FragmenterWork(ChildProcessWork):
         self._worker_event = worker_event
         self._logger = logging.getLogger(fragmenter_logger_names(camera_identifier)[0])
         self._log_pipe: LogPipe
+        self.output_queue: OutputQueue | None = None
 
     @property
     def logger_names(self) -> tuple[str, ...]:
@@ -387,6 +393,16 @@ class FragmenterWork(ChildProcessWork):
             except FileNotFoundError:
                 pass
 
+    def _emit_output(self, payload: dict[str, Any]) -> None:
+        """Emit an output dict to output_queue and synchronize via worker_event."""
+        if self.output_queue is None:
+            return
+        if self._worker_event is not None:
+            self._worker_event.clear()
+        self.output_queue.put(payload)
+        if self._worker_event is not None:
+            self._worker_event.wait(timeout=1)
+
     def _move_to_segments_folder_mp4box(
         self, file: str, orig_ctime: datetime.datetime
     ) -> None:
@@ -418,13 +434,7 @@ class FragmenterWork(ChildProcessWork):
                     "No space left on device, trigger tier check",
                     exc_info=err,
                 )
-                self._worker_event.clear()
-                self.output_queue.put(
-                    {
-                        "error": "no_space_left",
-                    }
-                )
-                self._worker_event.wait(timeout=1)
+                self._emit_output({"error": "no_space_left"})
 
     def _move_to_segments_folder(
         self, file: str, orig_ctime: datetime.datetime
@@ -454,27 +464,19 @@ class FragmenterWork(ChildProcessWork):
                     "No space left on device, trigger tier check",
                     exc_info=err,
                 )
-                self._worker_event.clear()
-                self.output_queue.put(
-                    {
-                        "error": "no_space_left",
-                    }
-                )
-                self._worker_event.wait(timeout=1)
+                self._emit_output({"error": "no_space_left"})
 
     def _send_files_metadata(
         self, path: str, orig_ctime: datetime.datetime, duration: float | None
     ) -> None:
         """Save temporary metadata which is later used when inserting into the DB."""
-        self._worker_event.clear()
-        self.output_queue.put(
+        self._emit_output(
             {
                 "path": path,
                 "orig_ctime": orig_ctime,
                 "duration": duration,
             }
         )
-        self._worker_event.wait(timeout=1)
 
     def _read_m3u8_mp4box(self, file: str) -> str:
         """Read m3u8 file created by MP4Box."""

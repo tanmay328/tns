@@ -5,20 +5,26 @@ from __future__ import annotations
 import datetime
 import os
 import shutil
-import sys
 import tempfile
 import threading
-from unittest.mock import MagicMock, Mock, call, patch
+import time
+from unittest.mock import ANY, MagicMock, Mock, call, patch
 
 import pytest
 from apscheduler.jobstores.base import JobLookupError
 
+from tns.components.storage.const import (
+    EVENT_CHECK_TIER,
+    TIER_CATEGORY_RECORDER,
+    TIER_SUBCATEGORY_SEGMENTS,
+    CleanupJobNames,
+)
 from tns.domains.camera import fragmenter
 from tns.domains.camera.const import MP4BOX_PATH
 from tns.domains.camera.fragmenter import (
     Fragment,
     Fragmenter,
-    FragmenterSubProcessWorker,
+    FragmenterThreadPoolWorker,
     generate_playlist,
     get_available_timespans,
     get_skipped_segment_count,
@@ -30,12 +36,6 @@ from tns.domains.camera.fragmenter_process import (
     fragmenter_logger_names,
 )
 from tns.helpers import utcnow
-from tns.helpers.child_process_context import (
-    CHILD_PROCESS_START_METHOD,
-    get_child_process_context,
-)
-
-from tests.common import pickle_for_child_process
 
 PLAYLIST_CONTENT = """#EXTM3U
 #EXT-X-VERSION:7
@@ -389,46 +389,36 @@ def _fragmenter_work(temp_segments_folder: str, segments_folder: str) -> Fragmen
         segments_folder,
         None,
         None,
-        get_child_process_context().Event(),
+        threading.Event(),
     )
 
 
-def _pickle_work_for_child(obj):
-    """Pickle obj for a child process, providing DuplicateHandle on Windows."""
-    if sys.platform != "win32":
-        return pickle_for_child_process(obj)
+def test_fragmenter_work_supports_threading_event_and_none() -> None:
+    """FragmenterWork runs in-process without multiprocessing Event objects."""
+    work_with_event = _fragmenter_work("/tmp/temp_segments", "/tmp/segments")
+    assert isinstance(work_with_event._worker_event, threading.Event)
+    assert work_with_event.temp_segments_folder == "/tmp/temp_segments"
+    assert work_with_event.segments_folder == "/tmp/segments"
 
-    import _winapi  # noqa: PLC0415
-    from multiprocessing.context import set_spawning_popen  # noqa: PLC0415
-
-    class _Win32SpawningPopen:
-        @staticmethod
-        def duplicate_for_child(handle: int) -> int:
-            return _winapi.DuplicateHandle(
-                _winapi.GetCurrentProcess(),
-                handle,
-                _winapi.GetCurrentProcess(),
-                0,
-                False,
-                _winapi.DUPLICATE_SAME_ACCESS,
-            )
-
-    with patch(
-        "tests.common.set_spawning_popen",
-        side_effect=lambda value: set_spawning_popen(
-            None if value is None else _Win32SpawningPopen()
-        ),
-    ):
-        return pickle_for_child_process(obj)
-
-
-def test_fragmenter_work_is_picklable() -> None:
-    """The work crosses a child-process boundary, so it must pickle."""
-    restored = _pickle_work_for_child(
-        _fragmenter_work("/tmp/temp_segments", "/tmp/segments")
+    work_without_event = FragmenterWork(
+        "test_camera",
+        "/tmp/temp_segments",
+        "/tmp/segments",
+        None,
+        None,
     )
-    assert restored.temp_segments_folder == "/tmp/temp_segments"
-    assert restored.segments_folder == "/tmp/segments"
+    collected: list[dict] = []
+
+    class _Collector:
+        def put(self, item: dict) -> None:
+            collected.append(item)
+
+    work_without_event.output_queue = _Collector()
+    now = utcnow()
+    work_without_event._send_files_metadata("/segments/1.mp4", now, 5.0)
+    assert collected == [
+        {"path": "/segments/1.mp4", "orig_ctime": now, "duration": 5.0}
+    ]
 
 
 def test_fragmenter_logger_names_match_the_fragmenter_module() -> None:
@@ -585,8 +575,9 @@ class TestFragmenter:
         shutil.rmtree(self.camera.temp_segments_folder)
         shutil.rmtree(self.camera.segments_folder)
 
-    def test_drain_waits_for_child_process(self) -> None:
-        """Drain returns once the child process has replied."""
+    def test_drain_waits_for_worker(self) -> None:
+        """Drain returns once the thread-pool worker completes."""
+        assert self.fragmenter._fragment_worker is not None
         assert self.fragmenter._fragment_worker.drain(timeout=10)
 
 
@@ -619,39 +610,95 @@ def test_worker_does_not_stop_on_shutdown_signal() -> None:
     """Only the Fragmenter stops the worker, so it is never stopped concurrently."""
     vis = MagicMock()
 
-    with (
-        patch("tns.helpers.child_process_worker.RestartableThread"),
-        patch("tns.helpers.child_process_worker.RestartableProcess"),
-    ):
-        FragmenterSubProcessWorker(
-            vis, MagicMock(), MagicMock(), "/tmp/temp", "/tmp/segments", MagicMock()
-        )
-
-    vis.register_signal_handler.assert_not_called()
+    worker = FragmenterThreadPoolWorker(
+        vis, MagicMock(), MagicMock(), "/tmp/temp", "/tmp/segments", MagicMock()
+    )
+    try:
+        vis.register_signal_handler.assert_not_called()
+    finally:
+        worker.stop()
 
 
-def test_worker_child_state() -> None:
-    """The forkserver child receives the work pickled, without parent state."""
+def test_worker_in_process_state_coalescing_and_output_relay() -> None:
+    """Thread-pool worker uses threading primitives, coalesces ticks, and relays."""
+    vis = MagicMock()
+    storage = MagicMock()
     camera = MagicMock()
     camera.identifier = "test_camera"
     camera.timelapse_folder = "/timelapse/test_camera"
     camera.temp_timelapse_folder = "/tmp/timelapse/test_camera"
-    with (
-        patch("tns.helpers.child_process_worker.RestartableThread"),
-        patch("tns.helpers.child_process_worker.RestartableProcess"),
-    ):
-        worker = FragmenterSubProcessWorker(
-            MagicMock(), MagicMock(), camera, "/tmp/temp", "/segments", MagicMock()
-        )
+    on_metadata = MagicMock()
 
-    assert worker._mp_context.get_start_method() == CHILD_PROCESS_START_METHOD
-    work = _pickle_work_for_child(worker._work)
-    assert work.segments_folder == "/segments"
-    assert work._timelapse_folder == "/timelapse/test_camera"
+    worker = FragmenterThreadPoolWorker(
+        vis, storage, camera, "/tmp/temp", "/segments", on_metadata
+    )
+    try:
+        assert not hasattr(worker, "_mp_context")
+        assert isinstance(worker._worker_event, threading.Event)
+        assert worker._work.segments_folder == "/segments"
+        assert worker._work._timelapse_folder == "/timelapse/test_camera"
+
+        entered = threading.Event()
+        release = threading.Event()
+        seen_cmds: list[str] = []
+
+        def _fake_work_input(item: dict) -> dict | None:
+            seen_cmds.append(item["cmd"])
+            if len(seen_cmds) == 1:
+                entered.set()
+                release.wait(timeout=5)
+                worker._work.output_queue.put(
+                    {
+                        "path": "/segments/1.mp4",
+                        "orig_ctime": utcnow(),
+                        "duration": 5.0,
+                    }
+                )
+            elif item["cmd"] == "drain":
+                worker._work.output_queue.put({"error": "no_space_left"})
+                return {"drained": True}
+            return None
+
+        with patch.object(worker._work, "work_input", side_effect=_fake_work_input):
+            worker.input_queue.put({"cmd": "fragment"}, timeout=1)
+            assert entered.wait(timeout=5)
+            # Redundant fragment ticks while in-flight coalesce to a single pending item
+            worker.input_queue.put({"cmd": "fragment"}, timeout=1)
+            worker.input_queue.put({"cmd": "fragment"}, timeout=1)
+            worker.input_queue.put({"cmd": "drain"}, timeout=1)
+            release.set()
+            assert worker.drain(timeout=5)
+            # Wait briefly so any queued drain completes cleanly
+            deadline = time.monotonic() + 2
+            while worker._in_flight and time.monotonic() < deadline:
+                time.sleep(0.01)
+
+        assert seen_cmds[0] == "fragment"
+        assert "drain" in seen_cmds
+        assert len(seen_cmds) <= 3
+        on_metadata.assert_called_once()
+        vis.dispatch_event.assert_any_call(
+            EVENT_CHECK_TIER.format(
+                camera_identifier="test_camera",
+                tier_id=0,
+                category=TIER_CATEGORY_RECORDER,
+                subcategory=TIER_SUBCATEGORY_SEGMENTS,
+            ),
+            ANY,
+            store=False,
+        )
+        assert isinstance(
+            vis.dispatch_event.call_args.args[1], fragmenter.EventEmptyData
+        )
+        storage.cleanup_manager.run_job.assert_any_call(
+            CleanupJobNames.ORPHANED_FILES
+        )
+    finally:
+        worker.stop()
 
 
 class TestFragmenterLifecycle:
-    """Tests for starting and stopping the Fragmenter child process."""
+    """Tests for starting and stopping the Fragmenter thread-pool worker."""
 
     def setup_method(self) -> None:
         """Set up test method."""
@@ -662,7 +709,7 @@ class TestFragmenterLifecycle:
         self.camera.temp_timelapse_folder = None
         self.camera.stopped = threading.Event()
         self._worker_patcher = patch(
-            "tns.domains.camera.fragmenter.FragmenterSubProcessWorker"
+            "tns.domains.camera.fragmenter.FragmenterThreadPoolWorker"
         )
         self.mock_worker_cls = self._worker_patcher.start()
         self.mock_worker = self.mock_worker_cls.return_value
