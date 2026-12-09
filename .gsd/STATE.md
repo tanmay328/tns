@@ -1,5 +1,5 @@
 ---
-updated: 2026-12-09T06:20:00Z
+updated: 2026-12-09T07:16:00Z
 ---
 
 # Project State
@@ -7,9 +7,9 @@ updated: 2026-12-09T06:20:00Z
 ## Current Position
 
 **Milestone:** v1.0-native
-**Phase:** 5.8 - ONVIF UX Polish, Channel Ordering/Names Sync, Exclusive ONVIF Mode & Accurate Channel Probing (planned)
-**Status:** Planned (`5.8-1`, `5.8-2`, `5.8-3` across Waves 1–3) — ready for `/execute 5.8`
-**Plan:** 5.8-1, 5.8-2, 5.8-3 ready for execution
+**Phase:** 5.8 - ONVIF UX Polish, Channel Ordering/Names Sync, Exclusive ONVIF Mode & Accurate Channel Probing (executed)
+**Status:** Executed (`5.8-1`, `5.8-2`, `5.8-3` complete) — ready for `/verify 5.8`
+**Plan:** All Phase 5.8 plans (`5.8-1` through `5.8-3`) executed and summarized
 
 ## Last Action
 
@@ -32,11 +32,14 @@ updated: 2026-12-09T06:20:00Z
   - Wave 4 (`7a28103`, `d779e00`, `602e0ae`, `cee8d32`): Upgraded `AddNvrDialog.tsx` and `Cameras.tsx` (1-click Enable ONVIF), extended Vitest coverage, verified full backend + frontend build (`viseron/frontend/dist`), and synced `.gsd/POST_PHASE_5_CHANGES.md`, `.gsd/LINUX_GUIDE.md`, and `.gsd/WINDOWS_GUIDE.md`.
   - Independent verification (`gsd-verifier`): `12/12` must-haves PASS in `.gsd/phases/5.7/VERIFICATION.md`.
 - **Debug Fix (`Post-Phase 5 Item 33` — Safe Mode from Unresolved `!secret` Tags):** Diagnosed Safe Mode boot caused by Components UI saving `registry.py`'s `!secret onvif_user`/`!secret onvif_pass` starter template without `secrets.yaml`; added unresolved-`!secret` HTTP `400` guard in `ComponentsAPIHandler.update_component()`, replaced `!secret` in all 6 starter `yaml_template` entries (`registry.py`), ordered `storage` before `webserver` in `activate_safe_mode()`, repaired local `%LOCALAPPDATA%\TNS\config\config.yaml`, and synced `.gsd/DEBUG.md`, `.gsd/POST_PHASE_5_CHANGES.md`, `.gsd/LINUX_GUIDE.md`, and `.gsd/WINDOWS_GUIDE.md`.
-- **Phase 5.8 Planned (`5.8-1`, `5.8-2`, `5.8-3`):** Created 3 atomic plans across Waves 1–3 addressing live-verified CP-VNR-3216 ONVIF ordering/OSD/0x0 MainStream/401 template probing issues and frontend exclusive ONVIF UX polish (`AddNvrDialog.tsx`, `AddCameraDialog.tsx`, searchable `Autocomplete`, full switch sync, channel search, side-by-side toolbar alignment).
+- **Phase 5.8 Executed (`5.8-1`, `5.8-2`, `5.8-3`):**
+  - Wave 1 (`3a240cf`, `265535d`, `7d2c912`): Fixed IP-sorted ONVIF discovery, excluded `video_source_token=None` bogus profiles, grouped before natural numeric channel ordering, ranked `Main`/`Sub` hints over `0x0` resolution, extracted `GetOSDs` `channel_name` + `rtsp_port`, and added explicit `channel_paths` / optional `path_template` in `nvr_presets.py` & `nvr.py`.
+  - Wave 2 (`d9aad07`, `92eb648`, `67fb114`, `1ceddf1`): Upgraded `AddNvrDialog.tsx` and `AddCameraDialog.tsx` with exclusive `ONVIF` (default) vs `Manual RTSP` toggle, searchable `Autocomplete` device & profile selectors, full device/profile switch sync & reset, OSD channel names, `Search Channels`, single-line aligned toolbars, and explicit `channel_paths` probing/submission.
+  - Wave 3 (`31ba65c`, `890c8eb`, `204e91c`): Added comprehensive backend unit/API tests (`41/41` passed, Ruff `0` errors) and frontend Vitest coverage (`49/49` files, `294/294` tests passed), passed Prettier/ESLint/`tsc --noEmit`/`npm run build` (`viseron/frontend/dist/`), and synced `.gsd/POST_PHASE_5_CHANGES.md` (Item 34), `.gsd/LINUX_GUIDE.md`, and `.gsd/WINDOWS_GUIDE.md`.
 
 ## Next Steps
 
-1. Run `/execute 5.8` to execute Phase 5.8 (Waves 1–3) and `/verify 5.8` afterwards.
+1. Run `/verify 5.8` to independently verify Phase 5.8 must-haves against the codebase and close Phase 5.8.
 2. Continue live testing & user refinements — **always update `.gsd/POST_PHASE_5_CHANGES.md`, `.gsd/LINUX_GUIDE.md`, and `.gsd/WINDOWS_GUIDE.md` in the same commit as every change**.
 2. **Linux Workstation Bootstrap & Verification Gate:** When pulling onto Ubuntu Linux, read `.gsd/LINUX_GUIDE.md` first for full setup (Python 3.11/3.12 venv, `apt` deps, `opencv-python`, `go2rtc` Linux binary, `frontend/dist` build, non-root PostgreSQL `55432`), then follow `.gsd/LINUX_VERIFICATION.md` — ensure `localhost:55432` has no live PostgreSQL running during `pytest`, run `cd viseron && pytest tests` (plus `test_migrations.py` with `pytest-alembic` and `test_hailo_process.py` where applicable), and verify all `47 failed, 5 errors` deferred Windows checks pass on Linux.
 3. When ready for packaging, run `/plan 6` (or `/research-phase 6`) — **must read `.gsd/POST_PHASE_5_CHANGES.md`, `.gsd/LINUX_GUIDE.md`, `.gsd/WINDOWS_GUIDE.md`, and `.gsd/LINUX_VERIFICATION.md` alongside Phases 1–5.7** — to plan **Phase 6: Windows & Ubuntu Linux Installers** (`TNS-Surveillance-Setup.exe` and `tns-surveillance.deb` / `install.sh` + `systemd`).
