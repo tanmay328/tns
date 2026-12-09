@@ -299,3 +299,11 @@ pm run build with this vite.config.ts before packaging viseron/frontend/dist/.
       - **Pre-Logging Orphan Cleanup (`helpers/__init__.py`, `__main__.py`):** Moved `kill_zombie_processes()` before `enable_logging()`, extended it on Windows to detect dead-parent `--multiprocessing-fork` workers (matching `cwd`, killing recursive children) and dead-parent `ffmpeg.exe` targeting `TEMP_DIR`, and waited up to `2s` (`psutil.wait_procs`) so Windows releases `tns.log` handles before rollover.
       - **Graceful Windows `Ctrl+C` in `scripts/dev.mjs`:** On Windows, let the first `Ctrl+C` propagate natively to `python -m tns` for clean `tns.shutdown()`, and run `taskkill /PID <pid> /T /F` on a second `Ctrl+C` or `SIGTERM`.
     - **Installer Note (Phase 6):** No new dependencies or frontend rebuild required. Windows service/launcher wrappers in Phase 6 automatically inherit `attach_windows_job_object()` and `SafeRotatingFileHandler` protection.
+
+36. **Bottom-Right "Remove All Cameras" Button per Source Section & Empty-Section Config Pruning**
+    - **Frontend Files:** `viseron/frontend/src/pages/Cameras.tsx`, `viseron/frontend/tests/pages/RemoveAllCameras.test.tsx` (and rebuilt `viseron/frontend/dist/`)
+    - **Backend Files:** `viseron/tns/components/webserver/api/v1/cameras.py`, `viseron/tests/components/webserver/api/v1/test_cameras_add.py`
+    - **Why & Changes:**
+      - Added an admin-only bottom-right **Remove All Cameras (N)** / **Remove All NVR / DVR Cameras (N)** button with confirmation dialog in both sections of `SourceFilterToggle` (`Show Cameras` and `Show NVR / DVR`) on `Cameras.tsx`. Removing all in one section only deletes the cameras/failed cameras belonging to that active section via `DELETE /api/v1/cameras/remove?identifiers=...`.
+      - Hardened `remove_cameras_from_config()` (`cameras.py`) to prune now-empty camera sections (`ffmpeg`, `nvr`, `onvif`, motion/object detector domains, and empty `go2rtc.streams`) when all cameras are removed so `config.yaml` stays schema-valid on reload without entering safe mode or setup errors.
+    - **Installer Note (Phase 6):** Rebuild `viseron/frontend/dist/` (`npm run build`) before packaging; no new dependencies introduced.

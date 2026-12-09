@@ -115,29 +115,52 @@ def remove_cameras_from_config(
     ids = set(identifiers)
     removed: set[str] = set()
 
-    def _prune(mapping: Any, track: bool = False) -> None:
+    def _prune(mapping: Any, track: bool = False) -> bool:
         if not isinstance(mapping, dict):
-            return
+            return False
+        pruned_any = False
         for cam_id in list(mapping.keys()):
             if cam_id in ids:
                 del mapping[cam_id]
+                pruned_any = True
                 if track:
                     removed.add(cam_id)
+        return pruned_any
 
-    for comp_name, comp_cfg in data.items():
+    for comp_name in list(data.keys()):
+        comp_cfg = data[comp_name]
         if not isinstance(comp_cfg, dict):
             continue
         if comp_name == "nvr":
-            _prune(comp_cfg)
+            if _prune(comp_cfg) and not comp_cfg:
+                del data[comp_name]
             continue
         if comp_name == "go2rtc":
-            _prune(comp_cfg.get("streams"))
+            streams = comp_cfg.get("streams")
+            if _prune(streams) and isinstance(streams, dict) and not streams:
+                del comp_cfg["streams"]
             continue
-        _prune(comp_cfg.get("camera"), track=True)
-        _prune(comp_cfg.get("cameras"))
-        for domain_cfg in comp_cfg.values():
-            if isinstance(domain_cfg, dict):
-                _prune(domain_cfg.get("cameras"))
+
+        comp_pruned = False
+        if _prune(comp_cfg.get("camera"), track=True):
+            comp_pruned = True
+            if isinstance(comp_cfg.get("camera"), dict) and not comp_cfg["camera"]:
+                del comp_cfg["camera"]
+        if _prune(comp_cfg.get("cameras")):
+            comp_pruned = True
+            if isinstance(comp_cfg.get("cameras"), dict) and not comp_cfg["cameras"]:
+                del comp_cfg["cameras"]
+        for domain_name in list(comp_cfg.keys()):
+            domain_cfg = comp_cfg[domain_name]
+            if isinstance(domain_cfg, dict) and _prune(domain_cfg.get("cameras")):
+                comp_pruned = True
+                if (
+                    isinstance(domain_cfg.get("cameras"), dict)
+                    and not domain_cfg["cameras"]
+                ):
+                    del comp_cfg[domain_name]
+        if comp_pruned and not comp_cfg:
+            del data[comp_name]
 
     with open(config_path, "w", encoding="utf-8") as cfg_file:
         yaml_rt.dump(data, cfg_file)

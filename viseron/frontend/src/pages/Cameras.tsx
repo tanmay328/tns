@@ -1,9 +1,21 @@
-import { Add, DataBase, Renew, SettingsAdjust, Video } from "@carbon/icons-react";
+import {
+  Add,
+  DataBase,
+  Renew,
+  SettingsAdjust,
+  TrashCan,
+  Video,
+} from "@carbon/icons-react";
 import Alert from "@mui/material/Alert";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import CircularProgress from "@mui/material/CircularProgress";
 import Container from "@mui/material/Container";
+import Dialog from "@mui/material/Dialog";
+import DialogActions from "@mui/material/DialogActions";
+import DialogContent from "@mui/material/DialogContent";
+import DialogContentText from "@mui/material/DialogContentText";
+import DialogTitle from "@mui/material/DialogTitle";
 import Grid from "@mui/material/Grid";
 import Grow from "@mui/material/Grow";
 import Paper from "@mui/material/Paper";
@@ -31,6 +43,7 @@ import { useTitle } from "hooks/UseTitle";
 import {
   useCameras,
   useCamerasFailed,
+  useRemoveCameras,
   useRetryAllCameras,
 } from "lib/api/cameras";
 import { extractOnvifErrorMessage, useEnableOnvifAll } from "lib/api/onvif";
@@ -44,11 +57,13 @@ function Cameras() {
   const { auth, user } = useAuthContext();
   const [addDialogOpen, setAddDialogOpen] = useState(false);
   const [addNvrDialogOpen, setAddNvrDialogOpen] = useState(false);
+  const [removeAllDialogOpen, setRemoveAllDialogOpen] = useState(false);
   const [onvifFeedback, setOnvifFeedback] = useState<{
     severity: "success" | "info" | "warning" | "error";
     message: string;
   } | null>(null);
   const retryAllCameras = useRetryAllCameras();
+  const removeCameras = useRemoveCameras();
   const enableOnvifAll = useEnableOnvifAll();
   const sourceFilter = useSourceFilterStore((state) => state.sourceFilter);
   const setSourceFilter = useSourceFilterStore(
@@ -80,12 +95,10 @@ function Cameras() {
     return <Loading text="Loading Cameras" />;
   }
 
-  if (
-    !(
-      objHasValues<typeof cameras.data>(cameras.data) ||
-      objHasValues<typeof failedCameras.data>(failedCameras.data)
-    )
-  ) {
+  if (!(
+    objHasValues<typeof cameras.data>(cameras.data) ||
+    objHasValues<typeof failedCameras.data>(failedCameras.data)
+  )) {
     return hasCamerasConfigured ? (
       <Loading text="Waiting for cameras to register" />
     ) : (
@@ -143,8 +156,19 @@ function Cameras() {
 
   const filteredCameraIds = Object.keys(filteredCameras).sort();
   const filteredFailedCameraIds = Object.keys(filteredFailedCameras).sort();
-  const hasVisibleCameras =
-    filteredCameraIds.length > 0 || filteredFailedCameraIds.length > 0;
+  const sectionCameraIds = [...filteredFailedCameraIds, ...filteredCameraIds];
+  const hasVisibleCameras = sectionCameraIds.length > 0;
+  const isNvrSection = sourceFilter === "nvr";
+
+  const handleConfirmRemoveAllSection = () => {
+    if (sectionCameraIds.length === 0) {
+      setRemoveAllDialogOpen(false);
+      return;
+    }
+    removeCameras.mutate(sectionCameraIds, {
+      onSuccess: () => setRemoveAllDialogOpen(false),
+    });
+  };
 
   const handleEnableOnvifAll = async () => {
     setOnvifFeedback(null);
@@ -307,42 +331,104 @@ function Cameras() {
         existingCameraIds={existingCameraIds}
       />
       {hasVisibleCameras ? (
-        <Grid container direction="row" spacing={1}>
-          {filteredFailedCameraIds.map((camera_identifier) => (
-            <Grow in appear key={camera_identifier}>
-              <Grid
-                key={camera_identifier}
-                size={{
-                  xs: 12,
-                  sm: 12,
-                  md: 6,
-                  lg: 6,
-                  xl: 4,
-                }}
+        <>
+          <Grid container direction="row" spacing={1}>
+            {filteredFailedCameraIds.map((camera_identifier) => (
+              <Grow in appear key={camera_identifier}>
+                <Grid
+                  key={camera_identifier}
+                  size={{
+                    xs: 12,
+                    sm: 12,
+                    md: 6,
+                    lg: 6,
+                    xl: 4,
+                  }}
+                >
+                  <FailedCameraCard
+                    failedCamera={filteredFailedCameras[camera_identifier]}
+                  />
+                </Grid>
+              </Grow>
+            ))}
+            {filteredCameraIds.map((camera_identifier) => (
+              <Grow in appear key={camera_identifier}>
+                <Grid
+                  key={camera_identifier}
+                  size={{
+                    xs: 12,
+                    sm: 12,
+                    md: 6,
+                    lg: 6,
+                    xl: 4,
+                  }}
+                >
+                  <CameraCard camera_identifier={camera_identifier} compact />
+                </Grid>
+              </Grow>
+            ))}
+          </Grid>
+          {canManageCameras ? (
+            <Box
+              sx={{
+                display: "flex",
+                justifyContent: "flex-end",
+                mt: 2,
+                mb: 1,
+              }}
+            >
+              <Button
+                variant="outlined"
+                color="error"
+                size="small"
+                startIcon={<TrashCan size={16} />}
+                data-testid="remove-all-section-cameras-button"
+                disabled={removeCameras.isPending}
+                onClick={() => setRemoveAllDialogOpen(true)}
               >
-                <FailedCameraCard
-                  failedCamera={filteredFailedCameras[camera_identifier]}
-                />
-              </Grid>
-            </Grow>
-          ))}
-          {filteredCameraIds.map((camera_identifier) => (
-            <Grow in appear key={camera_identifier}>
-              <Grid
-                key={camera_identifier}
-                size={{
-                  xs: 12,
-                  sm: 12,
-                  md: 6,
-                  lg: 6,
-                  xl: 4,
-                }}
+                {isNvrSection
+                  ? `Remove All NVR / DVR Cameras (${sectionCameraIds.length})`
+                  : `Remove All Cameras (${sectionCameraIds.length})`}
+              </Button>
+            </Box>
+          ) : null}
+          <Dialog
+            open={removeAllDialogOpen}
+            onClose={() => setRemoveAllDialogOpen(false)}
+            maxWidth="xs"
+            fullWidth
+          >
+            <DialogTitle>
+              {isNvrSection
+                ? "Remove all NVR / DVR cameras"
+                : "Remove all cameras"}
+            </DialogTitle>
+            <DialogContent>
+              <DialogContentText>
+                Remove all <strong>{sectionCameraIds.length}</strong>{" "}
+                {isNvrSection ? "NVR / DVR channels" : "standalone cameras"}{" "}
+                from TNS? Their stream configurations will be deleted. Existing
+                recordings stay on disk.
+              </DialogContentText>
+            </DialogContent>
+            <DialogActions>
+              <Button onClick={() => setRemoveAllDialogOpen(false)}>
+                Cancel
+              </Button>
+              <Button
+                color="error"
+                variant="contained"
+                disabled={removeCameras.isPending}
+                data-testid="confirm-remove-all-section-cameras"
+                onClick={handleConfirmRemoveAllSection}
               >
-                <CameraCard camera_identifier={camera_identifier} compact />
-              </Grid>
-            </Grow>
-          ))}
-        </Grid>
+                {removeCameras.isPending
+                  ? "Removing..."
+                  : `Remove All (${sectionCameraIds.length})`}
+              </Button>
+            </DialogActions>
+          </Dialog>
+        </>
       ) : (
         <Paper
           variant="outlined"

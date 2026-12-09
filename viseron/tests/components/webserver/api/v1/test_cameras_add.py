@@ -267,3 +267,49 @@ class TestCamerasAddAPI(TestAppBaseAuth):
                 "password": "onvif_password",
             }
             assert "cam_no_onvif" not in loaded["onvif"]["cameras"]
+
+
+def test_remove_cameras_prunes_empty_sections(tmp_path) -> None:
+    """Removing all cameras prunes empty camera sections so config stays valid."""
+    from tns.components.webserver.api.v1.cameras import (  # noqa: PLC0415
+        remove_cameras_from_config,
+    )
+
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(
+        """
+ffmpeg:
+  camera:
+    cam_1:
+      name: Cam 1
+      host: 192.168.1.10
+      port: 554
+      path: /s1
+nvr:
+  cam_1: {}
+onvif:
+  cameras:
+    cam_1:
+      port: 80
+go2rtc:
+  streams:
+    cam_1: rtsp://192.168.1.10:554/s1
+background_subtractor:
+  motion_detector:
+    cameras:
+      cam_1: {}
+storage: {}
+""".lstrip(),
+        encoding="utf-8",
+    )
+
+    removed = remove_cameras_from_config(str(cfg), ["cam_1"])
+    assert removed == ["cam_1"]
+
+    loaded = YAML(typ="safe").load(cfg.read_text(encoding="utf-8"))
+    assert "ffmpeg" not in loaded
+    assert "nvr" not in loaded
+    assert "onvif" not in loaded
+    assert "background_subtractor" not in loaded
+    assert "streams" not in loaded["go2rtc"]
+    assert "storage" in loaded
