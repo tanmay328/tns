@@ -1,58 +1,31 @@
-# Debug Session: SAFE-MODE-UNRESOLVED-SECRET
+---
+status: resolved
+trigger: "PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'C:\\Users\\ACER\\AppData\\Local\\TNS\\config\\tns.log' -> 'C:\\Users\\ACER\\AppData\\Local\\TNS\\config\\tns.log.1'"
+created: 2026-12-09T13:07:36+05:30
+updated: 2026-12-09T13:14:00+05:30
+---
 
-## Symptom
-TNS Surveillance boots into Safe Mode (`"TNS Surveillance is running in safe mode. Cameras are not loaded and no recordings are made. Please check the logs for more information."`) and displays `"No cameras configured"` on `http://localhost:8888/#/`.
+# Debug Session: WINERROR-32-LOG-ROLLOVER
 
-**When:** Immediately after enabling the `onvif` component via the Components UI (`/components`) and reloading/restarting TNS (including after adding NVR channels via `+ Add NVR / DVR`).
-**Expected:** TNS loads `config.yaml` cleanly, exits safe mode, and loads all configured cameras (`camera_1`, `tns_2`, `tns_3`, `building_ch1`–`building_ch16`).
-**Actual:** `load_config()` raises `ValueError: !secret found in config.yaml, but no secrets.yaml exists. Make sure it exists under C:\Users\ACER\AppData\Local\TNS\config\secrets.yaml` and activates safe mode.
+## Symptoms
+- **Expected:** `npm run dev` rotates `tns.log` cleanly and starts TNS Surveillance on `http://localhost:8888/`.
+- **Actual:** `python -m tns` crashes immediately inside `enable_logging()` -> `_setup_logging()` -> `file_handler.doRollover()` -> `os.rename(...)` with `PermissionError: [WinError 32]`.
+- **Errors:** `PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'C:\\Users\\ACER\\AppData\\Local\\TNS\\config\\tns.log' -> 'C:\\Users\\ACER\\AppData\\Local\\TNS\\config\\tns.log.1'`
 
 ## Evidence
-1. `C:\Users\ACER\AppData\Local\TNS\config\tns.log` and `tns.log.1`:
-   - `2026-12-08 17:52:54.895 [ERROR] [tns.core] - Failed to load config.yaml, activating safe mode: !secret found in config.yaml, but no secrets.yaml exists.`
-   - Secondary startup race during safe mode in `tns.log`: `KeyError: 'storage'` in `TNSRequestHandler.initialize()` (`request_handler.py:47`) because `activate_safe_mode()` iterated `DEFAULT_COMPONENTS` (an unordered `set`), starting `webserver` (`17:52:54.932`) before `storage` (`17:52:54.969`).
-2. `C:\Users\ACER\AppData\Local\TNS\config\config.yaml` lines 424–429:
-   ```yaml
-   onvif:
-     cameras:
-       camera_1:
-         port: 80
-         username: !secret onvif_user
-         password: !secret onvif_pass
-   ```
-   while `ffmpeg.camera.camera_1` uses plain string `username`/`password` and no `secrets.yaml` exists.
-3. `viseron/tns/components/registry.py` lines 98, 169, 272, 358–359, 387–388, 415:
-   - Six starter `yaml_template` snippets (`compreface`, `discord`, `gotify`, `mqtt`, `onvif`, `telegram`) embedded `!secret ...` tags.
-4. `viseron/tns/components/webserver/api/v1/components.py` lines 108–122 & 375–386:
-   - `_resolve_for_validation()` fell back to returning literal `"!secret <key>"` strings when `secrets.yaml` was missing or the key was undefined, allowing Voluptuous schema validation to pass and `_persist_component_config()` to write unresolved `!secret` tags to `config.yaml`, which unconditionally crashed `load_config()` on reload/restart.
-
-## Hypotheses
-
-| # | Hypothesis | Likelihood | Status |
-|---|------------|------------|--------|
-| 1 | Enabling `onvif` from Components UI persisted `registry.py`'s `!secret onvif_user`/`!secret onvif_pass` template because `ComponentsAPIHandler.update_component()` did not reject unresolved `!secret` references when `secrets.yaml` is absent, causing `load_config()` to activate Safe Mode. | 95% | CONFIRMED |
-| 2 | `activate_safe_mode()` iterated unordered `DEFAULT_COMPONENTS` set, sometimes starting `webserver` before `storage` and triggering `KeyError: 'storage'` on incoming WebSocket reconnects. | 5% | CONFIRMED |
-
-## Attempts
-
-### Attempt 1
-**Testing:** H1 & H2 — Reject unresolved `!secret` references in `ComponentsAPIHandler.update_component()`, remove `!secret` placeholders from starter templates in `registry.py`, initialize `storage` before `webserver` in `activate_safe_mode()`, and repair local `config.yaml`.
-**Action:**
-- Added `_find_unresolved_secrets()` and `None`-returning `_load_secrets_near_config()` in `viseron/tns/components/webserver/api/v1/components.py` so unresolved `!secret` tags return HTTP `400` before touching `config.yaml`.
-- Replaced `!secret ...` placeholders in `viseron/tns/components/registry.py` starter `yaml_template` snippets (`compreface`, `discord`, `gotify`, `mqtt`, `onvif`, `telegram`) with safe literal placeholders.
-- Ordered `storage` before `webserver` in `activate_safe_mode()` (`viseron/tns/components/__init__.py`).
-- Repaired `onvif.cameras.camera_1` in `C:\Users\ACER\AppData\Local\TNS\config\config.yaml` with `camera_1`'s credentials from `ffmpeg.camera.camera_1`.
-- Added regression test `test_update_component_rejects_unresolved_secrets` in `viseron/tests/components/webserver/api/v1/test_components.py`.
-**Result:** `load_config()` succeeds (`6` components, `19` ffmpeg cameras, `17` onvif cameras), `ruff check tns tests` passes (`All checks passed!`), and `105/105` targeted backend tests pass (`test_components.py` + ONVIF + Camera + NVR + Reload suites).
-**Conclusion:** CONFIRMED
+1. `Get-CimInstance Win32_Process` showed 33 orphaned processes whose `ParentProcessId = 22628` (plus 6 earlier orphaned `ffmpeg.EXE` processes writing to `%TEMP%\tns\segments\...`): 17+ `multiprocessing.spawn` Python workers, their `ffmpeg.exe` children, and `go2rtc.exe` — while `Get-Process -Id 22628` confirmed parent PID `22628` was dead and port `8888` was not listening.
+2. Each `multiprocessing.spawn` worker calls `enable_child_logging()`, holding an open Windows file handle on `tns.log`.
+3. `scripts/dev.mjs` called `child.kill("SIGINT")` on `Ctrl+C`, which on Windows invokes `TerminateProcess` (hard-killing only the parent Python process without letting `tns.shutdown()` stop its child tree).
+4. `viseron/tns/helpers/logs.py` called `file_handler.doRollover()` unconditionally with no `PermissionError` guard.
+5. `viseron/tns/__main__.py` ran `enable_logging()` before `kill_zombie_processes()`, and `kill_zombie_processes()` in `viseron/tns/helpers/__init__.py` only matched POSIX `setproctitle` prefixes (`tns_`, `ffmpeg_`), missing Windows `--multiprocessing-fork` orphans and `ffmpeg.exe` orphans.
 
 ## Resolution
-
-**Root Cause:** Enabling `onvif` (or any of the 6 components with `!secret` starter templates) via the Components UI wrote unresolved `!secret` tags to `config.yaml` because `ComponentsAPIHandler.update_component()` validated unresolved `!secret` tags as plain strings instead of rejecting them when `secrets.yaml` (or the secret key) was absent. On the next reload/restart, `load_config()` raised `ValueError` and booted TNS into Safe Mode. Additionally, `activate_safe_mode()` iterated `DEFAULT_COMPONENTS` as an unordered `set`, occasionally starting `webserver` before `storage` (`KeyError: 'storage'`).
-**Fix:**
-1. `viseron/tns/components/webserver/api/v1/components.py`: Reject unresolved `!secret` tags with HTTP `400` and actionable error text before persisting to `config.yaml`.
-2. `viseron/tns/components/registry.py`: Remove `!secret` tags from all 6 component starter `yaml_template` defaults (`compreface`, `discord`, `gotify`, `mqtt`, `onvif`, `telegram`).
-3. `viseron/tns/components/__init__.py`: Initialize `storage` before `webserver` deterministically in `activate_safe_mode()`.
-4. `C:\Users\ACER\AppData\Local\TNS\config\config.yaml`: Replaced `!secret onvif_user`/`!secret onvif_pass` on `onvif.cameras.camera_1` with `ffmpeg.camera.camera_1` credentials.
-**Verified:** `tns.config.load_config()` loads the local `config.yaml` cleanly (`19` cameras); `ruff check tns tests` passes; `105/105` pytest tests (including new `test_update_component_rejects_unresolved_secrets`) pass.
-**Regression Check:** `test_components.py` (`10/10`), `test_onvif_api.py`, `test_onvif_discovery.py`, `test_init.py`, `test_cameras_add.py`, `test_nvr_api.py`, `test_reload.py`, `test_reload_nondisruptive.py` all pass.
+- **Root Cause:** On Windows, `scripts/dev.mjs` calling `child.kill("SIGINT")` invoked `TerminateProcess`, leaving `multiprocessing.spawn` workers, `ffmpeg.exe`, and `go2rtc.exe` orphaned holding `tns.log`. On next start, `enable_logging()` crashed with `WinError 32` before `kill_zombie_processes()` ran, and `kill_zombie_processes()` did not detect Windows orphans.
+- **Fix:**
+  1. `viseron/tns/helpers/logs.py`: Added `SafeRotatingFileHandler(RotatingFileHandler)` catching `PermissionError` during `doRollover()` (warns on `stderr` and continues logging to `baseFilename` instead of crashing).
+  2. `viseron/tns/helpers/platform.py`: Added `attach_windows_job_object()` (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK`, no-op on non-Windows) so any crash or hard kill on Windows automatically terminates all child workers, `ffmpeg.exe`, and `go2rtc.exe`.
+  3. `viseron/tns/helpers/__init__.py`: Extended `kill_zombie_processes()` to detect and clean up orphaned Windows `--multiprocessing-fork` Python workers (dead `parent_pid`, matching `cwd`) with their recursive child trees, plus orphaned `ffmpeg.exe` processes targeting `TEMP_DIR`, waiting up to `2.0s` (`psutil.wait_procs`) for handles to release.
+  4. `viseron/tns/__main__.py`: Call `attach_windows_job_object()` and `kill_zombie_processes()` before `enable_logging()` in `main()`.
+  5. `scripts/dev.mjs`: On Windows, let the first `Ctrl+C` (`SIGINT`) propagate via native console `CTRL_C_EVENT` for graceful `tns.shutdown()`, and force-kill the process tree (`taskkill /PID <pid> /T /F`) on a second `Ctrl+C` or `SIGTERM`.
+  6. `viseron/tests/helpers/test_logs.py`: Added `test_enable_logging_tolerates_locked_log_file_on_rollover`.
+- **Verification:** Stopped all 33 orphaned processes from PID `22628`; live `kill_zombie_processes()` caught & stopped 6 older orphaned `ffmpeg.EXE` processes; `attach_windows_job_object()` returned `True`; `node scripts/dev.mjs --check` exited `0`; `ruff check` passed (`0` errors); `pytest tests/helpers/test_logs.py` passed (`17/17`).

@@ -87,14 +87,42 @@ const child = spawn(pythonBin, ["-m", "tns", ...extraArgs], {
   env: process.env,
 });
 
-const forwardSignal = (signal) => {
-  if (!child.killed) {
-    child.kill(signal);
+let sigintCount = 0;
+
+const terminateTree = (signal) => {
+  if (child.killed || child.exitCode !== null) {
+    return;
   }
+  if (isWin && child.pid) {
+    spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+      stdio: "ignore",
+    });
+    return;
+  }
+  child.kill(signal);
 };
 
-process.on("SIGINT", () => forwardSignal("SIGINT"));
-process.on("SIGTERM", () => forwardSignal("SIGTERM"));
+process.on("SIGINT", () => {
+  sigintCount += 1;
+  if (isWin) {
+    // On Windows, Ctrl+C is already delivered to all processes in the console
+    // group (including python -m tns). Calling child.kill("SIGINT") on Windows
+    // invokes TerminateProcess and leaves multiprocessing/ffmpeg children
+    // orphaned holding tns.log. Let the first Ctrl+C trigger graceful shutdown;
+    // force-kill the entire tree on a second Ctrl+C.
+    if (sigintCount === 1) {
+      console.log(
+        "\n[tns] Stopping TNS Surveillance gracefully (press Ctrl+C again to force stop)...",
+      );
+      return;
+    }
+    terminateTree("SIGKILL");
+    return;
+  }
+  terminateTree("SIGINT");
+});
+
+process.on("SIGTERM", () => terminateTree("SIGTERM"));
 
 child.on("exit", (code, signal) => {
   if (signal) {

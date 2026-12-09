@@ -474,6 +474,28 @@ def _install_excepthooks() -> None:
     )
 
 
+class SafeRotatingFileHandler(RotatingFileHandler):
+    """RotatingFileHandler that tolerates Windows sharing locks on rollover.
+
+    On Windows, renaming an open log file raises ``PermissionError`` (WinError 32)
+    whenever another process (such as a child worker, log viewer, or antivirus
+    scanner) holds a handle to ``baseFilename``. Rather than crashing TNS at
+    startup or mid-run, skip the rename and keep logging to the existing file.
+    """
+
+    def doRollover(self) -> None:  # noqa: N802
+        """Roll over the log file, skipping rotation if locked on Windows."""
+        try:
+            super().doRollover()
+        except PermissionError as err:
+            if not self.delay and self.stream is None:
+                self.stream = self._open()
+            sys.stderr.write(
+                f"Warning: could not rotate log file '{self.baseFilename}' "
+                f"({err}); continuing with existing log file.\n"
+            )
+
+
 def _setup_logging(
     level: int,
     *,
@@ -506,7 +528,7 @@ def _setup_logging(
         os.makedirs(log_dir, exist_ok=True)
 
     max_bytes, backup_count = _get_rotation_rules()
-    file_handler = RotatingFileHandler(
+    file_handler = SafeRotatingFileHandler(
         TNS_LOG_PATH,
         maxBytes=max_bytes,
         backupCount=backup_count,

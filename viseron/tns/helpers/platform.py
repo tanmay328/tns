@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import logging
 import os
 import re
@@ -15,6 +16,7 @@ import psutil
 LOGGER = logging.getLogger(__name__)
 
 _WINDOWS_INVALID_FILENAME_RE = re.compile(r'[<>:"/\\|?*]')
+_WINDOWS_JOB_HANDLE: int | None = None
 
 
 def is_windows() -> bool:
@@ -170,6 +172,111 @@ def to_files_url(subpath: str, file_path: str) -> str:
     if not normalized.startswith("/"):
         normalized = f"/{normalized}"
     return f"{subpath}/files{normalized}"
+
+
+def attach_windows_job_object() -> bool:
+    """Bind the current process tree to a Windows Job Object with KILL_ON_JOB_CLOSE.
+
+    Ensures that if the main TNS process crashes or is forcefully terminated on
+    Windows, the kernel automatically terminates all spawned child processes
+    (multiprocessing workers, ffmpeg, go2rtc) so none are left orphaned holding
+    file handles on ``tns.log`` or camera streams.
+
+    No-op returning False on non-Windows platforms.
+    """
+    global _WINDOWS_JOB_HANDLE  # noqa: PLW0603
+    if not is_windows() or _WINDOWS_JOB_HANDLE is not None:
+        return _WINDOWS_JOB_HANDLE is not None
+
+    try:
+        from ctypes import wintypes  # noqa: PLC0415
+
+        class _IO_COUNTERS(ctypes.Structure):  # noqa: N801
+            _fields_ = [
+                ("ReadOperationCount", ctypes.c_uint64),
+                ("WriteOperationCount", ctypes.c_uint64),
+                ("OtherOperationCount", ctypes.c_uint64),
+                ("ReadTransferCount", ctypes.c_uint64),
+                ("WriteTransferCount", ctypes.c_uint64),
+                ("OtherTransferCount", ctypes.c_uint64),
+            ]
+
+        class _JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):  # noqa: N801
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes.c_int64),
+                ("PerJobUserTimeLimit", ctypes.c_int64),
+                ("LimitFlags", wintypes.DWORD),
+                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", wintypes.DWORD),
+                ("Affinity", ctypes.c_size_t),
+                ("PriorityClass", wintypes.DWORD),
+                ("SchedulingClass", wintypes.DWORD),
+            ]
+
+        class _JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):  # noqa: N801
+            _fields_ = [
+                ("BasicLimitInformation", _JOBOBJECT_BASIC_LIMIT_INFORMATION),
+                ("IoInfo", _IO_COUNTERS),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t),
+            ]
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+        kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+        kernel32.SetInformationJobObject.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_int,
+            wintypes.LPVOID,
+            wintypes.DWORD,
+        ]
+        kernel32.SetInformationJobObject.restype = wintypes.BOOL
+        kernel32.AssignProcessToJobObject.argtypes = [
+            wintypes.HANDLE,
+            wintypes.HANDLE,
+        ]
+        kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        job_handle = kernel32.CreateJobObjectW(None, None)
+        if not job_handle:
+            return False
+
+        job_object_extended_limit_information = 9
+        job_object_limit_breakaway_ok = 0x00000800
+        job_object_limit_kill_on_job_close = 0x00002000
+
+        info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+        info.BasicLimitInformation.LimitFlags = (
+            job_object_limit_kill_on_job_close | job_object_limit_breakaway_ok
+        )
+        if not kernel32.SetInformationJobObject(
+            job_handle,
+            job_object_extended_limit_information,
+            ctypes.byref(info),
+            ctypes.sizeof(info),
+        ):
+            kernel32.CloseHandle(job_handle)
+            return False
+
+        if not kernel32.AssignProcessToJobObject(
+            job_handle, kernel32.GetCurrentProcess()
+        ):
+            kernel32.CloseHandle(job_handle)
+            return False
+
+        # Keep handle open for the lifetime of the process so the kernel only
+        # closes it (and kills descendants) when this process exits.
+        _WINDOWS_JOB_HANDLE = int(job_handle)
+        return True
+    except Exception:  # pylint: disable=broad-except
+        LOGGER.debug("Failed to attach Windows Job Object", exc_info=True)
+        return False
 
 
 def force_exit_process(pid: int | None = None, exit_code: int = 1) -> None:

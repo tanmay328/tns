@@ -963,16 +963,25 @@ def caller_name(skip=2) -> str:
     return ".".join(name)
 
 
+_MP_PARENT_PID_RE = re.compile(r"parent_pid=(\d+)")
+
+
 def kill_zombie_processes():
     """Kill any leftover processes.
 
     If TNS crashes or is forcefully stopped, child processes
-    (e.g., ffmpeg, gstreamer) might be left running. This function
-    scans for such processes and kills them.
+    (e.g., ffmpeg, gstreamer, multiprocessing workers) might be left running.
+    This function scans for such processes and kills them.
     """
     current_pid = os.getpid()
+    is_win = sys.platform == "win32"
+    current_cwd = os.path.normcase(os.path.realpath(os.getcwd())) if is_win else ""
+    temp_dir_norm = (
+        os.path.normcase(os.path.abspath(tns.const.TEMP_DIR)) if is_win else ""
+    )
+    killed: list[psutil.Process] = []
 
-    for proc in psutil.process_iter(["pid", "name", "cmdline"]):
+    for proc in psutil.process_iter(["pid", "ppid", "name", "cmdline"]):
         try:
             # Skip current process
             if proc.info["pid"] == current_pid:
@@ -982,7 +991,7 @@ def kill_zombie_processes():
             cmdline = " ".join(proc.info["cmdline"] or [])
 
             should_kill = False
-            # Check name-based patterns
+            # Check name-based patterns (POSIX setproctitle)
             if (
                 cmdline.startswith("ffmpeg_")
                 or cmdline.startswith("gstreamer_")
@@ -992,18 +1001,60 @@ def kill_zombie_processes():
                 should_kill = True
 
             # Check cmdline python processes spawned by TNS
-            if "python" in name and cmdline.startswith("tns"):
+            if "python" in name.lower() and cmdline.startswith("tns"):
                 should_kill = True
+
+            # On Windows, setproctitle does not rewrite Win32 CommandLine; detect
+            # orphaned multiprocessing.spawn workers & ffmpeg writing to TEMP_DIR
+            # whose parent process is no longer alive.
+            if not should_kill and is_win:
+                if "python" in name.lower() and "--multiprocessing-fork" in cmdline:
+                    match = _MP_PARENT_PID_RE.search(cmdline)
+                    if match:
+                        parent_pid = int(match.group(1))
+                        if parent_pid != current_pid and not psutil.pid_exists(
+                            parent_pid
+                        ):
+                            try:
+                                proc_cwd = os.path.normcase(
+                                    os.path.realpath(proc.cwd())
+                                )
+                            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                                proc_cwd = ""
+                            if proc_cwd == current_cwd:
+                                should_kill = True
+                elif (
+                    "ffmpeg" in name.lower()
+                    and temp_dir_norm
+                    and temp_dir_norm in os.path.normcase(cmdline)
+                ):
+                    ppid = proc.info.get("ppid")
+                    if ppid and ppid != current_pid and not psutil.pid_exists(ppid):
+                        should_kill = True
 
             if should_kill:
                 LOGGER.warning(
                     f"Killing leftover process {proc.info['pid']}: {cmdline}"
                 )
+                for child in proc.children(recursive=True):
+                    try:
+                        child.kill()
+                        killed.append(child)
+                    except (
+                        psutil.NoSuchProcess,
+                        psutil.AccessDenied,
+                        psutil.ZombieProcess,
+                    ):
+                        pass
                 proc.kill()
+                killed.append(proc)
 
         except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
             # Process might have already died or we don't have permission
             pass
+
+    if killed:
+        psutil.wait_procs(killed, timeout=2.0)
 
 
 def find_file(name: str, paths: list[str]):
