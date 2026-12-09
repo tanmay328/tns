@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
 from tns.helpers.go2rtc_streams import build_stream_url
+from tns.helpers.rtsp_throttle import acquire_host_slot
 
 LOGGER = logging.getLogger(__name__)
 
@@ -230,13 +231,14 @@ def _probe_single_channel(
     cmd.append(url)
 
     try:
-        completed = subprocess.run(  # noqa: S603
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=timeout_seconds,
-            check=False,
-        )
+        with acquire_host_slot(host):
+            completed = subprocess.run(  # noqa: S603
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=timeout_seconds,
+                check=False,
+            )
     except subprocess.TimeoutExpired:
         return {
             "channel": channel,

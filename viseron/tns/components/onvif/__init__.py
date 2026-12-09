@@ -545,10 +545,14 @@ CONFIG_SCHEMA = vol.Schema(
 def setup(vis: TNS, config: dict) -> bool:
     """Set up the ONVIF component."""
     onvif = ONVIF(vis, config[COMPONENT])
-    RestartableThread(
+    onvif._run_thread = RestartableThread(  # noqa: SLF001
         target=onvif.run,
-        name=config[COMPONENT],
-    ).start()
+        stop_target=onvif.shutdown,
+        name="tns.onvif",
+        daemon=True,
+        register=True,
+    )
+    onvif._run_thread.start()  # noqa: SLF001
     return True
 
 
@@ -586,6 +590,12 @@ class ONVIF:
                 )
         self._cameras: dict[str, AbstractCamera] = {}
         self._onvif_clients: dict[str, ONVIFClient] = {}
+        self._shared_clients: dict[tuple[str, int, str], ONVIFClient] = {}
+        self._shared_wsdls: dict[tuple[str, int, str], dict[str, Any]] = {}
+        self._shared_client_lock = threading.Lock()
+        self._shared_client_locks: dict[tuple[str, int, str], threading.Lock] = {}
+        self._cached_client_ids: set[int] = set()
+        self._run_thread: RestartableThread | None = None
         self._device_services: dict[str, Device] = {}
         self._imaging_services: dict[str, Imaging] = {}
         self._media_services: dict[str, Media] = {}
@@ -648,6 +658,10 @@ class ONVIF:
     def unload(self) -> None:
         """Unload ONVIF Controller, unsubscribe listeners, and clear services."""
         self.shutdown()
+        if self._run_thread is not None:
+            self._run_thread.stop()
+            self._run_thread.join(timeout=5)
+            self._run_thread = None
         for unsub in self._event_listeners:
             if callable(unsub):
                 unsub()
@@ -657,6 +671,11 @@ class ONVIF:
         self._media_services.clear()
         self._device_services.clear()
         self._onvif_clients.clear()
+        with self._shared_client_lock:
+            self._shared_wsdls.clear()
+            self._shared_clients.clear()
+            self._shared_client_locks.clear()
+            self._cached_client_ids.clear()
         self._cameras.clear()
 
     def _camera_registered(
@@ -666,6 +685,78 @@ class ONVIF:
         camera = event.data.instance
         LOGGER.debug(f"Camera registered event received for {camera.identifier}")
         self._setup_camera(camera)
+
+    def _bind_cached_wsdl_proxies(
+        self, client_key: tuple[str, int, str], client: ONVIFClient
+    ) -> None:
+        """Cache WSDL service proxy creation per (host, port, username)."""
+        client_id = id(client)
+        with self._shared_client_lock:
+            if client_id in self._cached_client_ids:
+                return
+            self._cached_client_ids.add(client_id)
+            cache_bucket = self._shared_wsdls.setdefault(client_key, {})
+
+        for service_name in ("devicemgmt", "media", "ptz", "imaging"):
+            orig_factory = getattr(client, service_name, None)
+            if not callable(orig_factory):
+                continue
+
+            def _cached_factory(
+                _name: str = service_name,
+                _factory: Callable[[], Any] = orig_factory,
+                _bucket: dict[str, Any] = cache_bucket,
+            ) -> Any:
+                with self._shared_client_lock:
+                    if _name not in _bucket:
+                        _bucket[_name] = _factory()
+                    return _bucket[_name]
+
+            try:
+                setattr(client, service_name, _cached_factory)
+            except (AttributeError, TypeError):
+                pass
+
+    def _get_or_create_client(
+        self,
+        onvif_client_cls: Any,
+        onvif_host: str,
+        onvif_port: int,
+        username: str,
+        password: str,
+        config: dict[str, Any],
+    ) -> ONVIFClient:
+        """Return a shared ONVIFClient for (host, port, username)."""
+        client_key = (onvif_host, int(onvif_port), username)
+        with self._shared_client_lock:
+            key_lock = self._shared_client_locks.setdefault(
+                client_key, threading.Lock()
+            )
+
+        with key_lock:
+            with self._shared_client_lock:
+                existing = self._shared_clients.get(client_key)
+            if existing is not None:
+                return existing
+
+            client = onvif_client_cls(
+                onvif_host,
+                onvif_port,
+                username,
+                password,
+                timeout=config.get(CONFIG_ONVIF_TIMEOUT, DEFAULT_ONVIF_TIMEOUT),
+                use_https=config.get(
+                    CONFIG_ONVIF_USE_HTTPS, DEFAULT_ONVIF_USE_HTTPS
+                ),
+                verify_ssl=config.get(
+                    CONFIG_ONVIF_VERIFY_SSL, DEFAULT_ONVIF_VERIFY_SSL
+                ),
+                wsdl_dir=config.get(CONFIG_ONVIF_WSDL_DIR),
+            )
+            self._bind_cached_wsdl_proxies(client_key, client)
+            with self._shared_client_lock:
+                self._shared_clients[client_key] = client
+            return client
 
     def _setup_camera(self, camera: AbstractCamera) -> None:
         """Initialize ONVIF client and services for a single camera safely."""
@@ -729,19 +820,13 @@ class ONVIF:
                 return
 
             try:
-                onvif_client = ONVIFClient(
+                onvif_client = self._get_or_create_client(
+                    ONVIFClient,
                     onvif_host,
                     onvif_port,
                     username,
                     password,
-                    timeout=config.get(CONFIG_ONVIF_TIMEOUT, DEFAULT_ONVIF_TIMEOUT),
-                    use_https=config.get(
-                        CONFIG_ONVIF_USE_HTTPS, DEFAULT_ONVIF_USE_HTTPS
-                    ),
-                    verify_ssl=config.get(
-                        CONFIG_ONVIF_VERIFY_SSL, DEFAULT_ONVIF_VERIFY_SSL
-                    ),
-                    wsdl_dir=config.get(CONFIG_ONVIF_WSDL_DIR),
+                    config,
                 )
                 self._cameras[camera.identifier] = camera
                 self._onvif_clients[camera.identifier] = onvif_client

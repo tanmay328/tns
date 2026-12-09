@@ -27,6 +27,7 @@ from tns.helpers.platform import (
     is_container,
     is_windows,
 )
+from tns.helpers.rtsp_throttle import acquire_host_slot, extract_rtsp_host
 from tns.helpers.validators import UNDEFINED
 from tns.watchdog.subprocess_watchdog import RestartablePopen
 
@@ -727,6 +728,13 @@ class FFprobe:
 
         return (width, height, fps, codec, audio_codec)
 
+    def _extract_probe_host(self, stream_url: str) -> str:
+        """Extract normalized host key from stream URL or camera config."""
+        host = extract_rtsp_host(stream_url)
+        if host != "default":
+            return host
+        return extract_rtsp_host(str(self._config.get(CONFIG_HOST) or ""))
+
     def run_ffprobe(
         self,
         stream_url: str,
@@ -756,27 +764,28 @@ class FFprobe:
         )
         self._logger.debug(f"FFprobe command: {' '.join(ffprobe_command)}")
 
-        log_pipe = LogPipe(
-            self._logger,
-            FFPROBE_LOGLEVELS[self._config[CONFIG_FFPROBE_LOGLEVEL]],
-        )
-        pipe = RestartablePopen(
-            ffprobe_command,
-            name=f"tns.camera.{self._camera_identifier}.ffprobe",
-            register=False,
-            stdin=sp.DEVNULL,
-            stdout=sp.PIPE,
-            stderr=log_pipe,
-        )
-        try:
-            stdout, _ = pipe.communicate(timeout=self._ffprobe_timeout)
-            pipe.wait(timeout=FFPROBE_TIMEOUT)
-        except sp.TimeoutExpired as error:
-            pipe.terminate()
-            pipe.wait(timeout=FFPROBE_TIMEOUT)
-            raise FFprobeTimeout(self._ffprobe_timeout) from error
-        finally:
-            log_pipe.close()
+        with acquire_host_slot(self._extract_probe_host(stream_url)):
+            log_pipe = LogPipe(
+                self._logger,
+                FFPROBE_LOGLEVELS[self._config[CONFIG_FFPROBE_LOGLEVEL]],
+            )
+            pipe = RestartablePopen(
+                ffprobe_command,
+                name=f"tns.camera.{self._camera_identifier}.ffprobe",
+                register=False,
+                stdin=sp.DEVNULL,
+                stdout=sp.PIPE,
+                stderr=log_pipe,
+            )
+            try:
+                stdout, _ = pipe.communicate(timeout=self._ffprobe_timeout)
+                pipe.wait(timeout=FFPROBE_TIMEOUT)
+            except sp.TimeoutExpired as error:
+                pipe.terminate()
+                pipe.wait(timeout=FFPROBE_TIMEOUT)
+                raise FFprobeTimeout(self._ffprobe_timeout) from error
+            finally:
+                log_pipe.close()
 
         try:
             # Trim away any text before start of JSON object
