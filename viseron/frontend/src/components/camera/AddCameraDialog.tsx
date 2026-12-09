@@ -1,5 +1,6 @@
 import { Renew, Search, View, ViewOff } from "@carbon/icons-react";
 import Alert from "@mui/material/Alert";
+import Autocomplete from "@mui/material/Autocomplete";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import Chip from "@mui/material/Chip";
@@ -17,9 +18,18 @@ import MenuItem from "@mui/material/MenuItem";
 import Stack from "@mui/material/Stack";
 import Switch from "@mui/material/Switch";
 import TextField from "@mui/material/TextField";
+import ToggleButton from "@mui/material/ToggleButton";
+import ToggleButtonGroup from "@mui/material/ToggleButtonGroup";
 import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
-import { FormEvent, useMemo, useState } from "react";
+import {
+  FormEvent,
+  HTMLAttributes,
+  Key,
+  createElement,
+  useMemo,
+  useState,
+} from "react";
 
 import { AddCameraPayload, useAddCamera } from "lib/api/cameras";
 import {
@@ -38,6 +48,7 @@ interface AddCameraDialogProps {
   existingCameraIds?: string[];
 }
 
+type ConnectionMode = "onvif" | "manual";
 type OnvifPortMode = "auto" | "manual";
 
 function slugifyCameraId(value: string): string {
@@ -74,13 +85,57 @@ function formatProfileOptionLabel(profile: OnvifProfileInfo): string {
   return parts.join(" · ");
 }
 
-function formatDeviceChipLabel(device: OnvifDiscoveredDevice): string {
+function formatDiscoveredDeviceLabel(device: OnvifDiscoveredDevice): string {
   const primary = (device.name || device.hardware || device.host).trim();
-  const endpoint = `${device.host}:${device.port}`;
-  if (primary === device.host) {
-    return endpoint;
+  const portSuffix =
+    device.port && device.port !== 80 ? ` (ONVIF :${device.port})` : "";
+  if (primary !== device.host) {
+    return `${primary} — ${device.host}${portSuffix}`;
   }
-  return `${primary} (${endpoint})`;
+  return `${device.host}${portSuffix}`;
+}
+
+function filterOnvifProfiles(
+  options: OnvifProfileInfo[],
+  inputValue: string,
+  selected: OnvifProfileInfo | null,
+): OnvifProfileInfo[] {
+  const q = inputValue.trim().toLowerCase();
+  if (
+    !q ||
+    (selected && q === formatProfileOptionLabel(selected).toLowerCase())
+  ) {
+    return options;
+  }
+  return options.filter((prof) =>
+    [
+      prof.name,
+      prof.token,
+      prof.width && prof.height ? `${prof.width}x${prof.height}` : "",
+      prof.encoding ?? "",
+      prof.rtsp_path,
+    ].some((field) => field.toLowerCase().includes(q)),
+  );
+}
+
+function renderOnvifProfileOption(
+  optionProps: HTMLAttributes<HTMLLIElement> & { key?: Key },
+  option: OnvifProfileInfo,
+) {
+  return createElement(
+    "li",
+    optionProps,
+    <Stack spacing={0.15} sx={{ py: 0.25 }}>
+      <Typography variant="body2" fontWeight={500}>
+        {formatProfileOptionLabel(option)}
+      </Typography>
+      <Typography variant="caption" color="text.secondary">
+        {option.rtsp_port && option.rtsp_port !== 554
+          ? `${option.rtsp_path} · RTSP :${option.rtsp_port}`
+          : option.rtsp_path}
+      </Typography>
+    </Stack>,
+  );
 }
 
 export function AddCameraDialog({
@@ -97,7 +152,9 @@ export function AddCameraDialog({
     [existingCameraIds],
   );
 
+  const [connectionMode, setConnectionMode] = useState<ConnectionMode>("onvif");
   const [name, setName] = useState("");
+  const [nameAutoFilled, setNameAutoFilled] = useState(false);
   const [identifier, setIdentifier] = useState("");
   const [idEditedManually, setIdEditedManually] = useState(false);
   const [host, setHost] = useState("");
@@ -116,6 +173,8 @@ export function AddCameraDialog({
   const [discoveredDevices, setDiscoveredDevices] = useState<
     OnvifDiscoveredDevice[]
   >([]);
+  const [selectedDiscoveredDevice, setSelectedDiscoveredDevice] =
+    useState<OnvifDiscoveredDevice | null>(null);
   const [hasScannedOnvif, setHasScannedOnvif] = useState(false);
   const [discoverError, setDiscoverError] = useState<string | null>(null);
   const [onvifProfilesResult, setOnvifProfilesResult] =
@@ -173,29 +232,129 @@ export function AddCameraDialog({
     parsedOnvifPort <= 65535;
   const isDuplicateId = existingCameraIds.includes(effectiveId);
 
+  const streamableProfiles = useMemo(
+    () =>
+      (onvifProfilesResult?.profiles ?? []).filter((p) => Boolean(p.rtsp_path)),
+    [onvifProfilesResult],
+  );
+
+  const selectedMainProfileObj = useMemo(
+    () =>
+      streamableProfiles.find((p) => p.token === selectedMainProfile) ?? null,
+    [selectedMainProfile, streamableProfiles],
+  );
+
+  const selectedSubProfileObj = useMemo(
+    () =>
+      streamableProfiles.find((p) => p.token === selectedSubProfile) ?? null,
+    [selectedSubProfile, streamableProfiles],
+  );
+
+  const effectivePath =
+    connectionMode === "onvif"
+      ? (selectedMainProfileObj?.rtsp_path ?? "").trim()
+      : path.trim();
+
+  const effectiveSubPath =
+    connectionMode === "onvif"
+      ? (selectedSubProfileObj?.rtsp_path ?? "").trim()
+      : substreamPath.trim();
+
+  const effectivePort =
+    connectionMode === "onvif"
+      ? selectedMainProfileObj?.rtsp_port &&
+        selectedMainProfileObj.rtsp_port > 0
+        ? selectedMainProfileObj.rtsp_port
+        : onvifProfilesResult?.recommended_rtsp_port &&
+            onvifProfilesResult.recommended_rtsp_port > 0
+          ? onvifProfilesResult.recommended_rtsp_port
+          : 554
+      : isPortValid
+        ? parsedPort
+        : 554;
+
   const canSubmit =
-    name.trim().length > 0 &&
-    host.trim().length > 0 &&
-    path.trim().length > 0 &&
-    isIdValid &&
-    isPortValid &&
-    (!enableOnvif || onvifPortMode === "auto" || isOnvifPortValid) &&
-    !isDuplicateId &&
-    !addCamera.isPending;
+    connectionMode === "onvif"
+      ? name.trim().length > 0 &&
+        host.trim().length > 0 &&
+        onvifProfilesResult !== null &&
+        effectivePath.length > 0 &&
+        isIdValid &&
+        (!enableOnvif || onvifPortMode === "auto" || isOnvifPortValid) &&
+        !isDuplicateId &&
+        !addCamera.isPending
+      : name.trim().length > 0 &&
+        host.trim().length > 0 &&
+        effectivePath.length > 0 &&
+        isIdValid &&
+        isPortValid &&
+        (!enableOnvif || onvifPortMode === "auto" || isOnvifPortValid) &&
+        !isDuplicateId &&
+        !addCamera.isPending;
 
   const previewUrl = useMemo(() => {
-    if (!host.trim()) {
+    const trimmedHost = host.trim();
+    if (!trimmedHost || !effectivePath) {
       return "";
     }
-    const scheme = streamFormat === "mjpeg" ? "http" : streamFormat;
-    const normPath = path.trim().startsWith("/")
-      ? path.trim()
-      : `/${path.trim()}`;
+    const scheme =
+      connectionMode === "onvif"
+        ? "rtsp"
+        : streamFormat === "mjpeg"
+          ? "http"
+          : streamFormat;
+    const normPath = effectivePath.startsWith("/")
+      ? effectivePath
+      : `/${effectivePath}`;
     const authPart = username.trim()
       ? `${encodeURIComponent(username.trim())}${password ? ":••••••" : ""}@`
       : "";
-    return `${scheme}://${authPart}${host.trim()}:${isPortValid ? parsedPort : 554}${normPath}`;
-  }, [host, isPortValid, parsedPort, password, path, streamFormat, username]);
+    return `${scheme}://${authPart}${trimmedHost}:${effectivePort}${normPath}`;
+  }, [
+    connectionMode,
+    effectivePath,
+    effectivePort,
+    host,
+    password,
+    streamFormat,
+    username,
+  ]);
+
+  const substreamPreviewUrl = useMemo(() => {
+    const trimmedHost = host.trim();
+    if (!trimmedHost || !effectiveSubPath) {
+      return "";
+    }
+    const scheme =
+      connectionMode === "onvif"
+        ? "rtsp"
+        : streamFormat === "mjpeg"
+          ? "http"
+          : streamFormat;
+    const normPath = effectiveSubPath.startsWith("/")
+      ? effectiveSubPath
+      : `/${effectiveSubPath}`;
+    const authPart = username.trim()
+      ? `${encodeURIComponent(username.trim())}${password ? ":••••••" : ""}@`
+      : "";
+    const subPort =
+      connectionMode === "onvif"
+        ? selectedSubProfileObj?.rtsp_port &&
+          selectedSubProfileObj.rtsp_port > 0
+          ? selectedSubProfileObj.rtsp_port
+          : effectivePort
+        : effectivePort;
+    return `${scheme}://${authPart}${trimmedHost}:${subPort}${normPath}`;
+  }, [
+    connectionMode,
+    effectivePort,
+    effectiveSubPath,
+    host,
+    password,
+    selectedSubProfileObj,
+    streamFormat,
+    username,
+  ]);
 
   const resetRecordingOverrides = () => {
     setMotionDetectorOverride(null);
@@ -205,7 +364,9 @@ export function AddCameraDialog({
   };
 
   const resetForm = () => {
+    setConnectionMode("onvif");
     setName("");
+    setNameAutoFilled(false);
     setIdentifier("");
     setIdEditedManually(false);
     setHost("");
@@ -221,6 +382,7 @@ export function AddCameraDialog({
     setOnvifPortMode("auto");
     setOnvifManualPort("80");
     setDiscoveredDevices([]);
+    setSelectedDiscoveredDevice(null);
     setHasScannedOnvif(false);
     setDiscoverError(null);
     setOnvifProfilesResult(null);
@@ -239,8 +401,21 @@ export function AddCameraDialog({
     }
   };
 
+  const handleConnectionModeChange = (
+    _event: unknown,
+    nextMode: ConnectionMode | null,
+  ) => {
+    if (!nextMode || nextMode === connectionMode) {
+      return;
+    }
+    setConnectionMode(nextMode);
+    setProfilesError(null);
+    setDiscoverError(null);
+  };
+
   const handleScanLan = () => {
     setDiscoverError(null);
+    setSelectedDiscoveredDevice(null);
     discoverOnvif.mutate(
       {},
       {
@@ -261,7 +436,13 @@ export function AddCameraDialog({
     );
   };
 
-  const handleSelectDiscoveredDevice = (device: OnvifDiscoveredDevice) => {
+  const handleSelectDiscoveredDevice = (
+    device: OnvifDiscoveredDevice | null,
+  ) => {
+    setSelectedDiscoveredDevice(device);
+    if (!device) {
+      return;
+    }
     setHost(device.host);
     if (device.port > 0) {
       setOnvifPortMode("manual");
@@ -273,18 +454,34 @@ export function AddCameraDialog({
       device.hostname ||
       device.host
     ).trim();
-    if (!name.trim() && candidateName) {
+    if ((!name.trim() || nameAutoFilled) && candidateName) {
       setName(candidateName);
+      setNameAutoFilled(true);
     }
     if (idEditedManually && !identifier.trim() && candidateName) {
       setIdentifier(slugifyCameraId(candidateName) || suggestedId);
     }
-    if (onvifProfilesResult && onvifProfilesResult.host !== device.host) {
+    setOnvifProfilesResult(null);
+    setSelectedMainProfile("");
+    setSelectedSubProfile("");
+    setProfilesError(null);
+    setPort("554");
+    fetchProfiles.reset();
+  };
+
+  const handleHostChange = (nextHost: string) => {
+    setHost(nextHost);
+    const trimmed = nextHost.trim();
+    if (selectedDiscoveredDevice && trimmed !== selectedDiscoveredDevice.host) {
+      setSelectedDiscoveredDevice(null);
+    }
+    if (onvifProfilesResult && trimmed !== onvifProfilesResult.host) {
       setOnvifProfilesResult(null);
       setSelectedMainProfile("");
       setSelectedSubProfile("");
+      setProfilesError(null);
+      fetchProfiles.reset();
     }
-    setProfilesError(null);
   };
 
   const handleFetchOnvifProfiles = () => {
@@ -312,28 +509,44 @@ export function AddCameraDialog({
             setOnvifManualPort(String(data.resolved_port));
           }
           setEnableOnvif(true);
-          if (data.recommended_main_path) {
-            setPath(data.recommended_main_path);
-          }
-          if (data.recommended_substream_path) {
-            setSubstreamPath(data.recommended_substream_path);
-          }
 
+          const validProfiles = (data.profiles ?? []).filter((p) =>
+            Boolean(p.rtsp_path),
+          );
           const matchedMain =
-            data.recommended_main_profile ||
-            data.profiles.find(
+            validProfiles.find((p) => p.token === data.recommended_main_profile)
+              ?.token ||
+            validProfiles.find(
               (p) => p.rtsp_path === data.recommended_main_path,
             )?.token ||
-            data.profiles[0]?.token ||
+            validProfiles[0]?.token ||
             "";
           const matchedSub =
-            data.recommended_substream_profile ||
-            data.profiles.find(
+            validProfiles.find(
+              (p) => p.token === data.recommended_substream_profile,
+            )?.token ||
+            validProfiles.find(
               (p) => p.rtsp_path === data.recommended_substream_path,
             )?.token ||
             "";
           setSelectedMainProfile(matchedMain);
           setSelectedSubProfile(matchedSub);
+
+          const chosenMain = validProfiles.find((p) => p.token === matchedMain);
+          if (chosenMain?.rtsp_path) {
+            setPath(chosenMain.rtsp_path);
+          }
+          const chosenSub = validProfiles.find((p) => p.token === matchedSub);
+          setSubstreamPath(chosenSub?.rtsp_path ?? "");
+          const nextPort =
+            chosenMain?.rtsp_port && chosenMain.rtsp_port > 0
+              ? chosenMain.rtsp_port
+              : data.recommended_rtsp_port && data.recommended_rtsp_port > 0
+                ? data.recommended_rtsp_port
+                : null;
+          if (nextPort) {
+            setPort(String(nextPort));
+          }
         },
         onError: (error) => {
           const status = error.response?.status;
@@ -356,24 +569,19 @@ export function AddCameraDialog({
     );
   };
 
-  const handleMainProfileSelect = (token: string) => {
-    setSelectedMainProfile(token);
-    const chosen = onvifProfilesResult?.profiles.find((p) => p.token === token);
-    if (chosen?.rtsp_path) {
-      setPath(chosen.rtsp_path);
+  const handleMainProfileSelect = (profile: OnvifProfileInfo | null) => {
+    setSelectedMainProfile(profile?.token ?? "");
+    if (profile?.rtsp_path) {
+      setPath(profile.rtsp_path);
+    }
+    if (profile?.rtsp_port && profile.rtsp_port > 0) {
+      setPort(String(profile.rtsp_port));
     }
   };
 
-  const handleSubProfileSelect = (token: string) => {
-    setSelectedSubProfile(token);
-    if (!token) {
-      setSubstreamPath("");
-      return;
-    }
-    const chosen = onvifProfilesResult?.profiles.find((p) => p.token === token);
-    if (chosen?.rtsp_path) {
-      setSubstreamPath(chosen.rtsp_path);
-    }
+  const handleSubProfileSelect = (profile: OnvifProfileInfo | null) => {
+    setSelectedSubProfile(profile?.token ?? "");
+    setSubstreamPath(profile?.rtsp_path ?? "");
   };
 
   const handleSubmit = (event: FormEvent) => {
@@ -384,17 +592,20 @@ export function AddCameraDialog({
     if (enableOnvif && onvifPortMode === "manual" && !isOnvifPortValid) {
       return;
     }
+    const normalizedPath = effectivePath.startsWith("/")
+      ? effectivePath
+      : `/${effectivePath}`;
     addCamera.mutate(
       {
         identifier: effectiveId,
         name: name.trim(),
         host: host.trim(),
-        port: parsedPort,
-        path: path.trim().startsWith("/") ? path.trim() : `/${path.trim()}`,
-        stream_format: streamFormat,
+        port: effectivePort,
+        path: normalizedPath,
+        stream_format: connectionMode === "onvif" ? "rtsp" : streamFormat,
         username: username.trim(),
         password,
-        substream_path: substreamPath.trim(),
+        substream_path: effectiveSubPath,
         enable_go2rtc: enableGo2rtc,
         motion_detector: motionDetector,
         enable_yolo: enableYolo,
@@ -413,12 +624,6 @@ export function AddCameraDialog({
     );
   };
 
-  const streamableProfiles = useMemo(
-    () =>
-      (onvifProfilesResult?.profiles ?? []).filter((p) => Boolean(p.rtsp_path)),
-    [onvifProfilesResult],
-  );
-
   const deviceSummaryLabel = useMemo(() => {
     if (!onvifProfilesResult?.device_info) {
       return "";
@@ -433,91 +638,139 @@ export function AddCameraDialog({
         <DialogTitle>Add Camera</DialogTitle>
         <DialogContent dividers>
           <Stack spacing={2}>
-            <Stack spacing={1}>
-              <Stack
-                direction="row"
-                spacing={1}
-                alignItems="center"
-                justifyContent="space-between"
-                flexWrap="wrap"
-                useFlexGap
-              >
-                <Typography variant="subtitle2">
-                  Camera Connection &amp; ONVIF Discovery
-                </Typography>
-                <Button
-                  variant="outlined"
-                  size="small"
-                  onClick={handleScanLan}
-                  disabled={discoverOnvif.isPending}
-                  startIcon={
-                    discoverOnvif.isPending ? (
-                      <CircularProgress size={14} />
-                    ) : (
-                      <Search size={16} />
-                    )
-                  }
+            <ToggleButtonGroup
+              value={connectionMode}
+              exclusive
+              size="small"
+              fullWidth
+              color="primary"
+              aria-label="Camera connection mode"
+              onChange={handleConnectionModeChange}
+              sx={{
+                "& .MuiToggleButton-root": {
+                  textTransform: "none",
+                  fontWeight: 600,
+                },
+              }}
+            >
+              <ToggleButton value="onvif">ONVIF</ToggleButton>
+              <ToggleButton value="manual">Manual RTSP</ToggleButton>
+            </ToggleButtonGroup>
+
+            {connectionMode === "onvif" ? (
+              <Stack spacing={1}>
+                <Stack
+                  direction="row"
+                  spacing={1}
+                  alignItems="center"
+                  justifyContent="space-between"
+                  flexWrap="wrap"
+                  useFlexGap
                 >
-                  {discoverOnvif.isPending
-                    ? "Scanning LAN..."
-                    : "Scan LAN (ONVIF)"}
-                </Button>
-              </Stack>
-
-              {discoverError ? (
-                <Alert severity="error" onClose={() => setDiscoverError(null)}>
-                  {discoverError}
-                </Alert>
-              ) : null}
-
-              {hasScannedOnvif && discoveredDevices.length === 0 ? (
-                <Alert severity="info">
-                  No ONVIF cameras responded on the local network. Enter the
-                  camera Host / IP manually below to connect or fetch ONVIF
-                  profiles.
-                </Alert>
-              ) : null}
-
-              {discoveredDevices.length > 0 ? (
-                <Box
-                  sx={{
-                    p: 1.25,
-                    borderRadius: 1,
-                    border: 1,
-                    borderColor: "divider",
-                    bgcolor: "action.hover",
-                  }}
-                >
-                  <Typography
-                    variant="caption"
-                    color="text.secondary"
-                    sx={{ display: "block", mb: 0.75 }}
-                  >
-                    Discovered ONVIF devices ({discoveredDevices.length}) —
-                    click a device to auto-fill:
+                  <Typography variant="subtitle2">
+                    Camera Connection &amp; ONVIF Discovery
                   </Typography>
-                  <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
-                    {discoveredDevices.map((device) => {
-                      const isSelected =
-                        host.trim() === device.host &&
-                        onvifPortMode === "manual" &&
-                        onvifManualPort === String(device.port);
-                      return (
-                        <Chip
-                          key={`${device.host}:${device.port}`}
-                          label={formatDeviceChipLabel(device)}
-                          clickable
-                          size="small"
-                          color={isSelected ? "primary" : "default"}
-                          variant={isSelected ? "filled" : "outlined"}
-                          onClick={() => handleSelectDiscoveredDevice(device)}
-                        />
+                  <Button
+                    variant="outlined"
+                    size="small"
+                    onClick={handleScanLan}
+                    disabled={discoverOnvif.isPending}
+                    startIcon={
+                      discoverOnvif.isPending ? (
+                        <CircularProgress size={14} />
+                      ) : (
+                        <Search size={16} />
+                      )
+                    }
+                  >
+                    {discoverOnvif.isPending
+                      ? "Scanning LAN..."
+                      : "Scan LAN (ONVIF)"}
+                  </Button>
+                </Stack>
+
+                {discoverError ? (
+                  <Alert
+                    severity="error"
+                    onClose={() => setDiscoverError(null)}
+                  >
+                    {discoverError}
+                  </Alert>
+                ) : null}
+
+                {hasScannedOnvif && discoveredDevices.length === 0 ? (
+                  <Alert severity="info">
+                    No ONVIF cameras responded on the local network. Enter the
+                    camera Host / IP manually below to fetch ONVIF profiles, or
+                    switch to Manual RTSP.
+                  </Alert>
+                ) : null}
+
+                {discoveredDevices.length > 0 ? (
+                  <Autocomplete<OnvifDiscoveredDevice>
+                    size="small"
+                    options={discoveredDevices}
+                    value={selectedDiscoveredDevice}
+                    onChange={(_event, nextDevice) =>
+                      handleSelectDiscoveredDevice(nextDevice)
+                    }
+                    isOptionEqualToValue={(option, value) =>
+                      option.host === value.host && option.port === value.port
+                    }
+                    getOptionLabel={formatDiscoveredDeviceLabel}
+                    filterOptions={(options, { inputValue }) => {
+                      const q = inputValue.trim().toLowerCase();
+                      if (
+                        !q ||
+                        (selectedDiscoveredDevice &&
+                          q ===
+                            formatDiscoveredDeviceLabel(
+                              selectedDiscoveredDevice,
+                            ).toLowerCase())
+                      ) {
+                        return options;
+                      }
+                      return options.filter((dev) =>
+                        [
+                          dev.host,
+                          dev.name ?? "",
+                          dev.hardware ?? "",
+                          dev.hostname ?? "",
+                          dev.location ?? "",
+                          String(dev.port),
+                        ].some((field) => field.toLowerCase().includes(q)),
                       );
-                    })}
-                  </Stack>
-                </Box>
-              ) : null}
-            </Stack>
+                    }}
+                    renderOption={(optionProps, option) =>
+                      createElement(
+                        "li",
+                        optionProps,
+                        <Stack spacing={0.15} sx={{ py: 0.25 }}>
+                          <Typography variant="body2" fontWeight={500}>
+                            {(
+                              option.name ||
+                              option.hardware ||
+                              option.host
+                            ).trim()}
+                          </Typography>
+                          <Typography variant="caption" color="text.secondary">
+                            {`IP: ${option.host} · ONVIF port ${option.port}${option.hardware ? ` · ${option.hardware}` : ""}`}
+                          </Typography>
+                        </Stack>,
+                      )
+                    }
+                    renderInput={(params) => (
+                      <TextField
+                        {...params}
+                        label={`Discovered ONVIF Devices (${discoveredDevices.length})`}
+                        placeholder="Search by IP, name, or model..."
+                        size="small"
+                      />
+                    )}
+                  />
+                ) : null}
+              </Stack>
+            ) : null}
 
             <Grid container spacing={2}>
               <Grid size={{ xs: 12, sm: 6 }}>
@@ -525,7 +778,10 @@ export function AddCameraDialog({
                   label="Camera Name"
                   placeholder="e.g. Entrance Cam"
                   value={name}
-                  onChange={(e) => setName(e.target.value)}
+                  onChange={(e) => {
+                    setName(e.target.value);
+                    setNameAutoFilled(false);
+                  }}
                   fullWidth
                   required
                   autoFocus
@@ -555,47 +811,57 @@ export function AddCameraDialog({
                 />
               </Grid>
 
-              <Grid size={{ xs: 12, sm: 6 }}>
+              <Grid
+                size={{
+                  xs: 12,
+                  sm: connectionMode === "onvif" ? 12 : 6,
+                }}
+              >
                 <TextField
                   label="Host / IP Address"
                   placeholder="e.g. 192.168.11.24"
                   value={host}
-                  onChange={(e) => setHost(e.target.value)}
+                  onChange={(e) => handleHostChange(e.target.value)}
                   fullWidth
                   required
                   size="small"
                 />
               </Grid>
-              <Grid size={{ xs: 6, sm: 3 }}>
-                <TextField
-                  label="Port"
-                  type="number"
-                  value={port}
-                  onChange={(e) => setPort(e.target.value)}
-                  fullWidth
-                  required
-                  size="small"
-                  error={!isPortValid}
-                />
-              </Grid>
-              <Grid size={{ xs: 6, sm: 3 }}>
-                <TextField
-                  select
-                  label="Format"
-                  value={streamFormat}
-                  onChange={(e) =>
-                    setStreamFormat(
-                      e.target.value as AddCameraPayload["stream_format"],
-                    )
-                  }
-                  fullWidth
-                  size="small"
-                >
-                  <MenuItem value="rtsp">RTSP</MenuItem>
-                  <MenuItem value="rtmp">RTMP</MenuItem>
-                  <MenuItem value="mjpeg">MJPEG</MenuItem>
-                </TextField>
-              </Grid>
+
+              {connectionMode === "manual" ? (
+                <>
+                  <Grid size={{ xs: 6, sm: 3 }}>
+                    <TextField
+                      label="Port"
+                      type="number"
+                      value={port}
+                      onChange={(e) => setPort(e.target.value)}
+                      fullWidth
+                      required
+                      size="small"
+                      error={!isPortValid}
+                    />
+                  </Grid>
+                  <Grid size={{ xs: 6, sm: 3 }}>
+                    <TextField
+                      select
+                      label="Format"
+                      value={streamFormat}
+                      onChange={(e) =>
+                        setStreamFormat(
+                          e.target.value as AddCameraPayload["stream_format"],
+                        )
+                      }
+                      fullWidth
+                      size="small"
+                    >
+                      <MenuItem value="rtsp">RTSP</MenuItem>
+                      <MenuItem value="rtmp">RTMP</MenuItem>
+                      <MenuItem value="mjpeg">MJPEG</MenuItem>
+                    </TextField>
+                  </Grid>
+                </>
+              ) : null}
 
               <Grid size={{ xs: 12, sm: 6 }}>
                 <TextField
@@ -638,200 +904,243 @@ export function AddCameraDialog({
                 />
               </Grid>
 
-              <Grid size={{ xs: 12 }}>
-                <Box
-                  sx={{
-                    p: 1.5,
-                    borderRadius: 1,
-                    border: 1,
-                    borderColor: "divider",
-                  }}
-                >
-                  <Stack spacing={1.25}>
-                    <Grid container spacing={1.5} alignItems="flex-start">
-                      <Grid
-                        size={{
-                          xs: 12,
-                          sm: onvifPortMode === "manual" ? 4 : 6,
-                        }}
-                      >
-                        <Tooltip title="Auto-probes common ONVIF ports [80, 8000, 8080, 8899], or select Manual to specify an ONVIF port.">
-                          <TextField
-                            select
-                            label="ONVIF Port"
-                            value={onvifPortMode}
-                            onChange={(e) =>
-                              setOnvifPortMode(e.target.value as OnvifPortMode)
-                            }
-                            fullWidth
-                            size="small"
-                            helperText="Auto tries 80, 8000, 8080, 8899"
-                          >
-                            <MenuItem value="auto">
-                              Auto (80, 8000, 8080, 8899)
-                            </MenuItem>
-                            <MenuItem value="manual">Manual</MenuItem>
-                          </TextField>
-                        </Tooltip>
+              {connectionMode === "onvif" ? (
+                <Grid size={{ xs: 12 }}>
+                  <Box
+                    sx={{
+                      p: 1.5,
+                      borderRadius: 1,
+                      border: 1,
+                      borderColor: "divider",
+                    }}
+                  >
+                    <Stack spacing={1.25}>
+                      <Grid container spacing={1.5} alignItems="flex-start">
+                        <Grid
+                          size={{
+                            xs: 12,
+                            sm: onvifPortMode === "manual" ? 4 : 6,
+                          }}
+                        >
+                          <Tooltip title="Auto-probes common ONVIF ports [80, 8000, 8080, 8899], or select Manual to specify an ONVIF port.">
+                            <TextField
+                              select
+                              label="ONVIF Port"
+                              value={onvifPortMode}
+                              onChange={(e) =>
+                                setOnvifPortMode(
+                                  e.target.value as OnvifPortMode,
+                                )
+                              }
+                              fullWidth
+                              size="small"
+                              helperText="Auto tries 80, 8000, 8080, 8899"
+                            >
+                              <MenuItem value="auto">
+                                Auto (80, 8000, 8080, 8899)
+                              </MenuItem>
+                              <MenuItem value="manual">Manual</MenuItem>
+                            </TextField>
+                          </Tooltip>
+                        </Grid>
+
+                        {onvifPortMode === "manual" ? (
+                          <Grid size={{ xs: 12, sm: 3 }}>
+                            <TextField
+                              label="Manual ONVIF Port"
+                              type="number"
+                              value={onvifManualPort}
+                              onChange={(e) =>
+                                setOnvifManualPort(e.target.value)
+                              }
+                              fullWidth
+                              size="small"
+                              error={!isOnvifPortValid}
+                              helperText={
+                                !isOnvifPortValid ? "Port 1-65535" : undefined
+                              }
+                            />
+                          </Grid>
+                        ) : null}
+
+                        <Grid
+                          size={{
+                            xs: 12,
+                            sm: onvifPortMode === "manual" ? 5 : 6,
+                          }}
+                        >
+                          <Stack spacing={0.5}>
+                            <Tooltip title="Stream through ONVIF: auto-detect RTSP main & substream URIs and enable ONVIF">
+                              <span>
+                                <Button
+                                  variant="outlined"
+                                  fullWidth
+                                  onClick={handleFetchOnvifProfiles}
+                                  disabled={
+                                    !host.trim() || fetchProfiles.isPending
+                                  }
+                                  startIcon={
+                                    fetchProfiles.isPending ? (
+                                      <CircularProgress size={14} />
+                                    ) : (
+                                      <Renew size={16} />
+                                    )
+                                  }
+                                  sx={{ height: 40 }}
+                                >
+                                  {fetchProfiles.isPending
+                                    ? "Fetching Profiles..."
+                                    : "Fetch ONVIF Profiles"}
+                                </Button>
+                              </span>
+                            </Tooltip>
+                            <Typography
+                              variant="caption"
+                              color="text.secondary"
+                            >
+                              Stream through ONVIF: auto-detect RTSP main &amp;
+                              substream URIs and enable ONVIF
+                            </Typography>
+                          </Stack>
+                        </Grid>
                       </Grid>
 
-                      {onvifPortMode === "manual" ? (
-                        <Grid size={{ xs: 12, sm: 3 }}>
-                          <TextField
-                            label="Manual ONVIF Port"
-                            type="number"
-                            value={onvifManualPort}
-                            onChange={(e) => setOnvifManualPort(e.target.value)}
-                            fullWidth
-                            size="small"
-                            error={!isOnvifPortValid}
-                            helperText={
-                              !isOnvifPortValid ? "Port 1-65535" : undefined
-                            }
-                          />
-                        </Grid>
+                      {profilesError ? (
+                        <Alert
+                          severity="error"
+                          onClose={() => setProfilesError(null)}
+                        >
+                          {profilesError}
+                        </Alert>
                       ) : null}
 
-                      <Grid
-                        size={{
-                          xs: 12,
-                          sm: onvifPortMode === "manual" ? 5 : 6,
-                        }}
-                      >
-                        <Stack spacing={0.5}>
-                          <Tooltip title="Stream through ONVIF: auto-detect RTSP main & substream URIs and enable ONVIF">
-                            <span>
-                              <Button
-                                variant="outlined"
-                                fullWidth
-                                onClick={handleFetchOnvifProfiles}
-                                disabled={
-                                  !host.trim() || fetchProfiles.isPending
-                                }
-                                startIcon={
-                                  fetchProfiles.isPending ? (
-                                    <CircularProgress size={14} />
-                                  ) : (
-                                    <Renew size={16} />
-                                  )
-                                }
-                                sx={{ height: 40 }}
-                              >
-                                {fetchProfiles.isPending
-                                  ? "Fetching Profiles..."
-                                  : "Fetch ONVIF Profiles"}
-                              </Button>
-                            </span>
-                          </Tooltip>
-                          <Typography variant="caption" color="text.secondary">
-                            Stream through ONVIF: auto-detect RTSP main &amp;
-                            substream URIs and enable ONVIF
-                          </Typography>
-                        </Stack>
-                      </Grid>
-                    </Grid>
-
-                    {profilesError ? (
-                      <Alert
-                        severity="error"
-                        onClose={() => setProfilesError(null)}
-                      >
-                        {profilesError}
-                      </Alert>
-                    ) : null}
-
-                    {onvifProfilesResult ? (
-                      <Stack spacing={1.25}>
-                        <Alert severity="success">
-                          Resolved ONVIF port:{" "}
-                          {onvifProfilesResult.resolved_port}
-                          {deviceSummaryLabel ? ` · ${deviceSummaryLabel}` : ""}
-                          {onvifProfilesResult.ptz_supported
-                            ? " · PTZ supported"
-                            : ""}
-                          {onvifProfilesResult.profiles.length > 0
-                            ? ` · ${onvifProfilesResult.profiles.length} profile${onvifProfilesResult.profiles.length === 1 ? "" : "s"} detected`
-                            : ""}
+                      {!onvifProfilesResult && !profilesError ? (
+                        <Alert severity="info">
+                          Click &apos;Fetch ONVIF Profiles&apos; above to select
+                          an ONVIF stream profile, or switch to Manual RTSP.
                         </Alert>
+                      ) : null}
 
-                        {streamableProfiles.length > 0 ? (
-                          <Grid container spacing={1.5}>
-                            <Grid size={{ xs: 12, sm: 6 }}>
-                              <TextField
-                                select
-                                label="ONVIF Main Profile"
-                                value={selectedMainProfile}
-                                onChange={(e) =>
-                                  handleMainProfileSelect(e.target.value)
-                                }
-                                fullWidth
-                                size="small"
-                              >
-                                {streamableProfiles.map((prof) => (
-                                  <MenuItem key={prof.token} value={prof.token}>
-                                    {formatProfileOptionLabel(prof)}
-                                  </MenuItem>
-                                ))}
-                              </TextField>
-                            </Grid>
-                            <Grid size={{ xs: 12, sm: 6 }}>
-                              <TextField
-                                select
-                                label="ONVIF Substream Profile"
-                                value={selectedSubProfile}
-                                onChange={(e) =>
-                                  handleSubProfileSelect(e.target.value)
-                                }
-                                fullWidth
-                                size="small"
-                              >
-                                <MenuItem value="">None</MenuItem>
-                                {streamableProfiles.map((prof) => (
-                                  <MenuItem key={prof.token} value={prof.token}>
-                                    {formatProfileOptionLabel(prof)}
-                                  </MenuItem>
-                                ))}
-                              </TextField>
-                            </Grid>
-                          </Grid>
-                        ) : (
-                          <Alert severity="warning">
-                            Connected on ONVIF port{" "}
-                            {onvifProfilesResult.resolved_port}, but no RTSP
-                            media profiles were returned. Enter the Stream Path
-                            manually below.
+                      {onvifProfilesResult ? (
+                        <Stack spacing={1.25}>
+                          <Alert severity="success">
+                            Resolved ONVIF port:{" "}
+                            {onvifProfilesResult.resolved_port}
+                            {deviceSummaryLabel
+                              ? ` · ${deviceSummaryLabel}`
+                              : ""}
+                            {onvifProfilesResult.ptz_supported
+                              ? " · PTZ supported"
+                              : ""}
+                            {onvifProfilesResult.profiles.length > 0
+                              ? ` · ${onvifProfilesResult.profiles.length} profile${onvifProfilesResult.profiles.length === 1 ? "" : "s"} detected`
+                              : ""}
                           </Alert>
-                        )}
-                      </Stack>
-                    ) : null}
-                  </Stack>
-                </Box>
-              </Grid>
 
-              <Grid size={{ xs: 12 }}>
-                <TextField
-                  label="Stream Path"
-                  placeholder="/video/live?channel=2&subtype=0"
-                  value={path}
-                  onChange={(e) => setPath(e.target.value)}
-                  fullWidth
-                  required
-                  size="small"
-                  helperText="Change channel=2, channel=3, etc. for NVR channels, or auto-fill via Fetch ONVIF Profiles"
-                />
-              </Grid>
+                          {streamableProfiles.length > 0 ? (
+                            <Grid container spacing={1.5}>
+                              <Grid size={{ xs: 12, sm: 6 }}>
+                                <Autocomplete<OnvifProfileInfo>
+                                  size="small"
+                                  options={streamableProfiles}
+                                  value={selectedMainProfileObj}
+                                  onChange={(_event, nextProfile) =>
+                                    handleMainProfileSelect(nextProfile)
+                                  }
+                                  isOptionEqualToValue={(option, value) =>
+                                    option.token === value.token
+                                  }
+                                  getOptionLabel={formatProfileOptionLabel}
+                                  filterOptions={(options, { inputValue }) =>
+                                    filterOnvifProfiles(
+                                      options,
+                                      inputValue,
+                                      selectedMainProfileObj,
+                                    )
+                                  }
+                                  renderOption={renderOnvifProfileOption}
+                                  renderInput={(params) => (
+                                    <TextField
+                                      {...params}
+                                      label="ONVIF Main Profile"
+                                      placeholder="Search profile by name, resolution, path..."
+                                      size="small"
+                                    />
+                                  )}
+                                />
+                              </Grid>
+                              <Grid size={{ xs: 12, sm: 6 }}>
+                                <Autocomplete<OnvifProfileInfo>
+                                  size="small"
+                                  options={streamableProfiles}
+                                  value={selectedSubProfileObj}
+                                  onChange={(_event, nextProfile) =>
+                                    handleSubProfileSelect(nextProfile)
+                                  }
+                                  isOptionEqualToValue={(option, value) =>
+                                    option.token === value.token
+                                  }
+                                  getOptionLabel={formatProfileOptionLabel}
+                                  filterOptions={(options, { inputValue }) =>
+                                    filterOnvifProfiles(
+                                      options,
+                                      inputValue,
+                                      selectedSubProfileObj,
+                                    )
+                                  }
+                                  renderOption={renderOnvifProfileOption}
+                                  renderInput={(params) => (
+                                    <TextField
+                                      {...params}
+                                      label="ONVIF Substream Profile"
+                                      placeholder="Optional — search or clear for None..."
+                                      size="small"
+                                    />
+                                  )}
+                                />
+                              </Grid>
+                            </Grid>
+                          ) : (
+                            <Alert severity="warning">
+                              Connected on ONVIF port{" "}
+                              {onvifProfilesResult.resolved_port}, but no RTSP
+                              media profiles were returned. Switch to Manual
+                              RTSP to enter the Stream Path manually.
+                            </Alert>
+                          )}
+                        </Stack>
+                      ) : null}
+                    </Stack>
+                  </Box>
+                </Grid>
+              ) : (
+                <>
+                  <Grid size={{ xs: 12 }}>
+                    <TextField
+                      label="Stream Path"
+                      placeholder="/video/live?channel=2&subtype=0"
+                      value={path}
+                      onChange={(e) => setPath(e.target.value)}
+                      fullWidth
+                      required
+                      size="small"
+                      helperText="Change channel=2, channel=3, etc. for NVR channels, or use ONVIF mode to auto-detect"
+                    />
+                  </Grid>
 
-              <Grid size={{ xs: 12 }}>
-                <TextField
-                  label="Substream Path (Optional)"
-                  placeholder="/video/live?channel=2&subtype=1"
-                  value={substreamPath}
-                  onChange={(e) => setSubstreamPath(e.target.value)}
-                  fullWidth
-                  size="small"
-                  helperText="Optional low-res stream for detection & multi-camera performance"
-                />
-              </Grid>
+                  <Grid size={{ xs: 12 }}>
+                    <TextField
+                      label="Substream Path (Optional)"
+                      placeholder="/video/live?channel=2&subtype=1"
+                      value={substreamPath}
+                      onChange={(e) => setSubstreamPath(e.target.value)}
+                      fullWidth
+                      size="small"
+                      helperText="Optional low-res stream for detection & multi-camera performance"
+                    />
+                  </Grid>
+                </>
+              )}
             </Grid>
 
             <Divider />
@@ -963,9 +1272,22 @@ export function AddCameraDialog({
                   wordBreak: "break-all",
                 }}
               >
-                <Typography variant="caption" color="text.secondary">
+                <Typography
+                  variant="caption"
+                  color="text.secondary"
+                  sx={{ display: "block" }}
+                >
                   Stream URL: {previewUrl}
                 </Typography>
+                {substreamPreviewUrl ? (
+                  <Typography
+                    variant="caption"
+                    color="text.secondary"
+                    sx={{ display: "block", mt: 0.25 }}
+                  >
+                    Substream URL: {substreamPreviewUrl}
+                  </Typography>
+                ) : null}
               </Box>
             ) : null}
           </Stack>
