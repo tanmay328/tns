@@ -17,10 +17,10 @@ from sqlalchemy import and_, delete, exists, func, select
 from sqlalchemy.orm import sessionmaker
 
 from tns.components.storage.const import (
-    ENGINE,
     TIER_CATEGORY_RECORDER,
     TIER_SUBCATEGORY_SEGMENTS,
     CleanupJobNames,
+    get_worker_engine,
 )
 from tns.components.storage.models import (
     Events,
@@ -80,7 +80,7 @@ class CleanupJobRunner:
         self.paths = config.paths
         self.ignored_files = config.ignored_files
         self.kill_event = kill_event
-        self._session_maker = sessionmaker(bind=ENGINE)
+        self._session_maker = sessionmaker(bind=get_worker_engine())
         self._last_log_time = 0.0
 
     def get_session(self) -> Session:
