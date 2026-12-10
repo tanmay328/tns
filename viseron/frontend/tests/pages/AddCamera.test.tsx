@@ -57,6 +57,16 @@ describe("Cameras Add Camera button and dialog", () => {
 
     const dialog = await screen.findByRole("dialog");
     expect(dialog).toBeInTheDocument();
+    expect(
+      within(dialog).queryByLabelText(/enable live view \(go2rtc\)/i),
+    ).not.toBeInTheDocument();
+    expect(
+      within(dialog).queryByText(/synced with recording & storage defaults/i),
+    ).not.toBeInTheDocument();
+    const advancedBtn = within(
+      within(dialog).getByTestId("advanced-recording-ai-accordion"),
+    ).getByRole("button", { name: /advanced recording & ai/i });
+    expect(advancedBtn).toHaveAttribute("aria-expanded", "false");
 
     fireEvent.click(
       within(dialog).getByRole("button", { name: /^manual rtsp$/i }),
@@ -95,8 +105,10 @@ describe("Cameras Add Camera button and dialog", () => {
         username: "admin",
         password: "Tnspl@2026",
         enable_go2rtc: true,
-        motion_detector: "background_subtractor",
+        motion_detector: "none",
         enable_yolo: false,
+        trigger_motion_recording: false,
+        continuous_recording: false,
         enable_onvif: true,
         onvif_port: "auto",
       });
@@ -286,6 +298,16 @@ describe("Cameras Add Camera button and dialog", () => {
     fireEvent.click(await screen.findByRole("button", { name: /add camera/i }));
     const dialog = await screen.findByRole("dialog");
     expect(dialog).toBeInTheDocument();
+    expect(
+      within(dialog).queryByLabelText(/enable live view \(go2rtc\)/i),
+    ).not.toBeInTheDocument();
+    expect(
+      within(dialog).queryByText(/synced with recording & storage defaults/i),
+    ).not.toBeInTheDocument();
+    const advancedBtn = within(
+      within(dialog).getByTestId("advanced-recording-ai-accordion"),
+    ).getByRole("button", { name: /advanced recording & ai/i });
+    expect(advancedBtn).toHaveAttribute("aria-expanded", "false");
 
     // Defaults to ONVIF mode and hides Manual RTSP fields; submit disabled until profiles fetched.
     expect(
@@ -488,6 +510,16 @@ describe("Cameras Add Camera button and dialog", () => {
     fireEvent.click(await screen.findByRole("button", { name: /add camera/i }));
     const dialog = await screen.findByRole("dialog");
     expect(dialog).toBeInTheDocument();
+    expect(
+      within(dialog).queryByLabelText(/enable live view \(go2rtc\)/i),
+    ).not.toBeInTheDocument();
+    expect(
+      within(dialog).queryByText(/synced with recording & storage defaults/i),
+    ).not.toBeInTheDocument();
+    const advancedBtn = within(
+      within(dialog).getByTestId("advanced-recording-ai-accordion"),
+    ).getByRole("button", { name: /advanced recording & ai/i });
+    expect(advancedBtn).toHaveAttribute("aria-expanded", "false");
 
     fireEvent.click(
       within(dialog).getByRole("button", { name: /^manual rtsp$/i }),

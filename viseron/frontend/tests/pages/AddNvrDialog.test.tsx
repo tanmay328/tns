@@ -142,6 +142,27 @@ describe("Cameras Add NVR / DVR button and dialog", () => {
 
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
 
+    expect(
+      screen.queryByLabelText(/enable live view \(go2rtc\)/i),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/synced with recording & storage defaults/i),
+    ).not.toBeInTheDocument();
+
+    const advancedAccordion = screen.getByTestId(
+      "advanced-recording-ai-accordion",
+    );
+    const advancedSummary = within(advancedAccordion).getByRole("button", {
+      name: /advanced recording & ai/i,
+    });
+    expect(advancedSummary).toHaveAttribute("aria-expanded", "false");
+    expect(
+      screen.queryByLabelText(/enable ai detection \(yolo\)/i),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByLabelText(/24\/7 continuous recording/i),
+    ).not.toBeInTheDocument();
+
     fireEvent.click(screen.getByRole("button", { name: /^manual rtsp$/i }));
     expect(
       screen.getByLabelText(/nvr \/ dvr company \(brand preset\)/i),
@@ -185,6 +206,11 @@ describe("Cameras Add NVR / DVR button and dialog", () => {
         path_template: "/Streaming/Channels/{ch}01",
         substream_path_template: "/Streaming/Channels/{ch}02",
         use_substream: true,
+        enable_go2rtc: true,
+        motion_detector: "none",
+        enable_yolo: false,
+        trigger_motion_recording: false,
+        continuous_recording: false,
         enable_onvif: true,
         onvif_port: "auto",
         channels: [
@@ -665,6 +691,129 @@ describe("Cameras Add NVR / DVR button and dialog", () => {
     expect(submittedPayloads[1]).toMatchObject({
       host: "192.168.11.99",
       enable_onvif: false,
+    });
+  });
+
+  it("collapses Advanced Recording & AI by default (Everything Off) and supports explicit overrides when expanded", async () => {
+    const submittedPayloads: Array<Record<string, unknown>> = [];
+    server.use(
+      http.get("/api/v1/nvr/presets", () =>
+        HttpResponse.json({
+          presets: [
+            {
+              id: "hikvision",
+              label: "Hikvision / HiLook / Prama / Ezviz",
+              vendor_group: "Hikvision OEM",
+              main_path_template: "/Streaming/Channels/{ch}01",
+              sub_path_template: "/Streaming/Channels/{ch}02",
+              default_port: 554,
+              default_stream_format: "rtsp",
+              notes: "Hikvision RTSP",
+            },
+          ],
+        }),
+      ),
+      http.post("/api/v1/nvr/bulk", async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>;
+        submittedPayloads.push(body);
+        return HttpResponse.json(
+          {
+            nvr_name: body.nvr_name,
+            added: [],
+            skipped: [],
+            message: "Saved NVR",
+          },
+          { status: 201 },
+        );
+      }),
+    );
+
+    renderWithContext(<Cameras />, {
+      auth: { enabled: true, onboarding_complete: true },
+      user: {
+        id: "admin-1",
+        name: "Super Admin",
+        username: "admin",
+        role: "admin",
+        assigned_cameras: null,
+        preferences: null,
+      },
+    });
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: /add nvr \/ dvr/i }),
+    );
+    const dialog = await screen.findByRole("dialog");
+
+    expect(
+      within(dialog).queryByLabelText(/enable live view \(go2rtc\)/i),
+    ).not.toBeInTheDocument();
+
+    const accordion = within(dialog).getByTestId(
+      "advanced-recording-ai-accordion",
+    );
+    const summaryBtn = within(accordion).getByRole("button", {
+      name: /advanced recording & ai/i,
+    });
+    expect(summaryBtn).toHaveAttribute("aria-expanded", "false");
+    expect(
+      within(accordion).queryByLabelText(/use substream for detection/i),
+    ).not.toBeInTheDocument();
+
+    // Expand Advanced Recording & AI and enable Motion + Record on Motion + YOLO + Continuous
+    fireEvent.click(summaryBtn);
+    expect(summaryBtn).toHaveAttribute("aria-expanded", "true");
+    await waitFor(() => {
+      expect(
+        within(accordion).getByLabelText(/motion detector/i),
+      ).toBeVisible();
+      expect(
+        within(accordion).getByLabelText(/use substream for detection/i),
+      ).toBeInTheDocument();
+      expect(
+        within(accordion).getByLabelText(/enable ai detection \(yolo\)/i),
+      ).toBeInTheDocument();
+      expect(
+        within(accordion).getByLabelText(/24\/7 continuous recording/i),
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: /^manual rtsp$/i }),
+    );
+    fireEvent.change(within(dialog).getByLabelText(/nvr \/ dvr name/i), {
+      target: { value: "AI NVR" },
+    });
+    fireEvent.change(within(dialog).getByLabelText(/nvr host \/ ip address/i), {
+      target: { value: "192.168.11.90" },
+    });
+
+    fireEvent.mouseDown(within(accordion).getByLabelText(/motion detector/i));
+    fireEvent.click(
+      within(screen.getByRole("listbox")).getByText(/background subtractor/i),
+    );
+    fireEvent.click(within(accordion).getByLabelText(/record on motion/i));
+    fireEvent.click(
+      within(accordion).getByLabelText(/enable ai detection \(yolo\)/i),
+    );
+    fireEvent.click(
+      within(accordion).getByLabelText(/24\/7 continuous recording/i),
+    );
+
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: /add 4 channels/i }),
+    );
+
+    await waitFor(() => {
+      expect(submittedPayloads.length).toBe(1);
+    });
+    expect(submittedPayloads[0]).toMatchObject({
+      enable_go2rtc: true,
+      motion_detector: "background_subtractor",
+      trigger_motion_recording: true,
+      enable_yolo: true,
+      continuous_recording: true,
+      use_substream: true,
     });
   });
 

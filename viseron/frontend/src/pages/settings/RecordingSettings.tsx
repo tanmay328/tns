@@ -357,14 +357,18 @@ function applyPresetToProfile(
     motion_detector: {
       ...current.motion_detector,
       trigger_event_recording: preset.motion_trigger,
-      engine:
-        preset.motion_trigger && current.motion_detector.engine === "none"
+      engine: preset.motion_trigger
+        ? current.motion_detector.engine === "none"
           ? "background_subtractor"
-          : current.motion_detector.engine,
+          : current.motion_detector.engine
+        : "none",
     },
     yolo: {
       ...current.yolo,
       enabled: preset.yolo_enabled,
+      scan_on_motion_only: preset.motion_trigger
+        ? current.yolo.scan_on_motion_only
+        : false,
       labels: nextLabels,
     },
   };
@@ -1611,6 +1615,18 @@ export default function RecordingSettings() {
             " (WebSocket disconnected — restart TNS Surveillance manually.)"}
         </Alert>
       )}
+
+      <Alert
+        severity="info"
+        variant="outlined"
+        data-testid="view-first-idle-tip"
+        sx={{ mb: 2.5 }}
+      >
+        Cameras and NVR channels stay in <strong>View-First Idle</strong>{" "}
+        (&quot;Live Only&quot;) when Recording, Motion, and AI are Off. Enabling
+        Recording, Motion, or AI automatically wakes those channels across
+        restarts.
+      </Alert>
 
       {/* Navigation Tabs */}
       <Box sx={{ borderBottom: 1, borderColor: "divider", mb: 3 }}>
