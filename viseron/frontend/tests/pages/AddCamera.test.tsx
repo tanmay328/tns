@@ -568,8 +568,143 @@ describe("Cameras Add Camera button and dialog", () => {
       screen.queryByRole("button", { name: /add camera/i }),
     ).not.toBeInTheDocument();
     expect(
+      screen.queryByRole("button", { name: /add nvr \/ dvr/i }),
+    ).not.toBeInTheDocument();
+    expect(
       screen.queryByTestId("enable-onvif-all-button"),
     ).not.toBeInTheDocument();
+  });
+
+  it("defaults Everything Off when /api/v1/recording/settings returns 404 and submits user overrides when Advanced Recording & AI is expanded", async () => {
+    const submittedPayloads: Array<Record<string, unknown>> = [];
+    server.use(
+      http.get("/api/v1/recording/settings", () =>
+        HttpResponse.json({ error: "Not found" }, { status: 404 }),
+      ),
+      http.post("/api/v1/cameras", async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>;
+        submittedPayloads.push(body);
+        return HttpResponse.json(
+          {
+            identifier: body.identifier,
+            name: body.name,
+            message: `Camera '${body.name}' added successfully`,
+          },
+          { status: 201 },
+        );
+      }),
+    );
+
+    renderWithContext(<Cameras />, {
+      auth: { enabled: true, onboarding_complete: true },
+      user: {
+        id: "admin-1",
+        name: "Super Admin",
+        username: "admin",
+        role: "admin",
+        assigned_cameras: null,
+        preferences: null,
+      },
+    });
+
+    // 1. Even with 404 from /recording/settings, Everything starts Off by default.
+    fireEvent.click(await screen.findByRole("button", { name: /add camera/i }));
+    let dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).queryByLabelText(/enable live view \(go2rtc\)/i),
+    ).not.toBeInTheDocument();
+    const firstAccordion = within(dialog).getByTestId(
+      "advanced-recording-ai-accordion",
+    );
+    expect(
+      within(firstAccordion).getByRole("button", {
+        name: /advanced recording & ai/i,
+      }),
+    ).toHaveAttribute("aria-expanded", "false");
+
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: /^manual rtsp$/i }),
+    );
+    fireEvent.change(within(dialog).getByLabelText(/camera name/i), {
+      target: { value: "Cold Gate" },
+    });
+    fireEvent.change(within(dialog).getByLabelText(/host \/ ip address/i), {
+      target: { value: "192.168.11.40" },
+    });
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: /^add camera$/i }),
+    );
+
+    await waitFor(() => {
+      expect(submittedPayloads.length).toBe(1);
+    });
+    expect(submittedPayloads[0]).toMatchObject({
+      identifier: "cold_gate",
+      enable_go2rtc: true,
+      motion_detector: "none",
+      enable_yolo: false,
+      trigger_motion_recording: false,
+      continuous_recording: false,
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    // 2. Reopen, expand Advanced Recording & AI, and enable explicit user overrides.
+    fireEvent.click(await screen.findByRole("button", { name: /add camera/i }));
+    dialog = await screen.findByRole("dialog");
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: /^manual rtsp$/i }),
+    );
+    fireEvent.change(within(dialog).getByLabelText(/camera name/i), {
+      target: { value: "Active Gate" },
+    });
+    fireEvent.change(within(dialog).getByLabelText(/host \/ ip address/i), {
+      target: { value: "192.168.11.41" },
+    });
+
+    const accordion = within(dialog).getByTestId(
+      "advanced-recording-ai-accordion",
+    );
+    const summaryBtn = within(accordion).getByRole("button", {
+      name: /advanced recording & ai/i,
+    });
+    expect(summaryBtn).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(summaryBtn);
+    expect(summaryBtn).toHaveAttribute("aria-expanded", "true");
+
+    await waitFor(() => {
+      expect(
+        within(accordion).getByLabelText(/motion detector/i),
+      ).toBeVisible();
+    });
+    fireEvent.mouseDown(within(accordion).getByLabelText(/motion detector/i));
+    fireEvent.click(
+      within(screen.getByRole("listbox")).getByText(/background subtractor/i),
+    );
+    fireEvent.click(within(accordion).getByLabelText(/record on motion/i));
+    fireEvent.click(
+      within(accordion).getByLabelText(/enable ai detection \(yolo\)/i),
+    );
+    fireEvent.click(
+      within(accordion).getByLabelText(/24\/7 continuous recording/i),
+    );
+
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: /^add camera$/i }),
+    );
+
+    await waitFor(() => {
+      expect(submittedPayloads.length).toBe(2);
+    });
+    expect(submittedPayloads[1]).toMatchObject({
+      identifier: "active_gate",
+      enable_go2rtc: true,
+      motion_detector: "background_subtractor",
+      trigger_motion_recording: true,
+      enable_yolo: true,
+      continuous_recording: true,
+    });
   });
 
   it("renders updated empty-state copy without blocking overlay or legacy buttons", async () => {
