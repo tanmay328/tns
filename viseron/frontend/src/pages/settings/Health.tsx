@@ -172,14 +172,17 @@ function ServiceCard({
               size="small"
               color={chipColor}
               variant={isNotConfigured ? "outlined" : "filled"}
-              icon={isOnline ? <CircleFill size={8} /> : <CircleDash size={8} />}
+              icon={
+                isOnline ? <CircleFill size={8} /> : <CircleDash size={8} />
+              }
               sx={{ fontWeight: 700, fontSize: "0.7rem" }}
             />
-            {service?.latency_ms !== undefined && service?.latency_ms !== null && (
-              <Typography variant="caption" color="text.secondary">
-                {service.latency_ms.toFixed(1)} ms
-              </Typography>
-            )}
+            {service?.latency_ms !== undefined &&
+              service?.latency_ms !== null && (
+                <Typography variant="caption" color="text.secondary">
+                  {service.latency_ms.toFixed(1)} ms
+                </Typography>
+              )}
           </Stack>
         </Stack>
       </CardContent>
@@ -188,17 +191,39 @@ function ServiceCard({
 }
 
 function CameraStatusChip({ camera }: { camera: CameraHealth }) {
+  const isViewFirstReady =
+    Boolean(camera.view_first_idle) &&
+    camera.status === "online" &&
+    camera.active_producers === 0;
   const isOnline = camera.status === "online";
   const isDegraded = camera.status === "degraded";
-  const label = isOnline ? "Online" : isDegraded ? "Degraded" : "Offline";
-  const color = isOnline ? "success" : isDegraded ? "warning" : "default";
+  const label = isViewFirstReady
+    ? "Live Ready"
+    : isOnline
+      ? "Online"
+      : isDegraded
+        ? "Degraded"
+        : "Offline";
+  const color = isViewFirstReady
+    ? "info"
+    : isOnline
+      ? "success"
+      : isDegraded
+        ? "warning"
+        : "default";
 
   return (
     <Chip
       label={label}
       size="small"
       color={color}
-      variant={isOnline || isDegraded ? "filled" : "outlined"}
+      variant={
+        isViewFirstReady
+          ? "outlined"
+          : isOnline || isDegraded
+            ? "filled"
+            : "outlined"
+      }
       sx={{ fontWeight: 600, fontSize: "0.7rem" }}
     />
   );
@@ -398,7 +423,12 @@ export default function Health() {
 
                 <Divider sx={{ my: 1.5 }} />
 
-                <Stack direction="row" spacing={3} sx={{ mt: 1.5 }} flexWrap="wrap">
+                <Stack
+                  direction="row"
+                  spacing={3}
+                  sx={{ mt: 1.5 }}
+                  flexWrap="wrap"
+                >
                   <Box>
                     <Typography variant="caption" color="text.secondary">
                       Host Uptime
@@ -453,15 +483,17 @@ export default function Health() {
                 </Stack>
 
                 <Grid container spacing={1.5}>
-                  {NATIVE_SERVICES.map(({ key, fallbackName, fallbackPort }) => (
-                    <Grid key={key} size={{ xs: 12, sm: 6 }}>
-                      <ServiceCard
-                        fallbackName={fallbackName}
-                        fallbackPort={fallbackPort}
-                        service={data.services[key]}
-                      />
-                    </Grid>
-                  ))}
+                  {NATIVE_SERVICES.map(
+                    ({ key, fallbackName, fallbackPort }) => (
+                      <Grid key={key} size={{ xs: 12, sm: 6 }}>
+                        <ServiceCard
+                          fallbackName={fallbackName}
+                          fallbackPort={fallbackPort}
+                          service={data.services[key]}
+                        />
+                      </Grid>
+                    ),
+                  )}
                 </Grid>
 
                 <Box sx={{ mt: 2 }}>

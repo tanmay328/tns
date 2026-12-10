@@ -2,6 +2,7 @@ import { VideoOff } from "@carbon/icons-react";
 import Box from "@mui/material/Box";
 import CircularProgress from "@mui/material/CircularProgress";
 import { useTheme } from "@mui/material/styles";
+import Cookies from "js-cookie";
 import React, { useEffect, useRef, useState } from "react";
 
 import { CameraNameOverlay } from "components/camera/CameraNameOverlay";
@@ -11,8 +12,115 @@ import { useZoomPan } from "components/player/hooks/useZoomPan";
 import { useLivePlayerControls } from "components/player/liveplayer/useLivePlayerControls";
 import { VideoRTC } from "components/player/liveplayer/video-rtc.js";
 import "components/player/liveplayer/video-stream.js";
+import { BASE_PATH } from "lib/api/client";
 import { useCanHover } from "lib/hooks/useCanHover";
 import * as types from "lib/types";
+
+export function findLiveVideoElement(
+  container: ParentNode | null,
+): HTMLVideoElement | null {
+  if (!container) {
+    return null;
+  }
+  if (
+    typeof HTMLVideoElement !== "undefined" &&
+    container instanceof HTMLVideoElement
+  ) {
+    return container;
+  }
+  const directVideo = container.querySelector("video");
+  if (directVideo) {
+    return directVideo;
+  }
+  const elements = Array.from(container.querySelectorAll("*"));
+  for (let i = 0; i < elements.length; i += 1) {
+    const shadow = elements[i]?.shadowRoot;
+    if (shadow) {
+      const shadowVideo = findLiveVideoElement(shadow);
+      if (shadowVideo) {
+        return shadowVideo;
+      }
+    }
+  }
+  return null;
+}
+
+export function captureVideoFrameJpeg(
+  video: HTMLVideoElement,
+  maxWidth = 640,
+  quality = 0.82,
+): Promise<Blob | null> {
+  if (
+    !video ||
+    video.readyState < 2 ||
+    video.videoWidth <= 0 ||
+    video.videoHeight <= 0
+  ) {
+    return Promise.resolve(null);
+  }
+  const scale =
+    maxWidth > 0 && video.videoWidth > maxWidth
+      ? maxWidth / video.videoWidth
+      : 1;
+  const targetWidth = Math.max(1, Math.round(video.videoWidth * scale));
+  const targetHeight = Math.max(1, Math.round(video.videoHeight * scale));
+
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = targetWidth;
+    canvas.height = targetHeight;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+      return Promise.resolve(null);
+    }
+    ctx.drawImage(video, 0, 0, targetWidth, targetHeight);
+    if (typeof canvas.toBlob !== "function") {
+      return Promise.resolve(null);
+    }
+    return new Promise<Blob | null>((resolve) => {
+      try {
+        canvas.toBlob((blob) => resolve(blob), "image/jpeg", quality);
+      } catch {
+        resolve(null);
+      }
+    });
+  } catch {
+    return Promise.resolve(null);
+  }
+}
+
+export async function uploadCachedSnapshot(
+  cameraIdentifier: string,
+  blob: Blob,
+  apiBaseUrl = BASE_PATH,
+): Promise<boolean> {
+  if (!cameraIdentifier || !blob || blob.size === 0) {
+    return false;
+  }
+  const normalizedBase = apiBaseUrl ? apiBaseUrl.replace(/\/+$/, "") : "";
+  const url = `${normalizedBase}/api/v1/camera/${encodeURIComponent(
+    cameraIdentifier,
+  )}/snapshot/cache`;
+  const headers: Record<string, string> = {
+    "Content-Type": "image/jpeg",
+    "X-Requested-With": "XMLHttpRequest",
+  };
+  const xsrfToken = Cookies.get("_xsrf");
+  if (xsrfToken) {
+    headers["X-Xsrftoken"] = xsrfToken;
+  }
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      credentials: "include",
+      headers,
+      body: blob,
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
 
 const usePlayerStatus = (playerRef: React.RefObject<VideoRTC | null>) => {
   const [status, setStatus] = useState<string>("");
@@ -42,6 +150,9 @@ const usePlayerStatus = (playerRef: React.RefObject<VideoRTC | null>) => {
       if (
         statusValue.toLowerCase().includes("connected") ||
         statusValue.toLowerCase().includes("playing") ||
+        ["rtc", "mse", "hls", "mp4", "mjpeg"].includes(
+          statusValue.toLowerCase(),
+        ) ||
         isError
       ) {
         setIsLoading(false);
@@ -106,6 +217,8 @@ export function LivePlayer({
   const _elementRef = useRef<VideoRTC>(null);
   const elementRef = playerRef || _elementRef;
   const containerRef = useRef<HTMLDivElement>(null);
+  const lastUploadRef = useRef<number>(0);
+  const hasRenderedPlaybackRef = useRef<boolean>(false);
   const theme = useTheme();
   const canHover = useCanHover();
 
@@ -164,6 +277,73 @@ export function LivePlayer({
       elementRef.current.controls = false; // Always hide native controls
     }
   }, [elementRef, src]);
+
+  const cameraConnected = camera.failed || (camera as types.Camera).connected;
+  const canCaptureSnapshot = Boolean(
+    cameraConnected && !hasError && !isLoading,
+  );
+
+  useEffect(() => {
+    if (!canCaptureSnapshot) {
+      return undefined;
+    }
+    hasRenderedPlaybackRef.current = true;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      if (cancelled) {
+        return;
+      }
+      const video = findLiveVideoElement(containerRef.current);
+      if (!video) {
+        return;
+      }
+      captureVideoFrameJpeg(video, 640, 0.82)
+        .then((blob) => {
+          if (cancelled || !blob) {
+            return false;
+          }
+          return uploadCachedSnapshot(camera.identifier, blob).then((ok) => {
+            if (ok) {
+              lastUploadRef.current = Date.now();
+            }
+            return ok;
+          });
+        })
+        .catch(() => {});
+    }, 600);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [camera.identifier, canCaptureSnapshot, src]);
+
+  useEffect(() => {
+    const containerEl = containerRef.current;
+    const camId = camera.identifier;
+    return () => {
+      if (!hasRenderedPlaybackRef.current) {
+        return;
+      }
+      const elapsed = Date.now() - lastUploadRef.current;
+      if (lastUploadRef.current !== 0 && elapsed < 3000) {
+        return;
+      }
+      const video = findLiveVideoElement(containerEl);
+      if (!video) {
+        return;
+      }
+      captureVideoFrameJpeg(video, 640, 0.82)
+        .then((blob) => {
+          if (!blob) {
+            return false;
+          }
+          lastUploadRef.current = Date.now();
+          return uploadCachedSnapshot(camId, blob);
+        })
+        .catch(() => {});
+    };
+  }, [camera.identifier]);
 
   return (
     <div

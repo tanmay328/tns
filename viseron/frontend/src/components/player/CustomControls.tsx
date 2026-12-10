@@ -63,6 +63,7 @@ export function CustomFab({
       color={color}
       sx={{ margin: 0.25, zIndex: ZINDEX }}
       disabled={disabled}
+      aria-label={title}
       data-testid={dataTestId}
     >
       {children}
@@ -80,7 +81,7 @@ export function CustomFab({
         style: { zIndex: tooltipZIndex },
       }}
     >
-      {fab}
+      {disabled ? <span>{fab}</span> : fab}
     </Tooltip>
   ) : (
     fab
@@ -330,7 +331,15 @@ export function CustomControls({
               onManualRecording && (
                 <CustomFab
                   onClick={onManualRecording}
-                  title={isRecording ? "Stop Recording" : "Start Recording"}
+                  title={
+                    manualRecordingLoading
+                      ? isRecording
+                        ? "Updating recording..."
+                        : "Starting recording..."
+                      : isRecording
+                        ? "Stop Recording"
+                        : "Start Recording"
+                  }
                   disabled={manualRecordingLoading}
                   data-testid="manual-recording-button"
                   color={isRecording ? "error" : "success"}

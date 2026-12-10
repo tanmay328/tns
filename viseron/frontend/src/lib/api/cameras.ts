@@ -266,6 +266,7 @@ export interface CameraCredentials {
   host: string;
   port: number;
   path: string;
+  substream_path?: string;
   stream_format: "rtsp" | "rtmp" | "mjpeg";
   username: string;
   has_password: boolean;
@@ -275,6 +276,7 @@ export interface UpdateCredentialsPayload {
   host: string;
   port: number;
   path: string;
+  substream_path?: string;
   stream_format: "rtsp" | "rtmp" | "mjpeg";
   username: string;
   password: string;

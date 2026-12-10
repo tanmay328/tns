@@ -40,9 +40,13 @@ function EditCredentialsForm({
   const update = useUpdateCameraCredentials(cameraIdentifier);
   const [host, setHost] = useState(details.host);
   const [port, setPort] = useState(String(details.port));
-  const [streamFormat, setStreamFormat] =
-    useState<UpdateCredentialsPayload["stream_format"]>(details.stream_format);
+  const [streamFormat, setStreamFormat] = useState<
+    UpdateCredentialsPayload["stream_format"]
+  >(details.stream_format);
   const [path, setPath] = useState(details.path);
+  const [substreamPath, setSubstreamPath] = useState(
+    details.substream_path ?? "",
+  );
   const [username, setUsername] = useState(details.username);
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -64,6 +68,7 @@ function EditCredentialsForm({
         host: host.trim(),
         port: parsedPort,
         path: path.trim(),
+        substream_path: substreamPath.trim(),
         stream_format: streamFormat,
         username: username.trim(),
         password,
@@ -113,7 +118,8 @@ function EditCredentialsForm({
                   value={streamFormat}
                   onChange={(e) =>
                     setStreamFormat(
-                      e.target.value as UpdateCredentialsPayload["stream_format"],
+                      e.target
+                        .value as UpdateCredentialsPayload["stream_format"],
                     )
                   }
                   fullWidth
@@ -133,6 +139,17 @@ function EditCredentialsForm({
                   required
                   size="small"
                   helperText="Change channel=2, channel=3, etc. for NVR channels"
+                />
+              </Grid>
+              <Grid size={{ xs: 12 }}>
+                <TextField
+                  label="Substream Path (Optional)"
+                  value={substreamPath}
+                  onChange={(e) => setSubstreamPath(e.target.value)}
+                  fullWidth
+                  size="small"
+                  placeholder="/Streaming/Channels/102"
+                  helperText="Optional low-resolution stream path for AI or motion detection"
                 />
               </Grid>
               <Grid size={{ xs: 12, sm: 6 }}>
