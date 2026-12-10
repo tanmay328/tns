@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import subprocess as sp
+import threading
 from dataclasses import dataclass
 from functools import cache
 from typing import TYPE_CHECKING, Any
@@ -18,6 +19,7 @@ from tns.const import (
     ENV_RASPBERRYPI3,
     ENV_RASPBERRYPI4,
 )
+from tns.domains.camera.const import DEFAULT_OUTPUT_FPS
 from tns.exceptions import FFprobeError, FFprobeTimeout, StreamInformationError
 from tns.helpers import escape_string
 from tns.helpers.logs import LogPipe, UnhelpfullLogFilter
@@ -145,6 +147,7 @@ class Stream:
         camera: Camera,
         camera_identifier: str,
         attempt: int = 1,
+        lazy_probe: bool = False,
     ) -> None:
         self._logger = logging.getLogger(__name__ + "." + camera_identifier)
         self._logger.addFilter(
@@ -170,25 +173,86 @@ class Stream:
         elif self._ffmpeg_backend:
             raise RuntimeError(f"Unsupported FFmpeg backend: {self._ffmpeg_backend}")
         self._ffprobe = FFprobe(config, camera_identifier, attempt)
+        self._probe_lock = threading.Lock()
+        self._probed = not lazy_probe
+        self._output_fps_overridden = False
 
-        self._mainstream = self.get_stream_information(config)
-        self._substream = None
-        if config.get(CONFIG_SUBSTREAM):
-            self._substream = self.get_stream_information(config[CONFIG_SUBSTREAM])
+        if lazy_probe:
+            self._mainstream = self._build_placeholder_stream_info(config)
+            self._substream = (
+                self._build_placeholder_stream_info(config[CONFIG_SUBSTREAM])
+                if config.get(CONFIG_SUBSTREAM)
+                else None
+            )
+        else:
+            self._mainstream = self.get_stream_information(config)
+            self._substream = None
+            if config.get(CONFIG_SUBSTREAM):
+                self._substream = self.get_stream_information(config[CONFIG_SUBSTREAM])
 
         self._output_fps = self.fps
-        self.pixel_format = (
-            self._substream.config[CONFIG_PIX_FMT]
-            if self._substream
-            else self._mainstream.config[CONFIG_PIX_FMT]
-        )
-        self.color_plane_width = self.width
-        self.color_plane_height = int(self.height * 1.5)
-        self.frame_bytes_size = int(self.width * self.height * 1.5)
+        self._update_stream_geometry()
 
         self._ffmpeg_binary = self.resolve_ffmpeg_executable()
         self.create_symlink(self.alias)
         self.create_symlink(self.segments_alias)
+
+    def _build_placeholder_stream_info(
+        self, stream_config: dict[str, Any]
+    ) -> StreamInformation:
+        """Build fallback StreamInformation from config without invoking FFprobe."""
+        width = int(stream_config.get(CONFIG_WIDTH) or 1920)
+        height = int(stream_config.get(CONFIG_HEIGHT) or 1080)
+        fps = int(stream_config.get(CONFIG_FPS) or DEFAULT_OUTPUT_FPS)
+        configured_codec = stream_config.get(CONFIG_CODEC)
+        codec = (
+            configured_codec
+            if configured_codec and configured_codec != DEFAULT_CODEC
+            else "h264"
+        )
+        configured_audio = stream_config.get(CONFIG_AUDIO_CODEC)
+        audio_codec = (
+            configured_audio if configured_audio != DEFAULT_AUDIO_CODEC else None
+        )
+        return StreamInformation(
+            width=width,
+            height=height,
+            fps=fps,
+            codec=codec,
+            audio_codec=audio_codec,
+            url=self.get_stream_url(stream_config),
+            config=stream_config,
+        )
+
+    def _update_stream_geometry(self) -> None:
+        """Update pixel format, color plane geometry, and frame buffer size."""
+        active_config = (
+            self._substream.config if self._substream else self._mainstream.config
+        )
+        self.pixel_format = active_config.get(CONFIG_PIX_FMT) or "yuv420p"
+        self.color_plane_width = self.width
+        self.color_plane_height = int(self.height * 1.5)
+        self.frame_bytes_size = int(self.width * self.height * 1.5)
+
+    def ensure_probed(self) -> None:
+        """Probe stream metadata with FFprobe if startup probing was deferred."""
+        if self._probed:
+            return
+        with self._probe_lock:
+            if self._probed:
+                return
+            self._mainstream = self.get_stream_information(self._config)
+            self._substream = None
+            if self._config.get(CONFIG_SUBSTREAM):
+                self._substream = self.get_stream_information(
+                    self._config[CONFIG_SUBSTREAM]
+                )
+            if not self._output_fps_overridden:
+                self._output_fps = self.fps
+            self._update_stream_geometry()
+            if hasattr(self._camera, "resolution"):
+                self._camera.resolution = (self.width, self.height)
+            self._probed = True
 
     @property
     def output_args(self) -> list:
@@ -283,6 +347,7 @@ class Stream:
     @output_fps.setter
     def output_fps(self, fps: int) -> None:
         self._output_fps = fps
+        self._output_fps_overridden = True
 
     def get_stream_url(self, stream_config: dict[str, Any]) -> str:
         """Return stream url."""

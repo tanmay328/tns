@@ -5,10 +5,11 @@ from __future__ import annotations
 import logging
 import os
 import secrets
+import threading
 from abc import abstractmethod
 from collections import deque
-from datetime import datetime
 from dataclasses import dataclass
+from datetime import datetime
 from functools import lru_cache
 from threading import Event, Timer
 from typing import TYPE_CHECKING, Any, Literal
@@ -16,6 +17,7 @@ from uuid import uuid4
 
 import cv2
 import imutils
+import numpy as np
 from apscheduler.jobstores.base import JobLookupError
 from sqlalchemy import or_, select
 from typing_extensions import assert_never
@@ -24,6 +26,7 @@ from tns.components.go2rtc.const import COMPONENT as GO2RTC_COMPONENT
 from tns.components.storage.config import validate_tiers
 from tns.components.storage.const import (
     COMPONENT as STORAGE_COMPONENT,
+    LATEST_SNAPSHOT_FILENAME,
     TIER_CATEGORY_RECORDER,
     TIER_CATEGORY_SNAPSHOTS,
     TIER_SUBCATEGORY_SEGMENTS,
@@ -88,8 +91,6 @@ if TYPE_CHECKING:
 
     from apscheduler.job import Job
 
-    import numpy as np
-
     from tns import TNS
     from tns.components.nvr.nvr import FrameIntervalCalculator
     from tns.domains.object_detector.detected_object import DetectedObject
@@ -142,6 +143,9 @@ class AbstractCamera(AbstractDomain):
 
         self._connected: bool = False
         self._still_image_available: bool = False
+        self._still_image_width: int | None = None
+        self._still_image_height: int | None = None
+        self._view_first_idle: bool = False
         self.stopped = Event()
         self.stopped.set()
         self.current_frame: SharedFrame | None = None
@@ -234,8 +238,13 @@ class AbstractCamera(AbstractDomain):
                 escape_string(self._config[CONFIG_PASSWORD])
             )
 
-        if self.still_image_configured:
-            self._logger.debug("Still image is configured, setting availability.")
+        cached_snapshot = self.get_cached_snapshot_path()
+        if self.still_image_configured or (
+            cached_snapshot and os.path.isfile(cached_snapshot)
+        ):
+            self._logger.debug(
+                "Still image is configured or cached, setting availability."
+            )
             self.still_image_available = True
 
         self._ptz_support: str | None = None
@@ -264,6 +273,7 @@ class AbstractCamera(AbstractDomain):
             },
             "is_on": self.is_on,
             "connected": self.connected,
+            "view_first_idle": self.view_first_idle,
             "live_stream_available": self.live_stream_available,
             "is_recording": self.is_recording,
             "is_manual_recording": self.is_manual_recording,
@@ -367,6 +377,7 @@ class AbstractCamera(AbstractDomain):
 
     def start_camera(self) -> None:
         """Start camera streaming."""
+        self._view_first_idle = False
         self.stopped.clear()
         self.fragmenter.start()
         self._start_camera()
@@ -381,8 +392,12 @@ class AbstractCamera(AbstractDomain):
 
     def stop_camera(self) -> None:
         """Stop camera streaming."""
+        self._view_first_idle = False
         self._stop_camera()
-        self.still_image_available = self.still_image_configured
+        cached_snapshot = self.get_cached_snapshot_path()
+        self.still_image_available = self.still_image_configured or bool(
+            cached_snapshot and os.path.isfile(cached_snapshot)
+        )
         self.stopped.set()
         self.fragmenter.stop()
         self._vis.dispatch_event(
@@ -392,6 +407,26 @@ class AbstractCamera(AbstractDomain):
         if self.is_recording:
             self.stop_recorder()
         self.current_frame = None
+
+    def enter_view_first_idle(self) -> None:
+        """Enter View-First Smart Idle without starting FFmpeg or fragmenter."""
+        self._view_first_idle = True
+        self.stopped.clear()
+        self.connected = True
+        cached_snapshot = self.get_cached_snapshot_path()
+        if self.still_image_configured or (
+            cached_snapshot and os.path.isfile(cached_snapshot)
+        ):
+            self.still_image_available = True
+        self._vis.dispatch_event(
+            EVENT_CAMERA_STARTED.format(camera_identifier=self.identifier),
+            EventEmptyData(),
+        )
+
+    def wake_from_view_first_idle(self) -> None:
+        """Wake camera from View-First Smart Idle and start FFmpeg."""
+        self._view_first_idle = False
+        self.start_camera()
 
     @abstractmethod
     def _stop_camera(self) -> None:
@@ -507,6 +542,11 @@ class AbstractCamera(AbstractDomain):
         )
 
     @property
+    def view_first_idle(self) -> bool:
+        """Return whether camera is in View-First Smart Idle."""
+        return self._view_first_idle
+
+    @property
     def still_image(self) -> dict[str, Any]:
         """Return still image config."""
         return self._config[CONFIG_STILL_IMAGE]
@@ -521,6 +561,8 @@ class AbstractCamera(AbstractDomain):
         """Return still image width."""
         if self.still_image[CONFIG_STILL_IMAGE_WIDTH]:
             return self.still_image[CONFIG_STILL_IMAGE_WIDTH]
+        if self._still_image_width:
+            return self._still_image_width
         return self.resolution[0]
 
     @property
@@ -528,7 +570,60 @@ class AbstractCamera(AbstractDomain):
         """Return still image height."""
         if self.still_image[CONFIG_STILL_IMAGE_HEIGHT]:
             return self.still_image[CONFIG_STILL_IMAGE_HEIGHT]
+        if self._still_image_height:
+            return self._still_image_height
         return self.resolution[1]
+
+    def get_cached_snapshot_path(self) -> str | None:
+        """Return path to cached latest snapshot JPEG on disk."""
+        for attr in (
+            "snapshots_folder",
+            "snapshots_object_folder",
+            "temp_segments_folder",
+        ):
+            folder = getattr(self, attr, None)
+            if isinstance(folder, (str, os.PathLike)):
+                folder_str = os.fspath(folder)
+                if folder_str:
+                    return os.path.join(folder_str, LATEST_SNAPSHOT_FILENAME)
+        return None
+
+    def cache_latest_snapshot(self, jpeg_bytes: bytes) -> str | None:
+        """Atomically persist latest snapshot JPEG bytes to disk."""
+        if not jpeg_bytes:
+            return None
+        cache_path = self.get_cached_snapshot_path()
+        if not cache_path:
+            return None
+
+        os.makedirs(os.path.dirname(cache_path), exist_ok=True)
+        tmp_path = f"{cache_path}.tmp.{os.getpid()}.{threading.get_ident()}"
+        try:
+            with open(tmp_path, "wb") as snapshot_file:
+                snapshot_file.write(jpeg_bytes)
+            os.replace(tmp_path, cache_path)
+        except Exception:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+            raise
+
+        try:
+            arr = np.frombuffer(jpeg_bytes, dtype=np.uint8)
+            decoded = cv2.imdecode(arr, cv2.IMREAD_UNCHANGED)
+            min_image_ndim = 2
+            if decoded is not None and decoded.ndim >= min_image_ndim:
+                height, width = decoded.shape[:2]
+                if width > 0 and height > 0:
+                    self._still_image_width = int(width)
+                    self._still_image_height = int(height)
+        except Exception:  # noqa: BLE001
+            pass
+
+        self.still_image_available = True
+        return cache_path
 
     @property
     def still_image_available(self) -> bool:

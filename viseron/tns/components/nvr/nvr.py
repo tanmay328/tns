@@ -15,6 +15,7 @@ from enum import Enum
 from queue import Empty, Queue
 from typing import TYPE_CHECKING, Any, Literal
 
+from tns.components.ffmpeg.camera import camera_requires_ffmpeg_pipeline
 from tns.components.nvr.const import COMPONENT
 from tns.components.nvr.sensor import OperationStateSensor
 from tns.components.nvr.toggle import ManualRecordingToggle
@@ -278,6 +279,7 @@ class NVR(AbstractNVR):
         self._seconds_left = 0
         self._manual_recording: ManualRecording | None = None
         self._start_manual_recording = False
+        self._woke_for_manual_recording = False
         self._kill_received = False
         self._operation_state: OperationState | None = None
 
@@ -405,7 +407,14 @@ class NVR(AbstractNVR):
             vis.register_signal_handler(TNS_SIGNAL_SHUTDOWN, self.stop)
         )
 
-        self._camera.start_camera()
+        if bool(self._frame_scanners) or camera_requires_ffmpeg_pipeline(
+            vis, self._camera.identifier, self._camera.config
+        ):
+            self._camera.start_camera()
+        elif hasattr(self._camera, "enter_view_first_idle"):
+            self._camera.enter_view_first_idle()
+        else:
+            self._camera.start_camera()
         self._logger.info(f"NVR for camera {self._camera.name} initialized")
 
     def __repr__(self) -> str:
@@ -508,6 +517,21 @@ class NVR(AbstractNVR):
             schedule[CONFIG_SCHEDULE_EVENTS], resolve_timezone(schedule)
         )
 
+    def _return_to_view_first_idle(self) -> None:
+        """Stop FFmpeg pipeline and return camera to View-First Smart Idle."""
+        if not self._woke_for_manual_recording:
+            return
+        self._woke_for_manual_recording = False
+        if (
+            not self._frame_scanners
+            and not camera_requires_ffmpeg_pipeline(
+                self._vis, self._camera.identifier, self._camera.config
+            )
+            and hasattr(self._camera, "enter_view_first_idle")
+        ):
+            self._camera.stop_camera()
+            self._camera.enter_view_first_idle()
+
     def start_manual_recording(self, manual_recording: ManualRecording) -> None:
         """Start a manual recording with a set duration."""
         self._logger.debug(
@@ -516,11 +540,29 @@ class NVR(AbstractNVR):
         )
         self._manual_recording = manual_recording
         self._start_manual_recording = True
+        if getattr(self._camera, "view_first_idle", False) is True and hasattr(
+            self._camera, "wake_from_view_first_idle"
+        ):
+            self._woke_for_manual_recording = True
+            try:
+                self._camera.wake_from_view_first_idle()
+            except Exception:
+                self._manual_recording = None
+                self._start_manual_recording = False
+                self._woke_for_manual_recording = False
+                if hasattr(self._camera, "stop_camera"):
+                    self._camera.stop_camera()
+                if hasattr(self._camera, "enter_view_first_idle"):
+                    self._camera.enter_view_first_idle()
+                raise
 
     def stop_manual_recording(self) -> None:
         """Stop manual recording."""
         self._logger.debug("Received request to stop manual recording")
         self._manual_recording = None
+        if self._woke_for_manual_recording and not self._camera.is_recording:
+            self._start_manual_recording = False
+            self._return_to_view_first_idle()
 
     def process_manual_recording(self) -> None:
         """Process manual recording."""
@@ -806,6 +848,9 @@ class NVR(AbstractNVR):
             self._stop_recorder_at = None
             self._seconds_left = 0
             self._camera.stop_recorder()
+            if self._woke_for_manual_recording and not self._start_manual_recording:
+                self._manual_recording = None
+                self._return_to_view_first_idle()
 
         if force:
             _stop()
