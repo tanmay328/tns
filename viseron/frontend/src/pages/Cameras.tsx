@@ -342,7 +342,7 @@ function Cameras() {
                     xl: 4,
                   }}
                 >
-                  <CameraCard camera_identifier={camera_identifier} compact />
+                  <CameraCard camera_identifier={camera_identifier} />
                 </Grid>
               </Grow>
             ))}

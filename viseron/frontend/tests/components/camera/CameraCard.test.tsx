@@ -6,6 +6,7 @@ import { renderWithContext } from "tests/utils/renderWithContext";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { CameraCard } from "components/camera/CameraCard";
+import { FailedCameraCard } from "components/camera/FailedCameraCard";
 import queryClient from "lib/api/client";
 import * as types from "lib/types";
 
@@ -348,5 +349,43 @@ describe("CameraCard", () => {
     });
     await screen.findByText("Camera 1");
     expect(screen.queryByTestId("open-file-explorer-button")).toBeNull();
+  });
+
+  test("renders FailedCameraCard with unified compact TNS icon toolbar instead of legacy text buttons", () => {
+    const failedCamera: types.FailedCamera = {
+      name: "Car Parking 3",
+      identifier: "cp_vnr_3216_ch13",
+      width: 1280,
+      height: 720,
+      mainstream: { width: 1280, height: 720 },
+      live_stream_available: false,
+      failed: true,
+      retrying: false,
+      error: "FFprobe command timed out after 30s",
+      source_type: "nvr",
+    };
+
+    renderWithContext(<FailedCameraCard failedCamera={failedCamera} />, {
+      user: adminUser,
+      queryClient,
+    });
+
+    expect(screen.getByTestId("failed-camera-mode-badge")).toHaveTextContent(
+      "Failed Setup",
+    );
+    expect(screen.getByTestId("failed-camera-status-chip")).toHaveTextContent(
+      "Failed",
+    );
+    expect(screen.getByText("Car Parking 3")).toBeInTheDocument();
+    expect(
+      screen.getByLabelText("Recordings for Car Parking 3"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByLabelText("Edit Config for Car Parking 3"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("camera-retry-button")).toBeInTheDocument();
+    expect(screen.getByTestId("open-file-explorer-button")).toBeInTheDocument();
+    expect(screen.getByTestId("remove-camera-button")).toBeInTheDocument();
+    expect(screen.queryByText(/Edit Config/i)).not.toBeInTheDocument();
   });
 });

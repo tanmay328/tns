@@ -15,7 +15,6 @@ import Box from "@mui/material/Box";
 import Card from "@mui/material/Card";
 import CardActionArea from "@mui/material/CardActionArea";
 import CardActions from "@mui/material/CardActions";
-import CardContent from "@mui/material/CardContent";
 import CardMedia from "@mui/material/CardMedia";
 import Chip from "@mui/material/Chip";
 import CircularProgress from "@mui/material/CircularProgress";
@@ -55,7 +54,6 @@ type FailedOnClick = (
 interface SuccessCameraCardProps {
   camera: types.Camera;
   buttons?: boolean;
-  compact?: boolean;
   onClick?: OnClick;
   border?: string;
 }
@@ -63,7 +61,6 @@ interface SuccessCameraCardProps {
 interface CameraCardProps {
   camera_identifier: string;
   buttons?: boolean;
-  compact?: boolean;
   onClick?: OnClick | FailedOnClick;
   border?: string;
 }
@@ -71,7 +68,6 @@ interface CameraCardProps {
 function SuccessCameraCard({
   camera,
   buttons = true,
-  compact = false,
   onClick,
   border,
 }: SuccessCameraCardProps) {
@@ -383,23 +379,15 @@ function SuccessCameraCard({
             flexDirection: "column",
             justifyContent: "space-between",
             height: "100%",
+            position: "relative",
           },
-          compact ? { position: "relative" } : null,
           border ? { border } : null,
         ]}
       >
-        {compact ? (
-          <CameraNameOverlay
-            camera_identifier={camera.identifier}
-            notificationsPause={buttons}
-          />
-        ) : (
-          <CardContent>
-            <Typography variant="h5" align="center">
-              {camera.name}
-            </Typography>
-          </CardContent>
-        )}
+        <CameraNameOverlay
+          camera_identifier={camera.identifier}
+          notificationsPause={buttons}
+        />
         <Box sx={{ position: "relative" }}>
           <Chip
             data-testid="camera-mode-badge"
@@ -507,7 +495,6 @@ function SuccessCameraCard({
                     <CameraUptime
                       cameraIdentifier={camera.identifier}
                       isConnected={camera.connected}
-                      compact
                     />
                   </div>
                 </Tooltip>
@@ -642,7 +629,6 @@ function SuccessCameraCard({
 export function CameraCard({
   camera_identifier,
   buttons = true,
-  compact = false,
   onClick,
   border,
 }: CameraCardProps) {
@@ -657,7 +643,7 @@ export function CameraCard({
     return (
       <FailedCameraCard
         failedCamera={cameraQuery.data}
-        compact={compact}
+        buttons={buttons}
         onClick={(onClick as FailedOnClick) || undefined}
       />
     );
@@ -666,7 +652,6 @@ export function CameraCard({
     <SuccessCameraCard
       camera={cameraQuery.data}
       buttons={buttons}
-      compact={compact}
       onClick={onClick as OnClick | undefined}
       border={border}
     />
