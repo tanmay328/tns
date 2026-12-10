@@ -60,6 +60,7 @@ export function ViseronProvider({ children }: ViseronProviderProps) {
   const onConnectionErrorRef = React.useRef<() => void>(undefined);
   const initialConnectionEstablishedRef = React.useRef(false);
   const statusSubscriptionsRef = React.useRef<SubscriptionUnsubscribe[]>([]);
+  const statusSeqRef = React.useRef(0);
 
   useEffect(() => {
     if (connection) {
@@ -81,7 +82,11 @@ export function ViseronProvider({ children }: ViseronProviderProps) {
         // Subscribe to component and domain setup status changes
         // and refetch full status when they change.
         const refetchStatus = async () => {
+          const seq = ++statusSeqRef.current;
           const result = await getSetupStatus(connection);
+          if (seq !== statusSeqRef.current) {
+            return;
+          }
           setContextValue((prev) => ({
             ...prev,
             setupStatus: result,
@@ -98,15 +103,20 @@ export function ViseronProvider({ children }: ViseronProviderProps) {
             "domain/setup/*/*/*",
             refetchStatus,
           );
-          statusSubscriptionsRef.current = [componentSub, domainSub];
+          const domainUnregisteredSub = await subscribeEvent<types.Event>(
+            connection,
+            "domain/unregistered/*",
+            refetchStatus,
+          );
+          statusSubscriptionsRef.current = [
+            componentSub,
+            domainSub,
+            domainUnregisteredSub,
+          ];
         }
 
         // Fetch initial setup status
-        const result = await getSetupStatus(connection);
-        setContextValue((prev) => ({
-          ...prev,
-          setupStatus: result,
-        }));
+        await refetchStatus();
       };
       onDisconnectRef.current = async () => {
         setContextValue((prevContextValue) => ({

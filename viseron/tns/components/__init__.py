@@ -513,6 +513,22 @@ def unload_component(vis: TNS, component: str) -> set[str] | None:
 
     component_instance: Component | None = vis.data[LOADED].get(component, None)
     if component_instance is None:
+        failed_instance: Component | None = vis.data.get(FAILED, {}).pop(
+            component, None
+        )
+        if failed_instance is not None:
+            vis.dispatch_event(
+                EVENT_COMPONENT_SETUP_STATUS.format(
+                    status="unloaded",
+                    component=component,
+                ),
+                EventComponentSetupStatusData(
+                    component=component,
+                    state="unloaded",
+                ),
+                store=False,
+            )
+            return set()
         LOGGER.debug(f"Component {component} not found for unload")
         return None
 
@@ -543,6 +559,17 @@ def unload_component(vis: TNS, component: str) -> set[str] | None:
         LOGGER.debug(f"Component {component} has no unload method")
 
     del vis.data[LOADED][component]
+    vis.dispatch_event(
+        EVENT_COMPONENT_SETUP_STATUS.format(
+            status="unloaded",
+            component=component,
+        ),
+        EventComponentSetupStatusData(
+            component=component,
+            state="unloaded",
+        ),
+        store=False,
+    )
     return affected_components
 
 

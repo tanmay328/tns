@@ -171,3 +171,36 @@ def test_reload_config_commits_new_config_before_apply_setup_plan() -> None:
     assert res.success is True
     assert observed_configs == [new_config]
     assert "background_subtractor" not in observed_configs[0]
+
+
+def test_unload_component_dispatches_setup_status_unloaded_event() -> None:
+    """unload_component emits component/setup/unloaded/<name> after removal."""
+    from tns.components import Component, unload_component  # noqa: PLC0415
+    from tns.const import (  # noqa: PLC0415
+        EVENT_COMPONENT_SETUP_STATUS,
+        FAILED,
+        LOADED,
+    )
+
+    vis = MagicMock()
+    comp = Component(vis, "tns.components.ffmpeg", "ffmpeg", {})
+    vis.data = {LOADED: {"ffmpeg": comp}, FAILED: {}}
+    vis.states.entity_owner = {}
+    vis.states.get_entities.return_value = {}
+
+    dispatch_calls: list[tuple[str, str]] = []
+
+    def _capture_dispatch(event_name, data, **_kwargs) -> None:
+        assert "ffmpeg" not in vis.data[LOADED]
+        dispatch_calls.append((event_name, data.state))
+
+    vis.dispatch_event.side_effect = _capture_dispatch
+
+    with patch.object(comp, "get_component", return_value=MagicMock(spec=[])):
+        unload_component(vis, "ffmpeg")
+
+    expected_event = EVENT_COMPONENT_SETUP_STATUS.format(
+        status="unloaded",
+        component="ffmpeg",
+    )
+    assert dispatch_calls == [(expected_event, "unloaded")]
