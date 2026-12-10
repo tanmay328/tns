@@ -151,15 +151,15 @@ updated: 2026-12-09T07:32:00Z
 ---
 
 ### Phase 5.9: Multi-Channel NVR Scalability, Option C View-First Smart Idle & Resource Optimization
-**Status:** 📋 Planned
+**Status:** ✅ Complete
 **Objective:** Eliminate multi-channel CPU, RAM, DB connection, and RTSP connection explosions across Windows and Linux NVR setups (16–32+ channels) using **Option C (KVMS Pro On-Demand + View-First Smart Idle + Everything Off by Default)**: (1) **Lazy SQLAlchemy Engine & Bounded Worker Pools** — defer `ENGINE` creation with `get_engine()` (`10/90`) and `get_worker_engine()` (`2/5`); (2) **In-Process Threads for Fragmenter & FFmpeg `frame_reader`** — convert both 148 MB child-process workers into lightweight shared thread-pool / `RestartableThread` + zero-copy `queue.Queue(maxsize=2)` pipelines (leaving `AbstractMotionDetectorScanner` untouched); (3) **Per-Host RTSP Throttle & Shared ONVIF Client** — bound concurrent `ffprobe` probes per host to 3 (`acquire_host_slot`) and reuse one `ONVIFClient` + cached WSDL handles per `(host, port, username)` with clean `ThreadWatchDog` teardown on `unload()`; (4) **View-First Smart Idle & Lazy `ffprobe`** — let `go2rtc` stay naturally pull-on-demand for `/live` with zero manual boot gate or streaming-mode toggle, boot Everything-Off cameras/channels in `view_first_idle=True, is_on=True, connected=True, live_stream_available=True` (`Stream(..., lazy_probe=True)` with ZERO eager `ffprobe`, ZERO `ffmpeg.exe`, and `<1s` boot for 17+ channels), wake lazily via `ensure_probed()` under `acquire_host_slot(3)` only on manual recording (returning to idle on stop), and keep active Recording/Motion/AI/Timelapse cameras running across restarts; (5) **Browser Canvas JPEG Cache & "Everything Off by Default"** — serve zero-burst cached `latest_snapshot.jpg` or `404` on `GET /api/v1/camera/<id>/snapshot`, upload browser `<canvas>` last-preview JPEGs from `LivePlayer` to `POST /api/v1/camera/<id>/snapshot/cache` (skipping `CameraCard` snapshot `setInterval` timers with `"Live View Ready"` placeholder when cold, while leaving `/live` and `Enable ONVIF` intact), and enforce `"motion_detector": "none"`, `enable_yolo: false`, `trigger_motion_recording: false`, and explicit `continuous_recording: false` across single cameras (`cameras.py` + `AddCameraDialog`), NVR/DVR bulk additions (`nvr.py` + `AddNvrDialog`), and global recording defaults/preset switching (`recording_config.py` + `RecordingSettings`).
 **Depends on:** Phase 5.8
 
 **Plans:**
-- [ ] Plan 5.9.1: Backend Resource Layer — Lazy DB Engine, In-Process `Fragmenter` & `frame_reader` Threads, RTSP Host Throttle & Shared ONVIF (`storage/const.py`, `storage/__init__.py`, `check_tier.py`, `jobs.py`, `fragmenter.py`, `fragmenter_process.py`, `frame_reader.py`, `ffmpeg/camera.py`, `rtsp_throttle.py`, `ffmpeg/stream.py`, `nvr_presets.py`, `onvif/__init__.py`, `test_fragmenter.py`, `ffmpeg/test_camera.py`)
-- [ ] Plan 5.9.2: View-First Smart Idle, Lazy `ffprobe`, Zero-Burst JPEG Cache, Health Status & "Everything Off by Default" (`domains/camera/__init__.py`, `ffmpeg/stream.py`, `ffmpeg/camera.py`, `nvr/nvr.py`, `api/v1/camera.py`, `api/v1/cameras.py`, `api/v1/nvr.py`, `api/v1/system.py`, `recording_config.py`, `test_recording_api.py`)
-- [ ] Plan 5.9.3: Frontend Option C UI — Minimal Add Dialogs (Collapsed "Advanced Recording & AI"), View-First `CameraCard` Badges, `<canvas>` Cache, `EditCredentialsDialog` Substream, `Live` Record Wake Feedback & `Health` `"Live Ready"` (`types.ts`, `api/cameras.ts`, `api/health.ts`, `CameraCard.tsx`, `EditCredentialsDialog.tsx`, `CustomControls.tsx`, `LivePlayer.tsx`, `AddCameraDialog.tsx`, `AddNvrDialog.tsx`, `Health.tsx`, `RecordingSettings.tsx`, tests)
-- [ ] Plan 5.9.4: Backend & Frontend Regression Tests, Production Build & Mandatory Dual-OS GSD Sync (`test_lazy_engine.py`, `test_nvr_stagger.py`, `tests/components/onvif/test_init.py`, `test_view_first_idle.py`, `api/v1/test_camera.py`, `test_cameras_add.py`, `test_nvr_api.py`, `test_system_health.py`, `test_recording_config.py`, `AddCamera.test.tsx`, `POST_PHASE_5_CHANGES.md`, `LINUX_GUIDE.md`, `WINDOWS_GUIDE.md`)
+- [x] Plan 5.9.1: Backend Resource Layer — Lazy DB Engine, In-Process `Fragmenter` & `frame_reader` Threads, RTSP Host Throttle & Shared ONVIF (`fbbf266`, `c9ab7ec`, `17abc3e`)
+- [x] Plan 5.9.2: View-First Smart Idle (`75ece8a`), `5.9-1` Option C Hardening (`f766599`), Zero-Burst JPEG Cache (`2ddd494`), `system.py` Health & "Everything Off by Default" (`06c4e44`)
+- [x] Plan 5.9.3: Frontend Option C UI — Minimal Add Dialogs, View-First `CameraCard`, `<canvas>` Cache, `EditCredentialsDialog` Substream, `Live` Record Wake Feedback & `Health` `"Live Ready"` (`cf81e5b`, `365e53e`, `f809250`)
+- [x] Plan 5.9.4: Backend & Frontend Regression Tests, Production Build & Mandatory Dual-OS GSD Sync (`5c68113`, `2af3620`, `efe02c0`)
 
 ---
 
@@ -189,7 +189,7 @@ updated: 2026-12-09T07:32:00Z
 | 5.6 | ✅ | 7/7 | 100% |
 | 5.7 | ✅ | 4/4 | 100% |
 | 5.8 | ✅ | 3/3 | 100% |
-| 5.9 | 📋 | 0/4 | 0% |
+| 5.9 | ✅ | 4/4 | 100% |
 | 6 | ⬜ | 0/3 | 0% |
 
 ---
@@ -207,4 +207,5 @@ updated: 2026-12-09T07:32:00Z
 | 5.6 | 2026-12-04 | 2026-12-04 | — |
 | 5.7 | 2026-12-08 | 2026-12-08 | — |
 | 5.8 | 2026-12-09 | 2026-12-09 | — |
+| 5.9 | 2026-12-09 | 2026-12-10 | — |
 | 6 | — | — | — |
