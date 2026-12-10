@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 from http import HTTPStatus
 from typing import TYPE_CHECKING
@@ -37,6 +38,27 @@ if TYPE_CHECKING:
     from tns.domains.camera import AbstractCamera
 
 LOGGER = logging.getLogger(__name__)
+_MAX_SNAPSHOT_CACHE_BYTES = 2 * 1024 * 1024
+_JPEG_SOI_MAGIC = b"\xff\xd8"
+
+
+def _encode_resized_jpeg(
+    img_bytes: bytes, width: int | None, height: int | None
+) -> bytes | None:
+    """Decode JPEG bytes, optionally resize, and re-encode to JPEG."""
+    img_array = np.asarray(bytearray(img_bytes), dtype=np.uint8)
+    img = cv2.imdecode(img_array, -1)
+    if img is None:
+        return None
+    if width and height:
+        img = cv2.resize(img, (width, height), interpolation=cv2.INTER_AREA)
+    elif width or height:
+        img = imutils.resize(img, width, height)
+
+    ret, jpg = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 100])
+    if ret:
+        return jpg.tobytes()
+    return None
 
 
 class CameraAPIHandler(BaseAPIHandler):
@@ -45,6 +67,14 @@ class CameraAPIHandler(BaseAPIHandler):
     camera_snapshots: dict[str, bytes | None] = {}
 
     routes = [
+        {
+            "requires_role": [Role.ADMIN, Role.WRITE, Role.READ],
+            "path_pattern": (
+                r"/camera/(?P<camera_identifier>[A-Za-z0-9_]+)/snapshot/cache"
+            ),
+            "supported_methods": ["POST"],
+            "method": "post_snapshot_cache",
+        },
         {
             "requires_auth": False,
             "requires_camera_token": True,
@@ -143,31 +173,38 @@ class CameraAPIHandler(BaseAPIHandler):
             auth=auth,
         )
         if response.status_code == HTTPStatus.OK.value:
-            img_array = np.asarray(bytearray(response.content), dtype=np.uint8)
-            img = cv2.imdecode(img_array, -1)
-            if self.request_arguments["width"] and self.request_arguments["height"]:
-                img = cv2.resize(
-                    img,
-                    (self.request_arguments["width"], self.request_arguments["height"]),
-                    interpolation=cv2.INTER_AREA,
-                )
-            elif self.request_arguments["width"] or self.request_arguments["height"]:
-                img = imutils.resize(
-                    img,
-                    self.request_arguments["width"],
-                    self.request_arguments["height"],
-                )
-
-            ret, jpg = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 100])
-            if ret:
-                return jpg.tobytes()
-            return None
+            return _encode_resized_jpeg(
+                response.content,
+                self.request_arguments["width"],
+                self.request_arguments["height"],
+            )
 
         LOGGER.error(
             "Failed to retrieve the image from the camera. Status code: %s",
             response.status_code,
         )
         return None
+
+    def _load_cached_snapshot(
+        self, camera: AbstractCamera, camera_identifier: str
+    ) -> bytes | None:
+        """Load cached JPEG bytes from disk or memory without spawning subprocesses."""
+        jpg: bytes | None = None
+        get_path = getattr(camera, "get_cached_snapshot_path", None)
+        cache_path = get_path() if callable(get_path) else None
+        if isinstance(cache_path, str) and cache_path and os.path.isfile(cache_path):
+            with open(cache_path, "rb") as snapshot_file:
+                jpg = snapshot_file.read() or None
+        if jpg is None:
+            jpg = CameraAPIHandler.camera_snapshots.get(camera_identifier, None)
+        if jpg is None:
+            return None
+
+        width = self.request_arguments.get("width")
+        height = self.request_arguments.get("height")
+        if width or height:
+            return _encode_resized_jpeg(jpg, width, height)
+        return jpg
 
     def _snapshot_from_memory(self, camera: AbstractCamera) -> bytes | None:
         """Return snapshot from camera memory."""
@@ -188,6 +225,21 @@ class CameraAPIHandler(BaseAPIHandler):
             self.response_error(
                 HTTPStatus.NOT_FOUND,
                 reason=f"Camera {camera_identifier} not found",
+            )
+            return
+
+        if getattr(camera, "view_first_idle", False) is True:
+            jpg = await self.run_in_executor(
+                self._load_cached_snapshot, camera, camera_identifier
+            )
+            if jpg is None:
+                self.response_error(
+                    HTTPStatus.NOT_FOUND,
+                    reason="No cached snapshot available",
+                )
+                return
+            await self.response_success(
+                response=jpg, headers={"Content-Type": "image/jpeg"}
             )
             return
 
@@ -218,6 +270,37 @@ class CameraAPIHandler(BaseAPIHandler):
             response=jpg, headers={"Content-Type": "image/jpeg"}
         )
         return
+
+    async def post_snapshot_cache(self, camera_identifier: str) -> None:
+        """Persist browser-captured preview JPEG for View-First idle cards."""
+        camera = await self.run_in_executor(self._get_camera, camera_identifier)
+        if not camera:
+            self.response_error(
+                HTTPStatus.NOT_FOUND,
+                reason=f"Camera {camera_identifier} not found",
+            )
+            return
+
+        body = self.request.body or b""
+        if len(body) > _MAX_SNAPSHOT_CACHE_BYTES:
+            self.response_error(
+                HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                reason="Snapshot exceeds 2 MiB limit",
+            )
+            return
+
+        if len(body) < len(_JPEG_SOI_MAGIC) or body[:2] != _JPEG_SOI_MAGIC:
+            self.response_error(
+                HTTPStatus.BAD_REQUEST,
+                reason="Snapshot payload must be a valid JPEG image",
+            )
+            return
+
+        await self.run_in_executor(camera.cache_latest_snapshot, body)
+        CameraAPIHandler.camera_snapshots[camera_identifier] = body
+        await self.response_success(
+            response={"success": True, "cached": True, "bytes": len(body)}
+        )
 
     async def get_camera_endpoint(self, camera_identifier: str) -> None:
         """Return camera."""
