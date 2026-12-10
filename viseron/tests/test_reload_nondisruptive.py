@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from http import HTTPStatus
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from tns.components.go2rtc import Go2RTC
@@ -204,3 +205,49 @@ def test_unload_component_dispatches_setup_status_unloaded_event() -> None:
         component="ffmpeg",
     )
     assert dispatch_calls == [(expected_event, "unloaded")]
+
+
+def test_reload_does_not_requeue_cascaded_removed_components() -> None:
+    """Removing ffmpeg+nvr+background_subtractor together skips domains_only setup."""
+    from tns.reload import ReloadResult, _reload_config  # noqa: PLC0415
+
+    old_config = {
+        "storage": {},
+        "ffmpeg": {"camera": {"cam_1": {"host": "1.2.3.4"}}},
+        "background_subtractor": {"motion_detector": {"cameras": {"cam_1": {}}}},
+        "nvr": {"cam_1": {}},
+    }
+    new_config = {"storage": {}}
+
+    vis = MagicMock()
+    vis.config = old_config
+    vis.data = {"loaded": {}, "loading": {}, "failed": {}}
+    vis.domain_registry.cancel_all_retries.return_value = [
+        SimpleNamespace(domain="camera", identifier="cam_1", component_name="ffmpeg")
+    ]
+    vis.domain_registry.get_pending.return_value = []
+
+    def _fake_unload(_vis_arg, name):
+        if name == "ffmpeg":
+            # Cascading camera unload also unloads nvr & background_subtractor.
+            return {"background_subtractor", "nvr"}
+        return set()
+
+    setup_calls: list[tuple[set[str] | None, bool]] = []
+
+    def _capture_setup(_vis, _cfg, *, domains_only=False, components=None, **_kwargs):
+        if components:
+            setup_calls.append((set(components), domains_only))
+
+    with (
+        patch("tns.reload.load_config", return_value=new_config),
+        patch("tns.reload._validate_config", return_value=[]),
+        patch("tns.reload.unload_component", side_effect=_fake_unload),
+        patch("tns.reload.unload_domain_chain", return_value={"nvr"}),
+        patch("tns.reload.setup_components", side_effect=_capture_setup),
+        patch("tns.reload.setup_domains"),
+    ):
+        res: ReloadResult = _reload_config(vis)
+
+    assert res.success is True
+    assert setup_calls == []

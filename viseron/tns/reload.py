@@ -209,16 +209,19 @@ def _check_default_component_changes(diff: ConfigDiff) -> set[str]:
 
 def _handle_removed_components(vis: TNS, diff: ConfigDiff, plan: SetupPlan) -> None:
     """Unload removed components and track affected components for reloading domains."""
+    removed_components = set(diff.get_removed_components())
     for component_name in diff.get_removed_components():
         affected_components = unload_component(vis, component_name)
         if affected_components:
-            # Ensure the removed component is never queued for re-setup.
-            affected_components.discard(component_name)
             plan.domain_components.update(affected_components)
             LOGGER.debug(
                 f"Components affected by unloading {component_name}: "
                 f"{affected_components}"
             )
+    # Never re-setup any component that was itself removed in the same reload
+    # (cascading domain unloads from an earlier removed dependency can add it).
+    plan.components.difference_update(removed_components)
+    plan.domain_components.difference_update(removed_components)
 
 
 def _handle_added_components(diff: ConfigDiff, plan: SetupPlan) -> None:
@@ -367,15 +370,21 @@ def _apply_setup_plan(vis: TNS, new_config: dict, plan: SetupPlan) -> None:
     # dependents so they can be re-setup with the new dependency.
     _unload_dependents_of_pending_domains(vis, plan)
 
-    LOGGER.debug(f"Components to setup domains for: {plan.domain_components}")
-    setup_components(
-        vis,
-        new_config,
-        reloading=True,
-        domains_only=True,
-        # Make sure a components setup_domains isn't called twice
-        components=plan.domain_components - plan.components,
-    )
+    domain_components = {
+        c
+        for c in (plan.domain_components - plan.components)
+        if c in new_config or c in DEFAULT_COMPONENTS
+    }
+    LOGGER.debug(f"Components to setup domains for: {domain_components}")
+    if domain_components:
+        setup_components(
+            vis,
+            new_config,
+            reloading=True,
+            domains_only=True,
+            # Make sure a components setup_domains isn't called twice
+            components=domain_components,
+        )
     setup_domains(vis)
 
 
@@ -505,6 +514,10 @@ def _reload_config(vis: TNS) -> ReloadResult:
     _handle_modified_domains(vis, changes, plan)
     _handle_modified_identifiers(vis, changes, plan)
     _handle_cancelled_retries(vis, cancelled_retries, plan)
+
+    removed_components = set(diff.get_removed_components())
+    plan.components.difference_update(removed_components)
+    plan.domain_components.difference_update(removed_components)
 
     # Publish new_config before setting up domains so cameras evaluate Option C
     # (camera_requires_ffmpeg_pipeline) against the incoming config, not stale state.
