@@ -69,11 +69,11 @@ ADD_CAMERA_SCHEMA = vol.Schema(
         vol.Optional("password", default=""): str,
         vol.Optional("substream_path", default=""): str,
         vol.Optional("enable_go2rtc", default=True): bool,
-        vol.Optional("motion_detector", default="background_subtractor"): vol.In(
-            ["background_subtractor", "mog2", "none"]
+        vol.Optional("motion_detector", default="none"): vol.In(
+            ["none", "background_subtractor", "mog2"]
         ),
         vol.Optional("enable_yolo", default=False): bool,
-        vol.Optional("trigger_motion_recording"): vol.Maybe(bool),
+        vol.Optional("trigger_motion_recording", default=False): vol.Maybe(bool),
         vol.Optional("continuous_recording"): vol.Maybe(bool),
         vol.Optional("lookback"): vol.Maybe(
             vol.All(vol.Coerce(int), vol.Range(min=0, max=120))
@@ -191,6 +191,7 @@ UPDATE_CREDENTIALS_SCHEMA = vol.Schema(
         vol.Optional("host"): vol.All(str, vol.Length(min=1, max=255)),
         vol.Optional("port"): vol.All(vol.Coerce(int), vol.Range(min=1, max=65535)),
         vol.Optional("path"): vol.All(str, vol.Length(min=1, max=512)),
+        vol.Optional("substream_path"): str,
         vol.Optional("stream_format"): vol.In(["rtsp", "rtmp", "mjpeg"]),
         vol.Optional("username"): str,
         # Empty/missing password keeps the stored one.
@@ -216,12 +217,15 @@ def _get_camera_credentials(config_path: str, identifier: str) -> dict[str, Any]
     cam = (data.get("ffmpeg") or {}).get("camera", {}).get(identifier)
     if not isinstance(cam, dict):
         raise KeyError(identifier)
+    sub = cam.get("substream")
+    substream_path = str(sub.get("path", "") or "") if isinstance(sub, dict) else ""
     return {
         "identifier": identifier,
         "name": str(cam.get("name", identifier)),
         "host": str(cam.get("host", "")),
         "port": int(cam.get("port", 554)),
         "path": str(cam.get("path", "")),
+        "substream_path": substream_path,
         "stream_format": str(cam.get("stream_format", "rtsp")),
         "username": str(cam.get("username", "") or ""),
         "has_password": bool(cam.get("password")),
@@ -246,6 +250,22 @@ def _update_camera_credentials(
             elif key == "host":
                 value = value.strip()
             cam[key] = value
+
+    if "substream_path" in payload:
+        raw_sub = str(payload["substream_path"] or "").strip()
+        if raw_sub:
+            norm_sub = raw_sub if raw_sub.startswith("/") else f"/{raw_sub}"
+            sub_cfg = cam.get("substream")
+            if not isinstance(sub_cfg, dict):
+                sub_cfg = CommentedMap()
+                cam["substream"] = sub_cfg
+            sub_cfg["path"] = norm_sub
+            if "port" not in sub_cfg:
+                sub_cfg["port"] = int(cam.get("port", 554))
+            if "stream_format" not in sub_cfg:
+                sub_cfg["stream_format"] = str(cam.get("stream_format", "rtsp"))
+        else:
+            cam.pop("substream", None)
 
     streams = (data.get(GO2RTC_COMPONENT) or {}).get("streams") or {}
     existing_url = None
@@ -381,7 +401,7 @@ def _add_camera_to_config(
     nvr_cfg = _ensure_map(data, "nvr")
     nvr_cfg[identifier] = CommentedMap()
 
-    motion_detector = payload.get("motion_detector", "background_subtractor")
+    motion_detector = payload.get("motion_detector", "none")
     md_cam = None
     if motion_detector in ("background_subtractor", "mog2"):
         md_root = _ensure_map(data, motion_detector)
@@ -410,6 +430,13 @@ def _add_camera_to_config(
         yolo_domain=yolo_domain,
         yolo_cam=yolo_cam,
     )
+    if payload.get("continuous_recording") is None:
+        rec_cfg = cam_entry.get("recorder")
+        if not isinstance(rec_cfg, dict):
+            rec_cfg = CommentedMap()
+            cam_entry["recorder"] = rec_cfg
+        if "continuous_recording" not in rec_cfg:
+            rec_cfg["continuous_recording"] = False
 
     go2rtc_streams_updated = None
     if payload.get("enable_go2rtc", True):

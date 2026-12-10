@@ -564,6 +564,8 @@ class TestRecordingAPI(TestAppBaseAuth):
                         "host": "192.168.1.30",
                         "port": 554,
                         "path": "/live",
+                        "motion_detector": "background_subtractor",
+                        "trigger_motion_recording": True,
                         "enable_yolo": False,
                     }
                 ),
@@ -581,6 +583,7 @@ class TestRecordingAPI(TestAppBaseAuth):
                         "host": "192.168.1.31",
                         "port": 554,
                         "path": "/live",
+                        "motion_detector": "background_subtractor",
                         "enable_yolo": True,
                         "trigger_motion_recording": False,
                     }
@@ -600,6 +603,8 @@ class TestRecordingAPI(TestAppBaseAuth):
                         "port": 554,
                         "path_template": "/ch{ch}",
                         "channels": [{"channel": 1}],
+                        "motion_detector": "background_subtractor",
+                        "trigger_motion_recording": True,
                         "enable_yolo": False,
                         "lookback": 15,
                     }
@@ -929,3 +934,95 @@ class TestRecordingAPI(TestAppBaseAuth):
         assert new_rec["codec"] == "libx265"
         assert "create_event_clip" not in new_rec
         assert "-x265-params" in new_rec["output_args"]
+
+    def test_post_cameras_and_nvr_bulk_everything_off_by_default(self) -> None:
+        """Omitted options keep motion/YOLO/continuous off on fresh installs."""
+        fresh_cfg = os.path.join(self.tmp_dir.name, "fresh_config.yaml")
+        with open(fresh_cfg, "w", encoding="utf-8") as cfg_file:
+            cfg_file.write("storage:\n  recorder:\n    tiers: []\n")
+
+        with (
+            patch(RECORDING_CONFIG_PATH_TARGET, fresh_cfg),
+            patch(CAMERAS_CONFIG_PATH_TARGET, fresh_cfg),
+            patch(NVR_CONFIG_PATH_TARGET, fresh_cfg),
+            patch(
+                RECORDING_RELOAD_TARGET,
+                return_value=ReloadResult(success=True, restart_required=False),
+            ),
+            patch(CAMERAS_RELOAD_TARGET),
+            patch(NVR_RELOAD_TARGET),
+        ):
+            fresh_resp = self.fetch_with_auth(
+                "/api/v1/recording/settings", method="GET"
+            )
+            assert fresh_resp.code == HTTPStatus.OK
+            fresh_data = json.loads(fresh_resp.body)
+            assert fresh_data["mode"] == "off"
+            assert fresh_data["recorder"]["continuous_recording"] is False
+            assert fresh_data["recorder"]["create_event_clip"] is False
+            assert fresh_data["motion_detector"]["engine"] == "none"
+            assert fresh_data["motion_detector"]["trigger_event_recording"] is False
+            assert fresh_data["yolo"]["enabled"] is False
+            assert fresh_data["yolo"]["scan_on_motion_only"] is False
+
+            cam_resp = self.fetch_with_auth(
+                "/api/v1/cameras",
+                method="POST",
+                body=json.dumps(
+                    {
+                        "identifier": "idle_single",
+                        "name": "Idle Single",
+                        "host": "192.168.1.51",
+                        "port": 554,
+                        "path": "/live",
+                    }
+                ),
+            )
+            assert cam_resp.code == HTTPStatus.CREATED
+
+            nvr_resp = self.fetch_with_auth(
+                "/api/v1/nvr/bulk",
+                method="POST",
+                body=json.dumps(
+                    {
+                        "nvr_name": "Idle NVR",
+                        "identifier_prefix": "idle_nvr",
+                        "host": "192.168.1.52",
+                        "port": 554,
+                        "path_template": "/ch{ch}",
+                        "channels": [{"channel": 1}, {"channel": 2}],
+                    }
+                ),
+            )
+            assert nvr_resp.code == HTTPStatus.CREATED
+
+            with open(fresh_cfg, encoding="utf-8") as cfg_file:
+                loaded = YAML(typ="safe").load(cfg_file.read())
+
+            for cam_id in ("idle_single", "idle_nvr_ch1", "idle_nvr_ch2"):
+                assert (
+                    loaded["ffmpeg"]["camera"][cam_id]["recorder"][
+                        "continuous_recording"
+                    ]
+                    is False
+                )
+            assert "background_subtractor" not in loaded
+            assert "mog2" not in loaded
+            assert "yolo" not in loaded
+
+            # Switching from motion_only to a non-motion preset clears motion engine.
+            self.fetch_with_auth(
+                "/api/v1/recording/settings",
+                method="PUT",
+                body=json.dumps({"mode": "motion_only"}),
+            )
+            off_resp = self.fetch_with_auth(
+                "/api/v1/recording/settings",
+                method="PUT",
+                body=json.dumps({"mode": "ai_yolo"}),
+            )
+            assert off_resp.code == HTTPStatus.OK
+            off_data = json.loads(off_resp.body)["settings"]
+            assert off_data["motion_detector"]["engine"] == "none"
+            assert off_data["yolo"]["enabled"] is True
+            assert off_data["yolo"]["scan_on_motion_only"] is False

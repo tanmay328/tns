@@ -630,6 +630,8 @@ def _build_tns_camera_record(
         if is_loaded
         else False
     )
+    raw_view_first_idle = _read_field(camera_obj, "view_first_idle", False)
+    view_first_idle = (raw_view_first_idle is True) if is_loaded else False
     raw_retrying = _read_field(camera_obj, "retrying", False)
     reconnecting = state in {
         DomainState.RETRYING.value,
@@ -649,6 +651,7 @@ def _build_tns_camera_record(
         "connected": connected,
         "is_on": is_on,
         "is_recording": is_recording,
+        "view_first_idle": view_first_idle,
         "live_stream_available": live_stream_available,
         "reconnecting": reconnecting,
         "width": width,
@@ -847,6 +850,7 @@ def _collect_camera_health(
                 "reconnecting": reconnecting,
                 "is_on": tns_cam["is_on"] if tns_cam else connected,
                 "is_recording": tns_cam["is_recording"] if tns_cam else False,
+                "view_first_idle": tns_cam["view_first_idle"] if tns_cam else False,
                 "live_stream_available": live_stream_available,
                 "bytes_recv": stream_stats["bytes_recv"],
                 "codecs": codecs,

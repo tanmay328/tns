@@ -106,11 +106,11 @@ BULK_NVR_SCHEMA = vol.Schema(
             vol.Length(min=1, max=_MAX_NVR_CHANNELS),
         ),
         vol.Optional("enable_go2rtc", default=True): bool,
-        vol.Optional("motion_detector", default="background_subtractor"): vol.In(
-            ["background_subtractor", "mog2", "none"]
+        vol.Optional("motion_detector", default="none"): vol.In(
+            ["none", "background_subtractor", "mog2"]
         ),
         vol.Optional("enable_yolo", default=False): bool,
-        vol.Optional("trigger_motion_recording"): vol.Maybe(bool),
+        vol.Optional("trigger_motion_recording", default=False): vol.Maybe(bool),
         vol.Optional("continuous_recording"): vol.Maybe(bool),
         vol.Optional("lookback"): vol.Maybe(
             vol.All(vol.Coerce(int), vol.Range(min=0, max=120))
@@ -205,7 +205,7 @@ def _add_nvr_channels_to_config(
         if isinstance(raw_onvif_pass, str) and raw_onvif_pass != ""
         else password
     )
-    motion_detector = payload.get("motion_detector", "background_subtractor")
+    motion_detector = payload.get("motion_detector", "none")
     enable_yolo = bool(payload.get("enable_yolo", False))
     enable_go2rtc = bool(payload.get("enable_go2rtc", True))
 
@@ -314,6 +314,13 @@ def _add_nvr_channels_to_config(
             yolo_domain=yolo_domain,
             yolo_cam=yolo_cam,
         )
+        if payload.get("continuous_recording") is None:
+            rec_cfg = cam_entry.get("recorder")
+            if not isinstance(rec_cfg, dict):
+                rec_cfg = CommentedMap()
+                cam_entry["recorder"] = rec_cfg
+            if "continuous_recording" not in rec_cfg:
+                rec_cfg["continuous_recording"] = False
 
         if streams_cfg is not None:
             streams_cfg[identifier] = [

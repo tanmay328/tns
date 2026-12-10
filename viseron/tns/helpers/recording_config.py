@@ -221,19 +221,19 @@ DEFAULT_YOLO_LABELS: list[dict[str, Any]] = [
 def _default_global_profile() -> dict[str, Any]:
     """Return baseline defaults for recording, motion, YOLO, and schedule."""
     return {
-        "mode": "motion_only",
+        "mode": "off",
         "recording_format": DEFAULT_RECORDING_FORMAT,
         "continuous_recording": False,
         "lookback": DEFAULT_LOOKBACK,
         "idle_timeout": DEFAULT_IDLE_TIMEOUT,
         "max_recording_time": DEFAULT_MAX_RECORDING_TIME,
-        "create_event_clip": DEFAULT_CREATE_EVENT_CLIP,
+        "create_event_clip": False,
         "save_thumbnail": DEFAULT_SAVE_TO_DISK,
         "motion_detector": {
-            "engine": "background_subtractor",
+            "engine": "none",
             "fps": float(DEFAULT_MOTION_FPS),
             "area": float(DEFAULT_MOTION_AREA),
-            "trigger_event_recording": True,
+            "trigger_event_recording": False,
             "recorder_keepalive": DEFAULT_RECORDER_KEEPALIVE,
             "max_recorder_keepalive": DEFAULT_MAX_RECORDER_KEEPALIVE,
         },
@@ -244,7 +244,7 @@ def _default_global_profile() -> dict[str, Any]:
             "iou": DEFAULT_IOU,
             "device": None,
             "fps": 1.0,
-            "scan_on_motion_only": True,
+            "scan_on_motion_only": False,
             "labels": copy.deepcopy(DEFAULT_YOLO_LABELS),
         },
         "schedule": {
@@ -875,11 +875,12 @@ def _apply_mode_preset_to_profile(profile: dict[str, Any], mode_arg: Any) -> Non
     preset = RECORDING_MODES_BY_ID[mode_id]
     profile["continuous_recording"] = preset["continuous_recording"]
     profile["motion_detector"]["trigger_event_recording"] = preset["motion_trigger"]
-    if (
-        preset["motion_trigger"]
-        and profile["motion_detector"]["engine"] not in VALID_MOTION_ENGINES
-    ):
-        profile["motion_detector"]["engine"] = "background_subtractor"
+    if preset["motion_trigger"]:
+        if profile["motion_detector"]["engine"] not in VALID_MOTION_ENGINES:
+            profile["motion_detector"]["engine"] = "background_subtractor"
+    else:
+        profile["motion_detector"]["engine"] = "none"
+        profile["yolo"]["scan_on_motion_only"] = False
     profile["yolo"]["enabled"] = preset["yolo_enabled"]
     if preset["yolo_enabled"] and not profile["yolo"].get("labels"):
         profile["yolo"]["labels"] = copy.deepcopy(DEFAULT_YOLO_LABELS)
