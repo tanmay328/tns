@@ -3,8 +3,8 @@ platform: windows
 supported_targets:
   - Windows 10 (64-bit)
   - Windows 11 (64-bit)
-updated: 2026-12-09T07:15:00Z
-synced_through: Phase 5.8
+updated: 2026-12-10T06:50:00Z
+synced_through: Phase 5.9
 ---
 
 # TNS Surveillance — Windows Native Guide (GSD Reference)
@@ -107,6 +107,11 @@ All of the following were empirically hit and fixed on Windows — **never regre
    - `_terminate_stale_go2rtc_processes()` kills orphaned `go2rtc.exe` instances holding TNS's config before startup.
    - `Go2RTC.sync_streams_live()` + per-identifier `nvr:` config diffing add/update cameras and bulk NVR channels without disconnecting existing cameras.
    - `sync_go2rtc_streams()` in `load_config()` derives `go2rtc.streams` directly from `ffmpeg.camera` with percent-encoded credentials (`@` → `%40`).
+7. **Multi-Channel NVR Scalability, Option C View-First Smart Idle & Everything Off by Default (Phase 5.9):**
+   - **Lazy SQLAlchemy Pools (`storage/const.py`, `check_tier.py`, `jobs.py`):** Importing `const.py` allocates zero DB pools; main runtime uses `get_engine()` (`pool_size=10, max_overflow=90`), background/cleanup workers use `get_worker_engine()` (`pool_size=2, max_overflow=5`), and `dispose_engines()` cleans up on reload/shutdown.
+   - **In-Process Threads Instead of Per-Camera Windows Spawn Processes (`fragmenter.py`, `frame_reader.py`, `rtsp_throttle.py`, `onvif/__init__.py`):** `FragmenterThreadPoolWorker` replaces `FragmenterSubProcessWorker` via a shared `ThreadPoolExecutor` + single-flight coalescing + lazy `_log_pipe_ffmpeg` (0 `LogPipe` handles/threads when idle); `run_frame_reader_thread` runs inside `RestartableThread` over `queue.Queue(maxsize=2)` (`AbstractMotionDetectorScanner` untouched); `acquire_host_slot()` caps concurrent RTSP `ffprobe` probes to 3 per host (and `<=3.0s` per channel for `>8`ch NVR probes); `ONVIF` caches shared `ONVIFClient` + WSDL proxies keyed by `(host, port, username, sha256(password))` and cleanly stops/unregisters `tns.onvif` in `unload()`.
+   - **Option C View-First Smart Idle (`<1s` 17-Channel Boot):** `_default_global_profile()`, `ADD_CAMERA_SCHEMA`, and `BULK_NVR_SCHEMA` default Everything Off (`"mode": "off"`, `"motion_detector": "none"`, `"enable_yolo": False`, explicit `continuous_recording: False`). Everything-off cameras/NVR channels construct `Stream(..., lazy_probe=True)` (zero eager `ffprobe.exe` / `ffmpeg.exe` / `Fragmenter` processes) and enter `view_first_idle=True, is_on=True, connected=True, live_stream_available=True`. `go2rtc.exe` streams `/live` pull-on-demand directly; manual recording wakes lazily via `ensure_probed()` under `acquire_host_slot(3)` and returns to idle on stop; active Recording/Motion/AI/Timelapse cameras start automatically across restarts.
+   - **Zero-Burst Browser JPEG Cache (`api/v1/camera.py`):** `GET /api/v1/camera/<id>/snapshot` never spawns `ffmpeg.exe` or polls `go2rtc.exe` when `view_first_idle` is true (serving cached `latest_snapshot.jpg` or `404` cold), while `POST /api/v1/camera/<id>/snapshot/cache` stores `<=2 MiB` browser `<canvas>` JPEG previews atomically.
 
 ---
 
@@ -131,7 +136,7 @@ All of the following were empirically hit and fixed on Windows — **never regre
 
 ---
 
-## 5. Implemented TNS Surveillance Features (Through Phase 5.8)
+## 5. Implemented TNS Surveillance Features (Through Phase 5.9)
 
 1. **Branding & Components Explorer (Phase 4):** `"TNS Surveillance"` branding + `/components` UI for all 24 user-facing components.
 2. **Surveillance UX Suite (Phase 5):** `4/8/16/32/48/64` Live Grid Matrix (`/live`), 3-tier RBAC (`Super Admin` / `Live View + Playback` / `Live View Only`) + Access Requests, Enhanced Logs (Latest Lines filter removed), System & Camera Health (`/settings/health`) + Header offline badge.
@@ -142,6 +147,9 @@ All of the following were empirically hit and fixed on Windows — **never regre
 5. **ONVIF Discovery, Stream-Through-ONVIF, Exclusive Mode & OSD Sync (Phase 5.7 – Phase 5.8):**
    - **API (`/api/v1/onvif/*` & `/api/v1/nvr/*`):** `POST /api/v1/onvif/discover` (IP-sorted WS-Discovery LAN scan over UDP `3702`), `POST /api/v1/onvif/profiles` (auto-port probing `[80, 8000, 8080, 8899]`, `CacheMode.MEM` Media `GetProfiles`/`GetStreamUri` RTSP extraction, exclusion of `video_source_token=None` profiles, grouping before natural numeric channel ordering, `Main`/`Sub` hint ranking overriding `0x0` resolutions, `GetOSDs` `channel_name` extraction with fault fallback, `rtsp_port` parsing, and HTTP Digest fallback), `POST /api/v1/onvif/enable-all`, and template-optional `POST /api/v1/nvr/probe` / `POST /api/v1/nvr/bulk` supporting explicit per-channel ONVIF `channel_paths` and per-channel `port` overrides.
    - **Onboarding & Cameras Toolbar:** Both **+ Add Camera** (`AddCameraDialog`) and **+ Add NVR / DVR** (`AddNvrDialog`) default to an exclusive **ONVIF** mode (`ONVIF` vs `Manual RTSP` toggle), feature searchable `Autocomplete` device/profile selectors with full field sync & stale-state reset on device/profile switch, populate NVR channel names from `GetOSDs`, provide a **Search Channels** filter bar with single-line side-by-side toolbar actions, and probe exact ONVIF `channel_paths`. The Cameras admin toolbar includes a 1-click **Enable ONVIF** button invoking `/api/v1/onvif/enable-all`.
+6. **Multi-Channel NVR Scalability & Option C View-First Smart Idle (Phase 5.9):**
+   - **Zero-Interval View-First Cards & Browser Preview Cache:** `CameraCard` skips snapshot `setInterval` polling when `camera.view_first_idle` is true, renders a `"Live View Ready"` cold placeholder (`Live Only` vs `Active` chip), and displays cached JPEGs captured from `LivePlayer` `<video>` elements via `POST /api/v1/camera/<id>/snapshot/cache` (`<=640px`, `0.82` JPEG); `CustomControls` shows `"Starting recording..."` while waking an idle camera.
+   - **Minimal Everything-Off Onboarding & Live Ready Telemetry:** `AddCameraDialog` and `AddNvrDialog` omit the redundant `go2rtc` switch (always on behind the scenes) and collapse Motion/YOLO/Continuous/Substream controls inside `"Advanced Recording & AI"` (default Off/`"none"`), `EditCredentialsDialog` supports `Substream Path (Optional)`, `Health.tsx` displays `"Live Ready"` for idle channels, and `RecordingSettings` includes a View-First Idle tip + bidirectional preset deactivation (`engine="none"`, `scan_on_motion_only=false`).
 
 ---
 
@@ -151,7 +159,7 @@ All of the following were empirically hit and fixed on Windows — **never regre
 # Backend lint + Phase 5.6 / core Windows suite (run from viseron\)
 Set-Location c:\Users\ACER\Desktop\tns\viseron
 c:\Users\ACER\Desktop\tns\.venv\Scripts\ruff.exe check tns tests
-c:\Users\ACER\Desktop\tns\.venv\Scripts\pytest.exe tests/helpers/test_recording_config.py tests/components/webserver/api/v1/test_recording_api.py tests/components/webserver/api/v1/test_cameras_add.py tests/components/webserver/api/v1/test_cameras_credentials.py tests/components/webserver/api/v1/test_nvr_api.py tests/test_reload.py tests/test_reload_nondisruptive.py tests/test_main_supervisor.py -q
+c:\Users\ACER\Desktop\tns\.venv\Scripts\pytest.exe tests/components/storage/test_lazy_engine.py tests/domains/camera/test_fragmenter.py tests/components/ffmpeg/test_camera.py tests/components/ffmpeg/test_stream_native.py tests/helpers/test_nvr_stagger.py tests/components/onvif/test_init.py tests/domains/camera/test_view_first_idle.py tests/components/webserver/api/v1/test_camera.py tests/components/webserver/api/v1/test_cameras_add.py tests/components/webserver/api/v1/test_cameras_credentials.py tests/components/webserver/api/v1/test_nvr_api.py tests/components/webserver/api/v1/test_recording_api.py tests/components/webserver/api/v1/test_system.py tests/helpers/test_recording_config.py tests/test_reload.py tests/test_reload_nondisruptive.py tests/test_main_supervisor.py -q
 
 # Full backend suite on Windows (stop any live TNS/PostgreSQL on 55432 first):
 c:\Users\ACER\Desktop\tns\.venv\Scripts\pytest.exe tests --ignore=tests\components\storage\test_migrations.py --ignore=tests\components\hailo\test_hailo_process.py -q
@@ -171,6 +179,7 @@ npm run build
 
 ## 7. Windows Change History (Keep Updated After Every Change)
 
+- **2026-12-10 (`Phase 5.9` — Multi-Channel NVR Scalability, Option C View-First Smart Idle & Everything Off by Default):** Implemented lazy `get_engine()` (`10/90`) & bounded `get_worker_engine()` (`2/5`) DB pools (`const.py`), in-process `FragmenterThreadPoolWorker` + lazy `_log_pipe_ffmpeg` (`fragmenter.py`), in-process `run_frame_reader_thread` (`frame_reader.py`), max-3 per-host `acquire_host_slot()` RTSP throttle (`rtsp_throttle.py`, `stream.py`, `nvr_presets.py` with `<=3.0s` cap for `>8`ch probes), shared password-digest-keyed `ONVIFClient` + WSDL cache + clean `ThreadWatchDog` teardown (`onvif/__init__.py`); added Option C `view_first_idle` lifecycle & `Stream(..., lazy_probe=True)` / `ensure_probed()` (`domains/camera/__init__.py`, `ffmpeg/camera.py`, `nvr.py`, `system.py`), zero-burst `GET /snapshot` + `POST /api/v1/camera/<id>/snapshot/cache` (`api/v1/camera.py`), and Everything Off by Default across `cameras.py` (`substream_path`), `nvr.py`, `_default_global_profile()` & `_apply_mode_preset_to_profile()` (`recording_config.py`); updated `CameraCard`, `LivePlayer`, `CustomControls`, `EditCredentialsDialog`, `Health`, `AddCameraDialog`, `AddNvrDialog`, and `RecordingSettings` + full backend/frontend test coverage (`viseron/frontend/dist/` rebuilt).
 - **2026-12-09 (`Post-Phase 5 Item 36` — Per-Section Bottom-Right "Remove All Cameras" & Empty-Section Config Pruning):** Added admin-only bottom-right **Remove All Cameras (N)** / **Remove All NVR / DVR Cameras (N)** button with confirm dialog in both `Show Cameras` and `Show NVR / DVR` sections on `Cameras.tsx`, and hardened `remove_cameras_from_config()` (`cameras.py`) to prune empty `ffmpeg`/`nvr`/`onvif`/detector/`go2rtc.streams` sections when all cameras are removed (`viseron/frontend/dist/` rebuilt).
 - **2026-12-09 (`Post-Phase 5 Item 35` — Fix `WinError 32` `tns.log` Rollover Crash & Prevent Orphaned Workers):** Added `SafeRotatingFileHandler` (`logs.py`) catching `PermissionError` during `doRollover()`; added `attach_windows_job_object()` (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) in `platform.py` + `__main__.py` so hard exits automatically terminate spawned workers/`ffmpeg.exe`/`go2rtc.exe`; ran `kill_zombie_processes()` before `enable_logging()` with Windows dead-parent `--multiprocessing-fork` & `TEMP_DIR` `ffmpeg.exe` cleanup (`psutil.wait_procs`); updated `scripts/dev.mjs` so first `Ctrl+C` triggers graceful `tns.shutdown()` and second `Ctrl+C` force-kills the process tree via `taskkill /T /F`.
 - **2026-12-09 (`Phase 5.8` — ONVIF UX Polish, Channel Ordering/OSD Names, Exclusive Mode & Explicit Probing):** Sorted `discover_onvif_devices()` numerically by IP/port (`onvif_discovery.py`); filtered out `video_source_token=None` bogus profiles, grouped by `video_source_token` before natural numeric channel ordering, ranked `Main`/`Sub` hints ahead of `0x0` pixel size, and extracted `GetOSDs` `channel_name` + `rtsp_port`; added explicit `channel_paths` probing and optional `path_template` in `nvr_presets.py` & `nvr.py`; updated `AddNvrDialog` and `AddCameraDialog` with exclusive `ONVIF` vs `Manual RTSP` mode, searchable `Autocomplete` selectors, full device/profile sync, OSD channel names, `Search Channels`, and aligned action toolbars (`viseron/frontend/dist/` rebuilt).
