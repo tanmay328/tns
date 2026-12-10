@@ -3,8 +3,8 @@ platform: windows
 supported_targets:
   - Windows 10 (64-bit)
   - Windows 11 (64-bit)
-updated: 2026-12-10T17:20:00+05:30
-synced_through: Post-Phase 5 Item 43 (b90270b)
+updated: 2026-12-10T17:35:00+05:30
+synced_through: Post-Phase 5 Item 44
 ---
 
 # TNS Surveillance — Windows Native Guide (GSD Reference)
@@ -178,6 +178,10 @@ npm run build
 ---
 
 ## 7. Windows Change History (Keep Updated After Every Change)
+
+> For the full cross-OS Symptom → Root Cause → Fix diagnostic index of every Windows & Linux issue resolved through Item 44, see **`.gsd/DEBUG.md`** and **`.gsd/LINUX_GUIDE.md` Section 7**.
+
+- **2026-12-10 (`Post-Phase 5 Item 44` — Linux GSD Consolidation & Windows-to-Linux Debugging Playbook):** Consolidated the full Windows-solved debugging playbook into `.gsd/LINUX_GUIDE.md` Section 7 and expanded `.gsd/DEBUG.md` + `.gsd/LINUX_VERIFICATION.md` so pulling onto Linux (`77a9354` → `82496ad`+) documents every symptom, root cause, and fix across startup, DB/storage, FFmpeg, NVR/ONVIF, reload/safe mode, and frontend UI.
 
 - **2026-12-10 (`Post-Phase 5 Item 43` — Unify Camera Cards on TNS Compact Dark UI):** Removed Viseron's legacy `compact = false` fallbacks (`CardContent` header, full-width uptime banner, and `CardActionButton.tsx` `RECORDINGS`/`EDIT CONFIG` text buttons) from `CameraCard.tsx`, `CameraUptime.tsx`, and `FailedCameraCard.tsx`; unified `FailedCameraCard` onto the 16:9 dark overlay + icon-only bottom toolbar matching healthy/idle camera cards across both `Show Cameras` and `Show NVR / DVR` regardless of channel count (`viseron/frontend/dist/` rebuilt).
 - **2026-12-10 (`Post-Phase 5 Item 42` — Prevent Cascading Reload Re-Setup of Removed Components):** Updated `_handle_removed_components()`, `_reload_config()`, and `_apply_setup_plan()` (`reload.py`) to strip all `diff.get_removed_components()` from `plan.components` / `plan.domain_components` and filter `domains_only=True` targets to components present in `new_config`, fixing `required key not provided @ data['background_subtractor']. Got None` and `@ data['nvr']. Got None` `Setup Errors` after removing all cameras.
