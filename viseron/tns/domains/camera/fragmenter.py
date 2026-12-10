@@ -242,10 +242,8 @@ class Fragmenter:
             os.makedirs(camera.temp_timelapse_folder, exist_ok=True)
         self._storage.ignore_file("init.mp4")
 
-        self._log_pipe_ffmpeg = LogPipe(
-            logging.getLogger(f"{self.__module__}.{camera.identifier}.ffmpeg"),
-            logging.ERROR,
-        )
+        self._log_pipe_lock = threading.Lock()
+        self._log_pipe_ffmpeg_instance: LogPipe | None = None
 
         self._lock = threading.Lock()
         self._worker_event = threading.Event()
@@ -256,6 +254,27 @@ class Fragmenter:
         self._event_listeners.append(
             vis.register_signal_handler(TNS_SIGNAL_SHUTDOWN, self._shutdown)
         )
+
+    @property
+    def _log_pipe_ffmpeg(self) -> LogPipe:
+        """Lazily allocate the FFmpeg LogPipe when concatenation runs."""
+        with self._log_pipe_lock:
+            if self._log_pipe_ffmpeg_instance is None:
+                self._log_pipe_ffmpeg_instance = LogPipe(
+                    logging.getLogger(
+                        f"{self.__module__}.{self._camera.identifier}.ffmpeg"
+                    ),
+                    logging.ERROR,
+                )
+            return self._log_pipe_ffmpeg_instance
+
+    def _close_log_pipe_ffmpeg(self) -> None:
+        """Close and clear the lazy FFmpeg LogPipe if allocated."""
+        with self._log_pipe_lock:
+            pipe = self._log_pipe_ffmpeg_instance
+            self._log_pipe_ffmpeg_instance = None
+        if pipe is not None:
+            pipe.close()
 
     def start(self) -> None:
         """Start the fragmentation thread-pool worker and the job that feeds it."""
@@ -285,24 +304,23 @@ class Fragmenter:
     def stop(self) -> None:
         """Stop the fragmentation thread-pool worker and the job that feeds it."""
         with self._lock:
-            if self._fragment_worker is None:
-                return
+            if self._fragment_worker is not None:
+                self._logger.debug("Stopping fragmenter")
+                if self._fragment_job is not None:
+                    try:
+                        self._fragment_job.remove()
+                    except JobLookupError:
+                        pass
+                    except Exception:  # pylint: disable=broad-except
+                        self._logger.exception("Failed to remove fragment job.")
+                    self._fragment_job = None
 
-            self._logger.debug("Stopping fragmenter")
-            if self._fragment_job is not None:
-                try:
-                    self._fragment_job.remove()
-                except JobLookupError:
-                    pass
-                except Exception:  # pylint: disable=broad-except
-                    self._logger.exception("Failed to remove fragment job.")
-                self._fragment_job = None
-
-            # Recordings stopped along with the camera need their last segments
-            if not self._fragment_worker.drain(timeout=FRAGMENTER_DRAIN_TIMEOUT):
-                self._logger.warning("Timed out fragmenting remaining segments")
-            self._fragment_worker.stop()
-            self._fragment_worker = None
+                # Recordings stopped along with the camera need their last segments
+                if not self._fragment_worker.drain(timeout=FRAGMENTER_DRAIN_TIMEOUT):
+                    self._logger.warning("Timed out fragmenting remaining segments")
+                self._fragment_worker.stop()
+                self._fragment_worker = None
+        self._close_log_pipe_ffmpeg()
 
     def _on_metadata_from_worker(self, item) -> None:
         """Update temporary_files_meta with metadata from worker."""
@@ -325,7 +343,7 @@ class Fragmenter:
         if not self._camera.stopped.is_set():
             self._camera.stopped.wait(timeout=5)
         self.stop()
-        self._log_pipe_ffmpeg.close()
+        self._close_log_pipe_ffmpeg()
 
     def unload(self) -> None:
         """Unload fragmenter."""
@@ -370,12 +388,13 @@ class Fragmenter:
             filename,
         ]
         self._logger.debug(f"Concatenation command: {' '.join(ffmpeg_cmd)}")
+        log_pipe = self._log_pipe_ffmpeg
         try:
             sp.run(  # type: ignore[call-overload]
                 ffmpeg_cmd,
                 input=playlist.encode("utf-8"),
-                stdout=self._log_pipe_ffmpeg,
-                stderr=self._log_pipe_ffmpeg,
+                stdout=log_pipe,
+                stderr=log_pipe,
                 check=True,
             )
         except (sp.CalledProcessError, OSError) as err:

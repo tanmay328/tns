@@ -18,6 +18,9 @@ LOGGER = logging.getLogger(__name__)
 _CH_PLACEHOLDER_RE = re.compile(r"\{ch(?::0(\d+)d)?\}")
 _NON_ID_RE = re.compile(r"[^a-z0-9]+")
 _CRED_MASK_RE = re.compile(r"(rtsp|rtsps|rtmp|http|https)://[^@\s/]+@")
+_PROBE_HOST_CONCURRENCY = 3
+_LARGE_PROBE_CHANNEL_THRESHOLD = 8
+_LARGE_PROBE_TIMEOUT_CAP = 3.0
 
 NVR_BRAND_PRESETS: list[dict[str, Any]] = [
     {
@@ -231,7 +234,7 @@ def _probe_single_channel(
     cmd.append(url)
 
     try:
-        with acquire_host_slot(host):
+        with acquire_host_slot(host, _PROBE_HOST_CONCURRENCY):
             completed = subprocess.run(  # noqa: S603
                 cmd,
                 capture_output=True,
@@ -373,6 +376,11 @@ def probe_nvr_channels(
 
     results: list[dict[str, Any]] = []
 
+    effective_timeout = (
+        min(timeout_seconds, _LARGE_PROBE_TIMEOUT_CAP)
+        if len(unique_channels) > _LARGE_PROBE_CHANNEL_THRESHOLD
+        else timeout_seconds
+    )
     worker_count = max(1, min(max_workers, len(unique_channels)))
     with ThreadPoolExecutor(max_workers=worker_count) as pool:
         futures = {
@@ -385,7 +393,7 @@ def probe_nvr_channels(
                 resolved_paths[ch],
                 username,
                 password,
-                timeout_seconds,
+                effective_timeout,
                 ffprobe_bin,
             ): ch
             for ch in unique_channels

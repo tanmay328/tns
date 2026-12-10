@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import threading
 from typing import TYPE_CHECKING, Any
@@ -590,10 +591,10 @@ class ONVIF:
                 )
         self._cameras: dict[str, AbstractCamera] = {}
         self._onvif_clients: dict[str, ONVIFClient] = {}
-        self._shared_clients: dict[tuple[str, int, str], ONVIFClient] = {}
-        self._shared_wsdls: dict[tuple[str, int, str], dict[str, Any]] = {}
+        self._shared_clients: dict[tuple[str, int, str, str], ONVIFClient] = {}
+        self._shared_wsdls: dict[tuple[str, int, str, str], dict[str, Any]] = {}
         self._shared_client_lock = threading.Lock()
-        self._shared_client_locks: dict[tuple[str, int, str], threading.Lock] = {}
+        self._shared_client_locks: dict[tuple[str, int, str, str], threading.Lock] = {}
         self._cached_client_ids: set[int] = set()
         self._run_thread: RestartableThread | None = None
         self._device_services: dict[str, Device] = {}
@@ -687,9 +688,9 @@ class ONVIF:
         self._setup_camera(camera)
 
     def _bind_cached_wsdl_proxies(
-        self, client_key: tuple[str, int, str], client: ONVIFClient
+        self, client_key: tuple[str, int, str, str], client: ONVIFClient
     ) -> None:
-        """Cache WSDL service proxy creation per (host, port, username)."""
+        """Cache WSDL service proxy creation per (host, port, username, password)."""
         client_id = id(client)
         with self._shared_client_lock:
             if client_id in self._cached_client_ids:
@@ -726,8 +727,9 @@ class ONVIF:
         password: str,
         config: dict[str, Any],
     ) -> ONVIFClient:
-        """Return a shared ONVIFClient for (host, port, username)."""
-        client_key = (onvif_host, int(onvif_port), username)
+        """Return a shared ONVIFClient for (host, port, username, password)."""
+        password_digest = hashlib.sha256((password or "").encode("utf-8")).hexdigest()
+        client_key = (onvif_host, int(onvif_port), username, password_digest)
         with self._shared_client_lock:
             key_lock = self._shared_client_locks.setdefault(
                 client_key, threading.Lock()
