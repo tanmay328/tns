@@ -340,3 +340,83 @@ def test_ptz_initialize_raises_not_supported_without_ptz_config() -> None:
     assert asyncio.run(ptz.get_configuration_options()) is None
     with pytest.raises(PTZNotSupportedError):
         asyncio.run(ptz.initialize())
+
+
+def test_ptz_initialize_rejects_stub_node_without_capabilities() -> None:
+    """Stub PTZ nodes with no spaces, home, or presets raise PTZNotSupportedError."""
+    import asyncio  # noqa: PLC0415
+    from types import SimpleNamespace  # noqa: PLC0415
+
+    from tns.components.onvif.ptz import PTZ, PTZNotSupportedError  # noqa: PLC0415
+
+    camera = MagicMock()
+    camera.identifier = "cpplus"
+    client = MagicMock()
+    media_service = MagicMock()
+    media_service.get_selected_profile.return_value = SimpleNamespace(
+        token="MainProfile",
+        PTZConfiguration=SimpleNamespace(token="PTZ000"),
+    )
+    ptz = PTZ(camera, client, {}, auto_config=True, media_service=media_service)
+    ptz.get_service_capabilities = AsyncMock(return_value=None)
+    ptz.get_configurations = AsyncMock(return_value=None)
+    ptz.get_configuration_options = AsyncMock(return_value=None)
+    ptz.get_nodes = AsyncMock(
+        return_value=[
+            SimpleNamespace(
+                SupportedPTZSpaces=None,
+                MaximumNumberOfPresets=0,
+                HomeSupported=False,
+            )
+        ]
+    )
+
+    with pytest.raises(PTZNotSupportedError):
+        asyncio.run(ptz.initialize())
+
+
+def test_onvif_run_and_initialize_inside_running_loop_clears_ptz_on_unload(
+    vis: MockTNS,
+) -> None:
+    """Setup inside an active loop succeeds and unload resets ptz_support."""
+    import asyncio  # noqa: PLC0415
+
+    cam = MockCamera(
+        vis=vis,
+        identifier="nvr_ch11",
+        config={"host": "192.168.11.75"},
+    )
+    vis.domain_registry.set_state(
+        CAMERA_DOMAIN, "nvr_ch11", DomainState.LOADED, instance=cam
+    )
+    config = validate_config(
+        CONFIG_SCHEMA,
+        {"onvif": {"cameras": {"nvr_ch11": {"port": 80}}}},
+    )
+    ptz_instance = MagicMock()
+    ptz_instance.initialize = AsyncMock()
+    device_instance = MagicMock()
+    device_instance.initialize = AsyncMock()
+    media_instance = MagicMock()
+    media_instance.initialize = AsyncMock()
+    imaging_instance = MagicMock()
+    imaging_instance.initialize = AsyncMock()
+
+    with (
+        patch("onvif.ONVIFClient", return_value=MagicMock()),
+        patch("tns.components.onvif.device.Device", return_value=device_instance),
+        patch("tns.components.onvif.media.Media", return_value=media_instance),
+        patch("tns.components.onvif.imaging.Imaging", return_value=imaging_instance),
+        patch("tns.components.onvif.ptz.PTZ", return_value=ptz_instance),
+    ):
+        controller = ONVIF(vis, config["onvif"])
+
+        async def _call_from_running_loop() -> None:
+            controller.initialize()
+
+        asyncio.run(_call_from_running_loop())
+        assert "nvr_ch11" in controller._ptz_services
+        assert cam.ptz_support == "onvif+auto"
+
+        unload(vis)
+        assert cam.ptz_support is None

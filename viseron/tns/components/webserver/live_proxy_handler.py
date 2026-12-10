@@ -124,11 +124,18 @@ class LiveStreamProxyHandler(TNSRequestHandler, tornado.websocket.WebSocketHandl
             tornado.httpclient.HTTPClientError,
             tornado.websocket.WebSocketError,
         ) as err:
-            LOGGER.warning(
-                "Failed to connect to upstream go2rtc WebSocket %s: %s",
-                upstream_url,
-                err,
-            )
+            if self._closed or isinstance(err, ConnectionAbortedError):
+                LOGGER.debug(
+                    "Aborted upstream go2rtc WebSocket handshake %s: %s",
+                    upstream_url,
+                    err,
+                )
+            else:
+                LOGGER.warning(
+                    "Failed to connect to upstream go2rtc WebSocket %s: %s",
+                    upstream_url,
+                    err,
+                )
             self._closed = True
             self._connected_event.set()
             self._deregister()

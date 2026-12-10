@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import hashlib
 import logging
 import threading
@@ -633,15 +634,16 @@ class ONVIF:
 
     def run(self):
         """Run ONVIF Controller."""
+        self.initialize()
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
+        self._loop = loop
         loop.run_until_complete(self._run())
         LOGGER.info("ONVIF Controller done")
 
     async def _run(self):
         """Async Run ONVIF Controller."""
         self._loop = asyncio.get_event_loop()
-        self.initialize()
         while not self._stop_event.is_set():
             await asyncio.sleep(0.1)
 
@@ -677,6 +679,8 @@ class ONVIF:
             self._shared_clients.clear()
             self._shared_client_locks.clear()
             self._cached_client_ids.clear()
+        for cam in self._cameras.values():
+            cam.ptz_support = None
         self._cameras.clear()
 
     def _camera_registered(
@@ -834,6 +838,9 @@ class ONVIF:
                 self._onvif_clients[camera.identifier] = onvif_client
                 self._initialize_camera_services(camera, onvif_client, config)
             except Exception as err:  # pylint: disable=broad-exception-caught
+                self._cameras.pop(camera.identifier, None)
+                self._onvif_clients.pop(camera.identifier, None)
+                camera.ptz_support = None
                 LOGGER.warning(
                     "Failed to initialize ONVIF for camera %s (%s:%s): %s",
                     camera.identifier,
@@ -858,9 +865,6 @@ class ONVIF:
             prev_loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
         except RuntimeError:
             prev_loop = None
-
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
 
         from .device import Device  # noqa: PLC0415
         from .imaging import Imaging  # noqa: PLC0415
@@ -942,11 +946,13 @@ class ONVIF:
                 )
                 LOGGER.debug(f"Initialized PTZ service for {camera.identifier}")
             except PTZNotSupportedError as error:
+                camera.ptz_support = None
                 LOGGER.debug(
                     f"Skipping PTZ service for non-PTZ camera {camera.identifier}: "
                     f"{error}"
                 )
             except Exception as error:  # pylint: disable=broad-exception-caught
+                camera.ptz_support = None
                 LOGGER.error(
                     f"Failed to initialize PTZ service for {camera.identifier}: {error}"
                 )
@@ -962,11 +968,24 @@ class ONVIF:
                 init_ptz(),
             )
 
-        try:
-            loop.run_until_complete(initialize_services())
-        finally:
-            loop.close()
-            asyncio.set_event_loop(prev_loop)
+        def _run_services_loop() -> None:
+            new_loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(new_loop)
+            try:
+                new_loop.run_until_complete(initialize_services())
+            finally:
+                new_loop.close()
+                asyncio.set_event_loop(None)
+
+        # If already inside a running event loop (e.g. during reload), execute on
+        # a worker thread so asyncio.new_event_loop().run_until_complete() never fails.
+        if prev_loop is not None:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+                executor.submit(_run_services_loop).result()
+            return
+
+        _run_services_loop()
+        asyncio.set_event_loop(prev_loop)
 
     # ONVIF Client accessor -> use this to access the ONVIF client in other components
 

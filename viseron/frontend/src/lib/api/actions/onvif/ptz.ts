@@ -41,11 +41,16 @@ async function getPtzNodes(cameraIdentifier: string) {
   return response.data;
 }
 
-export function useGetPtzNodes(cameraIdentifier: string) {
+export function useGetPtzNodes(
+  cameraIdentifier: string,
+  enabled: boolean = true,
+) {
   return useQuery<onvif_types.PtzNodesResponse, types.APIErrorResponse>({
     queryKey: [PTZ, NODES, cameraIdentifier],
     queryFn: () => getPtzNodes(cameraIdentifier),
-    enabled: !!cameraIdentifier,
+    enabled: !!cameraIdentifier && enabled,
+    retry: false,
+    staleTime: Infinity,
   });
 }
 
