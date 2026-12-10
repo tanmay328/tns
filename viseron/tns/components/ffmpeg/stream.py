@@ -753,6 +753,21 @@ class FFprobe:
         self._camera_identifier = camera_identifier
         self._ffprobe_timeout = FFPROBE_TIMEOUT * attempt
 
+    @staticmethod
+    def _parse_frame_rate(raw_rate: Any) -> int:
+        """Parse an FFprobe 'num/den' frame rate string into an integer FPS."""
+        if not isinstance(raw_rate, str) or "/" not in raw_rate:
+            return 0
+        try:
+            numerator_str, denominator_str = raw_rate.split("/", 1)
+            numerator = int(numerator_str)
+            denominator = int(denominator_str)
+            if denominator <= 0:
+                return 0
+            return int(numerator / denominator)
+        except (ValueError, ZeroDivisionError):
+            return 0
+
     def stream_information(
         self, stream_url: str, stream_config: dict[str, Any]
     ) -> tuple[int, int, int, str | None, str | None]:
@@ -776,16 +791,14 @@ class FFprobe:
         if video_stream is None:
             return (width, height, fps, codec, audio_codec)
 
-        try:
-            numerator = int(video_stream["avg_frame_rate"].split("/")[0])
-            denominator = int(video_stream["avg_frame_rate"].split("/")[1])
-        except KeyError:
+        if "avg_frame_rate" not in video_stream and "r_frame_rate" not in video_stream:
             return (width, height, fps, codec, audio_codec)
 
-        try:
-            fps = int(numerator / denominator)
-        except ZeroDivisionError:
-            pass
+        fps = self._parse_frame_rate(video_stream.get("avg_frame_rate"))
+        if fps <= 0:
+            # Some IP cameras / NVRs report avg_frame_rate="0/1" on VFR RTSP streams
+            # while providing the real nominal rate in r_frame_rate (e.g. "25/1").
+            fps = self._parse_frame_rate(video_stream.get("r_frame_rate"))
 
         width = video_stream.get("width", 0)
         height = video_stream.get("height", 0)
@@ -818,7 +831,7 @@ class FFprobe:
                 "json",
                 "-show_error",
                 "-show_entries",
-                "stream=codec_type,codec_name,width,height,avg_frame_rate",
+                "stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate",
             ]
             + (
                 ["-rtsp_transport", stream_config[CONFIG_RTSP_TRANSPORT]]

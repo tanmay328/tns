@@ -718,6 +718,15 @@ def _profile_rank_key(profile: dict[str, Any]) -> tuple[int, int, int, int, floa
     )
 
 
+def _profile_is_configured(profile: dict[str, Any]) -> bool:
+    """Return True if a profile has real video geometry, bitrate, or frame rate."""
+    width = profile.get("width") or 0
+    height = profile.get("height") or 0
+    bitrate = profile.get("bitrate") or 0
+    fps = profile.get("fps") or 0.0
+    return (width > 0 and height > 0) or bitrate > 0 or fps > 0
+
+
 def _select_main_and_substream(
     ranked_profiles: list[dict[str, Any]],
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
@@ -733,19 +742,27 @@ def _select_main_and_substream(
 
     main_pixels = (main_prof.get("width") or 0) * (main_prof.get("height") or 0)
     main_path = main_prof.get("rtsp_path")
+    distinct_candidates = [
+        c for c in candidates[1:] if c.get("rtsp_path") != main_path
+    ]
 
-    # Prefer a distinct-path profile with strictly lower resolution.
-    for candidate in candidates[1:]:
+    # Prefer a distinct-path profile with valid, strictly lower resolution.
+    # Avoid selecting unconfigured 0x0 / 0fps / 0kbps slots (e.g. disabled SubStream2)
+    # ahead of an active configured SubStream1.
+    for candidate in distinct_candidates:
         cand_pixels = (candidate.get("width") or 0) * (candidate.get("height") or 0)
-        if candidate.get("rtsp_path") != main_path and (
-            main_pixels == 0 or cand_pixels < main_pixels
-        ):
+        if cand_pixels > 0 and (main_pixels == 0 or cand_pixels < main_pixels):
+            return main_prof, candidate
+
+    # Next prefer any distinct-path profile that is actively configured (e.g. SubStream1
+    # matching MainStream resolution at a lower bitrate) over unconfigured 0x0 slots.
+    for candidate in distinct_candidates:
+        if _profile_is_configured(candidate):
             return main_prof, candidate
 
     # Fall back to the next distinct-path profile or second profile.
-    for candidate in candidates[1:]:
-        if candidate.get("rtsp_path") != main_path:
-            return main_prof, candidate
+    if distinct_candidates:
+        return main_prof, distinct_candidates[0]
 
     return main_prof, candidates[1]
 

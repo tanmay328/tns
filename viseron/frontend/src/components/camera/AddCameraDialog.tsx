@@ -574,7 +574,7 @@ export function AddCameraDialog({
     setSubstreamPath(profile?.rtsp_path ?? "");
   };
 
-  const handleSubmit = (event: FormEvent) => {
+  const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
     if (!canSubmit) {
       return;
@@ -585,8 +585,8 @@ export function AddCameraDialog({
     const normalizedPath = effectivePath.startsWith("/")
       ? effectivePath
       : `/${effectivePath}`;
-    addCamera.mutate(
-      {
+    try {
+      await addCamera.mutateAsync({
         identifier: effectiveId,
         name: name.trim(),
         host: host.trim(),
@@ -604,14 +604,12 @@ export function AddCameraDialog({
         continuous_recording: continuousRecording,
         enable_onvif: enableOnvif,
         onvif_port: onvifPortMode === "auto" ? "auto" : parsedOnvifPort,
-      },
-      {
-        onSuccess: () => {
-          resetForm();
-          onClose();
-        },
-      },
-    );
+      });
+      resetForm();
+      onClose();
+    } catch {
+      // Failure toast is handled by useAddCamera onError.
+    }
   };
 
   const deviceSummaryLabel = useMemo(() => {

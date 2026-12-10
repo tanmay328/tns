@@ -371,6 +371,36 @@ class TestStream:
                 "test_stream_url", ANY
             )
 
+    def test_ffprobe_stream_information_r_frame_rate_fallback(self):
+        """Fall back to r_frame_rate when FFprobe reports avg_frame_rate='0/1'."""
+        ffprobe = FFprobe(CONFIG, "test_camera_identifier", attempt=1)
+        mock_output = {
+            "streams": [
+                {
+                    "codec_type": "video",
+                    "codec_name": "h264",
+                    "width": 1280,
+                    "height": 720,
+                    "avg_frame_rate": "0/1",
+                    "r_frame_rate": "25/1",
+                }
+            ]
+        }
+        with patch.object(
+            FFprobe, "run_ffprobe", MagicMock(return_value=mock_output)
+        ):
+            width, height, fps, codec, audio_codec = ffprobe.stream_information(
+                "rtsp://test_host:554/unicast/c13/s0/live", CONFIG
+            )
+
+        assert (width, height, fps, codec, audio_codec) == (
+            1280,
+            720,
+            25,
+            "h264",
+            None,
+        )
+
     @pytest.mark.parametrize(
         "stream_format, stream_codec, recorder_codec, expected_args",
         [

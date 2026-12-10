@@ -741,103 +741,83 @@ export function AddNvrDialog({
         activeSelectedChannels.length > 0 &&
         !addNvrMutation.isPending;
 
-  const handleSubmit = (event: FormEvent) => {
+  const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
     if (!canSubmit) return;
     if (enableOnvif && onvifPortMode === "manual" && !isOnvifPortValid) {
       return;
     }
     const sorted = [...activeSelectedChannels].sort((a, b) => a - b);
+    const sharedFields = {
+      nvr_name: nvrName.trim(),
+      identifier_prefix: effectivePrefix,
+      host: host.trim(),
+      username: username.trim(),
+      password,
+      enable_go2rtc: true,
+      enable_onvif: enableOnvif,
+      onvif_port:
+        onvifPortMode === "auto" || !isOnvifPortValid
+          ? ("auto" as const)
+          : parsedOnvifPort,
+      motion_detector: motionDetector,
+      enable_yolo: enableYolo,
+      trigger_motion_recording:
+        motionDetector !== "none" && triggerMotionRecording,
+      continuous_recording: continuousRecording,
+    };
 
-    if (connectionMode === "onvif") {
-      addNvrMutation.mutate(
-        {
-          nvr_name: nvrName.trim(),
-          identifier_prefix: effectivePrefix,
-          brand: "onvif",
-          host: host.trim(),
-          port: isPortValid ? parsedPort : 554,
-          stream_format: "rtsp",
-          path_template: "",
-          substream_path_template: "",
-          use_substream: useSubstream && hasOnvifSubstream,
-          username: username.trim(),
-          password,
-          channels: sorted.map((ch) => {
-            const onvifPaths = channelOnvifPaths[ch];
-            return {
+    const payload: BulkNvrPayload =
+      connectionMode === "onvif"
+        ? {
+            ...sharedFields,
+            brand: "onvif",
+            port: isPortValid ? parsedPort : 554,
+            stream_format: "rtsp",
+            path_template: "",
+            substream_path_template: "",
+            use_substream: useSubstream && hasOnvifSubstream,
+            channels: sorted.map((ch) => {
+              const onvifPaths = channelOnvifPaths[ch];
+              return {
+                channel: ch,
+                name:
+                  (channelNames[ch] || "").trim() ||
+                  `${nvrName.trim()} Ch ${ch}`,
+                identifier: `${effectivePrefix}_ch${ch}`,
+                path: onvifPaths.path,
+                ...(onvifPaths.substream_path
+                  ? { substream_path: onvifPaths.substream_path }
+                  : {}),
+                ...(onvifPaths.rtsp_port && onvifPaths.rtsp_port > 0
+                  ? { port: onvifPaths.rtsp_port }
+                  : {}),
+              };
+            }),
+          }
+        : {
+            ...sharedFields,
+            brand: brandId,
+            port: parsedPort,
+            stream_format: streamFormat,
+            path_template: pathTemplate.trim(),
+            substream_path_template: subPathTemplate.trim(),
+            use_substream: useSubstream && subPathTemplate.trim().length > 0,
+            channels: sorted.map((ch) => ({
               channel: ch,
               name:
                 (channelNames[ch] || "").trim() || `${nvrName.trim()} Ch ${ch}`,
               identifier: `${effectivePrefix}_ch${ch}`,
-              path: onvifPaths.path,
-              ...(onvifPaths.substream_path
-                ? { substream_path: onvifPaths.substream_path }
-                : {}),
-              ...(onvifPaths.rtsp_port && onvifPaths.rtsp_port > 0
-                ? { port: onvifPaths.rtsp_port }
-                : {}),
-            };
-          }),
-          enable_go2rtc: true,
-          enable_onvif: enableOnvif,
-          onvif_port:
-            onvifPortMode === "auto" || !isOnvifPortValid
-              ? "auto"
-              : parsedOnvifPort,
-          motion_detector: motionDetector,
-          enable_yolo: enableYolo,
-          trigger_motion_recording:
-            motionDetector !== "none" && triggerMotionRecording,
-          continuous_recording: continuousRecording,
-        },
-        {
-          onSuccess: () => {
-            resetForm();
-            onClose();
-          },
-        },
-      );
-      return;
-    }
+            })),
+          };
 
-    addNvrMutation.mutate(
-      {
-        nvr_name: nvrName.trim(),
-        identifier_prefix: effectivePrefix,
-        brand: brandId,
-        host: host.trim(),
-        port: parsedPort,
-        stream_format: streamFormat,
-        path_template: pathTemplate.trim(),
-        substream_path_template: subPathTemplate.trim(),
-        use_substream: useSubstream && subPathTemplate.trim().length > 0,
-        username: username.trim(),
-        password,
-        channels: sorted.map((ch) => ({
-          channel: ch,
-          name: (channelNames[ch] || "").trim() || `${nvrName.trim()} Ch ${ch}`,
-          identifier: `${effectivePrefix}_ch${ch}`,
-        })),
-        enable_go2rtc: true,
-        enable_onvif: enableOnvif,
-        onvif_port:
-          onvifPortMode === "auto" || !isOnvifPortValid
-            ? "auto"
-            : parsedOnvifPort,
-        motion_detector: motionDetector,
-        enable_yolo: enableYolo,
-        trigger_motion_recording:
-          motionDetector !== "none" && triggerMotionRecording,
-        continuous_recording: continuousRecording,
-      },
-      {
-        onSuccess: () => {
-          resetForm();
-          onClose();
-        },
-      },
-    );
+    try {
+      await addNvrMutation.mutateAsync(payload);
+      resetForm();
+      onClose();
+    } catch {
+      // Failure toast is handled by useAddNvrBulk onError.
+    }
   };
 
   const handleClose = () => {

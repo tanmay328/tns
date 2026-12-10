@@ -2,6 +2,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { beforeAll, describe, expect, it } from "vitest";
 
+import queryClient from "lib/api/client";
 import Cameras from "pages/Cameras";
 
 import { server } from "../mocks/server";
@@ -123,7 +124,9 @@ describe("Cameras Add NVR / DVR button and dialog", () => {
       }),
     );
 
+    queryClient.clear();
     renderWithContext(<Cameras />, {
+      queryClient,
       auth: { enabled: true, onboarding_complete: true },
       user: {
         id: "admin-1",
@@ -384,7 +387,9 @@ describe("Cameras Add NVR / DVR button and dialog", () => {
       }),
     );
 
+    queryClient.clear();
     renderWithContext(<Cameras />, {
+      queryClient,
       auth: { enabled: true, onboarding_complete: true },
       user: {
         id: "admin-1",
@@ -620,7 +625,9 @@ describe("Cameras Add NVR / DVR button and dialog", () => {
       }),
     );
 
+    queryClient.clear();
     renderWithContext(<Cameras />, {
+      queryClient,
       auth: { enabled: true, onboarding_complete: true },
       user: {
         id: "admin-1",
@@ -728,7 +735,9 @@ describe("Cameras Add NVR / DVR button and dialog", () => {
       }),
     );
 
+    queryClient.clear();
     renderWithContext(<Cameras />, {
+      queryClient,
       auth: { enabled: true, onboarding_complete: true },
       user: {
         id: "admin-1",
@@ -818,7 +827,9 @@ describe("Cameras Add NVR / DVR button and dialog", () => {
   });
 
   it("hides Add NVR / DVR button for non-admin users", async () => {
+    queryClient.clear();
     renderWithContext(<Cameras />, {
+      queryClient,
       auth: { enabled: true, onboarding_complete: true },
       user: {
         id: "read-1",
@@ -836,5 +847,117 @@ describe("Cameras Add NVR / DVR button and dialog", () => {
     expect(
       screen.queryByRole("button", { name: /add nvr \/ dvr/i }),
     ).not.toBeInTheDocument();
+  });
+
+  it("closes Add NVR dialog and stays closed when cameras transition from empty to populated", async () => {
+    let added = false;
+    server.use(
+      http.get("/api/v1/cameras", () =>
+        HttpResponse.json(
+          added
+            ? {
+                ai_nvr_ch1: {
+                  identifier: "ai_nvr_ch1",
+                  name: "Ch 1",
+                  width: 1280,
+                  height: 720,
+                  access_token: "tok1",
+                  mainstream: { width: 1280, height: 720 },
+                  still_image: {
+                    refresh_interval: 10,
+                    available: true,
+                    width: 1280,
+                    height: 720,
+                  },
+                  is_on: true,
+                  connected: true,
+                  live_stream_available: true,
+                  source_type: "nvr",
+                },
+              }
+            : {},
+        ),
+      ),
+      http.get("/api/v1/cameras/failed", () => HttpResponse.json({})),
+      http.get("/api/v1/nvr/presets", () =>
+        HttpResponse.json({
+          presets: [
+            {
+              id: "hikvision",
+              label: "Hikvision",
+              vendor_group: "Hikvision OEM",
+              default_port: 554,
+              default_stream_format: "rtsp",
+              main_path_template: "/Streaming/Channels/{ch}01",
+              sub_path_template: "/Streaming/Channels/{ch}02",
+              notes: "",
+            },
+          ],
+        }),
+      ),
+      http.get("/api/v1/recording/settings", () =>
+        HttpResponse.json({
+          mode: "off",
+          ai_engine: "none",
+          motion_detector: { engine: "none" },
+          storage: { continuous: { enabled: false } },
+        }),
+      ),
+      http.post("/api/v1/nvr/bulk", async () => {
+        added = true;
+        return HttpResponse.json(
+          {
+            nvr_name: "Test NVR",
+            added: [{ identifier: "ai_nvr_ch1" }],
+            skipped: [],
+            message: "Saved NVR",
+          },
+          { status: 201 },
+        );
+      }),
+    );
+
+    queryClient.clear();
+    renderWithContext(<Cameras />, {
+      queryClient,
+      auth: { enabled: true, onboarding_complete: true },
+      user: {
+        id: "admin-1",
+        name: "Super Admin",
+        username: "admin",
+        role: "admin",
+        assigned_cameras: null,
+        preferences: null,
+      },
+      viseronOverrides: {
+        connected: true,
+        setupStatus: {
+          components: [{ name: "webserver", status: "loaded", domains: [] }],
+        } as never,
+      },
+    });
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: /add nvr \/ dvr/i }),
+    );
+    const dialog = await screen.findByRole("dialog");
+
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: /^manual rtsp$/i }),
+    );
+    fireEvent.change(within(dialog).getByLabelText(/nvr \/ dvr name/i), {
+      target: { value: "Test NVR" },
+    });
+    fireEvent.change(within(dialog).getByLabelText(/nvr host \/ ip address/i), {
+      target: { value: "192.168.11.90" },
+    });
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: /add 4 channels/i }),
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    expect(await screen.findByTestId("source-filter-nvr")).toBeInTheDocument();
   });
 });

@@ -95,57 +95,9 @@ function Cameras() {
     return <Loading text="Loading Cameras" />;
   }
 
-  if (!(
+  const hasAnyCameras =
     objHasValues<typeof cameras.data>(cameras.data) ||
-    objHasValues<typeof failedCameras.data>(failedCameras.data)
-  )) {
-    return hasCamerasConfigured ? (
-      <Loading text="Waiting for cameras to register" />
-    ) : (
-      <Container sx={{ paddingX: { xs: 1, md: 2 }, paddingY: 0.5 }}>
-        {canManageCameras ? (
-          <Box
-            sx={{
-              position: "relative",
-              zIndex: 1,
-              display: "flex",
-              justifyContent: "flex-end",
-              gap: 1,
-              marginBottom: 1,
-            }}
-          >
-            <Button
-              variant="outlined"
-              size="small"
-              startIcon={<DataBase size={16} />}
-              onClick={() => setAddNvrDialogOpen(true)}
-            >
-              Add NVR / DVR
-            </Button>
-            <Button
-              variant="contained"
-              size="small"
-              startIcon={<Add size={16} />}
-              onClick={() => setAddDialogOpen(true)}
-            >
-              Add Camera
-            </Button>
-          </Box>
-        ) : null}
-        <NoCamerasConfigured />
-        <AddCameraDialog
-          open={addDialogOpen}
-          onClose={() => setAddDialogOpen(false)}
-          existingCameraIds={existingCameraIds}
-        />
-        <AddNvrDialog
-          open={addNvrDialogOpen}
-          onClose={() => setAddNvrDialogOpen(false)}
-          existingCameraIds={existingCameraIds}
-        />
-      </Container>
-    );
-  }
+    objHasValues<typeof failedCameras.data>(failedCameras.data);
 
   const showNotificationsButton =
     objHasValues<typeof cameras.data>(cameras.data) &&
@@ -230,7 +182,44 @@ function Cameras() {
     }
   };
 
-  return (
+  const mainContent = !hasAnyCameras ? (
+    hasCamerasConfigured ? (
+      <Loading text="Waiting for cameras to register" />
+    ) : (
+      <Container sx={{ paddingX: { xs: 1, md: 2 }, paddingY: 0.5 }}>
+        {canManageCameras ? (
+          <Box
+            sx={{
+              position: "relative",
+              zIndex: 1,
+              display: "flex",
+              justifyContent: "flex-end",
+              gap: 1,
+              marginBottom: 1,
+            }}
+          >
+            <Button
+              variant="outlined"
+              size="small"
+              startIcon={<DataBase size={16} />}
+              onClick={() => setAddNvrDialogOpen(true)}
+            >
+              Add NVR / DVR
+            </Button>
+            <Button
+              variant="contained"
+              size="small"
+              startIcon={<Add size={16} />}
+              onClick={() => setAddDialogOpen(true)}
+            >
+              Add Camera
+            </Button>
+          </Box>
+        ) : null}
+        <NoCamerasConfigured />
+      </Container>
+    )
+  ) : (
     <Container sx={{ paddingX: { xs: 1, md: 2 }, paddingY: 0.5 }}>
       <Box
         sx={{
@@ -320,16 +309,6 @@ function Cameras() {
           {onvifFeedback.message}
         </Alert>
       ) : null}
-      <AddCameraDialog
-        open={addDialogOpen}
-        onClose={() => setAddDialogOpen(false)}
-        existingCameraIds={existingCameraIds}
-      />
-      <AddNvrDialog
-        open={addNvrDialogOpen}
-        onClose={() => setAddNvrDialogOpen(false)}
-        existingCameraIds={existingCameraIds}
-      />
       {hasVisibleCameras ? (
         <>
           <Grid container direction="row" spacing={1}>
@@ -491,6 +470,22 @@ function Cameras() {
         </Paper>
       )}
     </Container>
+  );
+
+  return (
+    <>
+      {mainContent}
+      <AddCameraDialog
+        open={addDialogOpen}
+        onClose={() => setAddDialogOpen(false)}
+        existingCameraIds={existingCameraIds}
+      />
+      <AddNvrDialog
+        open={addNvrDialogOpen}
+        onClose={() => setAddNvrDialogOpen(false)}
+        existingCameraIds={existingCameraIds}
+      />
+    </>
   );
 }
 

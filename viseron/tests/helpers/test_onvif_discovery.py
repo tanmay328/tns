@@ -943,3 +943,65 @@ def test_probe_onvif_profiles_accepts_non_foreign_osd_vsc_ref() -> None:
     by_ch = {ch["channel_index"]: ch for ch in result["channels"]}
     assert by_ch[1]["channel_name"] == "CP IP Cam"
     assert by_ch[2]["channel_name"] == "TRANING ENTRY"
+
+
+def test_probe_onvif_profiles_skips_unconfigured_zero_substream() -> None:
+    """Prefer active SubStream1 (matching main res) over dead 0x0 SubStream2."""
+    p_main = _make_cp_vnr_profile(
+        token="ch14_main",
+        name="MediaProfile_Channel14_MainStream",
+        width=1280,
+        height=720,
+        channel=14,
+    )
+    p_main.VideoEncoderConfiguration.RateControl = SimpleNamespace(
+        FrameRateLimit=15.0, BitrateLimit=1024
+    )
+    p_sub1 = _make_cp_vnr_profile(
+        token="ch14_sub1",
+        name="MediaProfile_Channel14_SubStream1",
+        width=1280,
+        height=720,
+        channel=14,
+    )
+    p_sub1.VideoEncoderConfiguration.RateControl = SimpleNamespace(
+        FrameRateLimit=15.0, BitrateLimit=512
+    )
+    p_sub2 = _make_cp_vnr_profile(
+        token="ch14_sub2",
+        name="MediaProfile_Channel14_SubStream2",
+        width=0,
+        height=0,
+        channel=14,
+    )
+    p_sub2.VideoEncoderConfiguration.RateControl = SimpleNamespace(
+        FrameRateLimit=0.0, BitrateLimit=0
+    )
+    uris = {
+        "ch14_main": "rtsp://192.168.11.75:554/unicast/c14/s0/live",
+        "ch14_sub1": "rtsp://192.168.11.75:554/unicast/c14/s1/live",
+        "ch14_sub2": "rtsp://192.168.11.75:554/unicast/c14/s2/live",
+    }
+
+    media_mock = MagicMock()
+    media_mock.GetProfiles.return_value = [p_main, p_sub1, p_sub2]
+    media_mock.GetStreamUri.side_effect = lambda **kw: SimpleNamespace(
+        Uri=uris[kw["ProfileToken"]]
+    )
+    media_mock.GetOSDs.return_value = []
+
+    client_mock = MagicMock()
+    client_mock.devicemgmt.return_value.GetDeviceInformation.return_value = None
+    client_mock.media.return_value = media_mock
+
+    with patch("tns.helpers.onvif_discovery.ONVIFClient", return_value=client_mock):
+        result = probe_onvif_profiles(
+            "192.168.11.75", port=80, username="admin1", password="pw"
+        )
+
+    assert len(result["channels"]) == 1
+    ch14 = result["channels"][0]
+    assert ch14["main_profile"] == "ch14_main"
+    assert ch14["main_path"] == "/unicast/c14/s0/live"
+    assert ch14["substream_profile"] == "ch14_sub1"
+    assert ch14["substream_path"] == "/unicast/c14/s1/live"
