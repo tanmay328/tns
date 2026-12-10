@@ -34,6 +34,10 @@ if TYPE_CHECKING:
 LOGGER = logging.getLogger(__name__)
 
 
+class PTZNotSupportedError(Exception):
+    """Raised when the selected ONVIF media profile has no PTZ configuration."""
+
+
 class PTZ:
     """Class for managing PTZ operations for an ONVIF camera."""
 
@@ -63,6 +67,16 @@ class PTZ:
         self._ptz_capabilities = await self.get_service_capabilities()
 
         self._media_profile = self._media_service.get_selected_profile()
+        ptz_cfg = getattr(self._media_profile, "PTZConfiguration", None)
+        if (
+            self._media_profile is None
+            or ptz_cfg is None
+            or not getattr(ptz_cfg, "token", None)
+        ):
+            raise PTZNotSupportedError(
+                f"Selected media profile has no PTZConfiguration for "
+                f"{self._camera.identifier}"
+            )
 
         self._ptz_config = await self.get_configurations()
         self._ptz_config_options = await self.get_configuration_options()
@@ -339,8 +353,12 @@ class PTZ:
     @operation()
     def get_configuration_options(self) -> Any:
         """Get the PTZ configuration options of the camera."""
+        ptz_cfg = getattr(self._media_profile, "PTZConfiguration", None)
+        token = getattr(ptz_cfg, "token", None)
+        if not token:
+            return None
         return self._onvif_ptz_service.GetConfigurationOptions(
-            ConfigurationToken=self._media_profile.PTZConfiguration.token
+            ConfigurationToken=token
         )
 
     @operation()

@@ -506,9 +506,10 @@ def _reload_config(vis: TNS) -> ReloadResult:
     _handle_modified_identifiers(vis, changes, plan)
     _handle_cancelled_retries(vis, cancelled_retries, plan)
 
-    _apply_setup_plan(vis, new_config, plan)
-
+    # Publish new_config before setting up domains so cameras evaluate Option C
+    # (camera_requires_ffmpeg_pipeline) against the incoming config, not stale state.
     vis.set_config(new_config)
+    _apply_setup_plan(vis, new_config, plan)
     return result
 
 
@@ -647,8 +648,8 @@ def retry_camera_domains(
 
             retried.append(cid)
 
+        vis.set_config(new_config)
         if plan.domain_components:
             _apply_setup_plan(vis, new_config, plan)
 
-        vis.set_config(new_config)
         return {"retried": retried, "missing": missing}

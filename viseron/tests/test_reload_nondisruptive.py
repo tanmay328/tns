@@ -121,3 +121,53 @@ def test_go2rtc_sync_streams_live_only_puts_new_and_deletes_removed() -> None:
     assert ("src", "rtsp://new") in mock_put.call_args.kwargs["params"]
     mock_del.assert_called_once()
     assert mock_del.call_args.kwargs["params"] == {"src": "cam_drop"}
+
+
+def test_reload_config_commits_new_config_before_apply_setup_plan() -> None:
+    """_reload_config updates vis.config before _apply_setup_plan runs."""
+    from tns.reload import ReloadChanges, _reload_config  # noqa: PLC0415
+
+    vis = MagicMock()
+    vis.data = {"loaded": {}, "loading": {}, "failed": {}}
+    vis.config = {
+        "ffmpeg": {"camera": {"cam1": {}}},
+        "background_subtractor": {"motion_detector": {"cameras": {"cam1": {}}}},
+    }
+
+    new_config = {
+        "ffmpeg": {"camera": {"cam1": {"recorder": {"continuous_recording": False}}}}
+    }
+    observed_configs: list[dict] = []
+
+    def _set_config(cfg: dict) -> None:
+        vis.config = cfg
+
+    vis.set_config.side_effect = _set_config
+
+    def _capture_plan_config(_vis, _new_cfg, _plan) -> None:
+        observed_configs.append(_vis.config)
+
+    diff = MagicMock()
+    diff.has_changes = True
+    changes = ReloadChanges()
+
+    with (
+        patch(
+            "tns.reload._load_and_diff_config",
+            return_value=(new_config, diff, changes),
+        ),
+        patch("tns.reload._check_default_component_changes", return_value=[]),
+        patch("tns.reload._validate_config", return_value=[]),
+        patch("tns.reload._handle_removed_components"),
+        patch("tns.reload._handle_added_components"),
+        patch("tns.reload._handle_modified_components"),
+        patch("tns.reload._handle_modified_domains"),
+        patch("tns.reload._handle_modified_identifiers"),
+        patch("tns.reload._handle_cancelled_retries"),
+        patch("tns.reload._apply_setup_plan", side_effect=_capture_plan_config),
+    ):
+        res = _reload_config(vis)
+
+    assert res.success is True
+    assert observed_configs == [new_config]
+    assert "background_subtractor" not in observed_configs[0]

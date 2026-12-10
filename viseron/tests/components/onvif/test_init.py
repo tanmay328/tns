@@ -317,3 +317,26 @@ def test_onvif_setup_and_unload_cleans_thread_and_watchdog(vis: MockTNS) -> None
         assert run_thread not in ThreadWatchDog.registered_items
     finally:
         ThreadWatchDog.registered_items[:] = saved_items
+
+
+def test_ptz_initialize_raises_not_supported_without_ptz_config() -> None:
+    """Cameras without PTZConfiguration raise PTZNotSupportedError cleanly."""
+    import asyncio  # noqa: PLC0415
+    from types import SimpleNamespace  # noqa: PLC0415
+
+    from tns.components.onvif.ptz import PTZ, PTZNotSupportedError  # noqa: PLC0415
+
+    camera = MagicMock()
+    camera.identifier = "nvr_non_ptz_ch1"
+    client = MagicMock()
+    media_service = MagicMock()
+    media_service.get_selected_profile.return_value = SimpleNamespace(
+        token="MainProfile",
+        PTZConfiguration=None,
+    )
+    ptz = PTZ(camera, client, {}, auto_config=True, media_service=media_service)
+    ptz.get_service_capabilities = AsyncMock(return_value=None)
+
+    assert asyncio.run(ptz.get_configuration_options()) is None
+    with pytest.raises(PTZNotSupportedError):
+        asyncio.run(ptz.initialize())

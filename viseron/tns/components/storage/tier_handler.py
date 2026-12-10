@@ -114,9 +114,9 @@ def _src_path(event: FileSystemEvent) -> str:
 
 
 def _is_temp_staging_file(path: str) -> bool:
-    """Return True if path is a hidden atomic-write temporary file."""
+    """Return True if path is an atomic-write staging or temporary file."""
     name = os.path.basename(path)
-    return name.startswith(".") and name.endswith(".tmp")
+    return name.endswith(".tmp") or ".tmp." in name
 
 
 class TierHandler(FileSystemEventHandler):
@@ -398,7 +398,11 @@ class TierHandler(FileSystemEventHandler):
 
         self._logger.debug("File created: %s", src_path)
         file_meta = self._storage.temporary_files_meta.pop(src_path, None)
-        size = os.path.getsize(src_path)
+        try:
+            size = os.path.getsize(src_path)
+        except FileNotFoundError:
+            self._logger.debug("File not found: %s", src_path)
+            return
         with self._storage.get_session() as session:
             _lock_path(session, src_path)
             stmt = (

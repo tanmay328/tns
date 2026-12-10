@@ -865,7 +865,7 @@ class ONVIF:
         from .device import Device  # noqa: PLC0415
         from .imaging import Imaging  # noqa: PLC0415
         from .media import Media  # noqa: PLC0415
-        from .ptz import PTZ  # noqa: PLC0415
+        from .ptz import PTZ, PTZNotSupportedError  # noqa: PLC0415
 
         auto_config = config.get(CONFIG_ONVIF_AUTO_CONFIG, True)
 
@@ -941,6 +941,11 @@ class ONVIF:
                     COMPONENT + "+auto" if auto_config else COMPONENT + "+manual"
                 )
                 LOGGER.debug(f"Initialized PTZ service for {camera.identifier}")
+            except PTZNotSupportedError as error:
+                LOGGER.debug(
+                    f"Skipping PTZ service for non-PTZ camera {camera.identifier}: "
+                    f"{error}"
+                )
             except Exception as error:  # pylint: disable=broad-exception-caught
                 LOGGER.error(
                     f"Failed to initialize PTZ service for {camera.identifier}: {error}"

@@ -1435,3 +1435,30 @@ def test_tier_handler_ignores_tmp_and_indexes_atomic_rename(
     assert rows[0].filename == "1723111156.mp4"
     assert rows[0].duration == 5.0
     assert rows[0].orig_ctime == orig_ctime
+
+
+def test_tier_handler_ignores_pid_tid_tmp_and_handles_missing_created_file(
+    vis: MockTNS,
+    db_storage: Mock,
+    tmp_path: Path,
+) -> None:
+    """Ignore latest_snapshot.jpg.tmp.<pid>.<tid> and missing created files."""
+    db_storage.ignored_files = ["init.mp4"]
+    tier0 = _make_bare_tier_handler(
+        SnapshotTierHandler,
+        vis,
+        db_storage,
+        0,
+        os.path.join(tmp_path, "snap_tier0"),
+        TIER_CATEGORY_SNAPSHOTS,
+        TIER_SUBCATEGORY_OBJECT_DETECTOR,
+    )
+    tier0._event_queue = Queue()
+    missing_stage = _tier_file(tier0, "latest_snapshot.jpg.tmp.25196.26884")
+    tier0.on_any_event(FileCreatedEvent(missing_stage))
+    assert tier0._event_queue.empty()
+
+    # Even if a created event reaches _on_created after atomic rename/delete, no crash.
+    tier0._on_created(FileCreatedEvent(missing_stage))
+    with db_storage.get_session() as session:
+        assert session.execute(select(Files)).scalars().all() == []
