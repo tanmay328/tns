@@ -857,7 +857,89 @@ def test_probe_onvif_profiles_get_osds_fault_resilience() -> None:
         with patch("tns.helpers.onvif_discovery.ONVIFClient", return_value=client_mock):
             result = probe_onvif_profiles("192.168.11.75", port=80)
 
-        assert len(result["channels"]) == 1
-        assert result["channels"][0]["channel_name"] is None
-        assert result["channels"][0]["main_path"] == "/unicast/c1/s0/live"
-        assert result["channels"][0]["rtsp_port"] == 554
+    assert len(result["channels"]) == 1
+    assert result["channels"][0]["channel_name"] is None
+    assert result["channels"][0]["main_path"] == "/unicast/c1/s0/live"
+    assert result["channels"][0]["rtsp_port"] == 554
+
+
+def test_probe_onvif_profiles_accepts_non_foreign_osd_vsc_ref() -> None:
+    """Accept CP Plus OSDs echoing osd.token in VideoSourceConfigurationToken."""
+    p1 = _make_cp_vnr_profile(
+        token="ch1_main",
+        name="MainStream",
+        width=1920,
+        height=1080,
+        channel=1,
+    )
+    p2 = _make_cp_vnr_profile(
+        token="ch2_main",
+        name="MainStream",
+        width=1920,
+        height=1080,
+        channel=2,
+    )
+    uris = {
+        "ch1_main": "rtsp://192.168.11.75:554/unicast/c1/s0/live",
+        "ch2_main": "rtsp://192.168.11.75:554/unicast/c2/s0/live",
+    }
+
+    def _get_osds(**kw: Any) -> list[SimpleNamespace]:
+        if kw["ConfigurationToken"] == "00100":
+            return [
+                SimpleNamespace(
+                    token="00100",
+                    VideoSourceConfigurationToken=SimpleNamespace(
+                        _value_1="00100", _attr_1=None
+                    ),
+                    Type="Text",
+                    TextString=SimpleNamespace(Type="DateAndTime", PlainText=None),
+                ),
+                SimpleNamespace(
+                    token="00101",
+                    VideoSourceConfigurationToken=SimpleNamespace(
+                        _value_1="00101", _attr_1=None
+                    ),
+                    Type="Text",
+                    TextString=SimpleNamespace(Type="Plain", PlainText="CP IP Cam"),
+                ),
+            ]
+        # Ch 2 includes an unscoped foreign OSD from Ch 1 plus Ch 2's echoed-token OSD.
+        return [
+            SimpleNamespace(
+                token="00100",
+                VideoSourceConfigurationToken=SimpleNamespace(
+                    _value_1="00100", _attr_1=None
+                ),
+                Type="Text",
+                TextString=SimpleNamespace(Type="Plain", PlainText="Wrong Foreign Ch"),
+            ),
+            SimpleNamespace(
+                token="00201",
+                VideoSourceConfigurationToken=SimpleNamespace(
+                    _value_1="00201", _attr_1=None
+                ),
+                Type="Text",
+                TextString=SimpleNamespace(Type="Plain", PlainText="TRANING ENTRY"),
+            ),
+        ]
+
+    media_mock = MagicMock()
+    media_mock.GetProfiles.return_value = [p1, p2]
+    media_mock.GetStreamUri.side_effect = lambda **kw: SimpleNamespace(
+        Uri=uris[kw["ProfileToken"]]
+    )
+    media_mock.GetOSDs.side_effect = _get_osds
+
+    client_mock = MagicMock()
+    client_mock.devicemgmt.return_value.GetDeviceInformation.return_value = None
+    client_mock.media.return_value = media_mock
+
+    with patch("tns.helpers.onvif_discovery.ONVIFClient", return_value=client_mock):
+        result = probe_onvif_profiles(
+            "192.168.11.75", port=80, username="admin1", password="pw"
+        )
+
+    by_ch = {ch["channel_index"]: ch for ch in result["channels"]}
+    assert by_ch[1]["channel_name"] == "CP IP Cam"
+    assert by_ch[2]["channel_name"] == "TRANING ENTRY"

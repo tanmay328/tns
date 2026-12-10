@@ -849,7 +849,13 @@ def _extract_osd_vsc_ref(osd: Any) -> str | None:
     )
 
 
-def _extract_osd_text(osd: Any, target_vsc_token: str) -> str | None:
+def _extract_osd_text(
+    osd: Any,
+    target_vsc_token: str,
+    *,
+    allow_non_foreign_vsc_ref: bool = False,
+    other_vsc_tokens: frozenset[str] = frozenset(),
+) -> str | None:
     """Extract a valid non-timestamp channel label from a single ONVIF OSD."""
     osd_type = (_optional_str(getattr(osd, "Type", None)) or "").lower()
     if osd_type == "image":
@@ -857,7 +863,8 @@ def _extract_osd_text(osd: Any, target_vsc_token: str) -> str | None:
 
     osd_vsc_ref = _extract_osd_vsc_ref(osd)
     if osd_vsc_ref is not None and osd_vsc_ref != target_vsc_token:
-        return None
+        if not allow_non_foreign_vsc_ref or osd_vsc_ref in other_vsc_tokens:
+            return None
 
     text_obj = getattr(osd, "TextString", None)
     if text_obj is not None:
@@ -895,6 +902,7 @@ def _fetch_osd_names(
     if not callable(get_osds):
         return {}
 
+    unique_token_set = frozenset(unique_tokens)
     osd_names: dict[str, str | None] = {}
     for vsc_token in unique_tokens:
         try:
@@ -913,10 +921,25 @@ def _fetch_osd_names(
                 wrapped = getattr(raw_osds, "OSD", None)
             osd_items = wrapped if isinstance(wrapped, (list, tuple)) else ()
 
-        for osd in osd_items:
-            label = _extract_osd_text(osd, vsc_token)
-            if label is not None:
-                osd_names[vsc_token] = label
+        # Pass 1: exact VSC token match (or omitted VSC ref).
+        # Pass 2: scoped GetOSDs fallback for NVRs (e.g. CP Plus) that echo the
+        # OSD's own token into VideoSourceConfigurationToken instead of the VSC token,
+        # while still rejecting OSDs belonging to another channel's VSC token.
+        other_tokens = unique_token_set - {vsc_token}
+        for allow_fallback in (False, True):
+            matched_label: str | None = None
+            for osd in osd_items:
+                label = _extract_osd_text(
+                    osd,
+                    vsc_token,
+                    allow_non_foreign_vsc_ref=allow_fallback,
+                    other_vsc_tokens=other_tokens,
+                )
+                if label is not None:
+                    matched_label = label
+                    break
+            if matched_label is not None:
+                osd_names[vsc_token] = matched_label
                 break
 
     return osd_names
