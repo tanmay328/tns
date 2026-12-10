@@ -3,8 +3,8 @@ platform: windows
 supported_targets:
   - Windows 10 (64-bit)
   - Windows 11 (64-bit)
-updated: 2026-12-10T06:50:00Z
-synced_through: Phase 5.9
+updated: 2026-12-10T17:20:00+05:30
+synced_through: Post-Phase 5 Item 43 (b90270b)
 ---
 
 # TNS Surveillance — Windows Native Guide (GSD Reference)

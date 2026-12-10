@@ -1,5 +1,5 @@
 ---
-updated: 2026-12-10T12:35:00+05:30
+updated: 2026-12-10T17:20:00+05:30
 ---
 
 # Project State
@@ -43,10 +43,14 @@ updated: 2026-12-10T12:35:00+05:30
   - Wave 3 (`5.9-3` ✅ `cf81e5b`, `365e53e`, `f809250`, `9305d13`): Minimal `AddCameraDialog` & `AddNvrDialog` (no `Enable Live View (go2rtc)` switch, ONVIF/RTSP + ID + `Enable ONVIF` visible, Detection/Recording/Substream collapsed in `"Advanced Recording & AI"` accordion Off by default), zero-interval View-First `CameraCard` (`"Live Only"` / `"Active"` badge, `"Live View Ready"` cold placeholder, all card buttons intact), browser `<canvas>` last-preview upload in `LivePlayer`, `"Starting recording..."` manual wake feedback in `CustomControls`, `Substream Path` in `EditCredentialsDialog`, `"Live Ready"` status in `Health.tsx`, and `RecordingSettings` View-First tip + preset deactivation (`engine: "none"` + `scan_on_motion_only: false`).
   - Wave 4 (`5.9-4` ✅ `5c68113`, `2af3620`, `efe02c0`, `c8259e6`): Added Option C backend regression tests, `AddCamera.test.tsx`, verified builds/checks, and synced `.gsd/POST_PHASE_5_CHANGES.md`, `.gsd/LINUX_GUIDE.md`, and `.gsd/WINDOWS_GUIDE.md`.
   - Independent verification (`gsd-verifier`): `16/16` must-haves PASS in `.gsd/phases/5.9/VERIFICATION.md` (`ruff check tns tests` exit 0, 17 Phase 5.9 pytest suites `213 passed`, 7 NVR/ONVIF/reload/storage worker suites `186 passed`, 7 FFmpeg/webserver regression suites `86 passed`, Vitest `50/50` files / `307/307` tests passed, `tsc --noEmit` & `npm run lint:eslint` exit 0, `npm run build` exit 0).
+- **Post-Phase 5 Stabilization (`Items 38–43`, commits `37646b5` through `b90270b`):**
+  - Fixed Option C reload ordering (`reload.py`: `set_config` before `_apply_setup_plan`, plus pruning cascaded removed components so `background_subtractor`/`nvr` never throw `Got None` `Setup Errors`), `TierHandler` `.tmp.<pid>.<tid>` crash loop & `FileNotFoundError` guard, clean non-PTZ `PTZNotSupportedError` handling (`onvif/ptz.py`), `unload_component` `EVENT_COMPONENT_SETUP_STATUS` + `ViseronContext.tsx` `domain/unregistered/*` handling (fixing `"Waiting for cameras to register"` hang after deleting all cameras), ONVIF `GetOSDs` echoed-token extraction + skipping `0x0 / 0fps / 0kbps` `SubStream2` slots (`onvif_discovery.py`), FFprobe `r_frame_rate` fallback for `avg_frame_rate="0/1"` (`stream.py`), single-mount `AddCameraDialog`/`AddNvrDialog` `mutateAsync` lifecycle (`Cameras.tsx`), and permanently deleted Viseron's legacy card UI (`compact=false`, `CardContent` title, uptime banner, `CardActionButton.tsx`) across `CameraCard.tsx`, `CameraUptime.tsx`, and `FailedCameraCard.tsx` (Item 43, `b90270b`).
 
 ## Next Steps
 
-1. **Linux Workstation Bootstrap & Verification Gate:** When pulling onto Ubuntu Linux, read `.gsd/LINUX_GUIDE.md` first for full setup (Python 3.11/3.12 venv, `apt` deps, `opencv-python`, `go2rtc` Linux binary, `frontend/dist` build, non-root PostgreSQL `55432`), then follow `.gsd/LINUX_VERIFICATION.md` — ensure `localhost:55432` has no live PostgreSQL running during `pytest`, run `cd viseron && pytest tests` (plus `test_migrations.py` with `pytest-alembic` and `test_hailo_process.py` where applicable), and verify all deferred Windows checks pass on Linux.
+1. **Linux Workstation Sync, Rebuild & Verification Gate (Pulling `2026-12-08` → `2026-12-10` Changes):**
+   - Push local `win` commits (`win` → `origin/win` and merge/fast-forward `linux` as needed), pull onto the Ubuntu Linux workstation, read `.gsd/LINUX_GUIDE.md` + `.gsd/LINUX_VERIFICATION.md`, install/sync `.venv` deps (`pip install -r viseron/requirements.txt` + `opencv-python opencv-contrib-python zeep compreface-sdk`, plus `apt` `xdg-utils` & `zenity`), and run `cd viseron/frontend && npm ci && npm run build` (mandatory because `viseron/frontend/dist/` is gitignored).
+   - Stop any live TNS / PostgreSQL on `localhost:55432`, run `.gsd/LINUX_VERIFICATION.md` Sections 1–4 (`ruff`, full `pytest tests`, Phase 5.6–5.9 + Item 33–43 suites, `test_migrations.py`, `test_hailo_process.py`, and frontend Vitest/build), and verify live NVR ONVIF + Option C View-First behavior on Linux.
 2. When ready for packaging, run `/plan 6` (or `/research-phase 6`) — **must read `.gsd/POST_PHASE_5_CHANGES.md`, `.gsd/LINUX_GUIDE.md`, `.gsd/WINDOWS_GUIDE.md`, and `.gsd/LINUX_VERIFICATION.md` alongside Phases 1–5.9** — to plan **Phase 6: Windows & Ubuntu Linux Installers** (`TNS-Surveillance-Setup.exe` and `tns-surveillance.deb` / `install.sh` + `systemd`).
 
 ## Active Decisions
