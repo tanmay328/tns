@@ -97,6 +97,9 @@ function SuccessCameraCard({
         .substring(7)}${width ? `&width=${Math.trunc(width)}` : ""}`,
     [camera.identifier],
   );
+  const isViewFirstIdle = Boolean(camera.view_first_idle);
+  const objectUrlRef = useRef<string | null>(null);
+  const viewFirstAttemptedKeyRef = useRef<string | null>(null);
   const [snapshotURL, setSnapshotURL] = useState<{
     // null until the first snapshot has been requested
     url: string | null;
@@ -125,7 +128,118 @@ function SuccessCameraCard({
     });
   }, [generateSnapshotURL]);
 
+  useEffect(
+    () => () => {
+      if (
+        objectUrlRef.current &&
+        typeof URL !== "undefined" &&
+        typeof URL.revokeObjectURL === "function"
+      ) {
+        URL.revokeObjectURL(objectUrlRef.current);
+        objectUrlRef.current = null;
+      }
+    },
+    [],
+  );
+
   useEffect(() => {
+    if (isViewFirstIdle) {
+      if (updateSnapshot.current) {
+        clearInterval(updateSnapshot.current);
+        updateSnapshot.current = null;
+      }
+
+      if (
+        !onScreen ||
+        !isVisible ||
+        !connected ||
+        !camera.still_image.available
+      ) {
+        return undefined;
+      }
+
+      const attemptKey = `${camera.identifier}:${camera.still_image.available}`;
+      if (viewFirstAttemptedKeyRef.current === attemptKey) {
+        return undefined;
+      }
+      viewFirstAttemptedKeyRef.current = attemptKey;
+
+      const controller = new AbortController();
+      let settled = false;
+
+      const clearSnapshot = () => {
+        setSnapshotURL({
+          url: null,
+          disableSpinner: false,
+          disableTransition: false,
+          loading: false,
+        });
+      };
+
+      const loadSnapshot = async () => {
+        const width = ref.current ? ref.current.offsetWidth : null;
+        const url = generateSnapshotURL(width);
+        try {
+          const response = await fetch(url, {
+            credentials: "include",
+            signal: controller.signal,
+          });
+          if (!response.ok) {
+            if (!controller.signal.aborted) {
+              settled = true;
+              clearSnapshot();
+            }
+            return;
+          }
+          const blob = await response.blob();
+          if (controller.signal.aborted) {
+            return;
+          }
+          settled = true;
+          if (blob.size === 0) {
+            clearSnapshot();
+            return;
+          }
+          const nextUrl =
+            typeof URL !== "undefined" &&
+            typeof URL.createObjectURL === "function"
+              ? URL.createObjectURL(blob)
+              : url;
+          if (
+            objectUrlRef.current &&
+            objectUrlRef.current !== nextUrl &&
+            typeof URL !== "undefined" &&
+            typeof URL.revokeObjectURL === "function"
+          ) {
+            URL.revokeObjectURL(objectUrlRef.current);
+          }
+          objectUrlRef.current = nextUrl.startsWith("blob:") ? nextUrl : null;
+          setSnapshotURL({
+            url: nextUrl,
+            disableSpinner: true,
+            disableTransition: true,
+            loading: false,
+          });
+        } catch {
+          if (!controller.signal.aborted) {
+            settled = true;
+            clearSnapshot();
+          }
+        }
+      };
+
+      loadSnapshot().catch(() => {});
+
+      return () => {
+        controller.abort();
+        if (!settled) {
+          viewFirstAttemptedKeyRef.current = null;
+        }
+      };
+    }
+
+    viewFirstAttemptedKeyRef.current = null;
+
     // If element is on screen and browser is visible, start interval to fetch images
     if (onScreen && isVisible && connected && camera.still_image.available) {
       updateImage();
@@ -148,12 +262,15 @@ function SuccessCameraCard({
       }
     };
   }, [
-    updateImage,
-    isVisible,
-    onScreen,
-    connected,
+    camera.identifier,
     camera.still_image.available,
     camera.still_image.refresh_interval,
+    connected,
+    generateSnapshotURL,
+    isViewFirstIdle,
+    isVisible,
+    onScreen,
+    updateImage,
   ]);
 
   const mediaPlaceholderSx = {
@@ -163,6 +280,92 @@ function SuccessCameraCard({
     alignItems: "center",
     justifyContent: "center",
   };
+
+  const cardMediaContent = (
+    <CardMedia>
+      {!camera.connected ? (
+        <Box sx={mediaPlaceholderSx}>
+          <VideoOff
+            size={48}
+            style={{
+              color: theme.palette.text.secondary,
+              opacity: 0.5,
+            }}
+          />
+        </Box>
+      ) : isViewFirstIdle && snapshotURL.url === null ? (
+        <Box
+          sx={{
+            ...mediaPlaceholderSx,
+            flexDirection: "column",
+            gap: 1,
+            px: 2,
+            textAlign: "center",
+            color: theme.palette.text.secondary,
+          }}
+          data-testid="camera-view-first-placeholder"
+        >
+          <VideoChat
+            size={36}
+            style={{
+              color: theme.palette.primary.main,
+              opacity: 0.85,
+            }}
+          />
+          <Typography variant="body2" fontWeight={600} color="text.primary">
+            Live View Ready
+          </Typography>
+        </Box>
+      ) : snapshotURL.url === null ? (
+        // No snapshot requested yet, card is off screen or disconnected
+        <Box sx={mediaPlaceholderSx} data-testid="camera-snapshot-loading">
+          {camera.still_image.available ? (
+            <CircularProgress enableTrackSlot />
+          ) : null}
+        </Box>
+      ) : (
+        <Image
+          src={snapshotURL.url}
+          disableSpinner={snapshotURL.disableSpinner}
+          disableTransition={snapshotURL.disableTransition}
+          animationDuration={1000}
+          aspectRatio={camera.still_image.width / camera.still_image.height}
+          color={theme.palette.background.default}
+          loading={<CircularProgress enableTrackSlot />}
+          onLoad={() => {
+            setSnapshotURL((prevSnapshotURL) => ({
+              ...prevSnapshotURL,
+              disableSpinner: true,
+              disableTransition: true,
+              loading: false,
+            }));
+          }}
+          errorIcon={
+            !isViewFirstIdle && camera.still_image.available ? (
+              <CircularProgress enableTrackSlot />
+            ) : null
+          }
+          onError={() => {
+            if (isViewFirstIdle) {
+              setSnapshotURL({
+                url: null,
+                disableSpinner: false,
+                disableTransition: false,
+                loading: false,
+              });
+              return;
+            }
+            setSnapshotURL((prevSnapshotURL) => ({
+              ...prevSnapshotURL,
+              disableSpinner: false,
+              disableTransition: false,
+              loading: false,
+            }));
+          }}
+        />
+      )}
+    </CardMedia>
+  );
 
   return (
     <div
@@ -197,69 +400,50 @@ function SuccessCameraCard({
             </Typography>
           </CardContent>
         )}
-        <CardActionArea
-          onClick={
-            onClick ? (event) => (onClick as OnClick)(event, camera) : undefined
-          }
-          sx={onClick ? null : { pointerEvents: "none" }}
-        >
-          <CardMedia>
-            {!camera.connected ? (
-              <Box sx={mediaPlaceholderSx}>
-                <VideoOff
-                  size={48}
-                  style={{
-                    color: theme.palette.text.secondary,
-                    opacity: 0.5,
-                  }}
-                />
-              </Box>
-            ) : snapshotURL.url === null ? (
-              // No snapshot requested yet, card is off screen or disconnected
-              <Box
-                sx={mediaPlaceholderSx}
-                data-testid="camera-snapshot-loading"
-              >
-                {camera.still_image.available ? (
-                  <CircularProgress enableTrackSlot />
-                ) : null}
-              </Box>
-            ) : (
-              <Image
-                src={snapshotURL.url}
-                disableSpinner={snapshotURL.disableSpinner}
-                disableTransition={snapshotURL.disableTransition}
-                animationDuration={1000}
-                aspectRatio={
-                  camera.still_image.width / camera.still_image.height
-                }
-                color={theme.palette.background.default}
-                loading={<CircularProgress enableTrackSlot />}
-                onLoad={() => {
-                  setSnapshotURL((prevSnapshotURL) => ({
-                    ...prevSnapshotURL,
-                    disableSpinner: true,
-                    disableTransition: true,
-                    loading: false,
-                  }));
-                }}
-                errorIcon={
-                  camera.still_image.available ? (
-                    <CircularProgress enableTrackSlot />
-                  ) : null
-                }
-                onError={() => {
-                  setSnapshotURL((prevSnapshotURL) => ({
-                    ...prevSnapshotURL,
-                    disableSpinner: false,
-                    disableTransition: false,
-                    loading: false,
-                  }));
-                }}
-              />
-            )}
-          </CardMedia>
-        </CardActionArea>
+        <Box sx={{ position: "relative" }}>
+          <Chip
+            data-testid="camera-mode-badge"
+            label={isViewFirstIdle ? "Live Only" : "Active"}
+            size="small"
+            variant={isViewFirstIdle ? "outlined" : "filled"}
+            color={isViewFirstIdle ? "default" : "success"}
+            sx={{
+              position: "absolute",
+              top: 8,
+              left: 8,
+              zIndex: 3,
+              pointerEvents: "none",
+              height: 22,
+              fontSize: "0.7rem",
+              fontWeight: 600,
+              ...(isViewFirstIdle
+                ? {
+                    bgcolor: "rgba(18, 22, 30, 0.72)",
+                    color: "text.primary",
+                    borderColor: "rgba(255, 255, 255, 0.28)",
+                  }
+                : {}),
+            }}
+          />
+          {onClick ? (
+            <CardActionArea
+              onClick={(event) => (onClick as OnClick)(event, camera)}
+            >
+              {cardMediaContent}
+            </CardActionArea>
+          ) : isViewFirstIdle ? (
+            <CardActionArea
+              component={Link}
+              to={`/live?camera=${camera.identifier}`}
+            >
+              {cardMediaContent}
+            </CardActionArea>
+          ) : (
+            <CardActionArea sx={{ pointerEvents: "none" }}>
+              {cardMediaContent}
+            </CardActionArea>
+          )}
+        </Box>
         {buttons && (
           <CardActions>
             <Stack

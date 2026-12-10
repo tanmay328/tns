@@ -758,6 +758,43 @@ export const createHandlers = (
         });
       },
     ),
+    http.post(`${API_BASE_URL}/camera/:camera_identifier/snapshot/cache`, () =>
+      HttpResponse.json({ success: true, cached: true }, { status: 200 }),
+    ),
+    http.get(
+      `${API_BASE_URL}/cameras/:camera_identifier/credentials`,
+      ({ params }) => {
+        const identifier = String(params.camera_identifier);
+        return HttpResponse.json(
+          {
+            identifier,
+            name: identifier,
+            host: "192.168.1.50",
+            port: 554,
+            path: "/stream1",
+            substream_path: "/stream2",
+            stream_format: "rtsp",
+            username: "admin",
+            has_password: true,
+          },
+          { status: 200 },
+        );
+      },
+    ),
+    http.put(
+      `${API_BASE_URL}/cameras/:camera_identifier/credentials`,
+      ({ params }) => {
+        const identifier = String(params.camera_identifier);
+        return HttpResponse.json(
+          {
+            identifier,
+            name: identifier,
+            message: "Credentials updated",
+          },
+          { status: 200 },
+        );
+      },
+    ),
 
     // Continuous recordings & delete handlers
     http.get(`${API_BASE_URL}/recordings/continuous`, () =>
