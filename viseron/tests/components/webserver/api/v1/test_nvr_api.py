@@ -605,3 +605,42 @@ class TestNvrAPI(TestAppBaseAuth):
             assert loaded["go2rtc"]["streams"]["cp_nvr_ch8"] == [
                 "rtsp://admin:pw@192.168.11.75:8554/unicast/c8/s0/live"
             ]
+
+    def test_nvr_bulk_everything_off_by_default_when_fields_omitted(self) -> None:
+        """POST /api/v1/nvr/bulk with omitted options persists Everything Off."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            cfg_file = f"{tmp_dir}/config.yaml"
+            with (
+                patch("tns.components.webserver.api.v1.nvr.CONFIG_PATH", cfg_file),
+                patch("tns.components.webserver.api.v1.nvr.reload_config"),
+                patch(
+                    "tns.components.webserver.api.v1.nvr.resolve_onvif_port",
+                    return_value=80,
+                ),
+            ):
+                resp_bulk = self.fetch_with_auth(
+                    "/api/v1/nvr/bulk",
+                    method="POST",
+                    body=json.dumps(
+                        {
+                            "nvr_name": "Idle NVR",
+                            "identifier_prefix": "idle_nvr",
+                            "host": "192.168.11.90",
+                            "port": 554,
+                            "path_template": "/Streaming/Channels/{ch}01",
+                            "channels": [{"channel": 1}, {"channel": 2}],
+                        }
+                    ),
+                )
+                assert resp_bulk.code == HTTPStatus.CREATED
+
+            with open(cfg_file, encoding="utf-8") as cfg_handle:
+                loaded = YAML(typ="safe").load(cfg_handle.read())
+
+            assert "background_subtractor" not in loaded
+            assert "mog2" not in loaded
+            assert "yolo" not in loaded
+            for ch_id in ("idle_nvr_ch1", "idle_nvr_ch2"):
+                cam_cfg = loaded["ffmpeg"]["camera"][ch_id]
+                assert cam_cfg["recorder"] == {"continuous_recording": False}
+                assert ch_id in loaded["go2rtc"]["streams"]

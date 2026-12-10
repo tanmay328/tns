@@ -26,6 +26,8 @@ from tns.helpers.filesystem_browser import (
 from tns.helpers.recording_config import (
     DEFAULT_PLAYBACK_SETTINGS,
     VALID_RECORDING_FORMATS,
+    _apply_mode_preset_to_profile,
+    _default_global_profile,
     apply_recording_defaults_to_camera,
     detect_recording_format,
     get_playback_settings,
@@ -1107,3 +1109,26 @@ def test_storage_snapshots_same_as_recorder_omitted_defaults_to_synced(
     assert get_recording_settings(fake_vis, cfg_path)["storage"]["snapshots_path"] == (
         normalize_tier_path(str(snap_b))
     )
+
+
+def test_default_global_profile_and_non_motion_preset_deactivation() -> None:
+    """Fresh profile defaults to Everything Off; non-motion presets clear motion/AI."""
+    profile = _default_global_profile()
+    assert profile["mode"] == "off"
+    assert profile["continuous_recording"] is False
+    assert profile["create_event_clip"] is False
+    assert profile["motion_detector"]["engine"] == "none"
+    assert profile["motion_detector"]["trigger_event_recording"] is False
+    assert profile["yolo"]["enabled"] is False
+    assert profile["yolo"]["scan_on_motion_only"] is False
+
+    for non_motion_mode in ("off", "continuous_only", "ai_yolo", "continuous_ai"):
+        working = _default_global_profile()
+        working["motion_detector"]["engine"] = "background_subtractor"
+        working["motion_detector"]["trigger_event_recording"] = True
+        working["yolo"]["scan_on_motion_only"] = True
+
+        _apply_mode_preset_to_profile(working, non_motion_mode)
+        assert working["motion_detector"]["engine"] == "none", non_motion_mode
+        assert working["motion_detector"]["trigger_event_recording"] is False
+        assert working["yolo"]["scan_on_motion_only"] is False

@@ -313,3 +313,117 @@ storage: {}
     assert "background_subtractor" not in loaded
     assert "streams" not in loaded["go2rtc"]
     assert "storage" in loaded
+
+
+def test_post_cameras_everything_off_defaults_and_credentials_substream(
+    tmp_path,
+) -> None:
+    """Omitting detector/recording leaves Everything Off; credentials substream."""
+    from tns.components.webserver.api.v1.cameras import (  # noqa: PLC0415
+        _get_camera_credentials,
+        _update_camera_credentials,
+    )
+
+    cfg_path = tmp_path / "config.yaml"
+    with patch(
+        "tns.components.webserver.api.v1.cameras.resolve_onvif_port",
+        return_value=80,
+    ):
+        _add_camera_to_config(
+            str(cfg_path),
+            {
+                "identifier": "idle_cam_1",
+                "name": "Idle Cam 1",
+                "host": "192.168.11.55",
+                "port": 554,
+                "path": "/stream1",
+                "username": "admin",
+                "password": "pw",
+            },
+        )
+
+    loaded = YAML(typ="safe").load(cfg_path.read_text(encoding="utf-8"))
+    assert "background_subtractor" not in loaded
+    assert "mog2" not in loaded
+    assert "yolo" not in loaded
+    assert loaded["ffmpeg"]["camera"]["idle_cam_1"]["recorder"] == {
+        "continuous_recording": False
+    }
+
+    details = _get_camera_credentials(str(cfg_path), "idle_cam_1")
+    assert details["substream_path"] == ""
+
+    _update_camera_credentials(
+        str(cfg_path),
+        "idle_cam_1",
+        {"substream_path": "Streaming/Channels/102"},
+    )
+    updated_details = _get_camera_credentials(str(cfg_path), "idle_cam_1")
+    assert updated_details["substream_path"] == "/Streaming/Channels/102"
+
+    _update_camera_credentials(str(cfg_path), "idle_cam_1", {"substream_path": ""})
+    cleared_details = _get_camera_credentials(str(cfg_path), "idle_cam_1")
+    assert cleared_details["substream_path"] == ""
+
+
+class TestCamerasEverythingOffAndCredentialsAPI(TestAppBaseAuth):
+    """HTTP API tests for Everything Off defaults and credentials substream_path."""
+
+    def test_post_cameras_omitted_defaults_and_get_put_credentials_substream(
+        self,
+    ) -> None:
+        """POST /api/v1/cameras defaults Everything Off; credentials substream."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            cfg_file = f"{tmp_dir}/config.yaml"
+            with (
+                patch("tns.components.webserver.api.v1.cameras.CONFIG_PATH", cfg_file),
+                patch("tns.components.webserver.api.v1.cameras.reload_config"),
+                patch(
+                    "tns.components.webserver.api.v1.cameras.resolve_onvif_port",
+                    return_value=80,
+                ),
+            ):
+                resp_add = self.fetch_with_auth(
+                    "/api/v1/cameras",
+                    method="POST",
+                    body=json.dumps(
+                        {
+                            "identifier": "front_view_only",
+                            "name": "Front View Only",
+                            "host": "192.168.11.60",
+                            "port": 554,
+                            "path": "/main",
+                        }
+                    ),
+                )
+                assert resp_add.code == HTTPStatus.CREATED
+
+                with open(cfg_file, encoding="utf-8") as cfg_handle:
+                    loaded = YAML(typ="safe").load(cfg_handle.read())
+                assert "background_subtractor" not in loaded
+                assert "mog2" not in loaded
+                assert "yolo" not in loaded
+                assert loaded["ffmpeg"]["camera"]["front_view_only"]["recorder"] == {
+                    "continuous_recording": False
+                }
+
+                get_before = self.fetch_with_auth(
+                    "/api/v1/cameras/front_view_only/credentials",
+                    method="GET",
+                )
+                assert get_before.code == HTTPStatus.OK
+                assert json.loads(get_before.body)["substream_path"] == ""
+
+                put_resp = self.fetch_with_auth(
+                    "/api/v1/cameras/front_view_only/credentials",
+                    method="PUT",
+                    body=json.dumps({"substream_path": "/sub/stream2"}),
+                )
+                assert put_resp.code == HTTPStatus.OK
+
+                get_after = self.fetch_with_auth(
+                    "/api/v1/cameras/front_view_only/credentials",
+                    method="GET",
+                )
+                assert get_after.code == HTTPStatus.OK
+                assert json.loads(get_after.body)["substream_path"] == "/sub/stream2"

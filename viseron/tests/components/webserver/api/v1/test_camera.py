@@ -4,12 +4,21 @@ from __future__ import annotations
 
 import datetime
 import json
+import os
+import tempfile
+import types
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, PropertyMock, patch
 
+import cv2
+import numpy as np
+
 from tns.components.nvr.nvr import OperationState
+from tns.components.storage.const import LATEST_SNAPSHOT_FILENAME
 from tns.components.storage.models import TriggerTypes
+from tns.components.webserver.api.v1.camera import CameraAPIHandler
 from tns.components.webserver.auth import Role, User
+from tns.domains.camera import AbstractCamera
 
 from tests.common import MockCamera
 from tests.components.webserver.common import TestAppBaseAuth
@@ -745,3 +754,169 @@ class TestCameraAPIHandlerNotifications(TestAppBaseAuth):
 
             assert response.code == 403, role
             camera.pause_notifications.assert_not_called()
+
+
+class TestCameraAPIHandlerViewFirstSnapshotCache(TestAppBaseAuth):
+    """Test zero-burst GET /snapshot and POST /snapshot/cache endpoints."""
+
+    def _build_idle_camera(self, cache_dir: str) -> MockCamera:
+        camera = MockCamera(identifier="idle_cam")
+        camera.view_first_idle = True
+        camera.still_image_configured = False
+        camera._still_image_width = None
+        camera._still_image_height = None
+        camera._still_image_available = False
+        camera.snapshots_folder = None
+        camera.snapshots_object_folder = cache_dir
+        camera.temp_segments_folder = cache_dir
+        camera.get_cached_snapshot_path = types.MethodType(
+            AbstractCamera.get_cached_snapshot_path, camera
+        )
+        camera.cache_latest_snapshot = types.MethodType(
+            AbstractCamera.cache_latest_snapshot, camera
+        )
+        CameraAPIHandler.camera_snapshots.pop("idle_cam", None)
+        return camera
+
+    def test_get_snapshot_view_first_idle_cold_and_cached_zero_subprocess(self):
+        """Cold view_first_idle camera returns 404; cached serves JPEG with 0 calls."""
+        ok, encoded = cv2.imencode(".jpg", np.zeros((120, 160, 3), dtype=np.uint8))
+        assert ok is True
+        jpeg_bytes = encoded.tobytes()
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            camera = self._build_idle_camera(tmp_dir)
+            with (
+                patch(GET_CAMERA, return_value=camera),
+                patch.object(
+                    CameraAPIHandler,
+                    "_snapshot_from_url",
+                    side_effect=AssertionError("go2rtc/URL snapshot forbidden"),
+                ),
+                patch.object(
+                    CameraAPIHandler,
+                    "_snapshot_from_memory",
+                    side_effect=AssertionError("FFmpeg memory snapshot forbidden"),
+                ),
+                patch(
+                    "tns.components.webserver.api.v1.camera.httpx.get",
+                    side_effect=AssertionError("httpx.get forbidden"),
+                ),
+            ):
+                cold_resp = self.fetch(
+                    "/api/v1/camera/idle_cam/snapshot?access_token=test_access_token",
+                    method="GET",
+                )
+                assert cold_resp.code == 404
+                assert json.loads(cold_resp.body) == {
+                    "error": "No cached snapshot available",
+                    "status": 404,
+                }
+
+                # Write cached snapshot directly and verify zero-burst retrieval.
+                cache_path = os.path.join(tmp_dir, LATEST_SNAPSHOT_FILENAME)
+                with open(cache_path, "wb") as snapshot_file:
+                    snapshot_file.write(jpeg_bytes)
+
+                cached_resp = self.fetch(
+                    "/api/v1/camera/idle_cam/snapshot?access_token=test_access_token",
+                    method="GET",
+                )
+                assert cached_resp.code == 200
+                assert cached_resp.headers["Content-Type"] == "image/jpeg"
+                assert cached_resp.body == jpeg_bytes
+
+                resized_resp = self.fetch(
+                    "/api/v1/camera/idle_cam/snapshot"
+                    "?access_token=test_access_token&width=80&height=60",
+                    method="GET",
+                )
+                assert resized_resp.code == 200
+                assert resized_resp.body[:2] == b"\xff\xd8"
+                arr = np.frombuffer(resized_resp.body, dtype=np.uint8)
+                decoded = cv2.imdecode(arr, cv2.IMREAD_UNCHANGED)
+                assert decoded is not None
+                assert decoded.shape[:2] == (60, 80)
+
+    def test_post_snapshot_cache_roles_limits_validation_and_atomic_write(self):
+        """POST /snapshot/cache validates JPEG, 2 MiB cap, roles, and 0 subprocess."""
+        ok, encoded = cv2.imencode(".jpg", np.zeros((90, 160, 3), dtype=np.uint8))
+        assert ok is True
+        jpeg_bytes = encoded.tobytes()
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            camera = self._build_idle_camera(tmp_dir)
+            with (
+                patch(GET_CAMERA, return_value=camera),
+                patch("subprocess.Popen", side_effect=AssertionError("No Popen")),
+                patch("subprocess.run", side_effect=AssertionError("No sp.run")),
+            ):
+                # Reject payloads > 2 MiB with 413.
+                oversized = b"\xff\xd8" + (b"\x00" * (2 * 1024 * 1024))
+                resp_413 = self.fetch_with_auth(
+                    "/api/v1/camera/idle_cam/snapshot/cache",
+                    method="POST",
+                    headers={"Content-Type": "image/jpeg"},
+                    body=oversized,
+                )
+                assert resp_413.code == 413
+
+                # Reject empty or non-JPEG payloads with 400.
+                for bad_body in (b"", b"PNGDATA", b"\x89PNG\r\n\x1a\n"):
+                    resp_400 = self.fetch_with_auth(
+                        "/api/v1/camera/idle_cam/snapshot/cache",
+                        method="POST",
+                        headers={"Content-Type": "image/jpeg"},
+                        body=bad_body,
+                    )
+                    assert resp_400.code == 400, bad_body
+
+                # Accept ADMIN, WRITE, and READ users.
+                for role in (Role.ADMIN, Role.WRITE, Role.READ):
+                    with (
+                        patch(
+                            "tns.components.webserver.request_handler."
+                            "TNSRequestHandler.current_user",
+                            new_callable=PropertyMock,
+                            return_value=User(
+                                name=f"User {role.value}",
+                                username=f"user_{role.value}",
+                                password="pw",
+                                role=role,
+                            ),
+                        ),
+                        patch(
+                            "tns.components.webserver.request_handler."
+                            "TNSRequestHandler.validate_access_token",
+                            return_value=True,
+                        ),
+                    ):
+                        resp_ok = self.fetch_with_auth(
+                            "/api/v1/camera/idle_cam/snapshot/cache",
+                            method="POST",
+                            headers={"Content-Type": "image/jpeg"},
+                            body=jpeg_bytes,
+                        )
+                    assert resp_ok.code == 200, role
+                    assert json.loads(resp_ok.body) == {
+                        "success": True,
+                        "cached": True,
+                        "bytes": len(jpeg_bytes),
+                    }
+
+            cache_path = os.path.join(tmp_dir, LATEST_SNAPSHOT_FILENAME)
+            assert os.path.isfile(cache_path)
+            with open(cache_path, "rb") as saved:
+                assert saved.read() == jpeg_bytes
+            assert CameraAPIHandler.camera_snapshots["idle_cam"] == jpeg_bytes
+            assert camera.still_image_available is True
+
+        # Missing camera returns 404.
+        with patch(GET_CAMERA, return_value=None):
+            resp_404 = self.fetch_with_auth(
+                "/api/v1/camera/missing/snapshot/cache",
+                method="POST",
+                headers={"Content-Type": "image/jpeg"},
+                body=jpeg_bytes,
+            )
+            assert resp_404.code == 404

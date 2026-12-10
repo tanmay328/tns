@@ -935,3 +935,69 @@ def test_timelapse_frame_metadata_uses_segment_orig_ctime(
     segment_meta = order.output_queue.put.call_args_list[0].args[0]
     assert segment_meta["orig_ctime"] == expected_orig_ctime
     assert segment_meta["path"] == os.path.join("/segments", "1723111156.mp4")
+
+
+def test_fragmenter_lazy_log_pipe_creation_and_stop_cleanup(tmp_path) -> None:
+    """Fragmenter opens zero LogPipe threads on __init__, creates lazily, and closes."""
+    vis = MagicMock()
+    camera = MagicMock()
+    camera.identifier = "lazy_pipe_cam"
+    camera.temp_segments_folder = str(tmp_path / "temp_segments")
+    camera.segments_folder = str(tmp_path / "segments")
+    camera.temp_timelapse_folder = None
+    camera.timelapse_folder = None
+    camera.stopped = threading.Event()
+    camera.config = {"recorder": {"ffmpeg_loglevel": "error"}}
+
+    created_pipes: list[MagicMock] = []
+
+    def _fake_log_pipe(*_args, **_kwargs) -> MagicMock:
+        pipe = MagicMock()
+        created_pipes.append(pipe)
+        return pipe
+
+    with (
+        patch(
+            "tns.domains.camera.fragmenter.LogPipe",
+            side_effect=_fake_log_pipe,
+        ) as mock_frag_pipe,
+        patch(
+            "tns.domains.camera.fragmenter_process.LogPipe",
+            side_effect=_fake_log_pipe,
+        ) as mock_worker_pipe,
+        patch("tns.domains.camera.fragmenter.sp.run") as mock_run,
+    ):
+        frag = Fragmenter(vis, camera)
+        assert frag._log_pipe_ffmpeg_instance is None
+        mock_frag_pipe.assert_not_called()
+        mock_worker_pipe.assert_not_called()
+
+        frag.start()
+        assert mock_worker_pipe.call_count == 1
+        assert mock_frag_pipe.call_count == 0
+
+        result = frag.concatenate_fragments(
+            [
+                Fragment(
+                    "1.m4s",
+                    os.path.join(camera.segments_folder, "1.m4s"),
+                    5.0,
+                    PLAYLIST_BASE_TIME,
+                )
+            ]
+        )
+        assert isinstance(result, str)
+        assert result.endswith(".mp4")
+        assert mock_frag_pipe.call_count == 1
+        assert mock_run.call_count == 1
+
+        # Reuses existing FFmpeg LogPipe across multiple concatenations before stop.
+        frag.concatenate_fragments([])
+        assert mock_frag_pipe.call_count == 1
+
+        frag.stop()
+
+    assert frag._log_pipe_ffmpeg_instance is None
+    assert len(created_pipes) == 2
+    for pipe in created_pipes:
+        pipe.close.assert_called_once_with()

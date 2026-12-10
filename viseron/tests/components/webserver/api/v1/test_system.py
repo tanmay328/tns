@@ -316,3 +316,72 @@ class TestSystemApiHandler(TestAppBaseAuth):
         assert by_id["cam_down"]["status"] == "degraded"
         assert by_id["cam_down"]["reconnecting"] is True
         assert by_id["cam_down"]["error"] == "Connection refused"
+
+    def test_get_system_health_exposes_view_first_idle_per_camera(self):
+        """Verify /api/v1/system/health exposes view_first_idle per camera."""
+        go2rtc_mock = MagicMock()
+        go2rtc_mock.configured_cameras.return_value = ["cam_idle", "cam_active"]
+        self.vis.data[GO2RTC_COMPONENT] = go2rtc_mock
+        self.vis.data[LOADED][GO2RTC_COMPONENT] = go2rtc_mock
+
+        cam_idle = MockCamera(
+            vis=self.vis,
+            identifier="cam_idle",
+            resolution=(1920, 1080),
+            output_fps=1,
+            connected=True,
+            is_on=True,
+            is_recording=False,
+            view_first_idle=True,
+            live_stream_available=True,
+            config={"name": "Lobby Live Only", "host": "10.0.0.20"},
+        )
+        cam_idle.name = "Lobby Live Only"
+
+        cam_active = MockCamera(
+            vis=self.vis,
+            identifier="cam_active",
+            resolution=(1920, 1080),
+            output_fps=5,
+            connected=True,
+            is_on=True,
+            is_recording=True,
+            view_first_idle=False,
+            live_stream_available=True,
+            config={"name": "Gate Recording", "host": "10.0.0.21"},
+        )
+        cam_active.name = "Gate Recording"
+
+        go2rtc_streams: dict[str, Any] = {
+            "cam_idle": {
+                "producers": [{"url": "rtsp://10.0.0.20:554/stream1"}],
+                "consumers": [],
+            },
+            "cam_active": {"producers": [{"format_name": "rtsp"}], "consumers": []},
+        }
+        fake_usage = namedtuple("DiskUsage", "total used free percent")(
+            100 * 1024**3, 50 * 1024**3, 50 * 1024**3, 50.0
+        )
+        with (
+            patch(
+                "tns.components.webserver.api.v1.system._check_tcp_port",
+                return_value=(True, 1.0),
+            ),
+            patch(
+                "tns.components.webserver.api.v1.system._fetch_go2rtc_streams",
+                new=AsyncMock(return_value=(go2rtc_streams, None)),
+            ),
+            patch(
+                "tns.components.webserver.api.v1.system.psutil.disk_usage",
+                return_value=fake_usage,
+            ),
+        ):
+            response = self.fetch_with_auth("/api/v1/system/health", method="GET")
+
+        assert response.code == 200
+        data = json.loads(response.body)
+        by_id = {cam["identifier"]: cam for cam in data["cameras"]}
+        assert by_id["cam_idle"]["status"] == "online"
+        assert by_id["cam_idle"]["view_first_idle"] is True
+        assert by_id["cam_active"]["status"] == "online"
+        assert by_id["cam_active"]["view_first_idle"] is False

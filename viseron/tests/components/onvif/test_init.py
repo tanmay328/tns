@@ -16,6 +16,7 @@ from tns.domain_registry import DomainState, EventDomainRegisteredData
 from tns.domains.camera.const import DOMAIN as CAMERA_DOMAIN
 from tns.events import Event
 from tns.helpers.config_validation import validate_config
+from tns.watchdog.thread_watchdog import ThreadWatchDog
 
 from tests.common import MockCamera
 
@@ -188,3 +189,131 @@ def test_onvif_initialize_attaches_existing_isolates_errors_and_unloads(
     assert controller._imaging_services == {}
     assert controller._ptz_services == {}
     assert onvif_component.COMPONENT not in vis.data
+
+
+def test_onvif_shares_client_and_wsdl_proxies_and_rotates_on_password_change(
+    vis: MockTNS,
+) -> None:
+    """Multi-channel NVR shares ONVIFClient & WSDL proxies; password change rotates."""
+    for idx in range(1, 5):
+        cam = MockCamera(
+            vis=vis,
+            identifier=f"nvr_ch{idx}",
+            config={"host": "192.168.1.100"},
+        )
+        vis.domain_registry.set_state(
+            CAMERA_DOMAIN, f"nvr_ch{idx}", DomainState.LOADED, instance=cam
+        )
+
+    cam_reauth = MockCamera(
+        vis=vis,
+        identifier="nvr_ch5_reauth",
+        config={"host": "192.168.1.100"},
+    )
+    vis.domain_registry.set_state(
+        CAMERA_DOMAIN, "nvr_ch5_reauth", DomainState.LOADED, instance=cam_reauth
+    )
+
+    config = validate_config(
+        CONFIG_SCHEMA,
+        {
+            "onvif": {
+                "cameras": {
+                    "nvr_ch1": {"port": 80, "username": "admin", "password": "pw1"},
+                    "nvr_ch2": {"port": 80, "username": "admin", "password": "pw1"},
+                    "nvr_ch3": {"port": 80, "username": "admin", "password": "pw1"},
+                    "nvr_ch4": {"port": 80, "username": "admin", "password": "pw1"},
+                    "nvr_ch5_reauth": {
+                        "port": 80,
+                        "username": "admin",
+                        "password": "pw2",
+                    },
+                }
+            }
+        },
+    )
+
+    created_clients: list[MagicMock] = []
+    client_passwords: list[str] = []
+
+    def _fake_client(
+        _host: str,
+        _port: int,
+        _username: str,
+        password: str,
+        **_kwargs: Any,
+    ) -> MagicMock:
+        client_passwords.append(password)
+        client = MagicMock()
+        client.devicemgmt = MagicMock(side_effect=object)
+        client.media = MagicMock(side_effect=object)
+        client.ptz = MagicMock(side_effect=object)
+        client.imaging = MagicMock(side_effect=object)
+        created_clients.append(client)
+        return client
+
+    ptz_instance = MagicMock()
+    ptz_instance.initialize = AsyncMock()
+    device_instance = MagicMock()
+    device_instance.initialize = AsyncMock()
+    media_instance = MagicMock()
+    media_instance.initialize = AsyncMock()
+    imaging_instance = MagicMock()
+    imaging_instance.initialize = AsyncMock()
+
+    with (
+        patch("onvif.ONVIFClient", side_effect=_fake_client),
+        patch("tns.components.onvif.device.Device", return_value=device_instance),
+        patch("tns.components.onvif.media.Media", return_value=media_instance),
+        patch("tns.components.onvif.imaging.Imaging", return_value=imaging_instance),
+        patch("tns.components.onvif.ptz.PTZ", return_value=ptz_instance),
+    ):
+        controller = ONVIF(vis, config["onvif"])
+        controller.initialize()
+
+        assert client_passwords == ["pw1", "pw2"]
+        assert len(created_clients) == 2
+
+        shared = controller.get_onvif_client("nvr_ch1")
+        assert shared is created_clients[0]
+        assert controller.get_onvif_client("nvr_ch2") is shared
+        assert controller.get_onvif_client("nvr_ch3") is shared
+        assert controller.get_onvif_client("nvr_ch4") is shared
+
+        reauth_client = controller.get_onvif_client("nvr_ch5_reauth")
+        assert reauth_client is created_clients[1]
+        assert reauth_client is not shared
+
+        # Wrapped WSDL proxy factories cache one service instance per client key.
+        dev_proxy_a = shared.devicemgmt()
+        dev_proxy_b = controller.get_onvif_client("nvr_ch4").devicemgmt()
+        assert dev_proxy_a is dev_proxy_b
+        assert shared.media() is controller.get_onvif_client("nvr_ch3").media()
+        assert shared.ptz() is controller.get_onvif_client("nvr_ch2").ptz()
+        assert shared.imaging() is controller.get_onvif_client("nvr_ch4").imaging()
+
+        unload(vis)
+
+
+def test_onvif_setup_and_unload_cleans_thread_and_watchdog(vis: MockTNS) -> None:
+    """setup() + unload() cleanly stops, joins, and unregisters _run_thread."""
+    config = validate_config(
+        CONFIG_SCHEMA,
+        {"onvif": {"cameras": {"front_cam": {}}}},
+    )
+    saved_items = ThreadWatchDog.registered_items[:]
+    ThreadWatchDog.registered_items.clear()
+    try:
+        assert onvif_component.setup(vis, config) is True
+        controller = vis.data[onvif_component.COMPONENT]
+        run_thread = controller._run_thread
+        assert run_thread is not None
+        assert run_thread in ThreadWatchDog.registered_items
+
+        unload(vis)
+
+        assert controller._run_thread is None
+        assert not run_thread.is_alive()
+        assert run_thread not in ThreadWatchDog.registered_items
+    finally:
+        ThreadWatchDog.registered_items[:] = saved_items
