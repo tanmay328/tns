@@ -76,6 +76,7 @@ from tns.components.storage.tier_handler import (
     SegmentsTierHandler,
     SnapshotTierHandler,
     ThumbnailTierHandler,
+    TierObserverManager,
     TimelapseTierHandler,
     _matches_tier_prefix,
     _swap_tier_prefix,
@@ -314,6 +315,7 @@ class Storage:
         self.temporary_files_meta: dict[str, FilesMeta] = {}
         # Keyed by the source path
         self.pending_moves: dict[str, PendingMove] = {}
+        self.observer_manager = TierObserverManager()
 
         self.cleanup_manager = CleanupManager(vis, self)
         self.cleanup_manager.start()
@@ -825,9 +827,21 @@ class Storage:
                             next_tier,
                         )
         except Exception:
-            self._camera_tier_handlers.pop(camera.identifier, None)
+            self.stop_tier_handlers(camera.identifier)
             self.camera_requested_files_count.pop(camera.identifier, None)
             raise
+
+    def stop_tier_handlers(self, camera_identifier: str) -> None:
+        """Stop and remove all tier handlers registered for camera_identifier."""
+        categories = self._camera_tier_handlers.pop(camera_identifier, None)
+        if not categories:
+            return
+        for tier_list in categories.values():
+            for subcategory_map in tier_list:
+                for handler in subcategory_map.values():
+                    stop_fn = getattr(handler, "_stop_observer", None)
+                    if callable(stop_fn):
+                        stop_fn()
 
     @overload
     def tier_check_worker_send_command(
@@ -874,6 +888,7 @@ class Storage:
                     LOGGER.debug("Failed removing compaction job %s", job_id)
         self._timelapse_render_manager.stop()
         self._timelapse_segment_encoder.stop()
+        self.observer_manager.stop_all()
         if self._get_session is not None and hasattr(self._get_session, "remove"):
             self._get_session.remove()
         if getattr(self, "_get_session_expire", None) is not None and hasattr(

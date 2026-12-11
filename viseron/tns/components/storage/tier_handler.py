@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import re
 import threading
 import time
+from contextlib import suppress
+from dataclasses import dataclass
 from datetime import timedelta
 from queue import Queue
 from threading import Timer
@@ -91,6 +94,7 @@ if TYPE_CHECKING:
     import numpy as np
     from sqlalchemy.orm import Session
     from sqlalchemy.sql.dml import ReturningDelete
+    from watchdog.observers.api import BaseObserver
 
     from tns import TNS
     from tns.components.storage import Storage
@@ -102,6 +106,13 @@ if TYPE_CHECKING:
     )
     from tns.components.webserver import Webserver
     from tns.domains.camera import AbstractCamera
+
+
+LOGGER = logging.getLogger(__name__)
+_POLLING_INTERVAL_SECONDS = 1
+_INOTIFY_FALLBACK_ERRNOS: frozenset[int] = frozenset(
+    {errno.EMFILE, errno.ENOSPC, errno.ENOMEM}
+)
 
 
 def _src_path(event: FileSystemEvent) -> str:
@@ -117,6 +128,210 @@ def _is_temp_staging_file(path: str) -> bool:
     """Return True if path is an atomic-write staging or temporary file."""
     name = os.path.basename(path)
     return name.endswith(".tmp") or ".tmp." in name
+
+
+def _normalize_watch_path(path: str) -> str:
+    """Normalize a watch path for consistent prefix matching across OSes."""
+    return os.path.normcase(os.path.normpath(os.path.abspath(path)))
+
+
+def _event_matches_prefix(
+    path: str,
+    prefix_norm: str,
+    prefix_with_sep: str,
+) -> bool:
+    """Return True when path equals prefix_norm or resides directly under it."""
+    norm = _normalize_watch_path(path)
+    return norm == prefix_norm or norm.startswith(prefix_with_sep)
+
+
+def _stop_and_join_observer(observer: BaseObserver | None) -> None:
+    """Stop and join a watchdog observer cleanly without failing if unstarted."""
+    if observer is None:
+        return
+    with suppress(Exception):
+        observer.stop()
+    if observer.is_alive():
+        with suppress(RuntimeError, OSError):
+            observer.join(timeout=5)
+
+
+def _is_inotify_limit_error(err: BaseException) -> bool:
+    """Return True when an OSError indicates OS inotify watch/instance exhaustion."""
+    return isinstance(err, OSError) and (
+        err.errno in _INOTIFY_FALLBACK_ERRNOS
+        or "inotify" in str(err).lower()
+    )
+
+
+def _build_and_start_observer(
+    event_handler: FileSystemEventHandler,
+    watch_path: str,
+    *,
+    poll: bool,
+    logger: logging.Logger,
+) -> BaseObserver:
+    """Create, schedule, and start a watchdog observer with EMFILE polling fallback."""
+    os.makedirs(watch_path, exist_ok=True)
+    if poll:
+        observer: BaseObserver = PollingObserverVFS(
+            stat=os.stat,
+            listdir=os.scandir,
+            polling_interval=_POLLING_INTERVAL_SECONDS,
+        )
+        observer.schedule(event_handler, watch_path, recursive=True)
+        observer.start()
+        return observer
+
+    native_observer: BaseObserver = Observer()
+    native_observer.schedule(event_handler, watch_path, recursive=True)
+    try:
+        native_observer.start()
+    except OSError as err:
+        _stop_and_join_observer(native_observer)
+        if not _is_inotify_limit_error(err):
+            raise
+        logger.warning(
+            "OS inotify limit reached watching %s (%s); falling back to "
+            "PollingObserverVFS(interval=%ss). On Linux, raise "
+            "fs.inotify.max_user_instances via sysctl if needed.",
+            watch_path,
+            err,
+            _POLLING_INTERVAL_SECONDS,
+        )
+        fallback_observer: BaseObserver = PollingObserverVFS(
+            stat=os.stat,
+            listdir=os.scandir,
+            polling_interval=_POLLING_INTERVAL_SECONDS,
+        )
+        fallback_observer.schedule(event_handler, watch_path, recursive=True)
+        fallback_observer.start()
+        return fallback_observer
+    return native_observer
+
+
+class _CategoryDispatchHandler(FileSystemEventHandler):
+    """Routes events from one shared category Observer to matching TierHandlers."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._lock = threading.RLock()
+        self._routes: dict[int, tuple[str, str, TierHandler]] = {}
+
+    def register(self, handler: TierHandler, path: str) -> None:
+        """Register handler for events under path."""
+        norm = _normalize_watch_path(path)
+        prefix = norm if norm.endswith(os.sep) else f"{norm}{os.sep}"
+        with self._lock:
+            self._routes[id(handler)] = (norm, prefix, handler)
+
+    def unregister(self, handler: TierHandler) -> int:
+        """Unregister handler and return remaining route count."""
+        with self._lock:
+            self._routes.pop(id(handler), None)
+            return len(self._routes)
+
+    def on_any_event(self, event: FileSystemEvent) -> None:
+        """Dispatch filesystem event to TierHandler(s) whose path matches."""
+        with self._lock:
+            routes = list(self._routes.values())
+        src = _src_path(event)
+        dest = (
+            cast("str", event.dest_path)
+            if isinstance(event, FileMovedEvent)
+            else None
+        )
+        for norm, prefix, handler in routes:
+            if _event_matches_prefix(src, norm, prefix) or (
+                dest is not None and _event_matches_prefix(dest, norm, prefix)
+            ):
+                handler.on_any_event(event)
+
+
+@dataclass
+class _SharedObserverBucket:
+    """Single shared Observer and dispatch router for one category tree."""
+
+    observer: BaseObserver
+    dispatcher: _CategoryDispatchHandler
+
+
+class TierObserverManager:
+    """Shares one watchdog Observer per parent directory (tier/subcategory, poll).
+
+    Without sharing, each camera creates 8 separate watchdog Observers (each
+    opening its own Linux kernel inotify instance), exhausting Linux's default
+    fs.inotify.max_user_instances=128 around 12-16 cameras. Sharing one
+    Observer per parent directory (segments, event_clips, thumbnails, and each
+    snapshots domain) keeps TNS at <=8 inotify instances total regardless of
+    camera count.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._buckets: dict[tuple[str, bool], _SharedObserverBucket] = {}
+        self._handler_keys: dict[int, tuple[str, bool]] = {}
+
+    @property
+    def bucket_count(self) -> int:
+        """Return count of active shared category observers."""
+        with self._lock:
+            return len(self._buckets)
+
+    def register(
+        self,
+        handler: TierHandler,
+        *,
+        watch_root: str,
+        handler_path: str,
+        poll: bool,
+    ) -> BaseObserver:
+        """Register handler under the shared observer for watch_root."""
+        os.makedirs(handler_path, exist_ok=True)
+        root_abs = os.path.abspath(watch_root)
+        key = (_normalize_watch_path(root_abs), bool(poll))
+        with self._lock:
+            bucket = self._buckets.get(key)
+            if bucket is None:
+                dispatcher = _CategoryDispatchHandler()
+                observer = _build_and_start_observer(
+                    dispatcher,
+                    root_abs,
+                    poll=bool(poll),
+                    logger=LOGGER,
+                )
+                bucket = _SharedObserverBucket(
+                    observer=observer,
+                    dispatcher=dispatcher,
+                )
+                self._buckets[key] = bucket
+            bucket.dispatcher.register(handler, handler_path)
+            self._handler_keys[id(handler)] = key
+            return bucket.observer
+
+    def unregister(self, handler: TierHandler) -> None:
+        """Unregister handler and stop the shared observer if no handlers remain."""
+        observer_to_stop: BaseObserver | None = None
+        with self._lock:
+            key = self._handler_keys.pop(id(handler), None)
+            if key is None:
+                return
+            bucket = self._buckets.get(key)
+            if bucket is None:
+                return
+            if bucket.dispatcher.unregister(handler) == 0:
+                self._buckets.pop(key, None)
+                observer_to_stop = bucket.observer
+        _stop_and_join_observer(observer_to_stop)
+
+    def stop_all(self) -> None:
+        """Stop and join all active shared observers."""
+        with self._lock:
+            buckets = list(self._buckets.values())
+            self._buckets.clear()
+            self._handler_keys.clear()
+        for bucket in buckets:
+            _stop_and_join_observer(bucket.observer)
 
 
 class TierHandler(FileSystemEventHandler):
@@ -148,17 +363,23 @@ class TierHandler(FileSystemEventHandler):
         self._next_tier = next_tier
 
         self.initialize()
-        vis.register_signal_handler(TNS_SIGNAL_LAST_WRITE, self._shutdown)
-        vis.register_signal_handler(TNS_SIGNAL_STOPPING, self._stop_observer)
-        vis.listen_event(
-            EVENT_CHECK_TIER.format(
-                camera_identifier=camera.identifier,
-                tier_id=tier_id,
-                category=category,
-                subcategory=subcategory,
+        self._stop_lock = threading.Lock()
+        self._stopped = False
+        self._observer_manager: TierObserverManager | None = None
+        self._observer: BaseObserver | None = None
+        self._unsubscribes: list[Callable[[], None]] = [
+            vis.register_signal_handler(TNS_SIGNAL_LAST_WRITE, self._shutdown),
+            vis.register_signal_handler(TNS_SIGNAL_STOPPING, self._stop_observer),
+            vis.listen_event(
+                EVENT_CHECK_TIER.format(
+                    camera_identifier=camera.identifier,
+                    tier_id=tier_id,
+                    category=category,
+                    subcategory=subcategory,
+                ),
+                self._check_tier_event_handler,
             ),
-            self._check_tier_event_handler,
-        )
+        ]
         self._check_tier_lock = threading.Lock()
         self._tier_check_in_progress = False
 
@@ -176,18 +397,32 @@ class TierHandler(FileSystemEventHandler):
         self._time_of_last_call = utcnow() - self._throttle_period
 
         self._logger.debug("Tier %s monitoring path: %s", tier_id, self._path)
-        os.makedirs(self._path, exist_ok=True)
-        self._observer = (
-            PollingObserverVFS(stat=os.stat, listdir=os.scandir, polling_interval=1)
-            if tier.poll
-            else Observer()
-        )
-        self._observer.schedule(
-            self,
-            self._path,
-            recursive=True,
-        )
-        self._observer.start()
+        try:
+            os.makedirs(self._path, exist_ok=True)
+            manager = getattr(self._storage, "observer_manager", None)
+            if isinstance(manager, TierObserverManager):
+                self._observer_manager = manager
+                # Always watch the immediate parent of self._path (e.g.,
+                # <tier.path>/segments, <tier.path>/event_clips,
+                # <tier.path>/thumbnails, or <tier.path>/snapshots/<domain>)
+                # because recorder handlers omit <category> in self._path.
+                watch_root = os.path.dirname(os.path.abspath(self._path))
+                self._observer = manager.register(
+                    self,
+                    watch_root=watch_root,
+                    handler_path=self._path,
+                    poll=bool(tier.poll),
+                )
+            else:
+                self._observer = _build_and_start_observer(
+                    self,
+                    self._path,
+                    poll=bool(tier.poll),
+                    logger=self._logger,
+                )
+        except Exception:
+            self._stop_observer()
+            raise
 
     @property
     def tier(self) -> Tier:
@@ -531,14 +766,31 @@ class TierHandler(FileSystemEventHandler):
             )
 
     def _stop_observer(self) -> None:
-        """Stop the observer."""
+        """Stop the observer, event thread, and signal subscriptions."""
+        with self._stop_lock:
+            if self._stopped:
+                return
+            self._stopped = True
+
         self._logger.debug("Stopping observer")
+        for unsubscribe in self._unsubscribes:
+            with suppress(Exception):
+                unsubscribe()
+        self._unsubscribes.clear()
+
         for pending_update in self._pending_updates.copy().values():
-            pending_update.join()
+            pending_update.cancel()
+            if pending_update.is_alive():
+                with suppress(RuntimeError):
+                    pending_update.join(timeout=2)
         self._event_queue.put(None)
-        self._event_thread.join()
-        self._observer.stop()
-        self._observer.join()
+        if self._event_thread.is_alive():
+            with suppress(RuntimeError):
+                self._event_thread.join(timeout=5)
+        if self._observer_manager is not None:
+            self._observer_manager.unregister(self)
+        else:
+            _stop_and_join_observer(self._observer)
 
 
 class RetentionTierHandler(TierHandler):
