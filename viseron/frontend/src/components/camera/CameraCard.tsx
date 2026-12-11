@@ -495,6 +495,7 @@ function SuccessCameraCard({
                     <CameraUptime
                       cameraIdentifier={camera.identifier}
                       isConnected={camera.connected}
+                      connectedSince={camera.connected_since}
                     />
                   </div>
                 </Tooltip>

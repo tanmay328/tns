@@ -165,4 +165,70 @@ All future commits (backend, frontend, tests, `.gsd/`, rules, installers) happen
 
 ---
 
-*Last updated: 2026-12-04*
+## [DECISION-009] Post-5.9 Execution Sequence & Option C View-First Default
+**Date**: 2026-12-11
+**Status**: Accepted
+
+### Context
+With core NVR onboarding, ONVIF discovery, and Option C View-First scalability verified through Phase 5.9, three major goals remain before shipping installable software: solving all recording pipeline issues, adding configurable per-user RBAC permissions, and packaging offline Windows & Ubuntu installers.
+
+### Decision
+Execute in strict dependency order:
+1. **Phase 5.10:** End-to-end Recording Pipeline Audit & Fixes (all 7 modes, FFmpeg/fragmenter/hourly `.mp4` compactor, retention cleanup, playback/timeline, format transcoding, and Option C idle wake-up).
+2. **Phase 5.11:** Granular Per-User Role-Based Access Control (so every recording, playback, download, delete, camera, and settings control receives accurate enforcement).
+3. **Linux Verification Gate:** Pull onto Ubuntu Linux, rebuild `viseron/frontend/dist/`, and verify `.gsd/LINUX_VERIFICATION.md` + recording + RBAC live.
+4. **Phase 6:** Electron Desktop App & 100% Offline Windows / Ubuntu Installers.
+Keep **View-First Smart Idle (`Off` by default)** for fresh installs and newly added cameras/NVRs so multi-channel boot stays `<1s`, while users enable recording globally or per-camera in **Settings -> Recording & Storage**.
+
+### Rationale
+Recording stability precedes permission enforcement, and both must be verified across Windows and Ubuntu before bundling large offline installers.
+
+---
+
+## [DECISION-010] 3-Tier Base Roles + Per-User Granular Permission Checkboxes
+**Date**: 2026-12-11
+**Status**: Accepted
+
+### Context
+Phase 5 established 3 fixed roles (`admin` / Super Admin, `write` / Live View + Playback, `read` / Live View Only) plus `assigned_cameras`, which does not allow toggling individual capabilities (e.g., granting playback without delete, or manual record without settings admin).
+
+### Decision
+- Retain the **3 fixed base roles** (`admin`, `write`, `read`) as preset templates rather than introducing arbitrary custom role objects.
+- Add **per-user permission checkboxes** on top of the selected role (pre-filled from role presets and customizable per user): `live_view`, `ptz_control`, `playback`, `download_recordings`, `delete_recordings`, `manual_recording`, `manage_cameras`, `view_logs_health`, `recording_settings`, and `admin_system` (Users/Config/Components).
+- **Super Admin (`admin`) protection:** Super Admin always retains full access (self-lockout prevented). Non-admin user permissions remain strictly scoped to `assigned_cameras`.
+
+### Rationale
+Gives administrators exact "who has access to what" control without over-complicating user management with nested role-hierarchy CRUD.
+
+---
+
+## [DECISION-011] Electron Desktop App + Electron-Managed Backend + 100% Offline OS Bundles
+**Date**: 2026-12-11
+**Status**: Accepted (Supersedes Inno Setup / `systemd`-only installer assumptions in `REQ-13`/`REQ-14`)
+
+### Context
+The application must ship as installable desktop software on both Windows 10/11 and Ubuntu Linux with consistent WebRTC/MSE/H.264/H.265 playback, zero internet dependency after installation, and full local AI (`yolo`) support including NVIDIA CUDA fallback-to-CPU.
+
+### Decision
+- Use **Electron (`electron-builder`)** as the unified desktop shell, system tray controller, and installer builder outputting Windows NSIS `.exe` (built on Windows) and Ubuntu `.deb` / `.AppImage` (built on Ubuntu Linux).
+- Run the TNS backend (`python -m tns` with `TNS_NO_SUPERVISOR=1`) as an **Electron-managed child process** (`127.0.0.1:8888`, tray minimize keeps 24/7 recording alive while Electron runs, quitting Electron sends graceful `SIGINT`/`SIGTERM` to cleanly stop FFmpeg, `go2rtc`, and PostgreSQL `55432`).
+- Package **100% offline self-contained bundles** on both OSes containing: Electron + portable Python 3.12 + full **NVIDIA CUDA PyTorch wheels** (falling back to CPU when no GPU is present) + pre-cached `yolov8n.pt` + OpenCV/FastALPR/ONVIF/`dlib` wheel + PostgreSQL 16 binaries + FFmpeg/FFprobe + `go2rtc` + built `viseron/frontend/dist/`.
+
+### Rationale
+Chromium inside Electron avoids Linux WebKitGTK codec/WebRTC inconsistencies, while 100% offline CUDA-ready bundles allow air-gapped surveillance deployments out of the box.
+
+---
+
+## [DECISION-012] Consolidate Changelog into OS Guides & `DEBUG.md`
+**Date**: 2026-12-11
+**Status**: Accepted
+
+### Context
+Maintaining `.gsd/POST_PHASE_5_CHANGES.md` alongside `.gsd/LINUX_GUIDE.md`, `.gsd/WINDOWS_GUIDE.md`, `.gsd/DEBUG.md`, and `.gsd/phases/` caused triple-entry duplication and stale Phase 6 notes.
+
+### Decision
+Remove `.gsd/POST_PHASE_5_CHANGES.md`; keep `.gsd/LINUX_GUIDE.md` and `.gsd/WINDOWS_GUIDE.md` as the two living OS references (synced on every code/config/dependency change) and `.gsd/DEBUG.md` as the cross-OS bug root-cause index.
+
+---
+
+*Last updated: 2026-12-11*

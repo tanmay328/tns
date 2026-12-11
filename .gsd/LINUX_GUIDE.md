@@ -13,8 +13,8 @@ synced_through: Post-Phase 5 Item 44
 > **Purpose:** Authoritative, living GSD reference for running, developing, testing, troubleshooting, and packaging **TNS Surveillance** natively on Linux (zero Docker, zero Nginx, zero s6-overlay).
 >
 > **Mandatory Sync Rule (`.gemini/rules/viseron-native.md`):**
-> - Every agent/developer session starting on Linux MUST read this file alongside `.gsd/STATE.md`, `.gsd/POST_PHASE_5_CHANGES.md`, and `.gsd/LINUX_VERIFICATION.md`.
-> - Every future code, component, dependency, API, UI, or runtime change MUST update this file in the same commit as `.gsd/POST_PHASE_5_CHANGES.md` and `.gsd/WINDOWS_GUIDE.md`.
+> - Every agent/developer session starting on Linux MUST read this file alongside `.gsd/STATE.md` and `.gsd/LINUX_VERIFICATION.md`.
+> - Every future code, component, dependency, API, UI, or runtime change MUST update this file in the same commit as `.gsd/WINDOWS_GUIDE.md` (and `.gsd/DEBUG.md` for bug fixes).
 
 ---
 
@@ -334,6 +334,10 @@ Use this playbook when troubleshooting on Linux: every issue below was hit and s
 ---
 
 ## 8. Linux Change History (Keep Updated After Every Change)
+
+- **2026-12-11 (Fix Stale Camera Uptime Across Restarts):** Added authoritative `AbstractCamera.connected_since` (`utcnow().timestamp()` on `connected=True`, cleared on disconnect/`stop_camera()`, exposed in `as_dict()`) in `viseron/tns/domains/camera/__init__.py`; removed `localStorage` persistence from `UseCameraUptime.ts` (and proactively cleared legacy `camera_uptime_*` keys), wired `camera.connected_since` through `types.ts`, `CameraCard.tsx`, and `CameraUptime.tsx`, added `TestConnectedSince` + `UseCameraUptime.test.tsx`, and rebuilt `viseron/frontend/dist/`.
+
+- **2026-12-11 (GSD Roadmap Lock & Consolidation — `[DECISION-009]`–`[DECISION-012]`):** Added **Phase 5.10** (End-to-End Recording Audit, keeping View-First Smart Idle `Off` by default) and **Phase 5.11** (Granular Per-User RBAC Checkboxes on top of the 3 base roles) ahead of **Linux Verification Gate** (`.gsd/LINUX_VERIFICATION.md`) and **Phase 6** (Electron desktop app + tray + Electron-managed backend `TNS_NO_SUPERVISOR=1` + 100% offline Ubuntu `.deb`/`.AppImage` bundling Python 3.12, CUDA PyTorch, `yolov8n.pt`, PG 16, static FFmpeg, `go2rtc`, and `frontend/dist`); removed redundant `POST_PHASE_5_CHANGES.md`.
 
 - **2026-12-10 (`Post-Phase 5 Item 45` — Fix ONVIF Event Loop Reload Crash, Stub-PTZ 500/400 Spam & Aborted Live Proxy Warnings):** Moved `ONVIF.initialize()` before `loop.run_until_complete()` (plus worker-thread fallback if already inside a running loop) in `onvif/__init__.py` and reset `camera.ptz_support = None` in `unload()` / error paths; rejected zero-capability stub `PTZ000` nodes in `PTZ.initialize()` (`ptz.py`) and returned `[]` on `PTZNotSupported` in `get_presets()`; added `retry: false` on `useGetPtzNodes`, gated `useGetPtzPresets` on `supportsPresets`, and hid dead PTZ FABs in `OnvifPtzController.tsx`; downgraded aborted WS handshakes (`self._closed` / `ConnectionAbortedError`) to `DEBUG` in `live_proxy_handler.py` (`viseron/frontend/dist/` rebuilt).
 - **2026-12-10 (`Post-Phase 5 Item 44` — Linux GSD Consolidation & Windows-to-Linux Debugging Playbook):** Audited all sessions and commits from `origin/linux` (`77a9354`, 2026-12-08) through `b90270b` (2026-12-10); added full pull-sync workflow, `xdg-utils`/`zenity` apt deps, Section 7 Windows-solved debugging playbook (`LINUX_GUIDE.md`), expanded master debug log (`DEBUG.md`), and Phase 5.7–5.9 + Items 33–43 test suites (`LINUX_VERIFICATION.md`).

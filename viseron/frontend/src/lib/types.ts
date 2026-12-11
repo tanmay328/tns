@@ -269,6 +269,7 @@ export interface Camera {
   failed: false;
   is_on: boolean;
   connected: boolean;
+  connected_since?: number | null;
   view_first_idle?: boolean;
   live_stream_available: boolean;
   is_recording: boolean;

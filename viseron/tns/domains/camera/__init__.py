@@ -142,6 +142,7 @@ class AbstractCamera(AbstractDomain):
             validate_tiers(self._config)
 
         self._connected: bool = False
+        self._connected_since: float | None = None
         self._still_image_available: bool = False
         self._still_image_width: int | None = None
         self._still_image_height: int | None = None
@@ -273,6 +274,7 @@ class AbstractCamera(AbstractDomain):
             },
             "is_on": self.is_on,
             "connected": self.connected,
+            "connected_since": self.connected_since,
             "view_first_idle": self.view_first_idle,
             "live_stream_available": self.live_stream_available,
             "is_recording": self.is_recording,
@@ -394,6 +396,7 @@ class AbstractCamera(AbstractDomain):
         """Stop camera streaming."""
         self._view_first_idle = False
         self._stop_camera()
+        self.connected = False
         cached_snapshot = self.get_cached_snapshot_path()
         self.still_image_available = self.still_image_configured or bool(
             cached_snapshot and os.path.isfile(cached_snapshot)
@@ -526,12 +529,18 @@ class AbstractCamera(AbstractDomain):
         """Return if connected to camera."""
         return self._connected
 
+    @property
+    def connected_since(self) -> float | None:
+        """Return UTC epoch timestamp when camera connected, or None."""
+        return self._connected_since
+
     @connected.setter
     def connected(self, connected: bool) -> None:
         if connected == self._connected:
             return
 
         self._connected = connected
+        self._connected_since = utcnow().timestamp() if connected else None
         self._vis.dispatch_event(
             EVENT_CAMERA_STATUS.format(camera_identifier=self.identifier),
             EventCameraStatusData(

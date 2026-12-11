@@ -1,7 +1,7 @@
 # Requirements
 
 > Milestone: `v1.0-native`
-> Updated: 2026-12-03
+> Updated: 2026-12-11
 
 ## Overview
 Requirements derived from `SPEC.md` to rebrand Viseron to **TNS** (backend) / **TNS Surveillance** (frontend) and run natively on Windows and Ubuntu Linux with full component parity and OS installers.
@@ -25,12 +25,14 @@ Requirements derived from `SPEC.md` to rebrand Viseron to **TNS** (backend) / **
 | REQ-10 | Native hardware acceleration profiles for Windows (CUDA/NVDEC, D3D11VA/DXVA2, CPU) and Ubuntu (CUDA, VA-API, OpenCL, Hailo/EdgeTPU) with graceful fallback | SPEC Goal 3 | 3 | Complete |
 | REQ-11 | Protocol & notification parity (`onvif` + PTZ, `mqtt` + HA discovery, `discord`, `telegram`, `gotify`, `webhook`) plus `/api/v1/components` registry & status API on native Windows & Ubuntu | SPEC Goal 3 | 3 | Complete |
 | REQ-12 | Complete Frontend UI rebrand to **"TNS Surveillance"** everywhere, replace all Viseron logos/favicons/PWA icons using `assets/tns-logo.png`, and add a dedicated **Components** UI page displaying all 24 user-facing components (live status, domains, visual configuration/actions) | SPEC Goal 1, 3 | 4 | Complete |
-| REQ-13 | Windows native installer (`TNS-Surveillance-Setup.exe` via Inno Setup + PowerShell bootstrapper, bundled/provisioned Python 3.12 + PostgreSQL on port `55432` + FFmpeg + `go2rtc.exe` in `bin/` + `yolo`-ready default config, `TNS` Windows Service & tray/CLI launcher, uninstaller) | SPEC Goal 5, DECISION-007 | 6 | Pending |
-| REQ-14 | Ubuntu Linux native installer (`tns-surveillance.deb` / `install.sh`, `tns.service` `systemd` unit files, `tns` system user, PostgreSQL on port `55432`/FFmpeg/`go2rtc` in `bin/` + `yolo`-ready default config, uninstaller) | SPEC Goal 5, DECISION-007 | 6 | Pending |
-| REQ-15 | High-density live grid matrix (`4, 8, 16, 32, 48, 64` slots with pagination & empty-slot actions) in `Live.tsx` (`SurveillanceGridMatrix.tsx`) using native `/live` WebRTC/MSE pipeline | User Request (`viseron_old` ref) | 5 | Pending |
-| REQ-16 | 3-tier user role access (`Super Admin` full access, `Live View + Playback`, `Live View Only`) enforcing playback/API gates + Login Access Requests & Super Admin Approval UI | User Request (`viseron_old` ref) | 5 | Pending |
-| REQ-17 | Enhanced Surveillance Logs UI (`Logs.tsx` Live Refresh, Show All/Camera Only toggle, dynamic Camera display-name filter, Event Category & Level filters) | User Request (`viseron_old` ref) | 5 | Pending |
-| REQ-18 | Real-time System & Camera Health Monitoring (`/api/v1/system/health` + `/api/v1/health` reporting native `:8888`, `go2rtc :1984`, PostgreSQL, CPU/RAM/Disk, camera status/FPS + `Health.tsx` + `Header.tsx` offline badge) | User Request (`viseron_old` ref) | 5 | Pending |
+| REQ-13 | Windows offline Electron desktop installer (`TNS-Surveillance-Setup.exe` via `electron-builder` NSIS) bundling Electron shell + tray + Electron-managed backend (`TNS_NO_SUPERVISOR=1`), portable Python 3.12, CUDA PyTorch wheels, pre-cached `yolov8n.pt`, PostgreSQL 16 (port `55432`), FFmpeg/FFprobe, `go2rtc.exe`, and `viseron/frontend/dist/` | SPEC Goal 5, DECISION-011 | 6 | Pending |
+| REQ-14 | Ubuntu Linux offline Electron desktop installer (`tns-surveillance.deb` / `.AppImage` via `electron-builder`) bundling Electron shell + tray + Electron-managed backend (`TNS_NO_SUPERVISOR=1`), portable Python 3.12, CUDA PyTorch wheels, pre-cached `yolov8n.pt`, PostgreSQL 16 (port `55432`), static FFmpeg/FFprobe, `go2rtc`, and `viseron/frontend/dist/` | SPEC Goal 5, DECISION-011 | 6 | Pending |
+| REQ-15 | High-density live grid matrix (`4, 8, 16, 32, 48, 64` slots with pagination & empty-slot actions) in `Live.tsx` (`SurveillanceGridMatrix.tsx`) using native `/live` WebRTC/MSE pipeline | User Request (`viseron_old` ref) | 5 | Complete |
+| REQ-16 | 3-tier user role access (`Super Admin` full access, `Live View + Playback`, `Live View Only`) enforcing playback/API gates + Login Access Requests & Super Admin Approval UI | User Request (`viseron_old` ref) | 5 | Complete |
+| REQ-17 | Enhanced Surveillance Logs UI (`Logs.tsx` Live Refresh, Show All/Camera Only toggle, dynamic Camera display-name filter, Event Category & Level filters) | User Request (`viseron_old` ref) | 5 | Complete |
+| REQ-18 | Real-time System & Camera Health Monitoring (`/api/v1/system/health` + `/api/v1/health` reporting native `:8888`, `go2rtc :1984`, PostgreSQL, CPU/RAM/Disk, camera status/FPS + `Health.tsx` + `Header.tsx` offline badge) | User Request (`viseron_old` ref) | 5 | Complete |
+| REQ-19 | End-to-end recording pipeline audit & fixes across all 7 presets, FFmpeg/fragmenter/hourly `.mp4` compactor, retention quotas, playback/timeline, format transcoding, and Option C View-First Smart Idle wake-up | User Request, DECISION-009 | 5.10 | Pending |
+| REQ-20 | Granular per-user RBAC permission checkboxes on top of the 3 base roles (`admin`/`write`/`read`), scoped to `assigned_cameras`, covering all 10 surveillance/admin capabilities across API, WebSockets, and UI | User Request, DECISION-010 | 5.11 | Pending |
 
 ---
 
@@ -38,8 +40,8 @@ Requirements derived from `SPEC.md` to rebrand Viseron to **TNS** (backend) / **
 
 | ID | Requirement | Category | Phase | Status |
 |----|-------------|----------|-------|--------|
-| NFR-01 | Upstream `config.yaml` and `secrets.yaml` component schemas remain compatible with TNS native builds | Compatibility | 1-3 | Pending |
-| NFR-02 | Clean shutdown terminates all child processes (`ffmpeg`, `go2rtc`, worker processes) with zero orphaned processes on Windows and Ubuntu | Reliability | 1-2 | Pending |
+| NFR-01 | Upstream `config.yaml` and `secrets.yaml` component schemas remain compatible with TNS native builds | Compatibility | 1-3 | Complete |
+| NFR-02 | Clean shutdown terminates all child processes (`ffmpeg`, `go2rtc`, worker processes) with zero orphaned processes on Windows and Ubuntu | Reliability | 1-2 | Complete |
 | NFR-03 | Web UI & live streams load with <500ms proxy overhead via Tornado native server on `:8888` | Performance | 2, 4 | Pending |
 | NFR-04 | Code passes `ruff check`, `mypy` (where applicable), `pytest`, `npm run lint`, and `npm run build` | Quality | All | Pending |
 | NFR-05 | Fresh-machine install completes end-to-end without Docker or manual file patching | Deployability | 6 | Pending |
@@ -79,3 +81,5 @@ Requirements derived from `SPEC.md` to rebrand Viseron to **TNS** (backend) / **
 | REQ-16 | 5 | 5.2, 5.4 | Complete |
 | REQ-17 | 5 | 5.3 | Complete |
 | REQ-18 | 5 | 5.5 | Complete |
+| REQ-19 | 5.10 | TBD (Phase 5.10) | Pending |
+| REQ-20 | 5.11 | TBD (Phase 5.11) | Pending |
