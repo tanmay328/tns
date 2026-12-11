@@ -6,13 +6,18 @@ import ipaddress
 import logging
 import os
 import re
+import selectors
 import socket
+import struct
 import tempfile
+import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from typing import Any
 from urllib.parse import unquote, urlsplit, urlunsplit
 
+import psutil
 import requests
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, TaggedScalar
@@ -36,6 +41,14 @@ except ImportError:
 
     class ONVIFOperationException(Exception):  # type: ignore[no-redef]
         """Fallback exception when onvif-python is not installed."""
+
+
+_REAL_ONVIF_DISCOVERY = ONVIFDiscovery
+
+try:
+    from onvif.utils.discovery import ONVIF_NAMESPACE_MAP  # type: ignore[import-untyped]
+except ImportError:
+    ONVIF_NAMESPACE_MAP: dict[str, tuple[tuple[str, str], ...]] = {}
 
 
 LOGGER = logging.getLogger(__name__)
@@ -140,6 +153,47 @@ _AUTH_ERROR_PHRASES: tuple[str, ...] = (
 _SCOPE_NAME_PREFIX = "onvif://www.onvif.org/name/"
 _SCOPE_HARDWARE_PREFIX = "onvif://www.onvif.org/hardware/"
 _SCOPE_LOCATION_PREFIX = "onvif://www.onvif.org/location/"
+_WS_DISCOVERY_ADDRESS = "239.255.255.250"
+_WS_DISCOVERY_PORT = 3702
+_MIN_WS_DISCOVERY_XML_LEN = 10
+_WS_DISCOVERY_PROBE_TYPES: tuple[str, ...] = (
+    (
+        '<tns:Types xmlns:dn="http://www.onvif.org/ver10/network/wsdl">'
+        "dn:NetworkVideoTransmitter</tns:Types>"
+    ),
+    "<tns:Types>tds:Device</tns:Types>",
+    "",
+)
+_NON_ONVIF_WSD_MARKERS: tuple[str, ...] = (
+    "wprt:",
+    "wscn:",
+    "pub:computer",
+    "hpd:",
+    "wsdp:device",
+)
+_IGNORED_HOSTNAMES: frozenset[str] = frozenset({"(none)", "none"})
+_MAX_DISCOVERY_SUBNET_HOSTS = 1024
+_DEFAULT_SUBNET_CIDR_PREFIX = 24
+_MIN_CIDR_HOST_PREFIX = 31
+_MIN_LISTEN_SECONDS = 0.5
+_UNICAST_PROBE_TIMEOUT = 1.8
+_TCP_PROBE_TIMEOUT = 0.35
+_HTTP_ONVIF_PROBE_TIMEOUT = 1.2
+_TCP_SCAN_WORKERS = 128
+_HTTP_ONVIF_OK_STATUSES: frozenset[int] = frozenset({200, 400, 401})
+_HTTP_ONVIF_MARKER = "www.onvif.org"
+_HTTP_DATETIME_MARKER = "getsystemdateandtime"
+_LINUX_ARP_PATH = "/proc/net/arp"
+_LINUX_ARP_INCOMPLETE_FLAGS = "0x0"
+_LINUX_ARP_MIN_COLS = 4
+_GET_SYSTEM_DATETIME_SOAP = (
+    b'<?xml version="1.0" encoding="utf-8"?>'
+    b'<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope">'
+    b"<s:Body>"
+    b'<GetSystemDateAndTime xmlns="http://www.onvif.org/ver10/device/wsdl"/>'
+    b"</s:Body>"
+    b"</s:Envelope>"
+)
 
 
 class OnvifDiscoveryError(Exception):
@@ -408,17 +462,706 @@ def _discovery_sort_key(device: dict[str, Any]) -> tuple[int, int | str, int]:
     return (tier, int(ip_obj), port)
 
 
+def _build_ws_discovery_probe(types_xml: str) -> bytes:
+    """Build a SOAP WS-Discovery Probe datagram for the given Types element."""
+    probe_body = f"<tns:Probe>{types_xml}</tns:Probe>" if types_xml else "<tns:Probe/>"
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope" '
+        'xmlns:tds="http://www.onvif.org/ver10/device/wsdl" '
+        'xmlns:tns="http://schemas.xmlsoap.org/ws/2005/04/discovery" '
+        'xmlns:wsa="http://schemas.xmlsoap.org/ws/2004/08/addressing">'
+        "<soap:Header>"
+        "<wsa:Action>http://schemas.xmlsoap.org/ws/2005/04/discovery/Probe</wsa:Action>"
+        f"<wsa:MessageID>urn:uuid:{uuid.uuid4()}</wsa:MessageID>"
+        "<wsa:To>urn:schemas-xmlsoap-org:ws:2005:04:discovery</wsa:To>"
+        "</soap:Header>"
+        f"<soap:Body>{probe_body}</soap:Body>"
+        "</soap:Envelope>"
+    )
+    return xml.encode("utf-8")
+
+
+def _get_discovery_interfaces(interface: str | None) -> list[str]:
+    """Return local IPv4 interface addresses to probe for ONVIF devices."""
+    if interface:
+        return [interface]
+
+    routable: list[str] = []
+    link_local: list[str] = []
+    seen: set[str] = set()
+
+    try:
+        addrs_by_if = psutil.net_if_addrs()
+        stats_by_if = psutil.net_if_stats()
+    except OSError:
+        return [""]
+
+    for if_name, addrs in addrs_by_if.items():
+        stats = stats_by_if.get(if_name)
+        if stats is not None and not stats.isup:
+            continue
+        for addr in addrs:
+            if addr.family != socket.AF_INET:
+                continue
+            ip_str = str(addr.address or "").strip()
+            if not ip_str or ip_str in seen:
+                continue
+            try:
+                ip_obj = ipaddress.IPv4Address(ip_str)
+            except ValueError:
+                continue
+            if ip_obj.is_loopback or ip_obj.is_unspecified:
+                continue
+            seen.add(ip_str)
+            if ip_obj.is_link_local:
+                link_local.append(ip_str)
+            else:
+                routable.append(ip_str)
+
+    return routable or link_local or [""]
+
+
+def _xaddr_rank_key(
+    xaddr: str,
+    responder_ip: str | None,
+    idx: int,
+) -> tuple[int, int, int]:
+    """Rank XAddrs preferring responder IP and routable IPv4 over link-local/IPv6."""
+    parts = urlsplit(xaddr.strip())
+    scheme_rank = 0 if parts.scheme.lower() == "http" else 1
+    host = (parts.hostname or "").strip("[]")
+    if responder_ip and host == responder_ip:
+        return (0, scheme_rank, idx)
+    try:
+        ip_obj = ipaddress.ip_address(host)
+    except ValueError:
+        return (2 if host else 5, scheme_rank, idx)
+
+    if isinstance(ip_obj, ipaddress.IPv4Address):
+        tier = 3 if ip_obj.is_link_local else 1
+        return (tier, scheme_rank, idx)
+    return (4, scheme_rank, idx)
+
+
+def _select_best_xaddrs(
+    xaddrs: list[str], responder_ip: str | None
+) -> list[str]:
+    """Return XAddrs ordered with the best reachable LAN address first."""
+    return [
+        xaddr
+        for _, xaddr in sorted(
+            enumerate(xaddrs),
+            key=lambda item: _xaddr_rank_key(item[1], responder_ip, item[0]),
+        )
+    ]
+
+
+def _is_likely_onvif_device(device: dict[str, Any]) -> bool:
+    """Return True when a WS-Discovery responder looks like an ONVIF device."""
+    types = [str(t).lower() for t in (device.get("types") or []) if t]
+    scopes = [str(s).lower() for s in (device.get("scopes") or []) if s]
+    xaddrs = [str(x).lower() for x in (device.get("xaddrs") or []) if x]
+
+    has_onvif = (
+        any(
+            "networkvideotransmitter" in item
+            or "tds:device" in item
+            or "onvif" in item
+            for item in types
+        )
+        or any("onvif" in item for item in scopes)
+        or any("/onvif" in item for item in xaddrs)
+    )
+    if has_onvif:
+        return True
+
+    has_non_onvif_wsd = any(
+        marker in item for item in types for marker in _NON_ONVIF_WSD_MARKERS
+    )
+    return not has_non_onvif_wsd
+
+
+def _merge_string_list(target: list[str], incoming: list[str]) -> list[str]:
+    """Append unique non-empty strings while preserving order."""
+    seen = set(target)
+    for item in incoming:
+        if item and item not in seen:
+            seen.add(item)
+            target.append(item)
+    return target
+
+
+def _split_subnet_tokens(
+    subnets: list[str] | tuple[str, ...] | str | None,
+) -> list[str]:
+    """Split comma/whitespace separated subnet or IP entries cleanly."""
+    if not subnets:
+        return []
+    raw_items = [subnets] if isinstance(subnets, str) else list(subnets)
+    tokens: list[str] = []
+    for item in raw_items:
+        for part in re.split(r"[\s,;]+", str(item or "").strip()):
+            cleaned = part.strip()
+            if cleaned:
+                tokens.append(cleaned)
+    return tokens
+
+
+def _expand_range_token(token: str) -> list[str]:
+    """Expand an IPv4 range like '192.168.11.1-192.168.11.100' or '192.168.11.1-50'."""
+    start_str, end_str = (part.strip() for part in token.split("-", 1))
+    start_ip = ipaddress.IPv4Address(start_str)
+    if "." in end_str:
+        end_ip = ipaddress.IPv4Address(end_str)
+    else:
+        last_octet = int(end_str)
+        prefix = ".".join(start_str.split(".")[:3])
+        end_ip = ipaddress.IPv4Address(f"{prefix}.{last_octet}")
+
+    start_int = int(start_ip)
+    end_int = int(end_ip)
+    if end_int < start_int:
+        raise ValueError(f"Invalid IP range '{token}': end precedes start")
+    count = end_int - start_int + 1
+    if count > _MAX_DISCOVERY_SUBNET_HOSTS:
+        raise ValueError(
+            f"Target range '{token}' exceeds {_MAX_DISCOVERY_SUBNET_HOSTS} hosts"
+        )
+    return [str(ipaddress.IPv4Address(idx)) for idx in range(start_int, end_int + 1)]
+
+
+def parse_discovery_subnets(
+    subnets: list[str] | tuple[str, ...] | str | None,
+) -> tuple[list[str], list[str]]:
+    """Expand user/auto subnet tokens into normalized labels and IPv4 hosts.
+
+    Supports single IPv4 addresses ('192.168.11.75'), CIDR subnets
+    ('192.168.11.0/24'), and IPv4 ranges ('192.168.11.1-50' or
+    '192.168.11.1-192.168.11.50'). Raises ValueError when invalid or
+    larger than _MAX_DISCOVERY_SUBNET_HOSTS per entry.
+    """
+    tokens = _split_subnet_tokens(subnets)
+    normalized_labels: list[str] = []
+    hosts: list[str] = []
+    seen_labels: set[str] = set()
+    seen_hosts: set[str] = set()
+
+    for token in tokens:
+        if "-" in token:
+            expanded = _expand_range_token(token)
+            label = token
+        elif "/" in token:
+            network = ipaddress.ip_network(token, strict=False)
+            if not isinstance(network, ipaddress.IPv4Network):
+                raise ValueError(f"Only IPv4 subnets are supported: '{token}'")
+            if network.num_addresses > _MAX_DISCOVERY_SUBNET_HOSTS:
+                raise ValueError(
+                    f"Subnet '{token}' exceeds {_MAX_DISCOVERY_SUBNET_HOSTS} hosts"
+                )
+            label = str(network)
+            if network.prefixlen >= _MIN_CIDR_HOST_PREFIX:
+                expanded = [str(ip) for ip in network]
+            else:
+                expanded = [str(ip) for ip in network.hosts()]
+        else:
+            ip_obj = ipaddress.IPv4Address(token)
+            if ip_obj.is_multicast or ip_obj.is_unspecified:
+                raise ValueError(f"Unsupported discovery target IP '{token}'")
+            label = str(ip_obj)
+            expanded = [label]
+
+        if label not in seen_labels:
+            seen_labels.add(label)
+            normalized_labels.append(label)
+        for host_ip in expanded:
+            if host_ip not in seen_hosts:
+                seen_hosts.add(host_ip)
+                hosts.append(host_ip)
+
+    return normalized_labels, hosts
+
+
+def _read_arp_neighbor_ips() -> list[str]:
+    """Read reachable private IPv4 neighbor addresses from Linux ARP table."""
+    if not os.path.exists(_LINUX_ARP_PATH):
+        return []
+    neighbors: list[str] = []
+    try:
+        with open(_LINUX_ARP_PATH, encoding="utf-8") as arp_file:
+            lines = arp_file.readlines()[1:]
+    except OSError:
+        return []
+    for line in lines:
+        cols = line.split()
+        if len(cols) < _LINUX_ARP_MIN_COLS:
+            continue
+        ip_str, _hw_type, flags = cols[0], cols[1], cols[2]
+        if flags == _LINUX_ARP_INCOMPLETE_FLAGS:
+            continue
+        try:
+            ip_obj = ipaddress.IPv4Address(ip_str)
+        except ValueError:
+            continue
+        if (
+            ip_obj.is_private
+            and not ip_obj.is_loopback
+            and not ip_obj.is_link_local
+            and not ip_obj.is_multicast
+            and not ip_obj.is_unspecified
+        ):
+            neighbors.append(str(ip_obj))
+    return neighbors
+
+
+def _ip_to_slash24(ip_str: str) -> str | None:
+    """Convert a unicast LAN/private IPv4 string to its /24 CIDR."""
+    try:
+        ip_obj = ipaddress.IPv4Address(ip_str.strip())
+    except ValueError:
+        return None
+    if (
+        ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_unspecified
+    ):
+        return None
+    return str(
+        ipaddress.IPv4Network(
+            f"{ip_obj}/{_DEFAULT_SUBNET_CIDR_PREFIX}",
+            strict=False,
+        )
+    )
+
+
+def _collect_auto_subnet_cidrs(
+    interfaces: list[str],
+    hint_hosts: list[str] | None,
+) -> list[str]:
+    """Collect local NIC, configured-camera, and ARP neighbor /24 CIDRs."""
+    cidrs: list[str] = []
+    seen: set[str] = set()
+    candidate_ips: list[str] = list(interfaces)
+    if hint_hosts:
+        candidate_ips.extend(hint_hosts)
+    candidate_ips.extend(_read_arp_neighbor_ips())
+
+    for candidate in candidate_ips:
+        if not candidate:
+            continue
+        cidr = _ip_to_slash24(candidate)
+        if cidr and cidr not in seen:
+            seen.add(cidr)
+            cidrs.append(cidr)
+    return cidrs
+
+
+def collect_configured_camera_hosts(config_path: str) -> list[str]:
+    """Return unique host strings from configured cameras and go2rtc streams."""
+    try:
+        _, data = _load_rt_yaml(config_path)
+    except OSError:
+        return []
+    hosts: list[str] = []
+    seen: set[str] = set()
+    for cam_id, cam_cfg in _collect_configured_cameras(data).items():
+        host_val = _extract_host_for_camera(cam_id, cam_cfg, data)
+        host_str = str(host_val or "").strip()
+        if host_str and host_str not in seen:
+            seen.add(host_str)
+            hosts.append(host_str)
+
+    streams = (data.get("go2rtc") or {}).get("streams") or {}
+    if isinstance(streams, dict):
+        for stream_val in streams.values():
+            urls = stream_val if isinstance(stream_val, list) else [stream_val]
+            for url in urls:
+                if not isinstance(url, str) or "://" not in url:
+                    continue
+                hostname = (urlsplit(url.strip()).hostname or "").strip()
+                if hostname and hostname not in seen:
+                    seen.add(hostname)
+                    hosts.append(hostname)
+    return hosts
+
+
+def _check_tcp_port_open(target: tuple[str, int]) -> tuple[str, int] | None:
+    """Return (ip, port) when TCP connect succeeds within short LAN timeout."""
+    ip_str, port = target
+    with suppress(OSError):
+        with socket.create_connection((ip_str, port), timeout=_TCP_PROBE_TIMEOUT):
+            return (ip_str, port)
+    return None
+
+
+def _probe_onvif_http_endpoint(target: tuple[str, int]) -> dict[str, Any] | None:
+    """Probe http://<ip>:<port>/onvif/device_service via GetSystemDateAndTime."""
+    ip_str, port = target
+    url = f"http://{ip_str}:{port}/onvif/device_service"
+    try:
+        resp = requests.post(
+            url,
+            data=_GET_SYSTEM_DATETIME_SOAP,
+            headers={"Content-Type": "application/soap+xml; charset=utf-8"},
+            timeout=_HTTP_ONVIF_PROBE_TIMEOUT,
+        )
+    except requests.RequestException:
+        return None
+    if resp.status_code not in _HTTP_ONVIF_OK_STATUSES:
+        return None
+    body_lower = (resp.text or "").lower()
+    if (
+        _HTTP_DATETIME_MARKER not in body_lower
+        and _HTTP_ONVIF_MARKER not in body_lower
+    ):
+        return None
+    return {
+        "host": ip_str,
+        "port": port,
+        "use_https": False,
+        "hostname": None,
+        "hardware": None,
+        "location": None,
+        "xaddrs": [url],
+        "scopes": [],
+        "types": ["tds:Device"],
+    }
+
+
+def _probe_http_onvif_fallback(
+    target_ips: list[str],
+    discovered_hosts: set[str],
+) -> list[dict[str, Any]]:
+    """Fallback ONVIF HTTP discovery for target IPs missed by WS-Discovery."""
+    remaining_ips = [ip for ip in target_ips if ip not in discovered_hosts]
+    if not remaining_ips:
+        return []
+
+    port_targets = [
+        (ip_str, port) for ip_str in remaining_ips for port in DEFAULT_ONVIF_PORTS
+    ]
+    open_pairs: list[tuple[str, int]] = []
+    with ThreadPoolExecutor(
+        max_workers=min(len(port_targets), _TCP_SCAN_WORKERS)
+    ) as executor:
+        for res in executor.map(_check_tcp_port_open, port_targets):
+            if res is not None:
+                open_pairs.append(res)
+
+    if not open_pairs:
+        return []
+
+    # Keep only the first responsive ONVIF HTTP endpoint per IP
+    found: dict[str, dict[str, Any]] = {}
+    with ThreadPoolExecutor(
+        max_workers=min(len(open_pairs), _TCP_SCAN_WORKERS)
+    ) as executor:
+        for res in executor.map(_probe_onvif_http_endpoint, open_pairs):
+            if res is not None and res["host"] not in found:
+                found[res["host"]] = res
+    return list(found.values())
+
+
+def _enrich_discovered_device(
+    device: dict[str, Any], *, timeout: float
+) -> dict[str, Any]:
+    """Enrich one discovered device with unauthenticated hostname and services."""
+    device.setdefault("hostname", None)
+    device.setdefault("date_time", {})
+    device.setdefault("services", [])
+    if ONVIFClient is None:
+        return device
+
+    op_timeout = max(1, int(round(min(timeout, 2.5))))
+    try:
+        client = ONVIFClient(
+            host=device["host"],
+            port=device["port"],
+            timeout=op_timeout,
+            cache=_get_mem_cache_mode(),
+            use_https=bool(device.get("use_https", False)),
+            verify_ssl=False,
+        )
+        device_service = client.devicemgmt()
+    except Exception as err:  # pylint: disable=broad-except
+        LOGGER.debug(
+            "Skipping unauthenticated enrichment for %s:%s: %s",
+            device.get("host"),
+            device.get("port"),
+            err,
+        )
+        return device
+
+    try:
+        hostname_resp = device_service.GetHostname()
+        hostname_val = _optional_str(getattr(hostname_resp, "Name", None))
+        if hostname_val:
+            device["hostname"] = hostname_val
+    except Exception:  # pylint: disable=broad-except
+        pass
+
+    try:
+        services = getattr(client, "services", None) or []
+        for service in services:
+            namespace = getattr(service, "Namespace", "")
+            mappings = ONVIF_NAMESPACE_MAP.get(namespace, ())
+            if mappings:
+                device["services"].append(mappings[0][0])
+            elif namespace:
+                device["services"].append(f"unknown({namespace})")
+    except Exception:  # pylint: disable=broad-except
+        pass
+
+    return device
+
+
+def _open_multicast_probe_socket(bind_ip: str) -> socket.socket:
+    """Create and send multi-probe WS-Discovery multicast datagrams on bind_ip."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind((bind_ip, 0))
+        sock.setsockopt(
+            socket.IPPROTO_IP,
+            socket.IP_MULTICAST_TTL,
+            struct.pack("b", 2),
+        )
+        if bind_ip:
+            sock.setsockopt(
+                socket.IPPROTO_IP,
+                socket.IP_MULTICAST_IF,
+                socket.inet_aton(bind_ip),
+            )
+        sock.setblocking(False)
+        for probe_types in _WS_DISCOVERY_PROBE_TYPES:
+            with suppress(OSError):
+                sock.sendto(
+                    _build_ws_discovery_probe(probe_types),
+                    (_WS_DISCOVERY_ADDRESS, _WS_DISCOVERY_PORT),
+                )
+    except Exception:
+        with suppress(OSError):
+            sock.close()
+        raise
+    return sock
+
+
+def _open_unicast_probe_socket(
+    interface: str | None,
+    target_ips: list[str],
+) -> socket.socket:
+    """Create a UDP socket and transmit unicast WS-Discovery probes to target_ips."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.bind((interface or "", 0))
+        unicast_probe = _build_ws_discovery_probe(_WS_DISCOVERY_PROBE_TYPES[0])
+        for target_ip in target_ips:
+            with suppress(OSError):
+                sock.sendto(unicast_probe, (target_ip, _WS_DISCOVERY_PORT))
+        sock.setblocking(False)
+    except Exception:
+        with suppress(OSError):
+            sock.close()
+        raise
+    return sock
+
+
+def _drain_selector_responses(
+    selector: selectors.DefaultSelector,
+    listen_seconds: float,
+) -> list[tuple[str, str]]:
+    """Collect raw XML WS-Discovery replies from registered sockets."""
+    raw_responses: list[tuple[str, str]] = []
+    deadline = time.monotonic() + listen_seconds
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        events = selector.select(timeout=remaining)
+        if not events:
+            break
+        for key, _ in events:
+            ready_sock: Any = key.fileobj
+            if not hasattr(ready_sock, "recvfrom"):
+                continue
+            while True:
+                try:
+                    data, addr = ready_sock.recvfrom(16384)
+                except (BlockingIOError, OSError):
+                    break
+                xml_text = data.decode("utf-8", errors="ignore").strip()
+                if (
+                    xml_text.startswith(("<?xml", "<"))
+                    and len(xml_text) > _MIN_WS_DISCOVERY_XML_LEN
+                ):
+                    raw_responses.append((xml_text, str(addr[0])))
+    return raw_responses
+
+
+def _collect_ws_discovery_responses(
+    *,
+    interfaces: list[str],
+    interface: str | None,
+    target_ips: list[str],
+    timeout: float,
+) -> list[tuple[str, str]]:
+    """Send multicast + unicast WS-Discovery probes and listen for replies."""
+    selector = selectors.DefaultSelector()
+    sockets: list[socket.socket] = []
+    last_socket_err: OSError | None = None
+
+    try:
+        for bind_ip in interfaces:
+            try:
+                sock = _open_multicast_probe_socket(bind_ip)
+                selector.register(sock, selectors.EVENT_READ)
+                sockets.append(sock)
+            except OSError as err:
+                last_socket_err = err
+
+        if target_ips:
+            try:
+                unicast_sock = _open_unicast_probe_socket(interface, target_ips)
+                selector.register(unicast_sock, selectors.EVENT_READ)
+                sockets.append(unicast_sock)
+            except OSError as err:
+                last_socket_err = err
+
+        if not sockets:
+            if interface and last_socket_err is not None:
+                raise last_socket_err
+            return []
+
+        cap = _UNICAST_PROBE_TIMEOUT if target_ips else float(timeout)
+        listen_seconds = max(_MIN_LISTEN_SECONDS, min(float(timeout), cap))
+        return _drain_selector_responses(selector, listen_seconds)
+    finally:
+        with suppress(Exception):
+            selector.close()
+        for sock in sockets:
+            with suppress(OSError):
+                sock.close()
+
+
+def _parse_and_dedupe_ws_responses(
+    parser_helper: Any,
+    raw_responses: list[tuple[str, str]],
+) -> dict[tuple[str, int], dict[str, Any]]:
+    """Parse WS-Discovery XML responses, filter printers/PCs, and dedupe host/port."""
+    deduped: dict[tuple[str, int], dict[str, Any]] = {}
+    for xml_text, responder_ip in raw_responses:
+        parsed = parser_helper._parse_single_response(  # noqa: SLF001
+            xml_text, prefer_https=False
+        )
+        if not parsed:
+            continue
+        raw_xaddrs = [str(x) for x in (parsed.get("xaddrs") or []) if x]
+        if raw_xaddrs:
+            ordered_xaddrs = _select_best_xaddrs(raw_xaddrs, responder_ip)
+            parsed["xaddrs"] = ordered_xaddrs
+            parser_helper._parse_xaddr(parsed, prefer_https=False)  # noqa: SLF001
+
+        host = str(parsed.get("host") or "").strip()
+        if not host or not _is_likely_onvif_device(parsed):
+            continue
+
+        try:
+            port = parse_onvif_port(parsed.get("port")) or 80
+        except ValueError:
+            port = 80
+        parsed["port"] = port
+
+        dev_key = (host, port)
+        existing = deduped.get(dev_key)
+        if existing is None:
+            deduped[dev_key] = parsed
+            continue
+        for field in ("types", "scopes", "xaddrs"):
+            existing[field] = _merge_string_list(
+                list(existing.get(field) or []),
+                list(parsed.get(field) or []),
+            )
+        if not existing.get("epr") and parsed.get("epr"):
+            existing["epr"] = parsed["epr"]
+    return deduped
+
+
+def _discover_ws_devices(
+    *,
+    timeout: float,
+    interface: str | None,
+    search: str | None,
+    subnets: list[str] | tuple[str, ...] | str | None = None,
+    hint_hosts: list[str] | None = None,
+    scanned_subnets_out: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Run multi-probe multicast WS-Discovery + cross-subnet unicast/HTTP discovery."""
+    discovery_timeout = max(1, int(round(timeout)))
+    parser_helper = ONVIFDiscovery(timeout=discovery_timeout, interface=interface)
+    interfaces = _get_discovery_interfaces(interface)
+
+    if subnets:
+        scanned_labels, target_ips = parse_discovery_subnets(subnets)
+    else:
+        auto_cidrs = _collect_auto_subnet_cidrs(interfaces, hint_hosts)
+        scanned_labels, target_ips = parse_discovery_subnets(auto_cidrs)
+    if scanned_subnets_out is not None:
+        scanned_subnets_out.extend(scanned_labels)
+
+    raw_responses = _collect_ws_discovery_responses(
+        interfaces=interfaces,
+        interface=interface,
+        target_ips=target_ips,
+        timeout=float(timeout),
+    )
+    deduped = _parse_and_dedupe_ws_responses(parser_helper, raw_responses)
+
+    if target_ips:
+        discovered_hosts = {host for host, _ in deduped}
+        http_fallback_devices = _probe_http_onvif_fallback(
+            target_ips, discovered_hosts
+        )
+        for fallback_dev in http_fallback_devices:
+            dev_key = (str(fallback_dev["host"]), int(fallback_dev["port"]))
+            if dev_key not in deduped:
+                deduped[dev_key] = fallback_dev
+
+    devices = list(deduped.values())
+    if search:
+        devices = parser_helper._filter_devices(devices, search)  # noqa: SLF001
+
+    if not devices:
+        return []
+
+    max_workers = min(len(devices), 16)
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        return list(
+            executor.map(
+                lambda dev: _enrich_discovered_device(dev, timeout=timeout),
+                devices,
+            )
+        )
+
+
 def discover_onvif_devices(
     timeout: float = 4.0,
     interface: str | None = None,
     search: str | None = None,
+    *,
+    subnets: list[str] | tuple[str, ...] | str | None = None,
+    hint_hosts: list[str] | None = None,
+    scanned_subnets_out: list[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Discover ONVIF devices on the local network via WS-Discovery.
+    """Discover ONVIF devices via multicast WS-Discovery and cross-subnet probing.
 
     Args:
         timeout: Discovery listen window in seconds.
         interface: Optional local network interface IP to bind.
         search: Optional case-insensitive filter matched against types/scopes.
+        subnets: Optional explicit target CIDRs, IP ranges, or host IPs.
+        hint_hosts: Optional known camera/NVR host IPs whose /24s join auto scan.
+        scanned_subnets_out: Optional list populated with scanned CIDR/IP labels.
 
     Returns:
         Deduplicated list of discovered ONVIF device metadata dicts sorted
@@ -426,6 +1169,7 @@ def discover_onvif_devices(
 
     Raises:
         OnvifDiscoveryError: If ``onvif-python`` is not installed.
+        ValueError: If an explicit subnet/range target is invalid or too large.
     """
     if ONVIFDiscovery is None:
         raise OnvifDiscoveryError(
@@ -433,8 +1177,18 @@ def discover_onvif_devices(
         )
 
     discovery_timeout = max(1, int(round(timeout)))
-    discovery = ONVIFDiscovery(timeout=discovery_timeout, interface=interface)
-    raw_devices = discovery.discover(search=search) or []
+    if ONVIFDiscovery is not _REAL_ONVIF_DISCOVERY:
+        discovery = ONVIFDiscovery(timeout=discovery_timeout, interface=interface)
+        raw_devices = discovery.discover(search=search) or []
+    else:
+        raw_devices = _discover_ws_devices(
+            timeout=float(timeout),
+            interface=interface,
+            search=search,
+            subnets=subnets,
+            hint_hosts=hint_hosts,
+            scanned_subnets_out=scanned_subnets_out,
+        )
 
     results: list[dict[str, Any]] = []
     seen: set[tuple[str, int]] = set()
@@ -460,8 +1214,12 @@ def discover_onvif_devices(
         types = [str(t) for t in (dev.get("types") or []) if t]
         xaddrs = [str(x) for x in (dev.get("xaddrs") or []) if x]
         services = [str(svc) for svc in (dev.get("services") or []) if svc]
-        hostname = dev.get("hostname")
-        hostname_str = str(hostname).strip() if hostname else None
+        raw_hostname = str(dev.get("hostname") or "").strip()
+        hostname_str = (
+            raw_hostname
+            if raw_hostname and raw_hostname.lower() not in _IGNORED_HOSTNAMES
+            else None
+        )
 
         scope_name, hardware, location = _extract_scope_metadata(scopes)
         friendly_name = scope_name or hostname_str or hardware or host

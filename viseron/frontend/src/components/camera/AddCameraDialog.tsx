@@ -38,6 +38,7 @@ import {
   OnvifDiscoveredDevice,
   OnvifProfileInfo,
   OnvifProfilesResponse,
+  buildOnvifDiscoverPayload,
   extractOnvifErrorMessage,
   useDiscoverOnvif,
   useFetchOnvifProfiles,
@@ -175,6 +176,7 @@ export function AddCameraDialog({
   const [discoveredDevices, setDiscoveredDevices] = useState<
     OnvifDiscoveredDevice[]
   >([]);
+  const [scanSubnets, setScanSubnets] = useState("");
   const [selectedDiscoveredDevice, setSelectedDiscoveredDevice] =
     useState<OnvifDiscoveredDevice | null>(null);
   const [hasScannedOnvif, setHasScannedOnvif] = useState(false);
@@ -372,6 +374,7 @@ export function AddCameraDialog({
     setOnvifPortMode("auto");
     setOnvifManualPort("80");
     setDiscoveredDevices([]);
+    setScanSubnets("");
     setSelectedDiscoveredDevice(null);
     setHasScannedOnvif(false);
     setDiscoverError(null);
@@ -406,9 +409,7 @@ export function AddCameraDialog({
   const handleScanLan = () => {
     setDiscoverError(null);
     setSelectedDiscoveredDevice(null);
-    discoverOnvif.mutate(
-      {},
-      {
+    discoverOnvif.mutate(buildOnvifDiscoverPayload(scanSubnets, host), {
         onSuccess: (data) => {
           setDiscoveredDevices(data.devices || []);
           setHasScannedOnvif(true);
@@ -676,6 +677,22 @@ export function AddCameraDialog({
                       : "Scan LAN (ONVIF)"}
                   </Button>
                 </Stack>
+
+                <TextField
+                  label="Target Subnet / IP (optional)"
+                  placeholder="e.g. 192.168.11.0/24 or 192.168.11.75"
+                  value={scanSubnets}
+                  onChange={(e) => setScanSubnets(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      handleScanLan();
+                    }
+                  }}
+                  fullWidth
+                  size="small"
+                  helperText="Leave blank to auto-scan local LAN, ARP neighbors, and known camera subnets."
+                />
 
                 {discoverError ? (
                   <Alert

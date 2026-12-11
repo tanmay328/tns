@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import socket
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, patch
@@ -17,10 +18,16 @@ from tns.helpers.onvif_discovery import (
     DEFAULT_ONVIF_PORTS,
     OnvifAuthError,
     OnvifConnectionError,
+    _collect_auto_subnet_cidrs,
+    _get_discovery_interfaces,
+    _is_likely_onvif_device,
+    _select_best_xaddrs,
+    collect_configured_camera_hosts,
     discover_onvif_devices,
     enable_onvif_for_existing_cameras,
     extract_rtsp_path,
     extract_rtsp_port,
+    parse_discovery_subnets,
     parse_onvif_port,
     probe_onvif_profiles,
     redact_rtsp_credentials,
@@ -1005,3 +1012,395 @@ def test_probe_onvif_profiles_skips_unconfigured_zero_substream() -> None:
     assert ch14["main_path"] == "/unicast/c14/s0/live"
     assert ch14["substream_profile"] == "ch14_sub1"
     assert ch14["substream_path"] == "/unicast/c14/s1/live"
+
+
+def _make_probe_match_xml(
+    *,
+    epr: str,
+    types: str,
+    scopes: str,
+    xaddrs: str,
+) -> bytes:
+    """Build a synthetic WS-Discovery ProbeMatches SOAP packet."""
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope" '
+        'xmlns:wsa="http://schemas.xmlsoap.org/ws/2004/08/addressing" '
+        'xmlns:d="http://schemas.xmlsoap.org/ws/2005/04/discovery">'
+        "<soap:Body><d:ProbeMatches><d:ProbeMatch>"
+        f"<wsa:EndpointReference><wsa:Address>{epr}</wsa:Address>"
+        "</wsa:EndpointReference>"
+        f"<d:Types>{types}</d:Types>"
+        f"<d:Scopes>{scopes}</d:Scopes>"
+        f"<d:XAddrs>{xaddrs}</d:XAddrs>"
+        "</d:ProbeMatch></d:ProbeMatches></soap:Body>"
+        "</soap:Envelope>"
+    )
+    return xml.encode("utf-8")
+
+
+def test_get_discovery_interfaces_filters_loopback_and_down_nics() -> None:
+    """_get_discovery_interfaces returns only UP non-loopback IPv4 interfaces."""
+    fake_addrs = {
+        "lo": [SimpleNamespace(family=socket.AF_INET, address="127.0.0.1")],
+        "eth0": [SimpleNamespace(family=socket.AF_INET, address="192.168.10.246")],
+        "eth1": [SimpleNamespace(family=socket.AF_INET, address="192.168.11.10")],
+        "eth_down": [SimpleNamespace(family=socket.AF_INET, address="10.0.0.5")],
+        "apipa": [SimpleNamespace(family=socket.AF_INET, address="169.254.1.2")],
+    }
+    fake_stats = {
+        "lo": SimpleNamespace(isup=True),
+        "eth0": SimpleNamespace(isup=True),
+        "eth1": SimpleNamespace(isup=True),
+        "eth_down": SimpleNamespace(isup=False),
+        "apipa": SimpleNamespace(isup=True),
+    }
+    with (
+        patch(
+            "tns.helpers.onvif_discovery.psutil.net_if_addrs",
+            return_value=fake_addrs,
+        ),
+        patch(
+            "tns.helpers.onvif_discovery.psutil.net_if_stats",
+            return_value=fake_stats,
+        ),
+    ):
+        assert _get_discovery_interfaces(None) == ["192.168.10.246", "192.168.11.10"]
+        assert _get_discovery_interfaces("192.168.11.10") == ["192.168.11.10"]
+
+
+def test_is_likely_onvif_device_and_xaddr_ranking() -> None:
+    """Filter non-ONVIF WSD printers/PCs and prefer responder IPv4 XAddrs."""
+    assert _is_likely_onvif_device(
+        {
+            "types": ["dn:NetworkVideoTransmitter"],
+            "scopes": [],
+            "xaddrs": ["http://192.168.10.17:80/onvif/device_service"],
+        }
+    )
+    assert not _is_likely_onvif_device(
+        {
+            "types": ["wsdp:Device", "wprt:PrintDeviceType"],
+            "scopes": [],
+            "xaddrs": ["http://192.168.10.91/MfpWS"],
+        }
+    )
+    assert not _is_likely_onvif_device(
+        {
+            "types": ["wsdp:Device", "pub:Computer"],
+            "scopes": [],
+            "xaddrs": ["http://192.168.10.57:5357/pc"],
+        }
+    )
+    assert _select_best_xaddrs(
+        [
+            "http://[fe80::1]:80/onvif/device_service",
+            "http://169.254.1.2:80/onvif/device_service",
+            "http://192.168.10.20:80/onvif/device_service",
+        ],
+        "192.168.10.20",
+    )[0] == "http://192.168.10.20:80/onvif/device_service"
+
+
+def test_discover_onvif_devices_multiprobe_and_filters_non_onvif() -> None:
+    """Multi-probe WS-Discovery finds NVTs across NICs and drops printer WSD noise."""
+    sent_payloads: list[tuple[str, bytes]] = []
+    bound_ips: list[str] = []
+
+    cam_17 = _make_probe_match_xml(
+        epr="urn:uuid:cam-17",
+        types="dn:NetworkVideoTransmitter",
+        scopes=(
+            "onvif://www.onvif.org/name/ONVIF_IPSPEAKER "
+            "onvif://www.onvif.org/hardware/IPSPEAKER"
+        ),
+        xaddrs="http://192.168.10.17:80/onvif/device_service",
+    )
+    cam_18 = _make_probe_match_xml(
+        epr="urn:uuid:cam-18",
+        types="dn:NetworkVideoTransmitter",
+        scopes="onvif://www.onvif.org/hardware/IPC-2",
+        xaddrs="http://192.168.10.18:8000/onvif/device_service",
+    )
+    nvr_75 = _make_probe_match_xml(
+        epr="urn:uuid:nvr-75",
+        types="tds:Device",
+        scopes="onvif://www.onvif.org/name/CP%20NVR",
+        xaddrs="http://192.168.11.75:80/onvif/device_service",
+    )
+    printer_91 = _make_probe_match_xml(
+        epr="urn:uuid:printer-91",
+        types="wsdp:Device wprt:PrintDeviceType",
+        scopes="",
+        xaddrs="http://192.168.10.91/MfpWS",
+    )
+
+    class _FakeUdpSocket:
+        def __init__(self, *_args: Any, **_kwargs: Any) -> None:
+            self._bind_ip = ""
+            self._packets: list[tuple[bytes, tuple[str, int]]] = []
+
+        def setsockopt(self, *_args: Any, **_kwargs: Any) -> None:
+            return None
+
+        def bind(self, address: tuple[str, int]) -> None:  # type: ignore[override]
+            self._bind_ip = address[0]
+            bound_ips.append(self._bind_ip)
+
+        def setblocking(self, _flag: bool) -> None:
+            return None
+
+        def sendto(self, data: bytes, _target: Any) -> int:  # type: ignore[override]
+            sent_payloads.append((self._bind_ip, data))
+            text = data.decode("utf-8", errors="ignore")
+            if self._bind_ip == "192.168.10.246":
+                if "NetworkVideoTransmitter" in text:
+                    self._packets.append((cam_17, ("192.168.10.17", 3702)))
+                    self._packets.append((cam_18, ("192.168.10.18", 3702)))
+                elif "tds:Device" in text:
+                    self._packets.append((printer_91, ("192.168.10.91", 3702)))
+            elif self._bind_ip == "192.168.11.10" and "tds:Device" in text:
+                self._packets.append((nvr_75, ("192.168.11.75", 3702)))
+            return len(data)
+
+        def recvfrom(self, _bufsize: int) -> tuple[bytes, tuple[str, int]]:  # type: ignore[override]
+            if self._packets:
+                return self._packets.pop(0)
+            raise BlockingIOError
+
+        def close(self) -> None:
+            return None
+
+    class _FakeSelector:
+        def __init__(self) -> None:
+            self._socks: list[socket.socket] = []
+
+        def register(self, fileobj: socket.socket, _events: int) -> None:
+            self._socks.append(fileobj)
+
+        def select(self, timeout: float | None = None) -> list[tuple[Any, int]]:
+            _ = timeout
+            ready = [
+                (SimpleNamespace(fileobj=sock), 1)
+                for sock in self._socks
+                if getattr(sock, "_packets", None)
+            ]
+            return ready
+
+        def close(self) -> None:
+            return None
+
+    fake_client = MagicMock()
+    fake_client.devicemgmt.return_value.GetHostname.return_value = SimpleNamespace(
+        Name="(none)"
+    )
+    fake_client.services = []
+
+    with (
+        patch(
+            "tns.helpers.onvif_discovery._get_discovery_interfaces",
+            return_value=["192.168.10.246", "192.168.11.10"],
+        ),
+        patch(
+            "tns.helpers.onvif_discovery._collect_auto_subnet_cidrs",
+            return_value=[],
+        ),
+        patch("tns.helpers.onvif_discovery.socket.socket", side_effect=_FakeUdpSocket),
+        patch(
+            "tns.helpers.onvif_discovery.selectors.DefaultSelector",
+            return_value=_FakeSelector(),
+        ),
+        patch("tns.helpers.onvif_discovery.ONVIFClient", return_value=fake_client),
+    ):
+        devices = discover_onvif_devices(timeout=1.0)
+
+    assert bound_ips == ["192.168.10.246", "192.168.11.10"]
+    assert len(sent_payloads) == 6
+    assert [(d["host"], d["port"], d["name"]) for d in devices] == [
+        ("192.168.10.17", 80, "ONVIF_IPSPEAKER"),
+        ("192.168.10.18", 8000, "IPC-2"),
+        ("192.168.11.75", 80, "CP NVR"),
+    ]
+    assert devices[1]["hostname"] is None
+
+
+def test_parse_discovery_subnets_and_ranges() -> None:
+    """parse_discovery_subnets expands CIDRs, single IPs, and ranges safely."""
+    labels, ips = parse_discovery_subnets(
+        ["192.168.11.30/30, 192.168.11.75", "192.168.11.80-82"]
+    )
+    assert labels == ["192.168.11.28/30", "192.168.11.75", "192.168.11.80-82"]
+    assert ips == [
+        "192.168.11.29",
+        "192.168.11.30",
+        "192.168.11.75",
+        "192.168.11.80",
+        "192.168.11.81",
+        "192.168.11.82",
+    ]
+
+    with pytest.raises(ValueError, match="exceeds 1024 hosts"):
+        parse_discovery_subnets(["192.168.0.0/16"])
+
+    with pytest.raises(ValueError, match="end precedes start"):
+        parse_discovery_subnets(["192.168.11.50-10"])
+
+
+def test_collect_auto_subnet_cidrs_and_configured_hosts(tmp_path: Path) -> None:
+    """Auto CIDRs merge NICs, configured cameras, and complete ARP neighbors."""
+    cfg_path = tmp_path / "config.yaml"
+    cfg_path.write_text(
+        """
+ffmpeg:
+  camera:
+    cam_1:
+      host: 192.168.11.24
+go2rtc:
+  streams:
+    cam_2: rtsp://admin:pass@192.168.12.15:554/Streaming/Channels/101
+""",
+        encoding="utf-8",
+    )
+    hints = collect_configured_camera_hosts(str(cfg_path))
+    assert hints == ["192.168.11.24", "192.168.12.15"]
+
+    arp_content = (
+        "IP address HW type Flags HWaddress Mask Device\n"
+        "192.168.10.17 0x1 0x2 aa:bb:cc:dd:ee:01 * eth0\n"
+        "192.168.13.99 0x1 0x0 00:00:00:00:00:00 * eth0\n"
+        "169.254.1.5 0x1 0x2 aa:bb:cc:dd:ee:02 * eth0\n"
+    )
+    arp_file = tmp_path / "arp"
+    arp_file.write_text(arp_content, encoding="utf-8")
+
+    with patch("tns.helpers.onvif_discovery._LINUX_ARP_PATH", str(arp_file)):
+        cidrs = _collect_auto_subnet_cidrs(["192.168.10.246"], hints)
+
+    assert cidrs == [
+        "192.168.10.0/24",
+        "192.168.11.0/24",
+        "192.168.12.0/24",
+    ]
+
+
+def test_discover_onvif_devices_cross_subnet_unicast_and_http_fallback() -> None:
+    """Explicit/hinted subnets discover unicast UDP 3702 + secondary HTTP ONVIF IPs."""
+    cam_40 = _make_probe_match_xml(
+        epr="urn:uuid:cam-40",
+        types="dn:NetworkVideoTransmitter",
+        scopes=(
+            "onvif://www.onvif.org/name/CP-VNR-3216 "
+            "onvif://www.onvif.org/hardware/CP-VNR-3216"
+        ),
+        xaddrs="http://192.168.11.40:80/onvif/device_service",
+    )
+    unicast_targets: list[tuple[str, int]] = []
+
+    class _FakeCrossSubnetSocket:
+        def __init__(self, *_args: Any, **_kwargs: Any) -> None:
+            self._bind_ip = ""
+            self._packets: list[tuple[bytes, tuple[str, int]]] = []
+
+        def setsockopt(self, *_args: Any, **_kwargs: Any) -> None:
+            return None
+
+        def bind(self, address: tuple[str, int]) -> None:  # type: ignore[override]
+            self._bind_ip = address[0]
+
+        def setblocking(self, _flag: bool) -> None:
+            return None
+
+        def sendto(self, data: bytes, target: tuple[str, int]) -> int:  # type: ignore[override]
+            if target[0] != "239.255.255.250":
+                unicast_targets.append(target)
+                # Dual-IP NVR: probing .75 or .40 responds from .40
+                if target[0] == "192.168.11.40":
+                    self._packets.append((cam_40, ("192.168.11.40", 3702)))
+            return len(data)
+
+        def recvfrom(self, _bufsize: int) -> tuple[bytes, tuple[str, int]]:  # type: ignore[override]
+            if self._packets:
+                return self._packets.pop(0)
+            raise BlockingIOError
+
+        def close(self) -> None:
+            return None
+
+    class _FakeSelector:
+        def __init__(self) -> None:
+            self._socks: list[Any] = []
+
+        def register(self, fileobj: Any, _events: int) -> None:
+            self._socks.append(fileobj)
+
+        def select(self, timeout: float | None = None) -> list[tuple[Any, int]]:
+            _ = timeout
+            return [
+                (SimpleNamespace(fileobj=sock), 1)
+                for sock in self._socks
+                if getattr(sock, "_packets", None)
+            ]
+
+        def close(self) -> None:
+            return None
+
+    def _fake_tcp_open(target: tuple[str, int]) -> tuple[str, int] | None:
+        if target in {("192.168.11.75", 80), ("192.168.11.71", 8080)}:
+            return target
+        return None
+
+    def _fake_requests_post(url: str, **_kwargs: Any) -> SimpleNamespace:
+        if "192.168.11.75:80" in url:
+            xml = (
+                '<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope">'
+                "<s:Body>"
+                '<GetSystemDateAndTimeResponse xmlns="http://www.onvif.org/ver10/device/wsdl"/>'
+                "</s:Body>"
+                "</s:Envelope>"
+            )
+            return SimpleNamespace(status_code=200, text=xml)
+        return SimpleNamespace(status_code=404, text="<html>Not Found</html>")
+
+    fake_client = MagicMock()
+    fake_client.devicemgmt.return_value.GetHostname.return_value = SimpleNamespace(
+        Name="CP-NVR-75"
+    )
+    fake_client.services = []
+
+    with (
+        patch(
+            "tns.helpers.onvif_discovery._get_discovery_interfaces",
+            return_value=["192.168.10.246"],
+        ),
+        patch(
+            "tns.helpers.onvif_discovery.socket.socket",
+            side_effect=_FakeCrossSubnetSocket,
+        ),
+        patch(
+            "tns.helpers.onvif_discovery.selectors.DefaultSelector",
+            return_value=_FakeSelector(),
+        ),
+        patch(
+            "tns.helpers.onvif_discovery._check_tcp_port_open",
+            side_effect=_fake_tcp_open,
+        ),
+        patch(
+            "tns.helpers.onvif_discovery.requests.post",
+            side_effect=_fake_requests_post,
+        ),
+        patch("tns.helpers.onvif_discovery.ONVIFClient", return_value=fake_client),
+    ):
+        devices = discover_onvif_devices(
+            timeout=1.0,
+            subnets=["192.168.11.40", "192.168.11.71", "192.168.11.75"],
+        )
+
+    assert unicast_targets == [
+        ("192.168.11.40", 3702),
+        ("192.168.11.71", 3702),
+        ("192.168.11.75", 3702),
+    ]
+    assert [(d["host"], d["port"], d["name"]) for d in devices] == [
+        ("192.168.11.40", 80, "CP-VNR-3216"),
+        ("192.168.11.75", 80, "CP-NVR-75"),
+    ]

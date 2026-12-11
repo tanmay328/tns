@@ -1,5 +1,5 @@
 ---
-updated: 2026-12-10T17:20:00+05:30
+updated: 2026-12-11T12:15:00+05:30
 base_commit_viseron: 89eb9ad8
 repo_layout: unified single repo (tanmay328/tns)
 ---
@@ -399,3 +399,21 @@ pm run build with this vite.config.ts before packaging viseron/frontend/dist/.
       - Fixed non-PTZ cameras exposing stub `PTZ000` nodes (`SupportedPTZSpaces=None, MaximumNumberOfPresets=0, HomeSupported=False`, observed live on `cpplus`) causing `HTTP 500` + `ActionNotSupported / PTZNotSupported` log spam when opening Live View: raised `PTZNotSupportedError` in `PTZ.initialize()` for zero-capability nodes, handled `PTZNotSupported`/`ActionNotSupported` cleanly in `PTZ.get_presets()` returning `[]`, added `retry: false, staleTime: Infinity` to `useGetPtzNodes`, gated `useGetPtzPresets` on `supportsPresets`, and hid `OnvifPtzController` when nodes error or lack PTZ capabilities.
       - Downgraded client-aborted `LiveStreamProxyHandler.open()` handshakes (`self._closed` or `ConnectionAbortedError` / `[WinError 10053]`) to `DEBUG` instead of `WARNING`.
     - **Installer Note (Phase 6):** Rebuild `viseron/frontend/dist/` (`npm run build`) before packaging; no new npm or Python dependencies introduced.
+
+46. **Fix ONVIF LAN Scan Discovering Only 1 Device (`dn:NetworkVideoTransmitter`, Multi-NIC Probing & Non-ONVIF WSD Filtering)**
+    - **Backend File:** `viseron/tns/helpers/onvif_discovery.py` (`_build_ws_discovery_probe`, `_get_discovery_interfaces`, `_select_best_xaddrs`, `_is_likely_onvif_device`, `_enrich_discovered_device`, `_discover_ws_devices`, `discover_onvif_devices`)
+    - **Test File:** `viseron/tests/helpers/test_onvif_discovery.py`
+    - **Why & Changes:**
+      - `onvif-python`'s `ONVIFDiscovery.discover()` hardcoded a single `<tns:Types>tds:Device</tns:Types>` WS-Discovery probe bound only to the `8.8.8.8` default-route NIC, causing **Scan LAN (ONVIF)** to miss real ONVIF IP cameras/devices advertising `dn:NetworkVideoTransmitter` (e.g., returning `1` WSD printer on the test LAN while missing `4` ONVIF devices) and miss cameras on secondary Ethernet/PoE NICs.
+      - Implemented `_discover_ws_devices()` sending `dn:NetworkVideoTransmitter`, `tds:Device`, and untyped `<tns:Probe/>` WS-Discovery probes across all active non-loopback IPv4 interfaces (`psutil.net_if_addrs()` + `IP_MULTICAST_IF` + `selectors.DefaultSelector`), ranking reachable responder IPv4 XAddrs ahead of `169.254.x.x` / `fe80::`, filtering out non-ONVIF WSD printers/PCs (`wsdp:Device`, `wprt:*`, `wscn:*`, `pub:Computer`), deduplicating before bounded unauthenticated enrichment (`CacheMode.MEM`, `verify_ssl=False`, `timeout<=2.5s`), and ignoring `"(none)"` hostnames when selecting friendly names.
+    - **Installer Note (Phase 6):** Pure Python helper fix using existing `psutil` and `onvif-python` dependencies across Windows and Linux; no frontend rebuild or new packages required.
+
+47. **Add Cross-Subnet Unicast WS-Discovery, HTTP `/onvif/device_service` Fallback & Optional Target Subnet/IP UI**
+    - **Backend Files:** `viseron/tns/helpers/onvif_discovery.py` (`parse_discovery_subnets`, `_collect_auto_subnet_cidrs`, `collect_configured_camera_hosts`, `_probe_http_onvif_fallback`, `_probe_onvif_http_endpoint`, `_discover_ws_devices`, `discover_onvif_devices`), `viseron/tns/components/webserver/api/v1/onvif.py` (`DISCOVER_ONVIF_SCHEMA`, `OnvifAPIHandler.discover`)
+    - **Frontend Files:** `viseron/frontend/src/lib/api/onvif.ts` (`buildOnvifDiscoverPayload`, `OnvifDiscoverRequest`), `viseron/frontend/src/components/camera/AddNvrDialog.tsx`, `viseron/frontend/src/components/camera/AddCameraDialog.tsx` (and rebuilt `viseron/frontend/dist/`)
+    - **Test Files:** `viseron/tests/helpers/test_onvif_discovery.py`, `viseron/tests/components/webserver/api/v1/test_onvif_api.py`
+    - **Why & Changes:**
+      - Layer-2 multicast WS-Discovery (`239.255.255.250:3702`) cannot traverse L3 gateway routers across camera VLANs (e.g., host on `192.168.10.246/24` reaching `192.168.11.0/24` via `192.168.10.1`), and dual-IP NVRs (`192.168.11.40` / `192.168.11.75` `CP-VNR-3216`) answer unicast UDP `3702` probes from their primary NIC XAddr (`.40`) while serving direct ONVIF HTTP on `.75`.
+      - Added unicast UDP `3702` probing + bounded TCP `[80, 8000, 8080, 8899]` / SOAP `GetSystemDateAndTime` HTTP ONVIF fallback across auto-collected `/24` subnets (local active NICs, configured `camera`/`go2rtc` hosts in `config.yaml`, Linux `/proc/net/arp` neighbors, and optional client `hint_hosts`) as well as explicit `subnets` (CIDRs, IPs, or ranges capped at `1024` hosts per entry).
+      - Added an optional **Target Subnet / IP (optional)** field in `AddNvrDialog.tsx` and `AddCameraDialog.tsx` alongside automatic `hint_hosts` forwarding when a host/IP is typed before scanning (verified live on LAN: `22` ONVIF devices discovered across `192.168.10.0/24` + `192.168.11.0/24`, including `CP-VNR-3216` at both `192.168.11.40` and `192.168.11.75`).
+    - **Installer Note (Phase 6):** Rebuild `viseron/frontend/dist/` (`npm run build`) before packaging; no new Python or npm dependencies introduced.

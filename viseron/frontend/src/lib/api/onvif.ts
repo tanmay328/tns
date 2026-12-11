@@ -26,6 +26,8 @@ export interface OnvifDiscoverRequest {
   timeout?: number;
   search?: string;
   interface?: string;
+  subnets?: string[];
+  hint_hosts?: string[];
 }
 
 export interface OnvifDiscoverResponse {
@@ -138,6 +140,25 @@ export function extractOnvifErrorMessage(
     return axiosErr.message;
   }
   return fallback;
+}
+
+export function buildOnvifDiscoverPayload(
+  rawSubnets: string,
+  enteredHost = "",
+): OnvifDiscoverRequest {
+  const payload: OnvifDiscoverRequest = {};
+  const subnets = rawSubnets
+    .split(/[\s,;]+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+  if (subnets.length > 0) {
+    payload.subnets = subnets;
+  }
+  const trimmedHost = enteredHost.trim();
+  if (trimmedHost) {
+    payload.hint_hosts = [trimmedHost];
+  }
+  return payload;
 }
 
 export async function discoverOnvifDevices(

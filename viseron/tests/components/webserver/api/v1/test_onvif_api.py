@@ -178,6 +178,36 @@ class TestOnvifAPI(TestAppBaseAuth):
             assert resp_err.code == HTTPStatus.BAD_GATEWAY
             assert json.loads(resp_err.body)["error"] == "onvif_discovery_failed"
 
+        with patch(
+            "tns.components.webserver.api.v1.onvif.discover_onvif_devices",
+            return_value=[],
+        ) as mock_discover_subnets:
+            resp_subnets = self.fetch_with_auth(
+                "/api/v1/onvif/discover",
+                method="POST",
+                body=json.dumps(
+                    {
+                        "subnets": ["192.168.11.0/24"],
+                        "hint_hosts": ["192.168.11.75"],
+                    }
+                ),
+            )
+            assert resp_subnets.code == HTTPStatus.OK
+            mock_discover_subnets.assert_called_once_with(
+                timeout=4.0,
+                interface=None,
+                search=None,
+                subnets=["192.168.11.0/24"],
+                hint_hosts=["192.168.11.75"],
+            )
+
+        resp_oversized_subnet = self.fetch_with_auth(
+            "/api/v1/onvif/discover",
+            method="POST",
+            body=json.dumps({"subnets": ["192.168.0.0/16"]}),
+        )
+        assert resp_oversized_subnet.code == HTTPStatus.BAD_REQUEST
+
     def test_profiles_endpoint_success_and_error_mappings(self) -> None:
         """POST /api/v1/onvif/profiles returns profiles and maps ONVIF errors."""
         probe_payload = {
