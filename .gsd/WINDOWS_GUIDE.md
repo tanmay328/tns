@@ -12,8 +12,8 @@ synced_through: Post-Phase 5 Item 44
 > **Purpose:** Authoritative, living GSD reference for running, developing, testing, troubleshooting, and packaging **TNS Surveillance** natively on Windows 10/11 (zero Docker, zero Nginx, zero s6-overlay).
 >
 > **Mandatory Sync Rule (`.gemini/rules/viseron-native.md`):**
-> - Every agent/developer session starting on Windows MUST read this file alongside `.gsd/STATE.md` and `.gsd/POST_PHASE_5_CHANGES.md`.
-> - Every future code, component, dependency, API, UI, or runtime change MUST update this file in the same commit as `.gsd/POST_PHASE_5_CHANGES.md` and `.gsd/LINUX_GUIDE.md`.
+> - Every agent/developer session starting on Windows MUST read this file alongside `.gsd/STATE.md`.
+> - Every future code, component, dependency, API, UI, or runtime change MUST update this file in the same commit as `.gsd/LINUX_GUIDE.md` (and `.gsd/DEBUG.md` for bug fixes).
 
 ---
 

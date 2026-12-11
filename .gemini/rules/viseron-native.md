@@ -24,7 +24,7 @@
 
 ## 4. UI & Installer Synchronization
 - Frontend edits happen in `viseron/frontend/src/` (React 19 + TypeScript + MUI v7 + Zustand + TanStack Query). Verify with `npm run lint`, `npm run test`, and `npm run build`.
-- Any dependency or service lifecycle change must update both `installers/windows/` and `installers/ubuntu/` specifications/scripts and `.gsd/REQUIREMENTS.md`.
+- Any dependency or service lifecycle change must update both `installers/windows/` and `installers/ubuntu/` (or Electron packaging configs) and `.gsd/REQUIREMENTS.md`.
 
 ## 5. Native Runtime & Packaging Invariants (Empirically Verified)
 - **Dedicated Managed PostgreSQL Port (`55432`)**: TNS's managed local PostgreSQL cluster defaults to port `55432` (`DEFAULT_PG_PORT = 55432` in `tns/components/storage/const.py`) so it never collides with an existing host PostgreSQL service on `5432`. External `POSTGRES_DATABASE_URL` strings without an explicit port still default to `5432`.
@@ -37,11 +37,10 @@
 - **RTSP Special Characters in `go2rtc`**: When generating or documenting `go2rtc: streams:` RTSP URLs, percent-encode reserved characters in credentials (e.g., `@` -> `%40`).
 - **FFmpeg 8/9+ Compatibility**: Never pass the removed `-vsync` flag in `CAMERA_INPUT_ARGS` (breaks FFmpeg 8/9+ on Windows with `Unrecognized option 'vsync'`). Keep default FFmpeg arguments compatible across Ubuntu 22.04 (FFmpeg 4.4), Ubuntu 24.04 (FFmpeg 6.1), and Windows FFmpeg 7–9+.
 
-## Changelog & OS Platform Guides Sync Rule (MANDATORY)
+## OS Platform Guides Sync Rule (MANDATORY)
 
-Every code, config, component, dependency, API, UI, or runtime change made after Phase 5 (fixes, UI tweaks, new endpoints, behavior changes, new binaries/packages) MUST update **all three** GSD documents in the same turn/commit:
-1. `.gsd/POST_PHASE_5_CHANGES.md` — commit hash, files, why, and any Phase 6 installer implications.
-2. `.gsd/LINUX_GUIDE.md` — keep Linux setup, paths, dependencies, components matrix, features, env vars, testing notes, and the Section 7 Linux Change History current.
-3. `.gsd/WINDOWS_GUIDE.md` — keep Windows setup, paths, dependencies, components matrix, features, env vars, testing notes, and the Section 7 Windows Change History current.
+Every code, config, component, dependency, API, UI, or runtime change (fixes, UI tweaks, new endpoints, behavior changes, new binaries/packages) MUST update **both** OS platform guides in the same turn/commit:
+1. `.gsd/LINUX_GUIDE.md` — keep Linux setup, paths, dependencies, components matrix, features, env vars, testing notes, and the Section 8 Linux Change History current.
+2. `.gsd/WINDOWS_GUIDE.md` — keep Windows setup, paths, dependencies, components matrix, features, env vars, testing notes, and the Section 7 Windows Change History current.
 
-Phase 6 reads all three files (plus `.gsd/LINUX_VERIFICATION.md`). Never finish a change without updating them.
+Update `.gsd/DEBUG.md` when resolving cross-OS bugs. Phase 6 reads both OS guides plus `.gsd/LINUX_VERIFICATION.md`. Never finish a change without updating them.

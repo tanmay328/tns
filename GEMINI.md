@@ -15,7 +15,7 @@ This file provides Antigravity integration for the **TNS Surveillance (Native Wi
 ### Mandatory Session Start & GSD Utilization
 
 Before editing code, configuring the environment, or planning work in this workspace:
-1. Read `.gsd/STATE.md` and `.gsd/POST_PHASE_5_CHANGES.md` to stay aligned with current phase, decisions, and recent changes.
+1. Read `.gsd/STATE.md` to stay aligned with current phase, decisions, and blockers.
 2. Read the host OS platform guide:
    - **Linux:** `.gsd/LINUX_GUIDE.md` and `.gsd/LINUX_VERIFICATION.md`
    - **Windows:** `.gsd/WINDOWS_GUIDE.md`

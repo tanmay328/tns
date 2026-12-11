@@ -1,23 +1,24 @@
 ---
 milestone: v1.0-native
 version: 1.0.0
-updated: 2026-12-09T07:32:00Z
+updated: 2026-12-11T10:55:00+05:30
 ---
 
 # Roadmap
 
-> **Current Phase:** 5.9 - Multi-Channel NVR Scalability, Option C View-First Smart Idle & Resource Optimization
-> **Status:** planned (Option C: KVMS Pro On-Demand + View-First Smart Idle + Everything Off by Default)
+> **Current Position:** Phase 5.9 Complete -> Ready for **Phase 5.10** (Recording Audit & Fixes) -> **Phase 5.11** (Granular RBAC) -> **Linux Gate** -> **Phase 6** (Electron Offline Installers)
 
 ## Must-Haves (from SPEC)
 
-- [ ] Backend completely rebranded from `Viseron`/`viseron` to `TNS`/`tns` (package, CLI, symbols, env vars, logs, DB, services)
-- [ ] Frontend completely rebranded to **"TNS Surveillance"** with `assets/tns-logo.png` replacing all Viseron logos/icons
-- [ ] TNS runs natively on Windows 10/11 and Ubuntu Linux without Docker, s6-overlay, or Nginx
-- [ ] All 25 backend components (24 user-facing + `data_stream`) and 8 domains remain functional natively and appear in the **TNS Surveillance** Web UI (`Components` page)
-- [ ] Native Tornado webserver serves built React UI and authenticated `/live` WebSocket proxy to `go2rtc` on port `8888`
-- [ ] Native PostgreSQL & `go2rtc` lifecycle management works cleanly on Windows and Ubuntu
-- [ ] Turnkey installers built for Windows and Ubuntu Linux (`TNS Surveillance`)
+- [x] Backend completely rebranded from `Viseron`/`viseron` to `TNS`/`tns` (package, CLI, symbols, env vars, logs, DB, services)
+- [x] Frontend completely rebranded to **"TNS Surveillance"** with `assets/tns-logo.png` replacing all Viseron logos/icons
+- [x] TNS runs natively on Windows 10/11 and Ubuntu Linux without Docker, s6-overlay, or Nginx
+- [x] All 25 backend components (24 user-facing + `data_stream`) and 8 domains remain functional natively and appear in the **TNS Surveillance** Web UI (`Components` page)
+- [x] Native Tornado webserver serves built React UI and authenticated `/live` WebSocket proxy to `go2rtc` on port `8888`
+- [x] Native PostgreSQL (`55432`) & `go2rtc` (`1984`) lifecycle management works cleanly on Windows and Ubuntu
+- [ ] All 7 recording modes, hourly compaction, retention cleanup, and playback/timeline verified end-to-end (`Phase 5.10`)
+- [ ] Granular per-user RBAC permissions enforced across API, WebSockets, and UI (`Phase 5.11`)
+- [ ] Turnkey 100% offline Electron installers built for Windows (`.exe`) and Ubuntu Linux (`.deb`/`.AppImage`) (`Phase 6`)
 
 ---
 
@@ -163,16 +164,32 @@ updated: 2026-12-09T07:32:00Z
 
 ---
 
-### Phase 6: Windows & Ubuntu Linux Installers
+### Phase 5.10: End-to-End Recording Pipeline Audit & Fixes
 **Status:** ⬜ Not Started
-**Objective:** Build reproducible, turnkey native installers for Windows (`TNS-Surveillance-Setup.exe` via Inno Setup + PowerShell bootstrapper + `TNS` Windows Service/launcher) and Ubuntu Linux (`tns-surveillance.deb` / `install.sh` + `tns.service` `systemd` units + `tns` system user), bundling or provisioning Python runtime, PostgreSQL, FFmpeg, go2rtc, and built UI.
-**Depends on:** Phase 3, Phase 4, Phase 5
-**Requirements:** REQ-13, REQ-14
+**Objective:** Audit and resolve all recording, compaction, retention, playback, and idle wake-up issues across all 7 recording modes (`off`, `motion_only`, `continuous_only`, `continuous_motion`, `ai_yolo`, `continuous_ai`, `motion_ai_hybrid`), FFmpeg/fragmenter/hourly `.mp4` compactor (`hourly_compactor.py`), disk-quota & age cleanup (`check_tier.py`), `Events`/`Timeline`/continuous playback, format transcoding (`copy`, `mp4`, `h265`, `h265_plus`), and Option C View-First Smart Idle wake/sleep transitions, while keeping **View-First Smart Idle (`Off` by default)** for fresh installs.
+**Depends on:** Phase 5.9
+**Requirements:** REQ-19, DECISION-009
+
+---
+
+### Phase 5.11: Granular Per-User Role-Based Access Control (RBAC)
+**Status:** ⬜ Not Started
+**Objective:** Keep the 3 fixed base roles (`admin` / Super Admin, `write` / Live View + Playback, `read` / Live View Only) as presets and add customizable per-user permission checkboxes (`live_view`, `ptz_control`, `playback`, `download_recordings`, `delete_recordings`, `manual_recording`, `manage_cameras`, `view_logs_health`, `recording_settings`, `admin_system`) scoped strictly to `assigned_cameras`, enforced uniformly across backend REST/WebSocket handlers, `ApproveRequestDialog`, `Users.tsx`, `Drawer.tsx`, and page/action guards, while protecting Super Admin from self-lockout.
+**Depends on:** Phase 5.10
+**Requirements:** REQ-20, DECISION-010
+
+---
+
+### Phase 6: Electron Desktop App & 100% Offline Windows / Ubuntu Installers
+**Status:** ⬜ Not Started
+**Objective:** After passing the Ubuntu Linux verification gate (`.gsd/LINUX_VERIFICATION.md`), package TNS Surveillance into an **Electron (`electron-builder`) desktop app** with system tray and Electron-managed backend supervision (`TNS_NO_SUPERVISOR=1`, graceful `SIGINT`/`SIGTERM` shutdown of FFmpeg/`go2rtc`/PostgreSQL `55432` on quit), producing **100% offline self-contained installers** for Windows (`TNS-Surveillance-Setup.exe` via NSIS) and Ubuntu Linux (`tns-surveillance.deb` / `.AppImage`) bundling portable Python 3.12, full CUDA PyTorch wheels (with CPU fallback), pre-cached `yolov8n.pt`, PostgreSQL 16, FFmpeg/FFprobe (`libx264`+`libx265`), `go2rtc`, and rebuilt `viseron/frontend/dist/`.
+**Depends on:** Phase 5.11, `.gsd/LINUX_VERIFICATION.md`
+**Requirements:** REQ-13, REQ-14, DECISION-011
 
 **Plans:**
-- [ ] Plan 6.1: Shared native build & packaging pipeline (Python wheelhouse/venv + frontend dist + binary manifest)
-- [ ] Plan 6.2: Windows installer (`installers/windows/` — Inno Setup + PowerShell service/tray setup + uninstaller)
-- [ ] Plan 6.3: Ubuntu Linux installer (`installers/ubuntu/` — `.deb` / `install.sh` + `systemd` units + PostgreSQL/FFmpeg/go2rtc setup)
+- [ ] Plan 6.1: Electron shell, system tray & cross-platform backend supervisor + offline runtime bundle builder (Python 3.12 + CUDA PyTorch + `yolov8n.pt` + PG 16 + FFmpeg + `go2rtc` + `frontend/dist`)
+- [ ] Plan 6.2: Windows offline Electron installer (`installers/windows/` / `electron-builder` NSIS `.exe`) + fresh-machine verification
+- [ ] Plan 6.3: Ubuntu Linux offline Electron installer (`installers/ubuntu/` / `electron-builder` `.deb` & `.AppImage`) + fresh-machine verification
 
 ---
 
@@ -190,6 +207,8 @@ updated: 2026-12-09T07:32:00Z
 | 5.7 | ✅ | 4/4 | 100% |
 | 5.8 | ✅ | 3/3 | 100% |
 | 5.9 | ✅ | 4/4 | 100% |
+| 5.10 | ⬜ | 0/TBD | 0% |
+| 5.11 | ⬜ | 0/TBD | 0% |
 | 6 | ⬜ | 0/3 | 0% |
 
 ---
@@ -208,4 +227,6 @@ updated: 2026-12-09T07:32:00Z
 | 5.7 | 2026-12-08 | 2026-12-08 | — |
 | 5.8 | 2026-12-09 | 2026-12-09 | — |
 | 5.9 | 2026-12-09 | 2026-12-10 | — |
+| 5.10 | — | — | — |
+| 5.11 | — | — | — |
 | 6 | — | — | — |

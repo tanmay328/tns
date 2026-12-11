@@ -6,13 +6,19 @@ import { useCameraUptime } from "hooks/UseCameraUptime";
 interface CameraUptimeProps {
   cameraIdentifier: string;
   isConnected: boolean;
+  connectedSince?: number | null;
 }
 
 export function CameraUptime({
   cameraIdentifier,
   isConnected,
+  connectedSince,
 }: CameraUptimeProps) {
-  const { uptime } = useCameraUptime(cameraIdentifier, isConnected);
+  const { uptime } = useCameraUptime(
+    cameraIdentifier,
+    isConnected,
+    connectedSince,
+  );
 
   // Force "Offline" display when disconnected regardless of uptime value
   const displayText = isConnected ? uptime : "Offline";

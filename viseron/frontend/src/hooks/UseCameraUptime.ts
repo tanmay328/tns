@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useReducer } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
 
 interface UptimeData {
   connectedSince: number | null;
@@ -14,13 +14,32 @@ interface UptimeState {
 type UptimeAction =
   | { type: "CONNECT"; timestamp: number }
   | { type: "DISCONNECT" }
-  | { type: "UPDATE_UPTIME"; uptime: string }
-  | { type: "RESTORE"; timestamp: number };
+  | { type: "UPDATE_UPTIME"; uptime: string };
+
+const LEGACY_STORAGE_PREFIX = "camera_uptime_";
+
+function removeLegacyStoredUptime(storageKey: string): void {
+  try {
+    localStorage.removeItem(storageKey);
+  } catch {
+    // Ignore storage access errors in restricted environments
+  }
+}
+
+function resolveConnectedSinceMs(connectedSince?: number | null): number | null {
+  if (
+    typeof connectedSince === "number" &&
+    Number.isFinite(connectedSince) &&
+    connectedSince > 0
+  ) {
+    return Math.round(connectedSince * 1000);
+  }
+  return null;
+}
 
 function uptimeReducer(state: UptimeState, action: UptimeAction): UptimeState {
   switch (action.type) {
     case "CONNECT":
-    case "RESTORE":
       return {
         ...state,
         connectedSince: action.timestamp,
@@ -44,38 +63,40 @@ function uptimeReducer(state: UptimeState, action: UptimeAction): UptimeState {
 export function useCameraUptime(
   cameraIdentifier: string,
   isConnected: boolean,
+  serverConnectedSince?: number | null,
 ): UptimeData {
-  const storageKey = useMemo(
-    () => `camera_uptime_${cameraIdentifier}`,
+  const legacyStorageKey = useMemo(
+    () => `${LEGACY_STORAGE_PREFIX}${cameraIdentifier}`,
     [cameraIdentifier],
   );
+  const connectedSinceRef = useRef<number | null>(null);
 
   const [state, dispatch] = useReducer(uptimeReducer, {
     connectedSince: null,
     uptime: "--:--:--",
   });
 
-  // Handle connection state changes
+  // Derive uptime start from authoritative backend timestamp (never restore stale localStorage)
   useEffect(() => {
-    if (isConnected) {
-      const stored = localStorage.getItem(storageKey);
-      if (stored) {
-        dispatch({ type: "RESTORE", timestamp: parseInt(stored, 10) });
-      } else {
-        const now = Date.now();
-        localStorage.setItem(storageKey, now.toString());
-        dispatch({ type: "CONNECT", timestamp: now });
-      }
-    } else {
-      localStorage.removeItem(storageKey);
+    removeLegacyStoredUptime(legacyStorageKey);
+
+    if (!isConnected) {
+      connectedSinceRef.current = null;
       dispatch({ type: "DISCONNECT" });
+      return;
     }
-  }, [isConnected, storageKey]);
+
+    const serverTimestampMs = resolveConnectedSinceMs(serverConnectedSince);
+    const nextTimestamp =
+      serverTimestampMs ?? connectedSinceRef.current ?? Date.now();
+    connectedSinceRef.current = nextTimestamp;
+    dispatch({ type: "CONNECT", timestamp: nextTimestamp });
+  }, [isConnected, legacyStorageKey, serverConnectedSince]);
 
   // Format uptime display
   const formatUptime = useCallback((startTime: number): string => {
     const now = Date.now();
-    const diff = now - startTime;
+    const diff = Math.max(0, now - startTime);
 
     const seconds = Math.floor(diff / 1000);
     const minutes = Math.floor(seconds / 60);
