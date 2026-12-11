@@ -18,8 +18,10 @@ from tns.helpers.onvif_discovery import (
     OnvifAuthError,
     OnvifConnectionError,
     OnvifDiscoveryError,
+    collect_configured_camera_hosts,
     discover_onvif_devices,
     enable_onvif_for_existing_cameras,
+    parse_discovery_subnets,
     parse_onvif_port,
     probe_onvif_profiles,
 )
@@ -66,6 +68,8 @@ DISCOVER_ONVIF_SCHEMA = vol.Schema(
         ),
         vol.Optional("search"): vol.Maybe(str),
         vol.Optional("interface"): vol.Maybe(str),
+        vol.Optional("subnets"): vol.Maybe(vol.Any([str], str)),
+        vol.Optional("hint_hosts"): vol.Maybe(vol.Any([str], str)),
     }
 )
 
@@ -159,7 +163,7 @@ class OnvifAPIHandler(BaseAPIHandler):
         )
 
     async def discover(self) -> None:
-        """Discover ONVIF devices on the LAN using WS-Discovery."""
+        """Discover ONVIF devices via multicast WS-Discovery and subnet scan."""
         ok, body, reason = self._parse_optional_json_body(DISCOVER_ONVIF_SCHEMA)
         if not ok:
             self.response_error(HTTPStatus.BAD_REQUEST, reason=reason or "Invalid body")
@@ -168,6 +172,36 @@ class OnvifAPIHandler(BaseAPIHandler):
         timeout = float(body.get("timeout", _DEFAULT_DISCOVER_TIMEOUT))
         search = (body.get("search") or "").strip() or None
         interface = (body.get("interface") or "").strip() or None
+        raw_subnets = body.get("subnets")
+        raw_hint_hosts = body.get("hint_hosts")
+
+        if raw_subnets is not None:
+            try:
+                parse_discovery_subnets(raw_subnets)
+            except ValueError as error:
+                self.response_error(HTTPStatus.BAD_REQUEST, reason=str(error))
+                return
+
+        merged_hints: list[str] = []
+        if raw_hint_hosts:
+            raw_list = (
+                [raw_hint_hosts]
+                if isinstance(raw_hint_hosts, str)
+                else list(raw_hint_hosts)
+            )
+            for item in raw_list:
+                cleaned = str(item or "").strip()
+                if cleaned and cleaned not in merged_hints:
+                    merged_hints.append(cleaned)
+        for cfg_host in collect_configured_camera_hosts(CONFIG_PATH):
+            if cfg_host not in merged_hints:
+                merged_hints.append(cfg_host)
+
+        extra_kwargs: dict[str, Any] = {}
+        if raw_subnets:
+            extra_kwargs["subnets"] = raw_subnets
+        if merged_hints:
+            extra_kwargs["hint_hosts"] = merged_hints
 
         try:
             devices = await self.run_in_executor(
@@ -175,8 +209,12 @@ class OnvifAPIHandler(BaseAPIHandler):
                     timeout=timeout,
                     interface=interface,
                     search=search,
+                    **extra_kwargs,
                 )
             )
+        except ValueError as error:
+            self.response_error(HTTPStatus.BAD_REQUEST, reason=str(error))
+            return
         except OnvifDiscoveryError as error:
             LOGGER.warning("ONVIF discovery unavailable or failed: %s", error)
             await self._send_error_payload(
