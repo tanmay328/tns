@@ -7,7 +7,11 @@ import logging
 import math
 import os
 import shutil
+import threading
+import time
+import weakref
 from abc import ABC, abstractmethod
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from time import sleep
 from typing import TYPE_CHECKING, Any, TypedDict
@@ -15,6 +19,7 @@ from typing import TYPE_CHECKING, Any, TypedDict
 import cv2
 from sqlalchemy import delete, func, insert, select, update
 
+from tns.components.data_stream import COMPONENT as DATA_STREAM_COMPONENT
 from tns.components.storage.const import (
     COMPONENT as STORAGE_COMPONENT,
     TIER_CATEGORY_RECORDER,
@@ -24,7 +29,7 @@ from tns.components.storage.const import (
 )
 from tns.components.storage.models import Files, Recordings
 from tns.components.storage.queries import get_recording_fragments
-from tns.const import CAMERA_SEGMENT_DURATION
+from tns.const import CAMERA_SEGMENT_DURATION, TNS_SIGNAL_SHUTDOWN
 from tns.domains.camera.fragmenter import Fragment
 from tns.domains.camera.hourly_compactor import HOURLY_FILENAME_RE
 from tns.domains.camera.schedule import resolve_timezone
@@ -76,6 +81,225 @@ LOGGER = logging.getLogger(__name__)
 INIT_SEGMENT_FILENAME = "init.mp4"
 IN_PROGRESS_GRACE_SECONDS = 120
 ZERO_UTC_OFFSET = datetime.timedelta(0)
+THUMBNAIL_MAX_WIDTH = 640
+THUMBNAIL_JPEG_QUALITY = 82
+THUMBNAIL_EXECUTOR_MAX_WORKERS = 2
+
+_THUMBNAIL_EXECUTOR_LOCK = threading.Lock()
+_THUMBNAIL_EXECUTOR: ThreadPoolExecutor | None = None
+_THUMBNAIL_FUTURES_LOCK = threading.Lock()
+_THUMBNAIL_FUTURES: set[Future[Any]] = set()
+_LATEST_THUMBNAIL_LOCK = threading.Lock()
+_LATEST_THUMBNAIL_PENDING: dict[str, tuple[str, np.ndarray]] = {}
+_LATEST_THUMBNAIL_IN_FLIGHT: set[str] = set()
+_SHUTDOWN_HOOK_VIS: weakref.WeakSet[Any] = weakref.WeakSet()
+
+
+def _get_thumbnail_executor() -> ThreadPoolExecutor:
+    """Return the lazily initialized shared thumbnail ThreadPoolExecutor."""
+    global _THUMBNAIL_EXECUTOR  # noqa: PLW0603
+    if _THUMBNAIL_EXECUTOR is None:
+        with _THUMBNAIL_EXECUTOR_LOCK:
+            if _THUMBNAIL_EXECUTOR is None:
+                _THUMBNAIL_EXECUTOR = ThreadPoolExecutor(
+                    max_workers=THUMBNAIL_EXECUTOR_MAX_WORKERS,
+                    thread_name_prefix="tns_thumbnail",
+                )
+    return _THUMBNAIL_EXECUTOR
+
+
+def shutdown_thumbnail_executor(wait: bool = False) -> None:
+    """Shut down the shared thumbnail executor cleanly."""
+    global _THUMBNAIL_EXECUTOR  # noqa: PLW0603
+    with _THUMBNAIL_EXECUTOR_LOCK:
+        executor = _THUMBNAIL_EXECUTOR
+        _THUMBNAIL_EXECUTOR = None
+    with _LATEST_THUMBNAIL_LOCK:
+        _LATEST_THUMBNAIL_PENDING.clear()
+        _LATEST_THUMBNAIL_IN_FLIGHT.clear()
+    if executor is not None:
+        executor.shutdown(wait=wait)
+
+
+def drain_thumbnail_futures(timeout: float = 5.0) -> None:
+    """Wait until all queued thumbnail writes complete or timeout expires."""
+    deadline = time.monotonic() + max(0.0, timeout)
+    while True:
+        with _THUMBNAIL_FUTURES_LOCK:
+            for done_future in [f for f in _THUMBNAIL_FUTURES if f.done()]:
+                _THUMBNAIL_FUTURES.discard(done_future)
+            pending = list(_THUMBNAIL_FUTURES)
+        if not pending:
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        wait(pending, timeout=remaining)
+
+
+def _submit_thumbnail_future(
+    fn: Callable[..., Any], *args: Any
+) -> Future[Any] | None:
+    """Submit a task to the shared thumbnail executor and track its future."""
+    executor = _get_thumbnail_executor()
+    try:
+        future = executor.submit(fn, *args)
+    except RuntimeError:
+        return None
+    with _THUMBNAIL_FUTURES_LOCK:
+        _THUMBNAIL_FUTURES.add(future)
+
+    def _cleanup(done: Future[Any]) -> None:
+        with _THUMBNAIL_FUTURES_LOCK:
+            _THUMBNAIL_FUTURES.discard(done)
+
+    future.add_done_callback(_cleanup)
+    return future
+
+
+def _has_relative_coords(obj: Any) -> bool:
+    """Return True if detected object has numeric relative bounding box coordinates."""
+    return all(
+        isinstance(getattr(obj, attr, None), (int, float))
+        and not isinstance(getattr(obj, attr, None), bool)
+        for attr in ("rel_x1", "rel_y1", "rel_x2", "rel_y2")
+    )
+
+
+def _prepare_thumbnail_frame(
+    frame: np.ndarray, objects: Sequence[DetectedObject] | None
+) -> np.ndarray:
+    """Downscale frame proportionally to <=640px wide and draw legible object boxes."""
+    height, width = frame.shape[:2]
+    if width > THUMBNAIL_MAX_WIDTH:
+        scale = THUMBNAIL_MAX_WIDTH / float(width)
+        target_width = THUMBNAIL_MAX_WIDTH
+        target_height = max(1, int(round(height * scale)))
+        prepared = cv2.resize(
+            frame,
+            (target_width, target_height),
+            interpolation=cv2.INTER_AREA,
+        )
+    else:
+        target_width = width
+        target_height = height
+        prepared = frame
+
+    if objects:
+        object_list = list(objects)
+        if all(_has_relative_coords(obj) for obj in object_list):
+            draw_objects(
+                prepared,
+                object_list,
+                resolution=(target_width, target_height),
+            )
+        else:
+            draw_objects(prepared, object_list)
+
+    return prepared
+
+
+def _write_jpeg_atomic(
+    path: str, frame: np.ndarray, logger: logging.Logger
+) -> bool:
+    """Atomically write JPEG at quality 82 via .tmp.<tid>.jpg staging rename."""
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp_path = f"{path}.tmp.{threading.get_ident()}.jpg"
+    try:
+        saved = cv2.imwrite(
+            tmp_path,
+            frame,
+            [int(cv2.IMWRITE_JPEG_QUALITY), THUMBNAIL_JPEG_QUALITY],
+        )
+        if not saved:
+            logger.error(f"Failed saving thumbnail {path} to disk")
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+            return False
+        os.replace(tmp_path, path)
+    except Exception as err:  # pylint: disable=broad-except # noqa: BLE001
+        logger.error(f"Failed saving thumbnail {path} to disk: {err}")
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+        return False
+    return True
+
+
+def _drain_latest_thumbnail(camera_identifier: str, logger: logging.Logger) -> None:
+    """Drain coalesced latest_thumbnail.jpg updates single-flight per camera."""
+    while True:
+        with _LATEST_THUMBNAIL_LOCK:
+            pending = _LATEST_THUMBNAIL_PENDING.pop(camera_identifier, None)
+            if pending is None:
+                _LATEST_THUMBNAIL_IN_FLIGHT.discard(camera_identifier)
+                return
+        latest_path, frame = pending
+        try:
+            _write_jpeg_atomic(latest_path, frame, logger)
+        except Exception:  # pylint: disable=broad-except # noqa: BLE001
+            logger.exception("Unexpected error writing latest_thumbnail.jpg")
+
+
+def _enqueue_latest_thumbnail(
+    camera_identifier: str,
+    latest_path: str,
+    frame: np.ndarray,
+    logger: logging.Logger,
+) -> None:
+    """Coalesce latest_thumbnail.jpg writes single-flight per camera."""
+    should_submit = False
+    with _LATEST_THUMBNAIL_LOCK:
+        _LATEST_THUMBNAIL_PENDING[camera_identifier] = (latest_path, frame)
+        if camera_identifier not in _LATEST_THUMBNAIL_IN_FLIGHT:
+            _LATEST_THUMBNAIL_IN_FLIGHT.add(camera_identifier)
+            should_submit = True
+    if should_submit:
+        future = _submit_thumbnail_future(
+            _drain_latest_thumbnail, camera_identifier, logger
+        )
+        if future is None:
+            with _LATEST_THUMBNAIL_LOCK:
+                _LATEST_THUMBNAIL_IN_FLIGHT.discard(camera_identifier)
+                _LATEST_THUMBNAIL_PENDING.pop(camera_identifier, None)
+
+
+def _write_thumbnail_from_cache(
+    camera_identifier: str,
+    thumbnail_path: str,
+    latest_path: str | None,
+    cached_snapshot_path: str,
+    objects: list[DetectedObject],
+    logger: logging.Logger,
+) -> None:
+    """Read cached latest_snapshot.jpg off-thread and write downscaled thumbnail."""
+    if not os.path.exists(cached_snapshot_path):
+        return
+    cached_frame = cv2.imread(cached_snapshot_path)
+    if cached_frame is None or cached_frame.size == 0:
+        return
+    prepared = _prepare_thumbnail_frame(cached_frame, objects)
+    _write_jpeg_atomic(thumbnail_path, prepared, logger)
+    if latest_path is None:
+        return
+    run_inline = False
+    with _LATEST_THUMBNAIL_LOCK:
+        if (
+            camera_identifier not in _LATEST_THUMBNAIL_PENDING
+            and camera_identifier not in _LATEST_THUMBNAIL_IN_FLIGHT
+        ):
+            _LATEST_THUMBNAIL_IN_FLIGHT.add(camera_identifier)
+            _LATEST_THUMBNAIL_PENDING[camera_identifier] = (latest_path, prepared)
+            run_inline = True
+    if run_inline:
+        _drain_latest_thumbnail(camera_identifier, logger)
 
 
 class RecordingDict(TypedDict):
@@ -305,15 +529,17 @@ class AbstractRecorder(ABC, RecorderBase):
 
         self.is_recording = False
         self._active_recording: Recording | None = None
+        self._last_closed_recording: Recording | None = None
 
         create_directory(self._camera.event_clips_folder)
         create_directory(self._camera.segments_folder)
         create_directory(self._camera.temp_segments_folder)
         create_directory(self._camera.thumbnails_folder)
 
+        self._recorder_sensor = RecorderBinarySensor(vis, self._camera)
         vis.add_entity(
             component,
-            RecorderBinarySensor(vis, self._camera),
+            self._recorder_sensor,
             DOMAIN,
             camera.identifier,
         )
@@ -322,6 +548,29 @@ class AbstractRecorder(ABC, RecorderBase):
             ThumbnailImage(vis, self._camera),
             DOMAIN,
             camera.identifier,
+        )
+        if DATA_STREAM_COMPONENT in vis.data and vis not in _SHUTDOWN_HOOK_VIS:
+            _SHUTDOWN_HOOK_VIS.add(vis)
+            vis.register_signal_handler(
+                TNS_SIGNAL_SHUTDOWN, shutdown_thumbnail_executor
+            )
+
+    def _save_thumbnail_to_disk(self) -> bool:
+        """Return whether latest_thumbnail.jpg should be saved to disk."""
+        recorder_cfg = self._config[CONFIG_RECORDER]
+        if not recorder_cfg:
+            return False
+        thumbnail_cfg = (
+            recorder_cfg.get(CONFIG_THUMBNAIL)
+            if isinstance(recorder_cfg, dict)
+            else recorder_cfg[CONFIG_THUMBNAIL]
+        )
+        if not thumbnail_cfg:
+            return False
+        return bool(
+            thumbnail_cfg.get(CONFIG_SAVE_TO_DISK, False)
+            if isinstance(thumbnail_cfg, dict)
+            else thumbnail_cfg[CONFIG_SAVE_TO_DISK]
         )
 
     def as_dict(self) -> dict[str, dict[int, RecordingDict]]:
@@ -334,31 +583,34 @@ class AbstractRecorder(ABC, RecorderBase):
         frame: np.ndarray,
         objects: list[DetectedObject],
     ) -> tuple[np.ndarray, str]:
-        """Create thumbnails, sent to MQTT and/or saved to disk based on config."""
+        """Prepare <=640px thumbnail and enqueue atomic off-thread disk writes."""
         self._logger.debug(f"Saving thumbnail in {self._camera.thumbnails_folder}")
         thumbnail_name = f"{recording_id}.jpg"
         thumbnail_path = os.path.join(self._camera.thumbnails_folder, thumbnail_name)
 
-        if objects:
-            draw_objects(
-                frame,
-                objects,
-            )
-        if not cv2.imwrite(thumbnail_path, frame, [int(cv2.IMWRITE_JPEG_QUALITY), 100]):
-            self._logger.error(f"Failed saving thumbnail {thumbnail_path} to disk")
+        prepared = _prepare_thumbnail_frame(frame, objects)
+        _submit_thumbnail_future(
+            _write_jpeg_atomic,
+            thumbnail_path,
+            prepared,
+            self._logger,
+        )
 
-        if self._config[CONFIG_RECORDER][CONFIG_THUMBNAIL][CONFIG_SAVE_TO_DISK]:
-            if not cv2.imwrite(
-                os.path.join(self._camera.thumbnails_folder, "latest_thumbnail.jpg"),
-                frame,
-                [int(cv2.IMWRITE_JPEG_QUALITY), 100],
-            ):
-                self._logger.error("Failed saving latest_thumbnail.jpg to disk")
-        return frame, thumbnail_path
+        if self._save_thumbnail_to_disk():
+            latest_path = os.path.join(
+                self._camera.thumbnails_folder, "latest_thumbnail.jpg"
+            )
+            _enqueue_latest_thumbnail(
+                self._camera.identifier,
+                latest_path,
+                prepared,
+                self._logger,
+            )
+        return prepared, thumbnail_path
 
     def start(
         self,
-        shared_frame: SharedFrame,
+        shared_frame: SharedFrame | None,
         objects_in_fov: list[DetectedObject],
         trigger_type: TriggerTypes,
     ) -> Recording:
@@ -366,6 +618,7 @@ class AbstractRecorder(ABC, RecorderBase):
         self._logger.info("Starting recorder")
         self.is_recording = True
         start_time = utcnow()
+        save_to_disk = self._save_thumbnail_to_disk()
 
         with self._storage.get_session() as session:
             stmt = (
@@ -382,10 +635,8 @@ class AbstractRecorder(ABC, RecorderBase):
             )
             result = session.execute(stmt).scalars()
             recording_id = result.one()
-            thumbnail, thumbnail_path = self.create_thumbnail(
-                recording_id,
-                self._camera.shared_frames.get_decoded_frame_rgb(shared_frame).copy(),
-                objects_in_fov,
+            thumbnail_path = os.path.join(
+                self._camera.thumbnails_folder, f"{recording_id}.jpg"
             )
             stmt2 = (
                 update(Recordings)
@@ -397,6 +648,42 @@ class AbstractRecorder(ABC, RecorderBase):
             session.execute(stmt2)
             session.commit()
 
+        thumbnail: np.ndarray | None = None
+        if shared_frame is not None:
+            decoded_frame = self._camera.shared_frames.get_decoded_frame_rgb(
+                shared_frame
+            ).copy()
+            thumbnail, _ = self.create_thumbnail(
+                recording_id,
+                decoded_frame,
+                objects_in_fov,
+            )
+        else:
+            cached_snapshot_path = (
+                self._camera.get_cached_snapshot_path()
+                if hasattr(self._camera, "get_cached_snapshot_path")
+                else None
+            )
+            if isinstance(cached_snapshot_path, (str, os.PathLike)):
+                cached_path_str = os.fspath(cached_snapshot_path)
+                if cached_path_str:
+                    latest_path = (
+                        os.path.join(
+                            self._camera.thumbnails_folder, "latest_thumbnail.jpg"
+                        )
+                        if save_to_disk
+                        else None
+                    )
+                    _submit_thumbnail_future(
+                        _write_thumbnail_from_cache,
+                        self._camera.identifier,
+                        thumbnail_path,
+                        latest_path,
+                        cached_path_str,
+                        list(objects_in_fov) if objects_in_fov else [],
+                        self._logger,
+                    )
+
         recording = Recording(
             id=recording_id,
             start_time=start_time,
@@ -405,11 +692,7 @@ class AbstractRecorder(ABC, RecorderBase):
             end_timestamp=None,
             date=start_time.date().isoformat(),
             thumbnail=thumbnail,
-            thumbnail_path=(
-                thumbnail_path
-                if self._config[CONFIG_RECORDER][CONFIG_THUMBNAIL][CONFIG_SAVE_TO_DISK]
-                else None
-            ),
+            thumbnail_path=thumbnail_path if save_to_disk else None,
             clip_path=None,
             objects=objects_in_fov,
             trigger_type=trigger_type,
@@ -417,6 +700,7 @@ class AbstractRecorder(ABC, RecorderBase):
 
         self._start(recording, shared_frame, objects_in_fov)
         self._active_recording = recording
+        self._last_closed_recording = None
         self._vis.dispatch_event(
             EVENT_RECORDER_START.format(camera_identifier=self._camera.identifier),
             EventRecorderData(
@@ -430,10 +714,70 @@ class AbstractRecorder(ABC, RecorderBase):
     def _start(
         self,
         recording: Recording,
-        shared_frame: SharedFrame,
+        shared_frame: SharedFrame | None,
         objects_in_fov: list[DetectedObject],
     ):
         """Start the recorder."""
+
+    def extend_or_reopen_recording(self, recording_id: int) -> bool:
+        """Clear end_time on a just-closed Recordings row and restore active state."""
+        with self._storage.get_session() as session:
+            stmt = (
+                update(Recordings)
+                .where(
+                    Recordings.id == recording_id,
+                    Recordings.camera_identifier == self._camera.identifier,
+                )
+                .values(end_time=None)
+                .returning(
+                    Recordings.id,
+                    Recordings.start_time,
+                    Recordings.thumbnail_path,
+                    Recordings.clip_path,
+                    Recordings.trigger_type,
+                )
+            )
+            row = session.execute(stmt).first()
+            if row is None:
+                session.rollback()
+                return False
+            session.commit()
+
+        if (
+            self._last_closed_recording is not None
+            and self._last_closed_recording.id == recording_id
+        ):
+            reopened = self._last_closed_recording
+            reopened.end_time = None
+            reopened.end_timestamp = None
+            self._last_closed_recording = None
+        else:
+            start_time = row.start_time
+            if start_time.tzinfo is None:
+                start_time = start_time.replace(tzinfo=datetime.timezone.utc)
+            reopened = Recording(
+                id=row.id,
+                start_time=start_time,
+                start_timestamp=start_time.timestamp(),
+                end_time=None,
+                end_timestamp=None,
+                date=start_time.date().isoformat(),
+                thumbnail=None,
+                thumbnail_path=(
+                    row.thumbnail_path if self._save_thumbnail_to_disk() else None
+                ),
+                clip_path=row.clip_path,
+                objects=[],
+                trigger_type=row.trigger_type,
+            )
+
+        self._active_recording = reopened
+        self.is_recording = True
+        if self._recorder_sensor.entity_id is not None:
+            self._recorder_sensor._recording = reopened  # noqa: SLF001
+            self._recorder_sensor._recording_active = True  # noqa: SLF001
+            self._recorder_sensor.set_state()
+        return True
 
     def stop(self, recording: Recording | None) -> None:
         """Stop recording."""
@@ -458,6 +802,7 @@ class AbstractRecorder(ABC, RecorderBase):
             session.commit()
 
         self._stop(recording)
+        self._last_closed_recording = recording
         self._active_recording = None
         self._vis.dispatch_event(
             EVENT_RECORDER_STOP.format(camera_identifier=self._camera.identifier),
