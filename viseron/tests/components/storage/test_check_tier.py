@@ -608,7 +608,14 @@ class TestGetContinuousFilesToMove:
     def _files(self, *entries: tuple[int, int, datetime.datetime]) -> np.ndarray:
         return np.array(
             [
-                (id_, size, int(ts.timestamp()), f"/test/{id_}.m4s", "/test/")
+                (
+                    id_,
+                    size,
+                    int(ts.timestamp()),
+                    f"/test/{id_}.m4s",
+                    "/test/",
+                    float(CAMERA_SEGMENT_DURATION),
+                )
                 for id_, size, ts in entries
             ],
             dtype=FILES_DTYPE,
@@ -1372,22 +1379,24 @@ class TestCheckTierIntegration(BaseTestWithRecordings):
         )
         files_data = np.array(
             [
-                (1, 50, base_ts + 5, "/store/segments/cam1/1001.mp4", "/store"),
-                (2, 50, base_ts + 10, "/store/segments/cam1/1002.m4s", "/store"),
+                (1, 50, base_ts + 5, "/store/segments/cam1/1001.mp4", "/store", 5.0),
+                (2, 50, base_ts + 10, "/store/segments/cam1/1002.m4s", "/store", 5.0),
                 (
                     3,
                     50,
                     base_ts + 15,
                     r"C:\TNS\data\segments\cam1\1003.mp4",
                     r"C:\TNS\data",
+                    5.0,
                 ),
-                (4, 10, base_ts + 1, "/store/segments/cam1/init.mp4", "/store"),
+                (4, 10, base_ts + 1, "/store/segments/cam1/init.mp4", "/store", 5.0),
                 (
                     5,
                     10,
                     base_ts + 2,
                     r"C:\TNS\data\segments\cam1\init.mp4",
                     r"C:\TNS\data",
+                    5.0,
                 ),
                 (
                     6,
@@ -1395,8 +1404,16 @@ class TestCheckTierIntegration(BaseTestWithRecordings):
                     base_ts + 20,
                     "/store/event_clips/cam1/2026-12-07/event.mp4",
                     "/store",
+                    5.0,
                 ),
-                (7, 20, base_ts + 22, "/store/thumbnails/cam1/1.jpg", "/store"),
+                (
+                    7,
+                    20,
+                    base_ts + 22,
+                    "/store/thumbnails/cam1/1.jpg",
+                    "/store",
+                    5.0,
+                ),
             ],
             dtype=FILES_DTYPE,
         )
