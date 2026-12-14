@@ -18,6 +18,7 @@ from tns.components.storage.models import TriggerTypes
 from tns.domain_registry import DomainState
 from tns.domains.camera import EventFrameBytesData
 from tns.domains.camera.const import (
+    CONFIG_CONTINUOUS_RECORDING,
     CONFIG_RECORDER,
     CONFIG_SCHEDULE_CONTINUOUS,
     CONFIG_SCHEDULE_EVENTS,
@@ -71,6 +72,7 @@ def configure_camera_for_recording_tests(
     idle_timeout: int = 2,
 ) -> None:
     """Prep camera for recording tests."""
+    camera.config[CONFIG_RECORDER][CONFIG_CONTINUOUS_RECORDING] = False
     camera.is_recording = False
     camera.recorder.idle_timeout = idle_timeout
     camera.recorder.max_recording_time_exceeded = False

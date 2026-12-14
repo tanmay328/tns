@@ -22,9 +22,12 @@ from tns.components.nvr.toggle import ManualRecordingToggle
 from tns.components.storage.models import TriggerTypes
 from tns.const import TNS_SIGNAL_SHUTDOWN
 from tns.domains.camera.const import (
+    CONFIG_CONTINUOUS_RECORDING,
+    CONFIG_CREATE_EVENT_CLIP,
     CONFIG_RECORDER,
     CONFIG_SCHEDULE,
     CONFIG_SCHEDULE_EVENTS,
+    DEFAULT_MAX_RECORDING_TIME,
     DOMAIN as CAMERA_DOMAIN,
 )
 from tns.domains.camera.schedule import resolve_timezone, schedule_active
@@ -60,7 +63,7 @@ if TYPE_CHECKING:
 
     from tns import TNS
     from tns.domains.camera import AbstractCamera, EventFrameBytesData
-    from tns.domains.camera.recorder import ManualRecording
+    from tns.domains.camera.recorder import ManualRecording, Recording
     from tns.domains.camera.shared_frames import SharedFrame
     from tns.domains.motion_detector import AbstractMotionDetector, Contours
     from tns.domains.object_detector import AbstractObjectDetector
@@ -70,6 +73,15 @@ if TYPE_CHECKING:
     from tns.helpers.filter import Filter
 
 LOGGER = logging.getLogger(__name__)
+CONTINUOUS_EVENT_IDLE_FLOOR_SECONDS = 20
+CONTINUOUS_EVENT_REOPEN_WINDOW_SECONDS = 15
+
+
+def _ensure_utc(value: datetime.datetime) -> datetime.datetime:
+    """Normalize a naive or aware datetime into UTC."""
+    if value.tzinfo is None:
+        return value.replace(tzinfo=datetime.timezone.utc)
+    return value.astimezone(datetime.timezone.utc)
 
 
 def setup(vis: TNS, config: dict[str, Any], identifier: str) -> bool:
@@ -282,6 +294,8 @@ class NVR(AbstractNVR):
         self._woke_for_manual_recording = False
         self._kill_received = False
         self._operation_state: OperationState | None = None
+        self._last_closed_recording: Recording | None = None
+        self._last_closed_at: datetime.datetime | None = None
 
         self._frame_scanners: dict[str, FrameIntervalCalculator] = {}
         self._current_frame_scanners: dict[str, FrameIntervalCalculator] = {}
@@ -397,8 +411,9 @@ class NVR(AbstractNVR):
 
         self.calculate_output_fps(list(self._frame_scanners.values()))
 
+        self._operation_state_sensor = OperationStateSensor(vis, self)
         vis.add_entity(
-            COMPONENT, OperationStateSensor(vis, self), DOMAIN, self._camera.identifier
+            COMPONENT, self._operation_state_sensor, DOMAIN, self._camera.identifier
         )
         vis.add_entity(
             COMPONENT, ManualRecordingToggle(vis, self), DOMAIN, self._camera.identifier
@@ -474,7 +489,13 @@ class NVR(AbstractNVR):
         ):
             operation_state = OperationState.SCANNING_FOR_MOTION
 
+        previous_state = self._operation_state
         self.operation_state = operation_state
+        if (
+            previous_state == operation_state
+            and isinstance(self._operation_state_sensor, OperationStateSensor)
+        ):
+            self._operation_state_sensor.flush_if_due()
 
     def check_intervals(self, shared_frame: SharedFrame) -> None:
         """Check all registered frame intervals."""
@@ -819,18 +840,72 @@ class NVR(AbstractNVR):
             self._logger.debug("Not recording, pausing object detector")
             self._frame_scanners[OBJECT_DETECTOR].scan = False
 
+    def _continuous_event_coalescing_enabled(self) -> bool:
+        """Return True when continuous recording uses virtual event timeline tags."""
+        camera_config = getattr(self._camera, "config", None)
+        if not isinstance(camera_config, dict):
+            return False
+        recorder_cfg = camera_config.get(CONFIG_RECORDER, {})
+        if not isinstance(recorder_cfg, dict):
+            return False
+        return bool(recorder_cfg.get(CONFIG_CONTINUOUS_RECORDING)) and not bool(
+            recorder_cfg.get(CONFIG_CREATE_EVENT_CLIP)
+        )
+
     def start_recorder(
         self, shared_frame: SharedFrame, trigger_type: TriggerTypes
     ) -> None:
         """Start recorder."""
-        if self._stop_recorder_at and self._stop_recorder_at < utcnow():
+        now = utcnow()
+        if self._stop_recorder_at and self._stop_recorder_at < now:
             self._stop_recorder_at = None
 
-        self._camera.start_recorder(
-            shared_frame,
-            self._object_detector.objects_in_fov if self._object_detector else None,
-            trigger_type,
-        )
+        reopened = False
+        if (
+            self._continuous_event_coalescing_enabled()
+            and trigger_type in (TriggerTypes.MOTION, TriggerTypes.OBJECT)
+            and self._last_closed_recording is not None
+            and self._last_closed_at is not None
+        ):
+            closed_rec = self._last_closed_recording
+            closed_rec_id = getattr(closed_rec, "id", None)
+            if isinstance(closed_rec_id, int) and not isinstance(closed_rec_id, bool):
+                since_closed = (
+                    _ensure_utc(now) - _ensure_utc(self._last_closed_at)
+                ).total_seconds()
+                total_duration = (
+                    _ensure_utc(now) - _ensure_utc(closed_rec.start_time)
+                ).total_seconds()
+                raw_max_time = getattr(
+                    self._camera.recorder,
+                    "max_recording_time",
+                    DEFAULT_MAX_RECORDING_TIME,
+                )
+                max_rec_time = (
+                    float(raw_max_time)
+                    if isinstance(raw_max_time, (int, float))
+                    and not isinstance(raw_max_time, bool)
+                    else float(DEFAULT_MAX_RECORDING_TIME)
+                )
+                if (
+                    0 <= since_closed <= CONTINUOUS_EVENT_REOPEN_WINDOW_SECONDS
+                    and closed_rec.trigger_type == trigger_type
+                    and total_duration < max_rec_time
+                    and hasattr(self._camera.recorder, "extend_or_reopen_recording")
+                ):
+                    reopened = bool(
+                        self._camera.recorder.extend_or_reopen_recording(closed_rec_id)
+                    )
+
+        self._last_closed_recording = None
+        self._last_closed_at = None
+
+        if not reopened:
+            self._camera.start_recorder(
+                shared_frame,
+                self._object_detector.objects_in_fov if self._object_detector else None,
+                trigger_type,
+            )
 
         if (
             self._motion_detector
@@ -847,7 +922,20 @@ class NVR(AbstractNVR):
         def _stop() -> None:
             self._stop_recorder_at = None
             self._seconds_left = 0
+            closing_recording = self._camera.recorder.active_recording
             self._camera.stop_recorder()
+            if (
+                not force
+                and self._continuous_event_coalescing_enabled()
+                and closing_recording is not None
+                and getattr(closing_recording, "trigger_type", None)
+                in (TriggerTypes.MOTION, TriggerTypes.OBJECT)
+            ):
+                self._last_closed_recording = closing_recording
+                self._last_closed_at = utcnow()
+            else:
+                self._last_closed_recording = None
+                self._last_closed_at = None
             if self._woke_for_manual_recording and not self._start_manual_recording:
                 self._manual_recording = None
                 self._return_to_view_first_idle()
@@ -857,8 +945,11 @@ class NVR(AbstractNVR):
             return
 
         if not self._stop_recorder_at:
+            idle_timeout = self._camera.recorder.idle_timeout
+            if self._continuous_event_coalescing_enabled():
+                idle_timeout = max(idle_timeout, CONTINUOUS_EVENT_IDLE_FLOOR_SECONDS)
             self._stop_recorder_at = utcnow() + datetime.timedelta(
-                seconds=self._camera.recorder.idle_timeout
+                seconds=idle_timeout
             )
 
         if self._stop_recorder_at:
@@ -866,7 +957,7 @@ class NVR(AbstractNVR):
                 round((self._stop_recorder_at - utcnow()).total_seconds()), 0
             )
             if seconds_left != self._seconds_left:
-                self._logger.info(f"Stopping recording in: {seconds_left}s")
+                self._logger.debug(f"Stopping recording in: {seconds_left}s")
                 self._seconds_left = seconds_left
 
         if utcnow() >= self._stop_recorder_at:
