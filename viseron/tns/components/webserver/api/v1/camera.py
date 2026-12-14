@@ -249,6 +249,16 @@ class CameraAPIHandler(BaseAPIHandler):
                 jpg = await self.run_in_executor(self._snapshot_from_url, camera)
             else:
                 jpg = await self.run_in_executor(self._snapshot_from_memory, camera)
+                if jpg is None and getattr(camera, "is_recording_only", False) is True:
+                    jpg = await self.run_in_executor(
+                        self._load_cached_snapshot, camera, camera_identifier
+                    )
+                    if jpg is None:
+                        self.response_error(
+                            HTTPStatus.NOT_FOUND,
+                            reason="No cached snapshot available",
+                        )
+                        return
         except Exception:  # pylint: disable=broad-except
             LOGGER.exception(
                 f"Error fetching camera snapshot for camera {camera_identifier}"

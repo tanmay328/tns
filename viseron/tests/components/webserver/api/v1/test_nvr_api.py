@@ -241,6 +241,9 @@ def test_add_nvr_channels_to_config_bulk_writes_and_skips_duplicates(tmp_path) -
     assert loaded["go2rtc"]["streams"]["hik_nvr_ch3"] == [
         "rtsp://admin:Pass%40123@192.168.1.100:554/Streaming/Channels/301"
     ]
+    assert loaded["go2rtc"]["streams"]["hik_nvr_ch3__sub"] == [
+        "rtsp://admin:Pass%40123@192.168.1.100:554/Streaming/Channels/302"
+    ]
     assert "hik_nvr_ch2" in loaded["nvr"]
     assert "hik_nvr_ch3" in loaded["nvr"]
     assert loaded["onvif"]["cameras"]["hik_nvr_ch2"] == {

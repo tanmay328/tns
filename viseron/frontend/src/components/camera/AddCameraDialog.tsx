@@ -44,6 +44,7 @@ import {
   useFetchOnvifProfiles,
 } from "lib/api/onvif";
 import { useRecordingSettings } from "lib/api/recording";
+import { inferSubstreamPath } from "lib/streamUtils";
 
 interface AddCameraDialogProps {
   open: boolean;
@@ -165,7 +166,10 @@ export function AddCameraDialog({
   const [streamFormat, setStreamFormat] =
     useState<AddCameraPayload["stream_format"]>("rtsp");
   const [path, setPath] = useState("/video/live?channel=1&subtype=0");
-  const [substreamPath, setSubstreamPath] = useState("");
+  const [substreamPath, setSubstreamPath] = useState(
+    "/video/live?channel=1&subtype=1",
+  );
+  const [substreamEditedManually, setSubstreamEditedManually] = useState(false);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -366,7 +370,8 @@ export function AddCameraDialog({
     setPort("554");
     setStreamFormat("rtsp");
     setPath("/video/live?channel=1&subtype=0");
-    setSubstreamPath("");
+    setSubstreamPath("/video/live?channel=1&subtype=1");
+    setSubstreamEditedManually(false);
     setUsername("");
     setPassword("");
     setShowPassword(false);
@@ -1125,7 +1130,13 @@ export function AddCameraDialog({
                       label="Stream Path"
                       placeholder="/video/live?channel=2&subtype=0"
                       value={path}
-                      onChange={(e) => setPath(e.target.value)}
+                      onChange={(e) => {
+                        const nextPath = e.target.value;
+                        setPath(nextPath);
+                        if (!substreamEditedManually) {
+                          setSubstreamPath(inferSubstreamPath(nextPath));
+                        }
+                      }}
                       fullWidth
                       required
                       size="small"
@@ -1138,10 +1149,13 @@ export function AddCameraDialog({
                       label="Substream Path (Optional)"
                       placeholder="/video/live?channel=2&subtype=1"
                       value={substreamPath}
-                      onChange={(e) => setSubstreamPath(e.target.value)}
+                      onChange={(e) => {
+                        setSubstreamEditedManually(true);
+                        setSubstreamPath(e.target.value);
+                      }}
                       fullWidth
                       size="small"
-                      helperText="Optional low-res stream for detection & multi-camera performance"
+                      helperText="Auto-filled for Auto SD/HD Live Grid & low-CPU detection (clear if single-stream camera)"
                     />
                   </Grid>
                 </>

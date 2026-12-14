@@ -7,6 +7,7 @@ import Typography from "@mui/material/Typography";
 import { useTheme } from "@mui/material/styles";
 import { memo, useMemo, useRef, useState } from "react";
 
+import { type CustomGridPlayerSlotMeta } from "components/player/grid/CustomGridLayout";
 import * as types from "lib/types";
 
 export interface SurveillanceGridMatrixProps {
@@ -15,6 +16,7 @@ export interface SurveillanceGridMatrixProps {
   renderPlayer: (
     camera: types.Camera | types.FailedCamera,
     playerRef: React.RefObject<any>,
+    slotMeta?: CustomGridPlayerSlotMeta,
   ) => React.ReactElement;
   onEmptySlotClick?: (slotIndex: number) => void;
   onAddCamera?: () => void;
@@ -45,6 +47,7 @@ const MatrixSlotItem = memo(
     renderPlayer: (
       camera: types.Camera | types.FailedCamera,
       playerRef: React.RefObject<any>,
+      slotMeta?: CustomGridPlayerSlotMeta,
     ) => React.ReactElement;
     onEmptySlotClick?: (slotIndex: number) => void;
     onAddCamera?: () => void;
@@ -77,7 +80,7 @@ const MatrixSlotItem = memo(
             },
           }}
         >
-          {renderPlayer(camera, playerRef)}
+          {renderPlayer(camera, playerRef, { slotIndex })}
         </Box>
       );
     }

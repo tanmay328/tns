@@ -272,6 +272,7 @@ export interface Camera {
   connected_since?: number | null;
   view_first_idle?: boolean;
   live_stream_available: boolean;
+  live_substream_available?: boolean;
   is_recording: boolean;
   is_manual_recording: boolean;
   ptz_support?: string | null;
@@ -299,6 +300,7 @@ export interface FailedCamera {
     height: number;
   };
   live_stream_available: boolean;
+  live_substream_available?: boolean;
   error: string;
   retrying: boolean;
   failed: true;

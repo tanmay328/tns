@@ -8,7 +8,10 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from tns.components.go2rtc import CONFIG_SCHEMA, setup
+from tns.components.ffmpeg.const import CONFIG_STREAM_FORMAT
+from tns.components.ffmpeg.stream import Stream
+from tns.components.go2rtc import CONFIG_SCHEMA, Go2RTC, setup
+from tns.components.go2rtc.const import ENV_GO2RTC_RESTREAM
 from tns.components.onvif.utils import extract_rtsp_from_go2rtc
 from tns.helpers.config_validation import validate_config
 
@@ -37,3 +40,84 @@ def test_onvif_stream_lookup(
     ):
         assert setup(vis, validate_config(CONFIG_SCHEMA, {"go2rtc": options}))
     assert extract_rtsp_from_go2rtc(camera) == expected
+
+
+def test_go2rtc_restream_rtsp_url_resolution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Go2RTC exposes local RTSP restream URLs only when safe and running."""
+    vis = Mock(data={})
+    options = {
+        "streams": {
+            "cam1": ["rtsp://192.168.1.10:554/stream1"],
+            "cam1__sub": ["rtsp://192.168.1.10:554/stream2"],
+            "loop_cam": ["rtsp://127.0.0.1:8554/loop_cam"],
+        }
+    }
+    with (
+        patch("tns.components.go2rtc.GO2RTC_CONFIG", str(tmp_path / "go2rtc.yaml")),
+        patch("tns.components.go2rtc.Go2RTC.restart"),
+    ):
+        go2rtc = Go2RTC(vis, {"go2rtc": options})
+
+    # Not running yet -> None
+    assert go2rtc.get_restream_rtsp_url("cam1") is None
+
+    # Running subprocess -> returns local RTSP restream URL
+    fake_proc = Mock()
+    fake_proc.poll.return_value = None
+    go2rtc._process = fake_proc  # pylint: disable=protected-access
+    assert go2rtc.get_restream_rtsp_url("cam1") == "rtsp://127.0.0.1:8554/cam1"
+    assert (
+        go2rtc.get_restream_rtsp_url("cam1__sub")
+        == "rtsp://127.0.0.1:8554/cam1__sub"
+    )
+    # Unknown stream and loopback stream are rejected
+    assert go2rtc.get_restream_rtsp_url("missing") is None
+    assert go2rtc.get_restream_rtsp_url("loop_cam") is None
+
+    # Explicit env opt-out disables restreaming
+    monkeypatch.setenv(ENV_GO2RTC_RESTREAM, "false")
+    assert go2rtc.get_restream_rtsp_url("cam1") is None
+    monkeypatch.delenv(ENV_GO2RTC_RESTREAM, raising=False)
+
+    # Custom rtsp.listen port is honored, and empty listen disables it
+    go2rtc._config["go2rtc"]["rtsp"] = {"listen": ":9554"}  # pylint: disable=protected-access
+    assert go2rtc.get_restream_rtsp_url("cam1") == "rtsp://127.0.0.1:9554/cam1"
+    go2rtc._config["go2rtc"]["rtsp"] = {"listen": ""}  # pylint: disable=protected-access
+    assert go2rtc.get_restream_rtsp_url("cam1") is None
+
+
+def test_ffmpeg_stream_prefers_local_go2rtc_restream() -> None:
+    """FFmpeg Stream routes RTSP inputs through local go2rtc restream when active."""
+    go2rtc_mock = Mock()
+    go2rtc_mock.get_restream_rtsp_url.side_effect = (
+        lambda name: f"rtsp://127.0.0.1:8554/{name}"
+    )
+    vis = Mock(data={"go2rtc": go2rtc_mock})
+
+    stream = Stream.__new__(Stream)
+    stream._vis = vis  # pylint: disable=protected-access
+    stream._camera = Mock(_vis=vis)  # pylint: disable=protected-access
+    stream._camera_identifier = "nvr_ch1"  # pylint: disable=protected-access
+    stream._logger = Mock()  # pylint: disable=protected-access
+
+    assert (
+        stream._resolve_go2rtc_restream_url(  # pylint: disable=protected-access
+            {CONFIG_STREAM_FORMAT: "rtsp"}, is_substream=False
+        )
+        == "rtsp://127.0.0.1:8554/nvr_ch1"
+    )
+    assert (
+        stream._resolve_go2rtc_restream_url(  # pylint: disable=protected-access
+            {CONFIG_STREAM_FORMAT: "rtsp"}, is_substream=True
+        )
+        == "rtsp://127.0.0.1:8554/nvr_ch1__sub"
+    )
+    # Non-RTSP formats stay direct
+    assert (
+        stream._resolve_go2rtc_restream_url(  # pylint: disable=protected-access
+            {CONFIG_STREAM_FORMAT: "mjpeg"}, is_substream=False
+        )
+        is None
+    )

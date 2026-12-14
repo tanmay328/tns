@@ -25,6 +25,7 @@ const Settings = lazy(() => import("pages/settings"));
 const RecordingSettings = lazy(
   () => import("pages/settings/RecordingSettings"),
 );
+const StreamEncoder = lazy(() => import("pages/settings/StreamEncoder"));
 const Health = lazy(() => import("pages/settings/Health"));
 const SystemEvents = lazy(() => import("pages/settings/SystemEvents"));
 const Users = lazy(() => import("pages/settings/Users"));
@@ -120,6 +121,10 @@ function App() {
                 {
                   path: "/settings/recording",
                   element: <RecordingSettings />,
+                },
+                {
+                  path: "/settings/stream-encoder",
+                  element: <StreamEncoder />,
                 },
                 {
                   path: "/settings/users",

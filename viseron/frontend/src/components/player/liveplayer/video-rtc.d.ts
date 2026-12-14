@@ -1,9 +1,59 @@
+export function isLocalOrPrivateHost(hostname: string): boolean;
+
+export const MSE_MAX_BUFFER_SEC: number;
+export const MSE_KEEP_BUFFER_SEC: number;
+export const MSE_TRIM_INTERVAL_MS: number;
+export const MSE_LIVE_JUMP_GAP_SEC: number;
+export const MSE_LIVE_CATCHUP_TARGET_SEC: number;
+export const MSE_MAX_QUEUE_BYTES: number;
+
+export const LIVE_WATCHDOG_INTERVAL_MS: number;
+export const LIVE_STALL_RECOVERY_MS: number;
+export const LIVE_FEED_TIMEOUT_MS: number;
+export const RECONNECT_MIN_DELAY_MS: number;
+export const RECONNECT_MAX_DELAY_MS: number;
+
+export function computeReconnectDelayMs(
+  attempt?: number,
+  elapsedMs?: number,
+): number;
+
+export interface LiveMsePlaybackAction {
+  jumpToTime: number | null;
+  targetPlaybackRate: number;
+  lagSec: number;
+}
+
+export interface MseTrimRange {
+  removeStart: number;
+  removeEnd: number;
+  seekRangeStart: number;
+}
+
+export function computeLiveMsePlaybackAction(
+  currentTime: number,
+  start: number,
+  end: number,
+  paused?: boolean,
+): LiveMsePlaybackAction;
+
+export function computeMseTrimRange(
+  start0: number,
+  end: number,
+  currentTime: number,
+  lastTrimTs: number,
+  nowTs: number,
+  force?: boolean,
+): MseTrimRange | null;
+
 export class VideoRTC extends HTMLElement {
   state: string;
 
   pcState: number;
 
   video: HTMLVideoElement | null;
+
+  mode: string;
 
   src: string;
 
@@ -30,4 +80,6 @@ export class VideoRTC extends HTMLElement {
   onclose(): any;
 
   onpcvideo(ev: Event): void;
+
+  reconnect(): void;
 }

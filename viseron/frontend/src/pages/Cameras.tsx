@@ -2,14 +2,11 @@ import {
   Add,
   DataBase,
   Renew,
-  SettingsAdjust,
   TrashCan,
   Video,
 } from "@carbon/icons-react";
-import Alert from "@mui/material/Alert";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
-import CircularProgress from "@mui/material/CircularProgress";
 import Container from "@mui/material/Container";
 import Dialog from "@mui/material/Dialog";
 import DialogActions from "@mui/material/DialogActions";
@@ -20,7 +17,6 @@ import Grid from "@mui/material/Grid";
 import Grow from "@mui/material/Grow";
 import Paper from "@mui/material/Paper";
 import Stack from "@mui/material/Stack";
-import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
 import { useMemo, useState } from "react";
 import {
@@ -46,7 +42,6 @@ import {
   useRemoveCameras,
   useRetryAllCameras,
 } from "lib/api/cameras";
-import { extractOnvifErrorMessage, useEnableOnvifAll } from "lib/api/onvif";
 import { objHasValues } from "lib/helpers";
 
 function Cameras() {
@@ -58,13 +53,8 @@ function Cameras() {
   const [addDialogOpen, setAddDialogOpen] = useState(false);
   const [addNvrDialogOpen, setAddNvrDialogOpen] = useState(false);
   const [removeAllDialogOpen, setRemoveAllDialogOpen] = useState(false);
-  const [onvifFeedback, setOnvifFeedback] = useState<{
-    severity: "success" | "info" | "warning" | "error";
-    message: string;
-  } | null>(null);
   const retryAllCameras = useRetryAllCameras();
   const removeCameras = useRemoveCameras();
-  const enableOnvifAll = useEnableOnvifAll();
   const sourceFilter = useSourceFilterStore((state) => state.sourceFilter);
   const setSourceFilter = useSourceFilterStore(
     (state) => state.setSourceFilter,
@@ -120,66 +110,6 @@ function Cameras() {
     removeCameras.mutate(sectionCameraIds, {
       onSuccess: () => setRemoveAllDialogOpen(false),
     });
-  };
-
-  const handleEnableOnvifAll = async () => {
-    setOnvifFeedback(null);
-    try {
-      const res = await enableOnvifAll.mutateAsync({ probe_ports: true });
-      const addedCount = res.added.length;
-      const skippedCount = res.skipped.length;
-      const failedCount = res.failed.length;
-      const failedSummary = res.failed
-        .map((item) => {
-          const cam = item.camera_id || item.identifier || "unknown";
-          const detail = item.error || item.reason;
-          return detail ? `${cam}: ${detail}` : cam;
-        })
-        .join("; ");
-
-      if (addedCount > 0) {
-        const parts = [
-          `Enabled ONVIF on ${addedCount} camera${addedCount === 1 ? "" : "s"}`,
-        ];
-        if (skippedCount > 0) {
-          parts.push(`(${skippedCount} already configured)`);
-        }
-        if (failedCount > 0) {
-          parts.push(`— ${failedCount} failed: ${failedSummary}`);
-        }
-        setOnvifFeedback({
-          severity: failedCount > 0 ? "warning" : "success",
-          message: parts.join(" "),
-        });
-      } else if (failedCount > 0) {
-        const parts = [
-          `Could not enable ONVIF on ${failedCount} camera${failedCount === 1 ? "" : "s"}`,
-        ];
-        if (skippedCount > 0) {
-          parts.push(`(${skippedCount} already configured)`);
-        }
-        if (failedSummary) {
-          parts.push(`— ${failedSummary}`);
-        }
-        setOnvifFeedback({
-          severity: "warning",
-          message: parts.join(" "),
-        });
-      } else {
-        setOnvifFeedback({
-          severity: "info",
-          message: `No new cameras needed ONVIF (${skippedCount || res.total_configured} already configured)`,
-        });
-      }
-    } catch (error) {
-      setOnvifFeedback({
-        severity: "error",
-        message: extractOnvifErrorMessage(
-          error,
-          "Failed to enable ONVIF on existing cameras",
-        ),
-      });
-    }
   };
 
   const mainContent = !hasAnyCameras ? (
@@ -246,28 +176,6 @@ function Cameras() {
             {showNotificationsButton ? <AllCamerasNotificationsButton /> : null}
             {canManageCameras ? (
               <>
-                <Tooltip title="Enable ONVIF on existing cameras">
-                  <span>
-                    <Button
-                      variant="outlined"
-                      size="small"
-                      data-testid="enable-onvif-all-button"
-                      startIcon={
-                        enableOnvifAll.isPending ? (
-                          <CircularProgress size={14} />
-                        ) : (
-                          <SettingsAdjust size={16} />
-                        )
-                      }
-                      disabled={enableOnvifAll.isPending}
-                      onClick={handleEnableOnvifAll}
-                    >
-                      {enableOnvifAll.isPending
-                        ? "Enabling ONVIF..."
-                        : "Enable ONVIF"}
-                    </Button>
-                  </span>
-                </Tooltip>
                 <Button
                   variant="outlined"
                   size="small"
@@ -299,16 +207,6 @@ function Cameras() {
           </Stack>
         )}
       </Box>
-      {onvifFeedback ? (
-        <Alert
-          severity={onvifFeedback.severity}
-          onClose={() => setOnvifFeedback(null)}
-          data-testid="enable-onvif-feedback"
-          sx={{ mb: 1.5 }}
-        >
-          {onvifFeedback.message}
-        </Alert>
-      ) : null}
       {hasVisibleCameras ? (
         <>
           <Grid container direction="row" spacing={1}>

@@ -108,6 +108,9 @@ def test_add_camera_to_config_writes_ffmpeg_nvr_motion_yolo_go2rtc(tmp_path) -> 
     assert loaded["go2rtc"]["streams"]["camera_2"] == [
         "rtsp://admin:Tnspl%402026@192.168.11.24:554/video/live?channel=2&subtype=0"
     ]
+    assert loaded["go2rtc"]["streams"]["camera_2__sub"] == [
+        "rtsp://admin:Tnspl%402026@192.168.11.24:554/video/live?channel=2&subtype=1"
+    ]
     assert loaded["onvif"]["cameras"]["camera_2"] == {
         "port": 8899,
         "username": "admin",

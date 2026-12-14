@@ -270,6 +270,24 @@ def startup_chores(get_session: Callable[[], Session]) -> None:
         )
         session.execute(stmt)
         session.commit()
+    with get_session() as session:
+        bind = session.get_bind()
+        dialect_name = getattr(getattr(bind, "dialect", None), "name", "")
+        if dialect_name == "postgresql":
+            session.execute(
+                text(
+                    "DO $$ BEGIN "
+                    "IF EXISTS ("
+                    "  SELECT 1 FROM information_schema.columns "
+                    "  WHERE table_name = 'files' AND column_name = 'size' "
+                    "  AND data_type = 'integer'"
+                    ") THEN "
+                    "  ALTER TABLE files ALTER COLUMN size TYPE BIGINT; "
+                    "END IF; "
+                    "END $$;"
+                )
+            )
+            session.commit()
 
 
 class Storage:

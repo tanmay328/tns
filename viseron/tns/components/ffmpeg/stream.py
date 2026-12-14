@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from functools import cache
 from typing import TYPE_CHECKING, Any
 
+from tns.components.go2rtc.const import COMPONENT as GO2RTC_COMPONENT
 from tns.const import (
     CAMERA_SEGMENT_DURATION,
     ENV_CUDA_SUPPORTED,
@@ -22,6 +23,7 @@ from tns.const import (
 from tns.domains.camera.const import DEFAULT_OUTPUT_FPS
 from tns.exceptions import FFprobeError, FFprobeTimeout, StreamInformationError
 from tns.helpers import escape_string
+from tns.helpers.go2rtc_streams import make_substream_id
 from tns.helpers.logs import LogPipe, UnhelpfullLogFilter
 from tns.helpers.platform import (
     find_ffmpeg_binary,
@@ -85,6 +87,7 @@ from .const import (
 )
 
 if TYPE_CHECKING:
+    from tns import TNS
     from tns.components.ffmpeg.camera import Camera
 
 
@@ -148,6 +151,7 @@ class Stream:
         camera_identifier: str,
         attempt: int = 1,
         lazy_probe: bool = False,
+        vis: TNS | None = None,
     ) -> None:
         self._logger = logging.getLogger(__name__ + "." + camera_identifier)
         self._logger.addFilter(
@@ -162,6 +166,7 @@ class Stream:
         self._camera_identifier = camera_identifier
 
         self._camera: Camera = camera
+        self._vis: TNS | None = vis
 
         self._ffmpeg_pipe: FFmpegPipe | None = None
         self._ffmpeg_backend = os.getenv(ENV_FFMPEG_BACKEND)
@@ -659,6 +664,35 @@ class Stream:
             ]
         return []
 
+    def _resolve_go2rtc_restream_url(
+        self, stream_config: dict[str, Any], *, is_substream: bool = False
+    ) -> str | None:
+        """Return local go2rtc RTSP restream URL when available for this stream."""
+        if stream_config.get(CONFIG_STREAM_FORMAT) != "rtsp":
+            return None
+        vis = self._vis or getattr(self._camera, "_vis", None)
+        vis_data = getattr(vis, "data", None)
+        if not isinstance(vis_data, dict):
+            return None
+        go2rtc = vis_data.get(GO2RTC_COMPONENT)
+        getter = getattr(go2rtc, "get_restream_rtsp_url", None)
+        if not callable(getter):
+            return None
+        stream_name = (
+            make_substream_id(self._camera_identifier)
+            if is_substream
+            else self._camera_identifier
+        )
+        restream_url = getter(stream_name)
+        if isinstance(restream_url, str) and restream_url:
+            self._logger.debug(
+                "Using local go2rtc RTSP restream for %s: %s",
+                stream_name,
+                restream_url,
+            )
+            return restream_url
+        return None
+
     def build_segment_command(self) -> list[str]:
         """Return command for writing segments only from main stream.
 
@@ -667,8 +701,12 @@ class Stream:
         if self._config[CONFIG_RAW_COMMAND]:
             return self._config[CONFIG_RAW_COMMAND].split(" ")
 
+        main_url = (
+            self._resolve_go2rtc_restream_url(self._config, is_substream=False)
+            or self._mainstream.url
+        )
         stream_input_command = self.stream_command(
-            self._config, self._mainstream.codec, self._mainstream.url
+            self._config, self._mainstream.codec, main_url
         )
         return (
             [self.executable_for_command(self.segments_alias)]
@@ -688,10 +726,16 @@ class Stream:
                         "raw_command is unsupported with jetson_orin_r39"
                     )
                 return self._config[CONFIG_SUBSTREAM][CONFIG_RAW_COMMAND].split(" ")
+            sub_url = (
+                self._resolve_go2rtc_restream_url(
+                    self._substream.config, is_substream=True
+                )
+                or self._substream.url
+            )
             stream_input_command = self.stream_command(
                 self._substream.config,
                 self._substream.codec,
-                self._substream.url,
+                sub_url,
             )
             camera_segment_args = []
         else:
@@ -701,10 +745,16 @@ class Stream:
                         "raw_command is unsupported with jetson_orin_r39"
                     )
                 return self._config[CONFIG_RAW_COMMAND].split(" ")
+            main_url = (
+                self._resolve_go2rtc_restream_url(
+                    self._mainstream.config, is_substream=False
+                )
+                or self._mainstream.url
+            )
             stream_input_command = self.stream_command(
                 self._mainstream.config,
                 self._mainstream.codec,
-                self._mainstream.url,
+                main_url,
             )
             camera_segment_args = self.segment_args()
 

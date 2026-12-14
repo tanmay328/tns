@@ -170,6 +170,45 @@ _FFMPEG_PIPELINE_DOMAINS: tuple[str, ...] = (
 )
 
 
+def _camera_has_frame_scanner_domain(vis: TNS, identifier: str) -> bool:
+    """Return True if any frame-consuming domain is configured for identifier."""
+    registry = getattr(vis, "domain_registry", None)
+    for domain_name in _FFMPEG_PIPELINE_DOMAINS:
+        if isinstance(registry, DomainRegistry):
+            if registry.is_configured(domain_name, identifier):
+                return True
+        elif registry is not None:
+            is_configured = getattr(registry, "is_configured", None)
+            if (
+                callable(is_configured)
+                and is_configured(domain_name, identifier) is True
+            ):
+                return True
+
+    vis_config = getattr(vis, "config", None)
+    if isinstance(vis_config, dict):
+        for component_cfg in vis_config.values():
+            if not isinstance(component_cfg, dict):
+                continue
+            for domain_name in _FFMPEG_PIPELINE_DOMAINS:
+                domain_cfg = component_cfg.get(domain_name)
+                if not isinstance(domain_cfg, dict):
+                    continue
+                cameras_cfg = domain_cfg.get("cameras")
+                if isinstance(cameras_cfg, dict) and identifier in cameras_cfg:
+                    return True
+    return False
+
+
+def camera_requires_frame_reader(
+    vis: TNS, identifier: str, config: dict[str, Any]
+) -> bool:
+    """Return True if the camera needs raw decoded frames from FFmpeg."""
+    if config.get(CONFIG_RECORD_ONLY):
+        return False
+    return _camera_has_frame_scanner_domain(vis, identifier)
+
+
 def camera_requires_ffmpeg_pipeline(
     vis: TNS, identifier: str, config: dict[str, Any]
 ) -> bool:
@@ -208,18 +247,8 @@ def camera_requires_ffmpeg_pipeline(
     if isinstance(timelapse_tiers, (list, tuple)) and len(timelapse_tiers) > 0:
         return True
 
-    registry = getattr(vis, "domain_registry", None)
-    for domain_name in _FFMPEG_PIPELINE_DOMAINS:
-        if isinstance(registry, DomainRegistry):
-            if registry.is_configured(domain_name, identifier):
-                return True
-        elif registry is not None:
-            is_configured = getattr(registry, "is_configured", None)
-            if (
-                callable(is_configured)
-                and is_configured(domain_name, identifier) is True
-            ):
-                return True
+    if _camera_has_frame_scanner_domain(vis, identifier):
+        return True
 
     vis_config = getattr(vis, "config", None)
     if isinstance(vis_config, dict):
@@ -228,16 +257,6 @@ def camera_requires_ffmpeg_pipeline(
             storage_timelapse = storage_cfg.get("timelapse")
             if storage_timelapse and storage_timelapse is not UNDEFINED:
                 return True
-        for component_cfg in vis_config.values():
-            if not isinstance(component_cfg, dict):
-                continue
-            for domain_name in _FFMPEG_PIPELINE_DOMAINS:
-                domain_cfg = component_cfg.get(domain_name)
-                if not isinstance(domain_cfg, dict):
-                    continue
-                cameras_cfg = domain_cfg.get("cameras")
-                if isinstance(cameras_cfg, dict) and identifier in cameras_cfg:
-                    return True
 
     return False
 
@@ -469,11 +488,17 @@ class Camera(AbstractCamera):
         # FFprobeError/FFprobeTimeout which is caught in setup() and re-raised as
         # DomainNotReady
         self.stream = Stream(
-            config, self, identifier, attempt, lazy_probe=not requires_pipeline
+            config,
+            self,
+            identifier,
+            attempt,
+            lazy_probe=not requires_pipeline,
+            vis=vis,
         )
 
         super().__init__(vis, COMPONENT, config, identifier)
         self._view_first_idle = not requires_pipeline
+        self._woke_from_idle = False
         self._frame_queue: queue.Queue[bytes] = queue.Queue(maxsize=2)
         self._capture_frames = threading.Event()
         self._frame_reader_stop_event = threading.Event()
@@ -578,7 +603,32 @@ class Camera(AbstractCamera):
             register=True,
         )
         self._check_segment_process_thread.start()
+        cache_path = self.get_cached_snapshot_path()
+        if cache_path and os.path.isfile(cache_path):
+            self.still_image_available = True
         self.stream.record_only()
+
+    @property
+    def is_recording_only(self) -> bool:
+        """Return True when recording segments without raw frame decoding."""
+        if self._config.get(CONFIG_RECORD_ONLY):
+            return True
+        if getattr(self, "_woke_from_idle", False):
+            return False
+        vis = getattr(self, "_vis", None)
+        if vis is None:
+            return False
+        return not camera_requires_frame_reader(vis, self._identifier, self._config)
+
+    def enter_view_first_idle(self) -> None:
+        """Reset manual-wake state and enter View-First Smart Idle."""
+        self._woke_from_idle = False
+        super().enter_view_first_idle()
+
+    def wake_from_view_first_idle(self) -> None:
+        """Wake camera from View-First Smart Idle with frame reader for manual clips."""
+        self._woke_from_idle = True
+        super().wake_from_view_first_idle()
 
     def relay_frame(self) -> None:
         """Read from the frame queue and create a SharedFrame."""
@@ -663,7 +713,7 @@ class Camera(AbstractCamera):
             self.output_fps = self.stream.fps
         self._capture_frames.set()
         self._frame_reader_stop_event.clear()
-        if self._config[CONFIG_RECORD_ONLY]:
+        if self.is_recording_only:
             self._start_recording_only()
             return
 
@@ -690,7 +740,7 @@ class Camera(AbstractCamera):
             self._frame_reader.join(timeout=5)
             self._frame_reader = None
 
-        if self._config[CONFIG_RECORD_ONLY] and self._check_segment_process_thread:
+        if self._check_segment_process_thread:
             self._logger.debug("Stopping record-only process")
             self._check_segment_process_thread.stop()
             self._check_segment_process_thread.join(timeout=5)

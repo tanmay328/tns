@@ -70,7 +70,7 @@ def _generate_hls_standalone_segments(
         "-hls_list_size",
         "0",
         "-hls_fmp4_init_filename",
-        "init.mp4",
+        os.path.join(tmp_hls_dir, "init.mp4"),
         "-hls_segment_filename",
         os.path.join(tmp_hls_dir, f"{prefix}_%03d.m4s"),
         "-force_key_frames",
@@ -423,3 +423,49 @@ def test_storage_compact_all_cameras_lock_and_scheduling(
     # Scheduling works with mocked/unstarted scheduler without raising.
     storage._schedule_hourly_compaction()
     assert vis.get_registered_identifiers.call_args[0][0] == CAMERA_DOMAIN
+
+
+def test_find_init_file_checks_hidden_chunks_subdir(tmp_path: Path) -> None:
+    """_find_init_file locates init.mp4 inside .chunks/ as well as root."""
+    from tns.domains.camera.hourly_compactor import _find_init_file  # noqa: PLC0415
+
+    segments_dir = tmp_path / "segments" / "cam1"
+    chunks_dir = segments_dir / ".chunks"
+    chunks_dir.mkdir(parents=True)
+    init_file = chunks_dir / "init.mp4"
+    init_file.write_bytes(b"INIT")
+
+    assert _find_init_file(str(segments_dir), str(segments_dir)) == str(init_file)
+
+
+def test_migrate_legacy_chunks_to_hidden_dir(tmp_path: Path) -> None:
+    """Legacy 5s chunks and init.mp4 move into .chunks/; hourly MP4s stay put."""
+    from tns.domains.camera.hourly_compactor import (  # noqa: PLC0415
+        migrate_legacy_chunks_to_hidden_dir,
+    )
+
+    segments_dir = tmp_path / "segments" / "cam1"
+    segments_dir.mkdir(parents=True)
+    hourly_file = segments_dir / "2026-12-11_16-00.mp4"
+    hourly_file.write_bytes(b"HOURLY")
+    chunk_file = segments_dir / "20261211170003.mp4"
+    chunk_file.write_bytes(b"CHUNK")
+    init_file = segments_dir / "init.mp4"
+    init_file.write_bytes(b"INIT")
+
+    session = MagicMock()
+    session_cm = MagicMock()
+    session_cm.__enter__.return_value = session
+    session_cm.__exit__.return_value = False
+
+    moved = migrate_legacy_chunks_to_hidden_dir(
+        lambda: session_cm, "cam1", str(segments_dir)
+    )
+    assert moved == 2
+    assert hourly_file.is_file()
+    assert not chunk_file.exists()
+    assert not init_file.exists()
+    assert (segments_dir / ".chunks" / "20261211170003.mp4").is_file()
+    assert (segments_dir / ".chunks" / "init.mp4").is_file()
+    assert session.execute.call_count == 2
+    session.commit.assert_called_once()

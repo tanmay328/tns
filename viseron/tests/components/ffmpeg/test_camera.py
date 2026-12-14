@@ -178,3 +178,35 @@ def test_run_frame_reader_thread_drops_on_full_queue() -> None:
     assert frame_queue.get_nowait() == b"old0"
     assert frame_queue.empty()
     mock_pipe_cls.return_value.close.assert_called_once()
+
+
+def test_auto_recording_only_when_no_frame_scanners_configured(
+    camera: Camera,
+) -> None:
+    """Cameras without frame scanners skip frame_reader and use record_only."""
+    mock_vis = MagicMock()
+    mock_vis.domain_registry.is_configured.return_value = False
+    mock_vis.config = {}
+    camera._vis = mock_vis
+    camera._woke_from_idle = False
+
+    assert camera.is_recording_only is True
+    with (
+        patch.object(camera, "_start_recording_only") as mock_rec_only,
+        patch.object(camera, "_create_frame_reader") as mock_reader,
+    ):
+        camera._start_camera()
+    mock_rec_only.assert_called_once_with()
+    mock_reader.assert_not_called()
+
+    # Enabling motion_detector switches back to frame_reader.
+    mock_vis.domain_registry.is_configured.side_effect = (
+        lambda domain, _cid: domain == "motion_detector"
+    )
+    assert camera.is_recording_only is False
+
+    # Waking from View-First Smart Idle (manual recording) uses frame_reader.
+    mock_vis.domain_registry.is_configured.side_effect = None
+    mock_vis.domain_registry.is_configured.return_value = False
+    camera._woke_from_idle = True
+    assert camera.is_recording_only is False

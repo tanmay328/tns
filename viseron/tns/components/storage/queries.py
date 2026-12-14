@@ -8,7 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from sqlalchemy import ColumnElement, and_, desc, distinct, func, or_, select
+from sqlalchemy import ColumnElement, and_, desc, distinct, func, literal, or_, select
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.functions import coalesce
 
@@ -18,7 +18,7 @@ from tns.components.storage.const import (
     TIER_SUBCATEGORY_SEGMENTS,
     TIER_SUBCATEGORY_TIMELAPSE,
 )
-from tns.components.storage.models import Files, Recordings
+from tns.components.storage.models import Files, Recordings, UTCDateTime
 from tns.helpers import utcnow
 
 LOGGER = logging.getLogger(__name__)
@@ -59,7 +59,13 @@ def get_recording_fragments(
                 # Fetch all files that start within the recording
                 Files.orig_ctime.between(
                     Recordings.start_time - datetime.timedelta(seconds=lookback),
-                    coalesce(Recordings.end_time, now if now else utcnow()),
+                    coalesce(
+                        Recordings.end_time,
+                        literal(
+                            now if now else utcnow(),
+                            type_=UTCDateTime(timezone=False),
+                        ),
+                    ),
                 ),
                 # Fetch the first file that starts before the recording but
                 # ends during the recording

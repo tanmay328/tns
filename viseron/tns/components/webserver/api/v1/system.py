@@ -27,6 +27,7 @@ from tns.const import CONFIG_DIR, DEFAULT_PORT, FAILED, LOADED, LOADING
 from tns.domain_registry import DomainState
 from tns.domains.camera.const import DOMAIN as CAMERA_DOMAIN
 from tns.exceptions import DomainNotRegisteredError
+from tns.helpers.go2rtc_streams import make_substream_id, strip_substream_suffix
 
 if TYPE_CHECKING:
     from tns import TNS
@@ -775,6 +776,49 @@ def _resolve_camera_health_status(
     return "offline", False, cam_reconnecting, cam_error
 
 
+def _merge_substream_go2rtc_stats(
+    main_stats: dict[str, Any], sub_stats: dict[str, Any]
+) -> dict[str, Any]:
+    """Roll companion ``<id>__sub`` live stream telemetry into the parent camera."""
+    if not sub_stats.get("stream_registered"):
+        return main_stats
+
+    statuses = {main_stats["producer_status"], sub_stats["producer_status"]}
+    if "connected" in statuses:
+        producer_status = "connected"
+    elif "reconnecting" in statuses:
+        producer_status = "reconnecting"
+    elif "idle" in statuses:
+        producer_status = "idle"
+    else:
+        producer_status = main_stats["producer_status"]
+
+    merged_codecs = list(
+        dict.fromkeys([*main_stats["codecs"], *sub_stats["codecs"]])
+    )
+    return {
+        "stream_registered": (
+            main_stats["stream_registered"] or sub_stats["stream_registered"]
+        ),
+        "consumers": main_stats["consumers"] + sub_stats["consumers"],
+        "active_producers": (
+            main_stats["active_producers"] + sub_stats["active_producers"]
+        ),
+        "configured_producers": max(
+            main_stats["configured_producers"], sub_stats["configured_producers"]
+        ),
+        "producer_status": producer_status,
+        "source_type": main_stats["source_type"] or sub_stats["source_type"],
+        "bytes_recv": main_stats["bytes_recv"] + sub_stats["bytes_recv"],
+        "codecs": merged_codecs,
+        "error": (
+            None
+            if producer_status == "connected"
+            else (main_stats["error"] or sub_stats["error"])
+        ),
+    }
+
+
 def _collect_camera_health(
     vis: TNS | None,
     go2rtc_streams: dict[str, Any] | None,
@@ -789,8 +833,12 @@ def _collect_camera_health(
 
     ordered_ids = list(tns_cameras.keys())
     for stream_id in sorted(streams_map.keys()):
-        if stream_id not in tns_cameras:
-            ordered_ids.append(stream_id)
+        if stream_id in tns_cameras:
+            continue
+        base_id, is_sub = strip_substream_suffix(stream_id)
+        if is_sub and (base_id in tns_cameras or base_id in streams_map):
+            continue
+        ordered_ids.append(stream_id)
 
     if allowed_camera_ids is not None:
         ordered_ids = [cid for cid in ordered_ids if cid in allowed_camera_ids]
@@ -798,7 +846,10 @@ def _collect_camera_health(
     cameras: list[dict[str, Any]] = []
     for identifier in ordered_ids:
         tns_cam = tns_cameras.get(identifier)
-        stream_stats = _parse_go2rtc_stream(streams_map.get(identifier))
+        stream_stats = _merge_substream_go2rtc_stats(
+            _parse_go2rtc_stream(streams_map.get(identifier)),
+            _parse_go2rtc_stream(streams_map.get(make_substream_id(identifier))),
+        )
         status, connected, reconnecting, error = _resolve_camera_health_status(
             tns_cam,
             stream_stats,

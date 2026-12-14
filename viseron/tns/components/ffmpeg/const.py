@@ -24,7 +24,7 @@ DEFAULT_RESTART_DELAY = 5
 MAX_RESTART_DELAY = 60
 
 STREAM_FORMAT_MAP = {
-    "rtsp": {"protocol": "rtsp", "timeout_option": ["-timeout", "5000000"]},
+    "rtsp": {"protocol": "rtsp", "timeout_option": ["-timeout", "15000000"]},
     "rtmp": {"protocol": "rtmp", "timeout_option": ["-rw_timeout", "5000000"]},
     "mjpeg": {"protocol": "http", "timeout_option": ["-timeout", "5000000"]},
 }
@@ -247,9 +247,15 @@ DEFAULT_FFMPEG_RECOVERABLE_ERRORS = [
     "no frame!",
     "decode_slice_header error",
     "failed to delete old segment",
+    "failed to rename file",
     "Could not find ref with POC",
     "Error constructing the frame RPS",
     "First slice in a frame missing",
+    "SEI type 5 size",
+    "PPS id out of range",
+    "Missing reference picture",
+    "reference picture missing during reorder",
+    "bad cseq",
 ]
 DEFAULT_FFPROBE_LOGLEVEL = "error"
 DEFAULT_RAW_COMMAND: Final = None

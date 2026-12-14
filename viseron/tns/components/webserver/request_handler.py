@@ -44,7 +44,7 @@ class TNSRequestHandler(tornado.web.RequestHandler):
         """Initialize request handler."""
         self._vis = vis
         self._webserver = vis.data[COMPONENT]
-        self._storage = vis.data[STORAGE_COMPONENT]
+        self._storage = vis.data.get(STORAGE_COMPONENT)
         self.current_user = None
         self._refresh_token: RefreshToken | None = None
         # Manually set xsrf cookie

@@ -16,8 +16,10 @@ from sqlalchemy.orm import scoped_session, sessionmaker
 from tns.components.storage.const import TIER_SUBCATEGORY_EVENT_CLIPS, get_worker_engine
 from tns.components.storage.models import Files, Recordings
 from tns.const import CAMERA_SEGMENT_DURATION
+from tns.domains.camera.const import CHUNKS_DIR_NAME
 from tns.domains.camera.schedule import schedule_state_changes
 from tns.helpers import utcnow
+from tns.helpers.platform import hide_path
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -918,7 +920,10 @@ def move_file(
     """
     logger.debug("Moving file from %s to %s", src, dst)
     try:
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        dst_dir = os.path.dirname(dst)
+        os.makedirs(dst_dir, exist_ok=True)
+        if os.path.basename(dst_dir) == CHUNKS_DIR_NAME:
+            hide_path(dst_dir)
         shutil.copy(src, dst)
         os.remove(src)
     except FileNotFoundError as error:

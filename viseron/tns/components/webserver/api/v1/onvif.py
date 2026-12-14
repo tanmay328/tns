@@ -25,6 +25,13 @@ from tns.helpers.onvif_discovery import (
     parse_onvif_port,
     probe_onvif_profiles,
 )
+from tns.helpers.onvif_encoder import (
+    apply_onvif_encoder_updates,
+    get_onvif_encoder_configs,
+    list_onvif_devices_from_config,
+    optimize_onvif_substreams,
+    resolve_device_credentials_from_config,
+)
 from tns.reload import reload_config
 
 if TYPE_CHECKING:
@@ -92,6 +99,74 @@ ENABLE_ALL_ONVIF_SCHEMA = vol.Schema(
     }
 )
 
+ONVIF_ENCODERS_GET_SCHEMA = vol.Schema(
+    {
+        vol.Required("host"): vol.All(str, str.strip, vol.Length(min=1, max=255)),
+        vol.Optional("port", default="auto"): vol.Any(int, str, None),
+        vol.Optional("username", default=""): vol.Maybe(str),
+        vol.Optional("password", default=""): vol.Maybe(str),
+        vol.Optional("use_https"): vol.Maybe(bool),
+        vol.Optional("include_options", default=True): bool,
+        vol.Optional("timeout", default=10.0): _timeout_validator(
+            _MIN_TIMEOUT, _MAX_PROFILES_TIMEOUT
+        ),
+    }
+)
+
+ONVIF_ENCODER_UPDATE_ITEM_SCHEMA = vol.Schema(
+    {
+        vol.Required("encoder_token"): vol.All(
+            str, str.strip, vol.Length(min=1, max=128)
+        ),
+        vol.Optional("gov_length"): vol.Maybe(
+            vol.All(int, vol.Range(min=1, max=1000))
+        ),
+        vol.Optional("bitrate_kbps"): vol.Maybe(
+            vol.All(int, vol.Range(min=16, max=65536))
+        ),
+        vol.Optional("fps"): vol.Maybe(vol.All(int, vol.Range(min=1, max=120))),
+        vol.Optional("width"): vol.Maybe(vol.All(int, vol.Range(min=64, max=7680))),
+        vol.Optional("height"): vol.Maybe(vol.All(int, vol.Range(min=64, max=4320))),
+    }
+)
+
+ONVIF_ENCODERS_UPDATE_SCHEMA = vol.Schema(
+    {
+        vol.Required("host"): vol.All(str, str.strip, vol.Length(min=1, max=255)),
+        vol.Optional("port", default="auto"): vol.Any(int, str, None),
+        vol.Optional("username", default=""): vol.Maybe(str),
+        vol.Optional("password", default=""): vol.Maybe(str),
+        vol.Optional("use_https"): vol.Maybe(bool),
+        vol.Optional("timeout", default=15.0): _timeout_validator(
+            _MIN_TIMEOUT, _MAX_PROFILES_TIMEOUT
+        ),
+        vol.Required("updates"): vol.All(
+            [ONVIF_ENCODER_UPDATE_ITEM_SCHEMA], vol.Length(min=1, max=128)
+        ),
+    }
+)
+
+ONVIF_OPTIMIZE_SUBSTREAMS_SCHEMA = vol.Schema(
+    {
+        vol.Required("host"): vol.All(str, str.strip, vol.Length(min=1, max=255)),
+        vol.Optional("port", default="auto"): vol.Any(int, str, None),
+        vol.Optional("username", default=""): vol.Maybe(str),
+        vol.Optional("password", default=""): vol.Maybe(str),
+        vol.Optional("use_https"): vol.Maybe(bool),
+        vol.Optional("timeout", default=15.0): _timeout_validator(
+            _MIN_TIMEOUT, _MAX_PROFILES_TIMEOUT
+        ),
+        vol.Optional("target_gop_seconds", default=1.0): _timeout_validator(0.5, 5.0),
+        vol.Optional("max_bitrate_kbps", default=384): vol.All(
+            int, vol.Range(min=64, max=4096)
+        ),
+        vol.Optional("max_width", default=720): vol.All(
+            int, vol.Range(min=176, max=1920)
+        ),
+        vol.Optional("encoder_tokens"): vol.Maybe([str]),
+    }
+)
+
 
 class OnvifAPIHandler(BaseAPIHandler):
     """Handler for ONVIF LAN discovery, profile probing, and bulk enablement."""
@@ -115,6 +190,33 @@ class OnvifAPIHandler(BaseAPIHandler):
             "supported_methods": ["POST"],
             "method": "enable_all",
             "requires_role": [Role.ADMIN],
+        },
+        {
+            "path_pattern": r"/onvif/devices",
+            "supported_methods": ["GET"],
+            "method": "list_devices",
+            "requires_role": [Role.ADMIN],
+        },
+        {
+            "path_pattern": r"/onvif/encoders",
+            "supported_methods": ["POST"],
+            "method": "get_encoders",
+            "requires_role": [Role.ADMIN],
+            "json_body_schema": ONVIF_ENCODERS_GET_SCHEMA,
+        },
+        {
+            "path_pattern": r"/onvif/encoders/update",
+            "supported_methods": ["POST"],
+            "method": "update_encoders",
+            "requires_role": [Role.ADMIN],
+            "json_body_schema": ONVIF_ENCODERS_UPDATE_SCHEMA,
+        },
+        {
+            "path_pattern": r"/onvif/encoders/optimize-substreams",
+            "supported_methods": ["POST"],
+            "method": "optimize_substreams",
+            "requires_role": [Role.ADMIN],
+            "json_body_schema": ONVIF_OPTIMIZE_SUBSTREAMS_SCHEMA,
         },
     ]
 
@@ -335,3 +437,200 @@ class OnvifAPIHandler(BaseAPIHandler):
                 "reloaded": reloaded,
             }
         )
+
+    def _resolve_encoder_connection_args(
+        self, body: dict[str, Any]
+    ) -> tuple[str, int | str, str, str, bool]:
+        """Resolve host/port/credentials from request body or config.yaml."""
+        host = str(body["host"]).strip()
+        raw_port = body.get("port", "auto")
+        parsed_port = parse_onvif_port(raw_port)
+
+        username = (body.get("username") or "").strip()
+        password = body.get("password") or ""
+        use_https_arg = body.get("use_https")
+
+        cfg_user, cfg_pass, cfg_port, cfg_https = (
+            resolve_device_credentials_from_config(
+                CONFIG_PATH, host, target_port=parsed_port
+            )
+        )
+        if not username and not password:
+            username = cfg_user
+            password = cfg_pass
+        if parsed_port is None and cfg_port is not None:
+            parsed_port = cfg_port
+        use_https = bool(cfg_https if use_https_arg is None else use_https_arg)
+        port_arg: int | str = parsed_port if parsed_port is not None else "auto"
+        return host, port_arg, username, password, use_https
+
+    async def list_devices(self) -> None:
+        """Return unique ONVIF-capable hosts grouped from configured cameras."""
+        devices = await self.run_in_executor(
+            list_onvif_devices_from_config, CONFIG_PATH
+        )
+        await self.response_success(
+            response={"devices": devices, "count": len(devices)}
+        )
+
+    async def get_encoders(self) -> None:
+        """Inspect ONVIF Media video encoder settings and ranges for a device."""
+        body = self.json_body
+        try:
+            host, port_arg, username, password, use_https = (
+                await self.run_in_executor(
+                    self._resolve_encoder_connection_args, body
+                )
+            )
+        except (ValueError, TypeError) as error:
+            self.response_error(HTTPStatus.BAD_REQUEST, reason=str(error))
+            return
+
+        include_options = bool(body.get("include_options", True))
+        timeout = float(body.get("timeout", 10.0))
+
+        try:
+            payload = await self.run_in_executor(
+                lambda: get_onvif_encoder_configs(
+                    host=host,
+                    port=port_arg,
+                    username=username,
+                    password=password,
+                    use_https=use_https,
+                    timeout=timeout,
+                    include_options=include_options,
+                )
+            )
+        except OnvifAuthError:
+            await self._send_error_payload(
+                HTTPStatus.UNAUTHORIZED,
+                "onvif_auth_failed",
+                "ONVIF authentication failed. Verify the ONVIF username and password.",
+            )
+            return
+        except OnvifConnectionError as error:
+            await self._send_error_payload(
+                HTTPStatus.BAD_GATEWAY,
+                "onvif_connection_failed",
+                str(error),
+            )
+            return
+        except OnvifDiscoveryError as error:
+            await self._send_error_payload(
+                HTTPStatus.BAD_GATEWAY,
+                "onvif_encoder_failed",
+                str(error),
+            )
+            return
+
+        await self.response_success(response=payload)
+
+    async def update_encoders(self) -> None:
+        """Apply explicit ONVIF SetVideoEncoderConfiguration updates."""
+        body = self.json_body
+        try:
+            host, port_arg, username, password, use_https = (
+                await self.run_in_executor(
+                    self._resolve_encoder_connection_args, body
+                )
+            )
+        except (ValueError, TypeError) as error:
+            self.response_error(HTTPStatus.BAD_REQUEST, reason=str(error))
+            return
+
+        updates = list(body.get("updates") or [])
+        timeout = float(body.get("timeout", 15.0))
+
+        try:
+            payload = await self.run_in_executor(
+                lambda: apply_onvif_encoder_updates(
+                    host=host,
+                    updates=updates,
+                    port=port_arg,
+                    username=username,
+                    password=password,
+                    use_https=use_https,
+                    timeout=timeout,
+                )
+            )
+        except OnvifAuthError:
+            await self._send_error_payload(
+                HTTPStatus.UNAUTHORIZED,
+                "onvif_auth_failed",
+                "ONVIF authentication failed. Verify the ONVIF username and password.",
+            )
+            return
+        except OnvifConnectionError as error:
+            await self._send_error_payload(
+                HTTPStatus.BAD_GATEWAY,
+                "onvif_connection_failed",
+                str(error),
+            )
+            return
+        except OnvifDiscoveryError as error:
+            await self._send_error_payload(
+                HTTPStatus.BAD_GATEWAY,
+                "onvif_encoder_failed",
+                str(error),
+            )
+            return
+
+        await self.response_success(response=payload)
+
+    async def optimize_substreams(self) -> None:
+        """One-click optimize ONVIF substreams for fast multi-camera Live View."""
+        body = self.json_body
+        try:
+            host, port_arg, username, password, use_https = (
+                await self.run_in_executor(
+                    self._resolve_encoder_connection_args, body
+                )
+            )
+        except (ValueError, TypeError) as error:
+            self.response_error(HTTPStatus.BAD_REQUEST, reason=str(error))
+            return
+
+        timeout = float(body.get("timeout", 15.0))
+        target_gop_seconds = float(body.get("target_gop_seconds", 1.0))
+        max_bitrate_kbps = int(body.get("max_bitrate_kbps", 384))
+        max_width = int(body.get("max_width", 720))
+        encoder_tokens = body.get("encoder_tokens")
+
+        try:
+            payload = await self.run_in_executor(
+                lambda: optimize_onvif_substreams(
+                    host=host,
+                    port=port_arg,
+                    username=username,
+                    password=password,
+                    use_https=use_https,
+                    timeout=timeout,
+                    target_gop_seconds=target_gop_seconds,
+                    max_bitrate_kbps=max_bitrate_kbps,
+                    max_width=max_width,
+                    encoder_tokens=encoder_tokens,
+                )
+            )
+        except OnvifAuthError:
+            await self._send_error_payload(
+                HTTPStatus.UNAUTHORIZED,
+                "onvif_auth_failed",
+                "ONVIF authentication failed. Verify the ONVIF username and password.",
+            )
+            return
+        except OnvifConnectionError as error:
+            await self._send_error_payload(
+                HTTPStatus.BAD_GATEWAY,
+                "onvif_connection_failed",
+                str(error),
+            )
+            return
+        except OnvifDiscoveryError as error:
+            await self._send_error_payload(
+                HTTPStatus.BAD_GATEWAY,
+                "onvif_encoder_failed",
+                str(error),
+            )
+            return
+
+        await self.response_success(response=payload)

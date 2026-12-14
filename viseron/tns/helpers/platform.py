@@ -279,6 +279,23 @@ def attach_windows_job_object() -> bool:
         return False
 
 
+def hide_path(path: str) -> None:
+    """Mark a file or directory as hidden on Windows (no-op on POSIX)."""
+    if not is_windows() or not path or not os.path.exists(path):
+        return
+    try:
+        import ctypes  # noqa: PLC0415
+
+        file_attribute_hidden = 0x02
+        invalid_file_attributes = 0xFFFFFFFF
+        kernel32 = ctypes.windll.kernel32
+        attrs = kernel32.GetFileAttributesW(path)
+        if attrs != invalid_file_attributes and not (attrs & file_attribute_hidden):
+            kernel32.SetFileAttributesW(path, attrs | file_attribute_hidden)
+    except Exception:  # pylint: disable=broad-except
+        LOGGER.debug("Failed to hide path %s", path, exc_info=True)
+
+
 def force_exit_process(pid: int | None = None, exit_code: int = 1) -> None:
     """Forcefully terminate a process or the current process."""
     sigkill = getattr(signal, "SIGKILL", None)

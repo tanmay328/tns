@@ -25,7 +25,11 @@ from tns.components.storage.const import (
 from tns.components.storage.models import FilesMeta
 from tns.components.storage.queries import get_time_period_fragments
 from tns.const import CAMERA_SEGMENT_DURATION, TEMP_DIR, TNS_SIGNAL_SHUTDOWN
-from tns.domains.camera.const import CONFIG_FFMPEG_LOGLEVEL, CONFIG_RECORDER
+from tns.domains.camera.const import (
+    CHUNKS_DIR_NAME,
+    CONFIG_FFMPEG_LOGLEVEL,
+    CONFIG_RECORDER,
+)
 from tns.domains.camera.fragmenter_process import FragmenterWork
 from tns.events import EventEmptyData
 from tns.helpers.logs import LogPipe
@@ -359,9 +363,17 @@ class Fragmenter:
         file_uuid = str(uuid.uuid4())
         filename = os.path.join(TEMP_DIR, f"{file_uuid}.mp4")
 
+        chunks_init = os.path.join(
+            self._camera.segments_folder, CHUNKS_DIR_NAME, "init.mp4"
+        )
+        init_path = (
+            chunks_init
+            if os.path.isfile(chunks_init)
+            else os.path.join(self._camera.segments_folder, "init.mp4")
+        )
         playlist = generate_playlist(
             fragments,
-            os.path.join(self._camera.segments_folder, "init.mp4"),
+            init_path,
             media_sequence=media_sequence,
             end=True,
             file_directive=True,
@@ -488,13 +500,30 @@ def generate_playlist(
     playlist.append("#EXT-X-INDEPENDENT-SEGMENTS")
     if skipped:
         playlist.append(f"#EXT-X-SKIP:SKIPPED-SEGMENTS={skipped}")
-    playlist.append(f'#EXT-X-MAP:URI="{_get_file_path(init_file, file_directive)}"')
+
+    first_visible = fragments[skipped] if skipped < len(fragments) else None
+    current_map_uri = _get_file_path(
+        first_visible.init_uri
+        if first_visible and first_visible.init_uri
+        else init_file,
+        file_directive,
+    )
+    playlist.append(f'#EXT-X-MAP:URI="{current_map_uri}"')
 
     # Compare against the last skipped fragment so a gap right after it is kept
     prev_fragment: Fragment | None = fragments[skipped - 1] if skipped else None
+    if prev_fragment is not None:
+        current_map_uri = _get_file_path(
+            prev_fragment.init_uri or init_file, file_directive
+        )
     for fragment in fragments[skipped:]:
-        if prev_fragment and gap_in_fragments(prev_fragment, fragment):
+        frag_map_uri = _get_file_path(fragment.init_uri or init_file, file_directive)
+        map_changed = frag_map_uri != current_map_uri
+        if prev_fragment and (gap_in_fragments(prev_fragment, fragment) or map_changed):
             playlist.append("#EXT-X-DISCONTINUITY")
+        if map_changed:
+            playlist.append(f'#EXT-X-MAP:URI="{frag_map_uri}"')
+            current_map_uri = frag_map_uri
         program_date_time = fragment.creation_time.replace(
             tzinfo=datetime.timezone.utc
         ).isoformat(timespec="milliseconds")
@@ -515,6 +544,7 @@ class Fragment:
     path: str
     duration: float
     creation_time: datetime.datetime
+    init_uri: str | None = None
 
 
 class Timespan(TypedDict):

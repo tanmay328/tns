@@ -333,8 +333,9 @@ export interface RetryCameraResponse {
   message: string;
 }
 
-export const useRetryCamera = () => {
+export const useRetryCamera = (options?: { silent?: boolean }) => {
   const toast = useToast();
+  const silent = options?.silent ?? false;
   return useMutation<RetryCameraResponse, types.APIErrorResponse, string>({
     mutationFn: async (identifier) => {
       const response = await viseronAPI.post<RetryCameraResponse>(
@@ -343,7 +344,11 @@ export const useRetryCamera = () => {
       return response.data;
     },
     onSuccess: async (data, identifier) => {
-      toast.success(data.message || `Retrying connection for '${identifier}'`);
+      if (!silent) {
+        toast.success(
+          data.message || `Retrying connection for '${identifier}'`,
+        );
+      }
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["cameras"] }),
         queryClient.invalidateQueries({ queryKey: ["cameras", "failed"] }),
@@ -351,11 +356,13 @@ export const useRetryCamera = () => {
       ]);
     },
     onError: (error, identifier) => {
-      toast.error(
-        error.response && error.response.data.error
-          ? `Failed to retry ${identifier}: ${error.response.data.error}`
-          : `Failed to retry ${identifier}: ${error.message}`,
-      );
+      if (!silent) {
+        toast.error(
+          error.response && error.response.data.error
+            ? `Failed to retry ${identifier}: ${error.response.data.error}`
+            : `Failed to retry ${identifier}: ${error.message}`,
+        );
+      }
     },
   });
 };

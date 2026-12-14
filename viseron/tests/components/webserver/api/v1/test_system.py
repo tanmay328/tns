@@ -357,6 +357,16 @@ class TestSystemApiHandler(TestAppBaseAuth):
                 "producers": [{"url": "rtsp://10.0.0.20:554/stream1"}],
                 "consumers": [],
             },
+            "cam_idle__sub": {
+                "producers": [
+                    {
+                        "url": "rtsp://10.0.0.20:554/stream2",
+                        "bytes_recv": 4096,
+                        "medias": ["video, recvonly, H264"],
+                    }
+                ],
+                "consumers": [{"remote_addr": "127.0.0.1"}],
+            },
             "cam_active": {"producers": [{"format_name": "rtsp"}], "consumers": []},
         }
         fake_usage = namedtuple("DiskUsage", "total used free percent")(
@@ -381,7 +391,11 @@ class TestSystemApiHandler(TestAppBaseAuth):
         assert response.code == 200
         data = json.loads(response.body)
         by_id = {cam["identifier"]: cam for cam in data["cameras"]}
+        assert "cam_idle__sub" not in by_id
+        assert data["camera_summary"]["total"] == 2
         assert by_id["cam_idle"]["status"] == "online"
         assert by_id["cam_idle"]["view_first_idle"] is True
+        assert by_id["cam_idle"]["consumers"] == 1
+        assert by_id["cam_idle"]["bytes_recv"] == 4096
         assert by_id["cam_active"]["status"] == "online"
         assert by_id["cam_active"]["view_first_idle"] is False

@@ -18,7 +18,15 @@ import {
 import { useCamerasAll } from "lib/api/cameras";
 import * as types from "lib/types";
 
-export function CameraPickerGrid() {
+type CameraPickerGridProps = {
+  visibleCameras?: types.CamerasOrFailedCameras;
+  visibleCameraIds?: string[];
+};
+
+export function CameraPickerGrid({
+  visibleCameras: propVisibleCameras,
+  visibleCameraIds: propVisibleCameraIds,
+}: CameraPickerGridProps = {}) {
   const theme = useTheme();
   const { toggleCamera, selectionOrder } = useCameraStore();
   const camerasAll = useCamerasAll();
@@ -26,8 +34,10 @@ export function CameraPickerGrid() {
   const sourceFilter = useSourceFilterStore((state) => state.sourceFilter);
 
   const visibleCameras = useMemo(
-    () => filterCamerasBySource(camerasAll.combinedData, sourceFilter),
-    [camerasAll.combinedData, sourceFilter],
+    () =>
+      propVisibleCameras ??
+      filterCamerasBySource(camerasAll.combinedData, sourceFilter),
+    [propVisibleCameras, camerasAll.combinedData, sourceFilter],
   );
 
   const handleCameraClick = (
@@ -44,7 +54,10 @@ export function CameraPickerGrid() {
     return index !== -1 ? index + 1 : null;
   };
 
-  const visibleCameraIds = Object.keys(visibleCameras).sort();
+  const visibleCameraIds = useMemo(
+    () => propVisibleCameraIds ?? Object.keys(visibleCameras).sort(),
+    [propVisibleCameraIds, visibleCameras],
+  );
 
   if (visibleCameraIds.length === 0) {
     return (
