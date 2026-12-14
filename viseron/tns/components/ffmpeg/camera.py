@@ -73,6 +73,7 @@ from .const import (
     CONFIG_RECORDER_VIDEO_FILTERS,
     CONFIG_RTSP_TRANSPORT,
     CONFIG_SEGMENTS_FOLDER,
+    CONFIG_SKIP_NON_KEYFRAMES,
     CONFIG_STREAM_FORMAT,
     CONFIG_SUBSTREAM,
     CONFIG_USERNAME,
@@ -100,6 +101,7 @@ from .const import (
     DEFAULT_RECORDER_OUTPUT_ARGS,
     DEFAULT_RECORDER_VIDEO_FILTERS,
     DEFAULT_RTSP_TRANSPORT,
+    DEFAULT_SKIP_NON_KEYFRAMES,
     DEFAULT_STREAM_FORMAT,
     DEFAULT_SUBSTREAM,
     DEFAULT_USERNAME,
@@ -134,6 +136,7 @@ from .const import (
     DESC_RECORDER_VIDEO_FILTERS,
     DESC_RTSP_TRANSPORT,
     DESC_SEGMENTS_FOLDER,
+    DESC_SKIP_NON_KEYFRAMES,
     DESC_STREAM_FORMAT,
     DESC_SUBSTREAM,
     DESC_USERNAME,
@@ -169,11 +172,20 @@ _FFMPEG_PIPELINE_DOMAINS: tuple[str, ...] = (
     "image_classification",
 )
 
+_HIGH_RES_POST_PROCESSOR_DOMAINS: tuple[str, ...] = (
+    "face_recognition",
+    "license_plate_recognition",
+)
 
-def _camera_has_frame_scanner_domain(vis: TNS, identifier: str) -> bool:
-    """Return True if any frame-consuming domain is configured for identifier."""
+
+def _camera_has_any_domain(
+    vis: TNS | None, identifier: str, domains: tuple[str, ...]
+) -> bool:
+    """Return True if any listed domain is configured for camera identifier."""
+    if vis is None:
+        return False
     registry = getattr(vis, "domain_registry", None)
-    for domain_name in _FFMPEG_PIPELINE_DOMAINS:
+    for domain_name in domains:
         if isinstance(registry, DomainRegistry):
             if registry.is_configured(domain_name, identifier):
                 return True
@@ -190,7 +202,7 @@ def _camera_has_frame_scanner_domain(vis: TNS, identifier: str) -> bool:
         for component_cfg in vis_config.values():
             if not isinstance(component_cfg, dict):
                 continue
-            for domain_name in _FFMPEG_PIPELINE_DOMAINS:
+            for domain_name in domains:
                 domain_cfg = component_cfg.get(domain_name)
                 if not isinstance(domain_cfg, dict):
                     continue
@@ -198,6 +210,16 @@ def _camera_has_frame_scanner_domain(vis: TNS, identifier: str) -> bool:
                 if isinstance(cameras_cfg, dict) and identifier in cameras_cfg:
                     return True
     return False
+
+
+def _camera_has_frame_scanner_domain(vis: TNS | None, identifier: str) -> bool:
+    """Return True if any frame-consuming domain is configured for identifier."""
+    return _camera_has_any_domain(vis, identifier, _FFMPEG_PIPELINE_DOMAINS)
+
+
+def _camera_has_high_res_post_processor(vis: TNS | None, identifier: str) -> bool:
+    """Return True if face or license plate recognition is configured."""
+    return _camera_has_any_domain(vis, identifier, _HIGH_RES_POST_PROCESSOR_DOMAINS)
 
 
 def camera_requires_frame_reader(
@@ -324,9 +346,14 @@ STREAM_SCEHMA_DICT = {
     ): Maybe(list),
     vol.Optional(
         CONFIG_HWACCEL_ARGS,
-        default=get_default_hwaccel_args(),
+        default=DEFAULT_HWACCEL_ARGS,
         description=DESC_HWACCEL_ARGS,
     ): Maybe(list),
+    vol.Optional(
+        CONFIG_SKIP_NON_KEYFRAMES,
+        default=DEFAULT_SKIP_NON_KEYFRAMES,
+        description=DESC_SKIP_NON_KEYFRAMES,
+    ): vol.Any("auto", bool),
     vol.Optional(CONFIG_CODEC, default=DEFAULT_CODEC, description=DESC_CODEC): str,
     vol.Optional(
         CONFIG_AUDIO_CODEC, default=DEFAULT_AUDIO_CODEC, description=DESC_AUDIO_CODEC
@@ -499,6 +526,8 @@ class Camera(AbstractCamera):
         super().__init__(vis, COMPONENT, config, identifier)
         self._view_first_idle = not requires_pipeline
         self._woke_from_idle = False
+        self._decode_mode_lock = threading.Lock()
+        self._decode_mode: str = "idle"
         self._frame_queue: queue.Queue[bytes] = queue.Queue(maxsize=2)
         self._capture_frames = threading.Event()
         self._frame_reader_stop_event = threading.Event()
@@ -788,6 +817,20 @@ class Camera(AbstractCamera):
     def recorder(self) -> Recorder:
         """Return recorder instance."""
         return self._recorder
+
+    @property
+    def decode_mode(self) -> str:
+        """Return active decode mode for this camera."""
+        return getattr(self, "_decode_mode", "idle")
+
+    def _set_decode_mode(self, mode: str) -> None:
+        """Update decode mode in a thread-safe manner."""
+        lock = getattr(self, "_decode_mode_lock", None)
+        if lock is not None:
+            with lock:
+                self._decode_mode = mode
+        else:
+            self._decode_mode = mode
 
     @property
     def is_recording(self) -> bool:

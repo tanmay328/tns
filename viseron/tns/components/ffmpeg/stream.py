@@ -35,7 +35,6 @@ from tns.helpers.rtsp_throttle import acquire_host_slot, extract_rtsp_host
 from tns.helpers.validators import UNDEFINED
 from tns.watchdog.subprocess_watchdog import RestartablePopen
 
-from .pipe import FFmpegPipe
 from .const import (
     CAMERA_INPUT_ARGS,
     CONFIG_AUDIO_CODEC,
@@ -55,6 +54,7 @@ from .const import (
     CONFIG_PORT,
     CONFIG_PROTOCOL,
     CONFIG_RAW_COMMAND,
+    CONFIG_RECORD_ONLY,
     CONFIG_RECORDER,
     CONFIG_RECORDER_AUDIO_CODEC,
     CONFIG_RECORDER_AUDIO_FILTERS,
@@ -62,6 +62,7 @@ from .const import (
     CONFIG_RECORDER_OUPTUT_ARGS,
     CONFIG_RECORDER_VIDEO_FILTERS,
     CONFIG_RTSP_TRANSPORT,
+    CONFIG_SKIP_NON_KEYFRAMES,
     CONFIG_STREAM_FORMAT,
     CONFIG_SUBSTREAM,
     CONFIG_USERNAME,
@@ -71,6 +72,7 @@ from .const import (
     DEFAULT_CODEC,
     DEFAULT_FFMPEG_RECOVERABLE_ERRORS,
     DEFAULT_RECORDER_AUDIO_CODEC,
+    DEFAULT_SKIP_NON_KEYFRAMES,
     ENV_FFMPEG_PATH,
     ENV_HWACCEL_BACKEND,
     FFMPEG_BACKEND_JETSON_ORIN_R39,
@@ -84,6 +86,19 @@ from .const import (
     HWACCEL_RPI4_DECODER_CODEC_MAP,
     ORIN_RAWVIDEO_OUTPUT,
     STREAM_FORMAT_MAP,
+)
+from .hwaccel_probe import HwaccelResolution, resolve_effective_hwaccel
+from .pipe import FFmpegPipe
+
+_AUTO_NOKEY_MAX_OUTPUT_FPS = 1.5
+_DETECTION_SCALE_WIDTH_THRESHOLD = 1280
+_DETECTION_SCALE_TARGET_WIDTH = 640
+_HARDWARE_DECODER_SUFFIXES = (
+    "_cuvid",
+    "_qsv",
+    "_v4l2m2m",
+    "_nvv4l2dec",
+    "_mmal",
 )
 
 if TYPE_CHECKING:
@@ -229,11 +244,68 @@ class Stream:
             config=stream_config,
         )
 
+    def _raw_analysis_dimensions(self) -> tuple[int, int]:
+        """Return unscaled width and height of the active analysis stream."""
+        if self._substream:
+            return self._substream.width, self._substream.height
+        return self._mainstream.width, self._mainstream.height
+
+    def _should_apply_scale_cap(
+        self, raw_width: int, raw_height: int, active_config: dict[str, Any]
+    ) -> bool:
+        """Return True when raw analysis frames should be scaled to 640px wide."""
+        allow_scale_cap = False
+        if (
+            raw_width > _DETECTION_SCALE_WIDTH_THRESHOLD
+            and raw_height > 0
+            and not self._config.get(CONFIG_RECORD_ONLY, False)
+            and not self._config.get(CONFIG_RAW_COMMAND)
+            and not active_config.get(CONFIG_RAW_COMMAND)
+            and not self._config.get(CONFIG_VIDEO_FILTERS)
+            and not active_config.get(CONFIG_VIDEO_FILTERS)
+            and self._vis is not None
+        ):
+            from .camera import (  # noqa: PLC0415
+                _camera_has_high_res_post_processor,
+                camera_requires_frame_reader,
+            )
+
+            needs_reader = (
+                camera_requires_frame_reader(
+                    self._vis, self._camera_identifier, self._config
+                )
+                or getattr(self._camera, "_woke_from_idle", False) is True
+            )
+            if needs_reader and not _camera_has_high_res_post_processor(
+                self._vis, self._camera_identifier
+            ):
+                allow_scale_cap = True
+        return allow_scale_cap
+
     def _update_stream_geometry(self) -> None:
         """Update pixel format, color plane geometry, and frame buffer size."""
         active_config = (
             self._substream.config if self._substream else self._mainstream.config
         )
+        raw_width, raw_height = self._raw_analysis_dimensions()
+        if self._should_apply_scale_cap(raw_width, raw_height, active_config):
+            even_scaled_height = max(
+                2,
+                int(
+                    round(
+                        raw_height * _DETECTION_SCALE_TARGET_WIDTH / raw_width / 2.0
+                    )
+                )
+                * 2,
+            )
+            self._scale_cap_active = True
+            self._scaled_width: int | None = _DETECTION_SCALE_TARGET_WIDTH
+            self._scaled_height: int | None = even_scaled_height
+        else:
+            self._scale_cap_active = False
+            self._scaled_width = None
+            self._scaled_height = None
+
         self.pixel_format = active_config.get(CONFIG_PIX_FMT) or "yuv420p"
         self.color_plane_width = self.width
         self.color_plane_height = int(self.height * 1.5)
@@ -326,6 +398,9 @@ class Stream:
     @property
     def width(self) -> int:
         """Return stream width."""
+        scaled = getattr(self, "_scaled_width", None)
+        if scaled is not None:
+            return scaled
         if self._substream:
             return self._substream.width
         return self._mainstream.width
@@ -333,6 +408,9 @@ class Stream:
     @property
     def height(self) -> int:
         """Return stream height."""
+        scaled = getattr(self, "_scaled_height", None)
+        if scaled is not None:
+            return scaled
         if self._substream:
             return self._substream.height
         return self._mainstream.height
@@ -437,11 +515,22 @@ class Stream:
         )
 
     def get_decoder_codec(
-        self, stream_config: dict[str, Any], stream_codec: str
+        self,
+        stream_config: dict[str, Any],
+        stream_codec: str,
+        *,
+        force_software: bool = False,
+        hwaccel_backend: str | None = None,
     ) -> list[str]:
         """Return decoder codec set in config or from predefined codec map."""
-        if stream_config[CONFIG_CODEC] and stream_config[CONFIG_CODEC] != DEFAULT_CODEC:
-            return ["-c:v", stream_config[CONFIG_CODEC]]
+        configured_codec = stream_config.get(CONFIG_CODEC, DEFAULT_CODEC)
+        if configured_codec and configured_codec != DEFAULT_CODEC:
+            if force_software and configured_codec.endswith(_HARDWARE_DECODER_SUFFIXES):
+                return []
+            return ["-c:v", configured_codec]
+
+        if force_software:
+            return []
 
         codec = None
         codec_map = None
@@ -455,8 +544,18 @@ class Stream:
             elif os.getenv(ENV_JETSON_NANO) == "true":
                 codec_map = HWACCEL_JETSON_NANO_DECODER_CODEC_MAP
             elif (
-                os.getenv(ENV_CUDA_SUPPORTED) == "true"
-                or os.getenv(ENV_HWACCEL_BACKEND, "").strip().lower() == "cuda"
+                hwaccel_backend == "cuda" and os.getenv(ENV_CUDA_SUPPORTED) == "true"
+            ) or (
+                hwaccel_backend is None
+                and (
+                    os.getenv(ENV_CUDA_SUPPORTED) == "true"
+                    or os.getenv(ENV_HWACCEL_BACKEND, "").strip().lower() == "cuda"
+                )
+            ):
+                codec_map = HWACCEL_CUDA_DECODER_CODEC_MAP
+            elif (
+                hwaccel_backend == "cuda"
+                and os.getenv(ENV_HWACCEL_BACKEND, "").strip().lower() == "cuda"
             ):
                 codec_map = HWACCEL_CUDA_DECODER_CODEC_MAP
             if codec_map:
@@ -493,8 +592,90 @@ class Stream:
         """Return encoder codec set in config."""
         return ["-c:v", self.encoder_codec]
 
+    def should_skip_non_keyframes(
+        self,
+        stream_config: dict[str, Any],
+        stream_codec: str,
+        *,
+        has_attached_segments: bool,
+    ) -> bool:
+        """Return True when -skip_frame nokey should be prepended before -i."""
+        if has_attached_segments:
+            return False
+
+        is_mjpeg = (
+            stream_config.get(CONFIG_STREAM_FORMAT) == "mjpeg"
+            or (stream_codec or "").lower() == "mjpeg"
+            or (
+                getattr(self, "_config", None) is not None
+                and getattr(self, "_mainstream", None) is not None
+                and self.is_mjpeg_stream
+            )
+        )
+        if is_mjpeg:
+            return False
+
+        skip_cfg = stream_config.get(
+            CONFIG_SKIP_NON_KEYFRAMES, DEFAULT_SKIP_NON_KEYFRAMES
+        )
+        if skip_cfg == "auto" and getattr(self, "_config", None) is not None:
+            parent_skip = self._config.get(CONFIG_SKIP_NON_KEYFRAMES)
+            if isinstance(parent_skip, bool):
+                skip_cfg = parent_skip
+
+        if skip_cfg is False:
+            return False
+        if skip_cfg is True:
+            return True
+        if skip_cfg == "auto":
+            codec_norm = (stream_codec or "").lower()
+            if codec_norm not in ("h264", "hevc", "h265"):
+                return False
+            output_fps = getattr(self, "_output_fps", 0)
+            return 0 < output_fps <= _AUTO_NOKEY_MAX_OUTPUT_FPS
+        return False
+
+    def resolve_analysis_hwaccel(self) -> HwaccelResolution:
+        """Resolve effective hardware decode metadata for the analysis stream."""
+        active_config = (
+            self._substream.config if self._substream else self._mainstream.config
+        )
+        ffmpeg_binary = (
+            getattr(self, "_ffmpeg_binary", None) or self.resolve_ffmpeg_executable()
+        )
+        return resolve_effective_hwaccel(
+            ffmpeg_binary, active_config.get(CONFIG_HWACCEL_ARGS)
+        )
+
+    def has_explicit_hwaccel(self) -> bool:
+        """Return True if user explicitly configured hwaccel args or env backend."""
+        active_config = (
+            self._substream.config if self._substream else self._mainstream.config
+        )
+        return bool(
+            active_config.get(CONFIG_HWACCEL_ARGS)
+            or os.getenv(ENV_HWACCEL_BACKEND, "").strip()
+        )
+
+    def uses_skip_non_keyframes(self) -> bool:
+        """Return True when the active analysis command uses -skip_frame nokey."""
+        active_info = self._substream if self._substream else self._mainstream
+        return self.should_skip_non_keyframes(
+            active_info.config,
+            active_info.codec,
+            has_attached_segments=(self._substream is None),
+        )
+
     def stream_command(
-        self, stream_config: dict[str, Any], stream_codec: str, stream_url: str
+        self,
+        stream_config: dict[str, Any],
+        stream_codec: str,
+        stream_url: str,
+        *,
+        force_software: bool = False,
+        allow_skip_keyframes: bool = True,
+        for_frame_reader: bool = False,
+        has_attached_segments: bool = False,
     ) -> list[str]:
         """Return FFmpeg input stream."""
         if stream_config[CONFIG_INPUT_ARGS]:
@@ -514,15 +695,56 @@ class Stream:
                 timeout_option[0] = "-stimeout"
             input_args = CAMERA_INPUT_ARGS + timeout_option
 
+        if for_frame_reader:
+            if force_software or self.use_rawvideo_fd:
+                hwaccel_args: list[str] = []
+                hwaccel_backend: str | None = "cpu" if force_software else None
+            else:
+                ffmpeg_binary = (
+                    getattr(self, "_ffmpeg_binary", None)
+                    or self.resolve_ffmpeg_executable()
+                )
+                hwaccel_res = resolve_effective_hwaccel(
+                    ffmpeg_binary, stream_config.get(CONFIG_HWACCEL_ARGS)
+                )
+                hwaccel_args = hwaccel_res.hwaccel_args
+                hwaccel_backend = hwaccel_res.backend
+        else:
+            hwaccel_args = list(stream_config.get(CONFIG_HWACCEL_ARGS) or [])
+            hwaccel_backend = None
+
+        decoder_codec_args = self.get_decoder_codec(
+            stream_config,
+            stream_codec,
+            force_software=force_software
+            or (for_frame_reader and hwaccel_backend == "cpu"),
+            hwaccel_backend=hwaccel_backend,
+        )
+
+        nokey_args = (
+            ["-skip_frame", "nokey"]
+            if (
+                for_frame_reader
+                and allow_skip_keyframes
+                and self.should_skip_non_keyframes(
+                    stream_config,
+                    stream_codec,
+                    has_attached_segments=has_attached_segments,
+                )
+            )
+            else []
+        )
+
         return (
             input_args
-            + stream_config[CONFIG_HWACCEL_ARGS]
-            + self.get_decoder_codec(stream_config, stream_codec)
+            + hwaccel_args
+            + decoder_codec_args
             + (
                 ["-rtsp_transport", stream_config[CONFIG_RTSP_TRANSPORT]]
                 if stream_config[CONFIG_STREAM_FORMAT] == "rtsp"
                 else []
             )
+            + nokey_args
             + ["-i", stream_url]
         )
 
@@ -653,9 +875,11 @@ class Stream:
 
     def filter_args(self) -> list[str]:
         """Return filter arguments."""
-        filters = self._config[CONFIG_VIDEO_FILTERS].copy()
+        filters = list(self._config.get(CONFIG_VIDEO_FILTERS) or [])
         if self.output_fps < self.fps:
             filters.append(f"fps={self.output_fps}")
+        if getattr(self, "_scale_cap_active", False):
+            filters.append("scale=640:-2")
 
         if filters:
             return [
@@ -706,7 +930,11 @@ class Stream:
             or self._mainstream.url
         )
         stream_input_command = self.stream_command(
-            self._config, self._mainstream.codec, main_url
+            self._config,
+            self._mainstream.codec,
+            main_url,
+            for_frame_reader=False,
+            allow_skip_keyframes=False,
         )
         return (
             [self.executable_for_command(self.segments_alias)]
@@ -717,7 +945,13 @@ class Stream:
             + self.segment_args()
         )
 
-    def build_command(self) -> list[str]:
+    def build_command(
+        self,
+        *,
+        force_software: bool = False,
+        allow_skip_keyframes: bool = True,
+        for_frame_reader: bool = True,
+    ) -> list[str]:
         """Return full FFmpeg command."""
         if self._substream:
             if self._config[CONFIG_SUBSTREAM][CONFIG_RAW_COMMAND]:
@@ -736,6 +970,10 @@ class Stream:
                 self._substream.config,
                 self._substream.codec,
                 sub_url,
+                force_software=force_software,
+                allow_skip_keyframes=allow_skip_keyframes,
+                for_frame_reader=for_frame_reader,
+                has_attached_segments=False,
             )
             camera_segment_args = []
         else:
@@ -755,6 +993,10 @@ class Stream:
                 self._mainstream.config,
                 self._mainstream.codec,
                 main_url,
+                force_software=force_software,
+                allow_skip_keyframes=allow_skip_keyframes,
+                for_frame_reader=for_frame_reader,
+                has_attached_segments=True,
             )
             camera_segment_args = self.segment_args()
 
