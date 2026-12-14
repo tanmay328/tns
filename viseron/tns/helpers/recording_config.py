@@ -16,6 +16,10 @@ from ruamel.yaml.comments import CommentedMap, CommentedSeq, TaggedScalar
 from tns.components.background_subtractor import CAMERA_SCHEMA as BS_CAMERA_SCHEMA
 from tns.components.ffmpeg.camera import RECORDER_SCHEMA as FFMPEG_RECORDER_SCHEMA
 from tns.components.mog2 import CAMERA_SCHEMA as MOG2_CAMERA_SCHEMA
+from tns.components.onvif.const import DEFAULT_FALLBACK_TO_MOG2
+from tns.components.onvif.motion_detector import (
+    CAMERA_SCHEMA as ONVIF_MOTION_CAMERA_SCHEMA,
+)
 from tns.components.storage.config import (
     StorageRoot,
     _is_reserved_path,
@@ -55,8 +59,8 @@ if TYPE_CHECKING:
 LOGGER = logging.getLogger(__name__)
 
 RECORDING_SETTINGS_STORAGE_KEY = "recording_settings"
-VALID_MOTION_ENGINES = ("background_subtractor", "mog2")
-ALL_MOTION_ENGINES = ("background_subtractor", "mog2", "none")
+VALID_MOTION_ENGINES = ("onvif", "mog2", "background_subtractor")
+ALL_MOTION_ENGINES = ("onvif", "mog2", "background_subtractor", "none")
 DEFAULT_YOLO_MODEL_PATH = "yolov8n.pt"
 DEFAULT_RETENTION_DAYS = 7
 ALLOWED_PLAYBACK_TABS = ("events", "timeline")
@@ -236,6 +240,7 @@ def _default_global_profile() -> dict[str, Any]:
             "trigger_event_recording": False,
             "recorder_keepalive": DEFAULT_RECORDER_KEEPALIVE,
             "max_recorder_keepalive": DEFAULT_MAX_RECORDER_KEEPALIVE,
+            "fallback_to_mog2": DEFAULT_FALLBACK_TO_MOG2,
         },
         "yolo": {
             "enabled": False,
@@ -788,6 +793,9 @@ def _read_camera_recording(
             motion_cam_cfg.get("max_recorder_keepalive"),
             DEFAULT_MAX_RECORDER_KEEPALIVE,
         ),
+        "fallback_to_mog2": bool(
+            motion_cam_cfg.get("fallback_to_mog2", DEFAULT_FALLBACK_TO_MOG2)
+        ),
     }
 
     yolo_domain = _as_dict(_as_dict(data.get("yolo")).get("object_detector"))
@@ -877,7 +885,10 @@ def _apply_mode_preset_to_profile(profile: dict[str, Any], mode_arg: Any) -> Non
     profile["motion_detector"]["trigger_event_recording"] = preset["motion_trigger"]
     if preset["motion_trigger"]:
         if profile["motion_detector"]["engine"] not in VALID_MOTION_ENGINES:
-            profile["motion_detector"]["engine"] = "background_subtractor"
+            profile["motion_detector"]["engine"] = "onvif"
+            profile["motion_detector"].setdefault(
+                "fallback_to_mog2", DEFAULT_FALLBACK_TO_MOG2
+            )
     else:
         profile["motion_detector"]["engine"] = "none"
         profile["yolo"]["scan_on_motion_only"] = False
@@ -957,7 +968,11 @@ def _normalize_motion_fields(payload: dict[str, Any], profile: dict[str, Any]) -
         if not (0.0 <= area_val <= 1.0):
             raise ValueError("motion_detector.area must be between 0 and 1")
         md["area"] = area_val
-    for bool_key in ("trigger_event_recording", "recorder_keepalive"):
+    for bool_key in (
+        "trigger_event_recording",
+        "recorder_keepalive",
+        "fallback_to_mog2",
+    ):
         if bool_key in md_in and md_in[bool_key] is not None:
             if not isinstance(md_in[bool_key], bool):
                 raise TypeError(f"motion_detector.{bool_key} must be a boolean")
@@ -1439,7 +1454,8 @@ def _prune_empty_motion_root(data: CommentedMap, engine: str) -> None:
         return
     domain = comp.get("motion_detector")
     if not isinstance(domain, dict):
-        data.pop(engine, None)
+        if len(comp) == 0:
+            data.pop(engine, None)
         return
     cams = domain.get("cameras")
     if not isinstance(cams, dict) or len(cams) == 0:
@@ -1529,9 +1545,15 @@ def _apply_profile_to_camera_in_data(
 
     # Update motion detector and remove stale entries from inactive engines.
     md = profile["motion_detector"]
-    engine = str(md["engine"])
+    requested_engine = str(md["engine"])
+    effective_engine = requested_engine
+    if requested_engine == "onvif":
+        onvif_cameras = _as_dict(_as_dict(data.get("onvif")).get("cameras"))
+        if camera_id not in onvif_cameras:
+            effective_engine = "mog2"
+
     for other_engine in VALID_MOTION_ENGINES:
-        if other_engine == engine:
+        if other_engine == effective_engine:
             continue
         other_comp = data.get(other_engine)
         if isinstance(other_comp, dict):
@@ -1542,8 +1564,8 @@ def _apply_profile_to_camera_in_data(
                 other_dom["cameras"].pop(camera_id, None)
             _prune_empty_motion_root(data, other_engine)
 
-    if engine in VALID_MOTION_ENGINES:
-        md_root = _ensure_map(data, engine)
+    if effective_engine in VALID_MOTION_ENGINES:
+        md_root = _ensure_map(data, effective_engine)
         md_dom = _ensure_map(md_root, "motion_detector")
         md_cams = _ensure_map(md_dom, "cameras")
         md_cam = _ensure_map(md_cams, camera_id)
@@ -1553,13 +1575,20 @@ def _apply_profile_to_camera_in_data(
         md_cam["trigger_event_recording"] = bool(md["trigger_event_recording"])
         md_cam["recorder_keepalive"] = bool(md["recorder_keepalive"])
         md_cam["max_recorder_keepalive"] = int(md["max_recorder_keepalive"])
+        if effective_engine == "onvif":
+            md_cam["fallback_to_mog2"] = bool(
+                md.get("fallback_to_mog2", DEFAULT_FALLBACK_TO_MOG2)
+            )
+        else:
+            md_cam.pop("fallback_to_mog2", None)
 
         resolved_md_cam = _resolve_secrets_for_validation(md_cam, secrets)
-        md_schema = (
-            BS_CAMERA_SCHEMA
-            if engine == "background_subtractor"
-            else MOG2_CAMERA_SCHEMA
-        )
+        if effective_engine == "onvif":
+            md_schema = ONVIF_MOTION_CAMERA_SCHEMA
+        elif effective_engine == "background_subtractor":
+            md_schema = BS_CAMERA_SCHEMA
+        else:
+            md_schema = MOG2_CAMERA_SCHEMA
         try:
             md_schema(resolved_md_cam)
         except vol.Invalid as error:
@@ -1584,7 +1613,7 @@ def _apply_profile_to_camera_in_data(
         yolo_cam = _ensure_map(yolo_cams, camera_id)
         yolo_cam["fps"] = float(yolo.get("fps", 1.0))
         yolo_cam["scan_on_motion_only"] = bool(
-            yolo.get("scan_on_motion_only", True) and (engine != "none")
+            yolo.get("scan_on_motion_only", True) and (effective_engine != "none")
         )
         label_seq = CommentedSeq()
         for lbl in yolo["labels"]:
@@ -1650,7 +1679,7 @@ def get_recording_settings(vis: TNS | None, config_path: str) -> dict[str, Any]:
             continuous_recording=bool(global_profile["continuous_recording"]),
             motion_engine=str(
                 _as_dict(global_profile.get("motion_detector")).get(
-                    "engine", "background_subtractor"
+                    "engine", "onvif"
                 )
             ),
             motion_trigger=bool(

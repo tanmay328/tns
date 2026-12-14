@@ -1132,3 +1132,9 @@ def test_default_global_profile_and_non_motion_preset_deactivation() -> None:
         assert working["motion_detector"]["engine"] == "none", non_motion_mode
         assert working["motion_detector"]["trigger_event_recording"] is False
         assert working["yolo"]["scan_on_motion_only"] is False
+
+    for motion_mode in ("motion_only", "continuous_motion", "motion_ai_hybrid"):
+        working = _default_global_profile()
+        _apply_mode_preset_to_profile(working, motion_mode)
+        assert working["motion_detector"]["engine"] == "onvif", motion_mode
+        assert working["motion_detector"]["trigger_event_recording"] is True

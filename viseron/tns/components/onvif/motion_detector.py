@@ -213,7 +213,6 @@ class ONVIFMotionDetector(AbstractMotionDetectorExternal):
                 host_label,
                 reason,
             )
-            self._active_motion_backend = "mog2_fallback"
             self._bgsmog = cv2.createBackgroundSubtractorMOG2(
                 DEFAULT_HISTORY,
                 DEFAULT_THRESHOLD,
@@ -229,6 +228,10 @@ class ONVIFMotionDetector(AbstractMotionDetectorExternal):
         acquire = getattr(self._camera, "acquire_frame_reader", None)
         if callable(acquire):
             acquire(_MOG2_LEASE_OWNER)
+
+        with self._fallback_lock:
+            if not self._unloaded:
+                self._active_motion_backend = "mog2_fallback"
 
     def _on_fallback_frame(self, event_data: Event[EventFrameBytesData]) -> None:
         """Run rate-limited in-process MOG2 on camera frames during fallback."""
