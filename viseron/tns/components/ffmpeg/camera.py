@@ -152,6 +152,7 @@ from .frame_reader import (
     FrameReaderConfig,
     run_frame_reader_thread,
 )
+from .hwaccel_probe import is_global_hwaccel_disabled
 from .recorder import Recorder
 from .stream import Stream
 
@@ -562,9 +563,50 @@ class Camera(AbstractCamera):
         self._frame_queue = queue.Queue(maxsize=2)
         self._frame_reader_stop_event.clear()
 
+        if isinstance(self.stream, Stream):
+            self.stream._update_stream_geometry()
+            if isinstance(self.stream.width, int) and isinstance(
+                self.stream.height, int
+            ):
+                self.resolution = self.stream.width, self.stream.height
+
+        decoder_command = self.stream.build_command()
+        is_raw_command = bool(
+            self._config.get(CONFIG_RAW_COMMAND)
+            or (
+                isinstance(self._config.get(CONFIG_SUBSTREAM), dict)
+                and self._config[CONFIG_SUBSTREAM].get(CONFIG_RAW_COMMAND)
+            )
+        )
+        if is_raw_command or not isinstance(self.stream, Stream):
+            fallback_decoder_command = None
+            non_nokey_decoder_command = None
+            software_non_nokey_decoder_command = None
+            hwaccel_backend = "cpu"
+            auto_hwaccel = False
+            nokey_enabled = False
+        else:
+            hw_res = self.stream.resolve_analysis_hwaccel()
+            hwaccel_backend = hw_res.backend
+            auto_hwaccel = hw_res.auto_probed or (
+                is_global_hwaccel_disabled()
+                and not self.stream.has_explicit_hwaccel()
+            )
+            nokey_enabled = self.stream.uses_skip_non_keyframes()
+            fallback_decoder_command = self.stream.build_command(force_software=True)
+            non_nokey_decoder_command = self.stream.build_command(
+                allow_skip_keyframes=False
+            )
+            software_non_nokey_decoder_command = self.stream.build_command(
+                force_software=True, allow_skip_keyframes=False
+            )
+
+        raw_fps = getattr(self.stream, "output_fps", 1.0)
+        target_fps = float(raw_fps) if isinstance(raw_fps, (int, float)) else 1.0
+
         frame_reader_config = FrameReaderConfig(
             camera_identifier=self.identifier,
-            decoder_command=self.stream.build_command(),
+            decoder_command=decoder_command,
             dedicated_rawvideo_fd=self.stream.use_rawvideo_fd,
             segment_command=(
                 self.stream.build_segment_command()
@@ -579,6 +621,14 @@ class Camera(AbstractCamera):
             ),
             sensitive_strings=tuple(SensitiveInformationFilter.sensitive_strings),
             log_level=logging.getLogger().level,
+            fallback_decoder_command=fallback_decoder_command,
+            non_nokey_decoder_command=non_nokey_decoder_command,
+            software_non_nokey_decoder_command=software_non_nokey_decoder_command,
+            hwaccel_backend=hwaccel_backend,
+            auto_hwaccel=auto_hwaccel,
+            nokey_enabled=nokey_enabled,
+            target_fps=target_fps,
+            on_decode_mode_change=self._set_decode_mode,
         )
 
         return RestartableThread(
@@ -611,6 +661,7 @@ class Camera(AbstractCamera):
         storing recordings and not for image processing.
         """
         self._logger.debug("Starting recording only mode")
+        self._set_decode_mode("recording_only")
 
         def check_segment_process() -> None:
             while self._capture_frames.is_set():
@@ -651,6 +702,7 @@ class Camera(AbstractCamera):
 
     def enter_view_first_idle(self) -> None:
         """Reset manual-wake state and enter View-First Smart Idle."""
+        self._set_decode_mode("idle")
         self._woke_from_idle = False
         super().enter_view_first_idle()
 

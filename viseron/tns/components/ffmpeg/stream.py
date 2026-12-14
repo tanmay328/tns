@@ -270,11 +270,8 @@ class Stream:
                 camera_requires_frame_reader,
             )
 
-            needs_reader = (
-                camera_requires_frame_reader(
-                    self._vis, self._camera_identifier, self._config
-                )
-                or getattr(self._camera, "_woke_from_idle", False) is True
+            needs_reader = camera_requires_frame_reader(
+                self._vis, self._camera_identifier, self._config
             )
             if needs_reader and not _camera_has_high_res_post_processor(
                 self._vis, self._camera_identifier
