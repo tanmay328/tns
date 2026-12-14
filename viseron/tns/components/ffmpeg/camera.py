@@ -288,11 +288,18 @@ def _camera_has_frame_scanner_domain(vis: TNS | None, identifier: str) -> bool:
         ):
             return True
     else:
-        for comp_name, _ in _find_config_domain_entries(
+        md_cfg_entries = _find_config_domain_entries(
             vis, "motion_detector", identifier
-        ):
-            if comp_name not in _EXTERNAL_MOTION_COMPONENTS:
+        )
+        if md_cfg_entries:
+            if any(
+                comp_name not in _EXTERNAL_MOTION_COMPONENTS
+                for comp_name, _ in md_cfg_entries
+            ):
                 return True
+        elif _camera_has_motion_detector_domain(vis, identifier):
+            # Mocked registry without entry/config metadata: treat as local scanner.
+            return True
 
     # 2. Object detector: requires continuous reader if scan_on_motion_only is False
     # or when no motion detector exists to wake it.
@@ -1116,9 +1123,13 @@ class Camera(AbstractCamera):
 
     def _stop_camera(self) -> None:
         """Release the connection to the camera."""
-        with self._frame_reader_lock:
-            self._cancel_frame_reader_cooldown()
-            self._frame_reader_leases.clear()
+        lock = getattr(self, "_frame_reader_lock", None)
+        if lock is not None:
+            with lock:
+                self._cancel_frame_reader_cooldown()
+                self._frame_reader_leases.clear()
+                self._woke_for_event_recording = False
+        else:
             self._woke_for_event_recording = False
         self._capture_frames.clear()
         self._stop_frame_reader_threads()

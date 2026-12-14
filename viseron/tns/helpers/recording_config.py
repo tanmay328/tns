@@ -893,6 +893,8 @@ def _apply_mode_preset_to_profile(profile: dict[str, Any], mode_arg: Any) -> Non
         profile["motion_detector"]["engine"] = "none"
         profile["yolo"]["scan_on_motion_only"] = False
     profile["yolo"]["enabled"] = preset["yolo_enabled"]
+    if mode_id == "motion_ai_hybrid":
+        profile["yolo"]["scan_on_motion_only"] = True
     if preset["yolo_enabled"] and not profile["yolo"].get("labels"):
         profile["yolo"]["labels"] = copy.deepcopy(DEFAULT_YOLO_LABELS)
     if not preset["motion_trigger"] and not preset["yolo_enabled"]:

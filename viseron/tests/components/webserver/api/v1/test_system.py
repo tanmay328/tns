@@ -524,3 +524,118 @@ class TestSystemApiHandler(TestAppBaseAuth):
                 assert hw2["hwaccel_backend"] == "cpu"
         finally:
             reset_global_hwaccel_state()
+
+    def test_get_health_recording_only_openvino_and_motion_backends(self):
+        """Verify recording_only exclusions, OpenVINO telemetry, and /health alias."""
+        MockCamera(
+            vis=self.vis,
+            identifier="cam_rec_only",
+            connected=True,
+            is_on=True,
+            is_recording=True,
+            decode_mode="recording_only",
+            config={"name": "Cam Rec Only", "host": "10.0.0.40"},
+        )
+        MockCamera(
+            vis=self.vis,
+            identifier="cam_mog2",
+            connected=True,
+            is_on=True,
+            decode_mode="hw:vaapi",
+            config={"name": "Cam MOG2", "host": "10.0.0.41"},
+        )
+        MockCamera(
+            vis=self.vis,
+            identifier="cam_unsup",
+            connected=True,
+            is_on=True,
+            decode_mode="idle",
+            config={"name": "Cam Unsup", "host": "10.0.0.42"},
+        )
+
+        self.vis.domain_registry.register(
+            component_name="mog2",
+            component_path="tns.components.mog2",
+            domain=MOTION_DETECTOR_DOMAIN,
+            identifier="cam_mog2",
+            config={},
+        )
+        self.vis.domain_registry.set_state(
+            domain=MOTION_DETECTOR_DOMAIN,
+            identifier="cam_mog2",
+            state=DomainState.LOADED,
+            instance=MagicMock(active_motion_backend="mog2"),
+        )
+        self.vis.domain_registry.register(
+            component_name="onvif",
+            component_path="tns.components.onvif",
+            domain=MOTION_DETECTOR_DOMAIN,
+            identifier="cam_unsup",
+            config={},
+        )
+        self.vis.domain_registry.set_state(
+            domain=MOTION_DETECTOR_DOMAIN,
+            identifier="cam_unsup",
+            state=DomainState.LOADED,
+            instance=MagicMock(active_motion_backend="onvif_unsupported"),
+        )
+
+        fake_usage = namedtuple("DiskUsage", "total used free percent")(
+            100 * 1024**3, 50 * 1024**3, 50 * 1024**3, 50.0
+        )
+        fake_openvino = {
+            "ai_accelerator": "openvino",
+            "cuda_available": False,
+            "openvino_available": True,
+        }
+
+        reset_global_hwaccel_state()
+        try:
+            with (
+                patch(
+                    "tns.components.webserver.api.v1.system._check_tcp_port",
+                    return_value=(True, 1.0),
+                ),
+                patch(
+                    "tns.components.webserver.api.v1.system.psutil.disk_usage",
+                    return_value=fake_usage,
+                ),
+                patch(
+                    "tns.components.webserver.api.v1.system.get_yolo_accelerator_info",
+                    return_value=fake_openvino,
+                ),
+            ):
+                resp1 = self.fetch_with_auth("/api/v1/health", method="GET")
+                assert resp1.code == 200
+                data1 = json.loads(resp1.body)
+                hw1 = data1["hardware"]
+                assert hw1["hwaccel_backend"] == "vaapi"
+                assert hw1["global_hwaccel_fallback"] is False
+                assert hw1["ai_accelerator"] == "openvino"
+                assert hw1["cuda_available"] is False
+                assert hw1["openvino_available"] is True
+                # Only cam_mog2 runs a frame_reader; recording_only and idle do not.
+                assert hw1["active_frame_readers"] == 1
+
+                by_id = {cam["identifier"]: cam for cam in data1["cameras"]}
+                assert by_id["cam_rec_only"]["decode_mode"] == "recording_only"
+                assert by_id["cam_rec_only"]["motion_backend"] == "none"
+                assert by_id["cam_mog2"]["decode_mode"] == "hw:vaapi"
+                assert by_id["cam_mog2"]["motion_backend"] == "mog2"
+                assert by_id["cam_unsup"]["decode_mode"] == "idle"
+                assert by_id["cam_unsup"]["motion_backend"] == "none"
+
+                trigger_global_hwaccel_fallback(
+                    "cam_mog2", "vaapi", "VAAPI surface exhausted"
+                )
+                resp2 = self.fetch_with_auth("/api/v1/health", method="GET")
+                assert resp2.code == 200
+                data2 = json.loads(resp2.body)
+                hw2 = data2["hardware"]
+                assert hw2["global_hwaccel_fallback"] is True
+                assert (
+                    hw2["global_hwaccel_fallback_reason"] == "VAAPI surface exhausted"
+                )
+                assert hw2["hwaccel_backend"] == "cpu"
+        finally:
+            reset_global_hwaccel_state()
