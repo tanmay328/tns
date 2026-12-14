@@ -172,24 +172,6 @@ class RecordingsAPIHandler(BaseAPIHandler):
         {
             "requires_role": [Role.ADMIN, Role.WRITE],
             "path_pattern": (
-                r"/recordings/continuous/(?P<camera_identifier>[A-Za-z0-9_]+)/download"
-            ),
-            "supported_methods": ["GET"],
-            "method": "download_continuous_recording",
-            "request_arguments_schema": vol.Schema(
-                {
-                    vol.Required("start_timestamp"): vol.Coerce(int),
-                    vol.Required("end_timestamp"): vol.Coerce(int),
-                    vol.Optional("format", default=DEFAULT_RECORDING_FORMAT): vol.In(
-                        VALID_RECORDING_FORMATS
-                    ),
-                    vol.Optional("failed", default=False): request_argument_bool,
-                },
-            ),
-        },
-        {
-            "requires_role": [Role.ADMIN, Role.WRITE],
-            "path_pattern": (
                 r"/recordings/continuous/(?P<camera_identifier>[A-Za-z0-9_]+)"
                 r"/(?P<date>[0-9]{4}-[0-9]{2}-[0-9]{2})"
             ),
