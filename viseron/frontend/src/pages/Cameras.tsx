@@ -1,10 +1,4 @@
-import {
-  Add,
-  DataBase,
-  Renew,
-  TrashCan,
-  Video,
-} from "@carbon/icons-react";
+import { Add, DataBase, Renew, TrashCan, Video } from "@carbon/icons-react";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import Container from "@mui/material/Container";

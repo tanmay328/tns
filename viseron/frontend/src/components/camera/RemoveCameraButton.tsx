@@ -50,8 +50,7 @@ export function RemoveCameraButton({
   };
 
   const handleConfirm = () => {
-    const targets =
-      isNvr && removeAllNvr ? nvrIdentifiers : [cameraIdentifier];
+    const targets = isNvr && removeAllNvr ? nvrIdentifiers : [cameraIdentifier];
     removeCameras.mutate(targets, { onSuccess: handleClose });
   };
 
@@ -63,7 +62,7 @@ export function RemoveCameraButton({
           color="error"
           data-testid="remove-camera-button"
           aria-label={`Remove ${cameraName}`}
-          sx={{ ml: "auto" }}
+          sx={{ p: 0.5 }}
           onClick={(event) => {
             event.stopPropagation();
             setOpen(true);

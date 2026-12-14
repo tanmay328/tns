@@ -60,10 +60,22 @@ interface SuccessCameraCardProps {
 
 interface CameraCardProps {
   camera_identifier: string;
+  initialCamera?: types.Camera | types.FailedCamera;
   buttons?: boolean;
   onClick?: OnClick | FailedOnClick;
   border?: string;
 }
+
+const CARD_ASPECT_RATIO = 16 / 9;
+
+const compactActionIconStyle = {
+  width: "clamp(15px, 2.2vw, 18px)",
+  height: "clamp(15px, 2.2vw, 18px)",
+};
+
+const compactIconButtonSx = {
+  p: 0.5,
+};
 
 function SuccessCameraCard({
   camera,
@@ -270,7 +282,7 @@ function SuccessCameraCard({
   ]);
 
   const mediaPlaceholderSx = {
-    aspectRatio: camera.still_image.width / camera.still_image.height,
+    aspectRatio: "16 / 9",
     backgroundColor: theme.palette.background.default,
     display: "flex",
     alignItems: "center",
@@ -325,7 +337,8 @@ function SuccessCameraCard({
           disableSpinner={snapshotURL.disableSpinner}
           disableTransition={snapshotURL.disableTransition}
           animationDuration={1000}
-          aspectRatio={camera.still_image.width / camera.still_image.height}
+          aspectRatio={CARD_ASPECT_RATIO}
+          imageStyle={{ objectFit: "fill" }}
           color={theme.palette.background.default}
           loading={<CircularProgress enableTrackSlot />}
           onLoad={() => {
@@ -433,13 +446,17 @@ function SuccessCameraCard({
           )}
         </Box>
         {buttons && (
-          <CardActions>
+          <CardActions sx={{ px: 1, py: 0.75 }}>
             <Stack
               direction="row"
-              spacing={1}
-              sx={{ width: "100%", alignItems: "center" }}
+              spacing={0.5}
+              sx={{ width: "100%", alignItems: "center", minWidth: 0 }}
             >
-              <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+              <Stack
+                direction="row"
+                spacing={0.5}
+                sx={{ alignItems: "center", flexShrink: 0 }}
+              >
                 {(!auth.enabled || user?.role === "admin") && (
                   <Tooltip
                     title={camera.is_on ? "Stop Camera" : "Start Camera"}
@@ -450,15 +467,15 @@ function SuccessCameraCard({
                         camera.is_on ? (
                           <ViewOffFilled
                             style={{
-                              width: "clamp(16px, 3vw, 18px)",
-                              height: "clamp(16px, 3vw, 18px)",
+                              width: "clamp(15px, 2.2vw, 17px)",
+                              height: "clamp(15px, 2.2vw, 17px)",
                             }}
                           />
                         ) : (
                           <ViewFilled
                             style={{
-                              width: "clamp(16px, 3vw, 18px)",
-                              height: "clamp(16px, 3vw, 18px)",
+                              width: "clamp(15px, 2.2vw, 17px)",
+                              height: "clamp(15px, 2.2vw, 17px)",
                             }}
                           />
                         )
@@ -468,9 +485,9 @@ function SuccessCameraCard({
                       color={camera.is_on ? "error" : "primary"}
                       size="small"
                       sx={{
-                        height: 30,
+                        height: 28,
                         borderRadius: 1.2,
-                        px: 1.5,
+                        px: 1.25,
                         "& .MuiChip-icon": {
                           margin: 0,
                         },
@@ -500,51 +517,48 @@ function SuccessCameraCard({
                   </div>
                 </Tooltip>
               </Stack>
-              <Box sx={{ flexGrow: 1 }} />
-              <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+              <Box sx={{ flexGrow: 1, minWidth: 4 }} />
+              <Stack
+                direction="row"
+                spacing={0.25}
+                sx={{ alignItems: "center", flexShrink: 0 }}
+              >
                 <Tooltip title="Events">
                   <IconButton
+                    size="small"
+                    sx={compactIconButtonSx}
                     component={Link}
                     to={`/events?camera=${camera.identifier}&tab=events`}
                   >
-                    <IntrusionPrevention
-                      style={{
-                        width: "clamp(16px, 3vw, 20px)",
-                        height: "clamp(16px, 3vw, 20px)",
-                      }}
-                    />
+                    <IntrusionPrevention style={compactActionIconStyle} />
                   </IconButton>
                 </Tooltip>
                 <Tooltip title="Timeline">
                   <IconButton
+                    size="small"
+                    sx={compactIconButtonSx}
                     component={Link}
                     to={`/events?camera=${camera.identifier}&tab=timeline`}
                   >
-                    <Roadmap
-                      style={{
-                        width: "clamp(16px, 3vw, 20px)",
-                        height: "clamp(16px, 3vw, 20px)",
-                      }}
-                    />
+                    <Roadmap style={compactActionIconStyle} />
                   </IconButton>
                 </Tooltip>
                 <Tooltip title="Recordings">
                   <IconButton
+                    size="small"
+                    sx={compactIconButtonSx}
                     component={Link}
                     to={`/recordings/${camera.identifier}`}
                   >
-                    <Demo
-                      style={{
-                        width: "clamp(16px, 3vw, 20px)",
-                        height: "clamp(16px, 3vw, 20px)",
-                      }}
-                    />
+                    <Demo style={compactActionIconStyle} />
                   </IconButton>
                 </Tooltip>
                 {canOpenFileExplorer && (
                   <Tooltip title="Open recordings folder in File Explorer">
                     <span>
                       <IconButton
+                        size="small"
+                        sx={compactIconButtonSx}
                         data-testid="open-file-explorer-button"
                         disabled={openNativeDirectory.isPending}
                         aria-label={`Open recordings folder for ${camera.name} in File Explorer`}
@@ -555,42 +569,31 @@ function SuccessCameraCard({
                           });
                         }}
                       >
-                        <FolderOpen
-                          style={{
-                            width: "clamp(16px, 3vw, 20px)",
-                            height: "clamp(16px, 3vw, 20px)",
-                          }}
-                        />
+                        <FolderOpen style={compactActionIconStyle} />
                       </IconButton>
                     </span>
                   </Tooltip>
                 )}
                 <Tooltip title="Live View">
                   <IconButton
+                    size="small"
+                    sx={compactIconButtonSx}
                     component={Link}
                     to={`/live?camera=${camera.identifier}`}
                   >
-                    <VideoChat
-                      style={{
-                        width: "clamp(16px, 3vw, 20px)",
-                        height: "clamp(16px, 3vw, 20px)",
-                      }}
-                    />
+                    <VideoChat style={compactActionIconStyle} />
                   </IconButton>
                 </Tooltip>
                 {(!auth.enabled || user?.role === "admin") && (
                   <Tooltip title="Retry Connection">
                     <IconButton
+                      size="small"
+                      sx={compactIconButtonSx}
                       data-testid="camera-retry-button"
                       disabled={retryCamera.isPending}
                       onClick={() => retryCamera.mutate(camera.identifier)}
                     >
-                      <Renew
-                        style={{
-                          width: "clamp(16px, 3vw, 20px)",
-                          height: "clamp(16px, 3vw, 20px)",
-                        }}
-                      />
+                      <Renew style={compactActionIconStyle} />
                     </IconButton>
                   </Tooltip>
                 )}
@@ -601,25 +604,22 @@ function SuccessCameraCard({
                 {(!auth.enabled || user?.role === "admin") && (
                   <Tooltip title="Camera Tuning">
                     <IconButton
+                      size="small"
+                      sx={compactIconButtonSx}
                       data-testid="camera-tuning-button"
                       component={Link}
                       to={`/cameras/${camera.identifier}`}
                     >
-                      <SettingsAdjust
-                        style={{
-                          width: "clamp(16px, 3vw, 20px)",
-                          height: "clamp(16px, 3vw, 20px)",
-                        }}
-                      />
+                      <SettingsAdjust style={compactActionIconStyle} />
                     </IconButton>
                   </Tooltip>
                 )}
+                <RemoveCameraButton
+                  cameraIdentifier={camera.identifier}
+                  cameraName={camera.name}
+                  sourceType={camera.source_type}
+                />
               </Stack>
-              <RemoveCameraButton
-                cameraIdentifier={camera.identifier}
-                cameraName={camera.name}
-                sourceType={camera.source_type}
-              />
             </Stack>
           </CardActions>
         )}
@@ -629,6 +629,7 @@ function SuccessCameraCard({
 }
 export function CameraCard({
   camera_identifier,
+  initialCamera,
   buttons = true,
   onClick,
   border,
@@ -637,13 +638,14 @@ export function CameraCard({
   const cameraQuery = useCamera(camera_identifier, true, {
     enabled: connected,
   });
-  if (!cameraQuery.data) {
+  const cameraData = cameraQuery.data ?? initialCamera;
+  if (!cameraData) {
     return null;
   }
-  if (cameraQuery.data.failed) {
+  if (cameraData.failed) {
     return (
       <FailedCameraCard
-        failedCamera={cameraQuery.data}
+        failedCamera={cameraData}
         buttons={buttons}
         onClick={(onClick as FailedOnClick) || undefined}
       />
@@ -651,7 +653,7 @@ export function CameraCard({
   }
   return (
     <SuccessCameraCard
-      camera={cameraQuery.data}
+      camera={cameraData}
       buttons={buttons}
       onClick={onClick as OnClick | undefined}
       border={border}
