@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
-from tns.helpers.go2rtc_streams import sync_go2rtc_streams
+from tns.helpers.go2rtc_streams import (
+    infer_substream_path,
+    make_substream_id,
+    strip_substream_suffix,
+    sync_go2rtc_streams,
+)
 
 
 def _cfg() -> dict:
@@ -48,3 +53,82 @@ def test_noop_without_go2rtc_component() -> None:
     """No go2rtc key means nothing is created."""
     cfg = {"ffmpeg": {"camera": {"a": {"host": "h", "path": "/p"}}}}
     assert "go2rtc" not in sync_go2rtc_streams(cfg)
+
+
+def test_substream_sync_explicit_inferred_and_pruned() -> None:
+    """Register explicit and inferred __sub streams and prune stale entries."""
+    cfg = {
+        "ffmpeg": {
+            "camera": {
+                "nvr_ch1": {
+                    "host": "192.168.11.75",
+                    "port": 554,
+                    "path": "/unicast/c1/s0/live",
+                    "username": "admin",
+                    "password": "Pw@1",
+                    "substream": {"path": "/unicast/c1/s1/live"},
+                },
+                "cp_cam": {
+                    "host": "192.168.11.24",
+                    "port": 554,
+                    "path": "/video/live?channel=1&subtype=0",
+                    "username": "admin",
+                    "password": "Pw@2",
+                },
+                "single_cam": {
+                    "host": "10.0.0.8",
+                    "port": 554,
+                    "path": "/custom_only",
+                },
+            }
+        },
+        "go2rtc": {
+            "streams": {
+                "single_cam__sub": ["rtsp://10.0.0.8:554/stale_sub"],
+            }
+        },
+    }
+    streams = sync_go2rtc_streams(cfg)["go2rtc"]["streams"]
+    assert streams["nvr_ch1"] == [
+        "rtsp://admin:Pw%401@192.168.11.75:554/unicast/c1/s0/live"
+    ]
+    assert streams[make_substream_id("nvr_ch1")] == [
+        "rtsp://admin:Pw%401@192.168.11.75:554/unicast/c1/s1/live"
+    ]
+    assert streams[make_substream_id("cp_cam")] == [
+        "rtsp://admin:Pw%402@192.168.11.24:554/video/live?channel=1&subtype=1"
+    ]
+    assert "single_cam__sub" not in streams
+
+
+def test_infer_substream_path_multi_vendor_conventions() -> None:
+    """Cover major NVR/DVR/IP camera vendor main-to-substream RTSP patterns."""
+    assert (
+        infer_substream_path("/video/live?channel=2&subtype=0")
+        == "/video/live?channel=2&subtype=1"
+    )
+    assert (
+        infer_substream_path("/cam/realmonitor?channel=16&subtype=0")
+        == "/cam/realmonitor?channel=16&subtype=1"
+    )
+    assert (
+        infer_substream_path("/Streaming/Channels/101") == "/Streaming/Channels/102"
+    )
+    assert (
+        infer_substream_path("/Streaming/Channels/1601") == "/Streaming/Channels/1602"
+    )
+    assert infer_substream_path("/unicast/c12/s0/live") == "/unicast/c12/s1/live"
+    assert infer_substream_path("/chID=3&streamType=main") == "/chID=3&streamType=sub"
+    assert infer_substream_path("/h264Preview_04_main") == "/h264Preview_04_sub"
+    assert infer_substream_path("/ch2/main/av_stream") == "/ch2/sub/av_stream"
+    assert infer_substream_path("/Live/Channel/5/Main") == "/Live/Channel/5/Sub"
+    assert infer_substream_path("/ch01/0") == "/ch01/1"
+    assert infer_substream_path("/stream1?channel=4") == "/stream2?channel=4"
+    assert (
+        infer_substream_path("/rtsp_tunnel?h26x=4&line=1&inst=1")
+        == "/rtsp_tunnel?h26x=4&line=1&inst=2"
+    )
+    assert infer_substream_path("/video/live?channel=1&subtype=1") == ""
+    assert infer_substream_path("/s") == ""
+    assert strip_substream_suffix("nvr_ch1__sub") == ("nvr_ch1", True)
+    assert strip_substream_suffix("nvr_ch1") == ("nvr_ch1", False)

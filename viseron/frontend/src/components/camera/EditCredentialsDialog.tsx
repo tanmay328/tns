@@ -22,6 +22,7 @@ import {
   useCameraCredentials,
   useUpdateCameraCredentials,
 } from "lib/api/cameras";
+import { inferSubstreamPath } from "lib/streamUtils";
 
 interface EditCredentialsDialogProps {
   open: boolean;
@@ -45,7 +46,13 @@ function EditCredentialsForm({
   >(details.stream_format);
   const [path, setPath] = useState(details.path);
   const [substreamPath, setSubstreamPath] = useState(
-    details.substream_path ?? "",
+    details.substream_path ||
+      (details.stream_format !== "mjpeg"
+        ? inferSubstreamPath(details.path)
+        : ""),
+  );
+  const [substreamEditedManually, setSubstreamEditedManually] = useState(
+    Boolean(details.substream_path),
   );
   const [username, setUsername] = useState(details.username);
   const [password, setPassword] = useState("");
@@ -134,7 +141,13 @@ function EditCredentialsForm({
                 <TextField
                   label="Stream Path"
                   value={path}
-                  onChange={(e) => setPath(e.target.value)}
+                  onChange={(e) => {
+                    const nextPath = e.target.value;
+                    setPath(nextPath);
+                    if (!substreamEditedManually && streamFormat !== "mjpeg") {
+                      setSubstreamPath(inferSubstreamPath(nextPath));
+                    }
+                  }}
                   fullWidth
                   required
                   size="small"
@@ -145,11 +158,14 @@ function EditCredentialsForm({
                 <TextField
                   label="Substream Path (Optional)"
                   value={substreamPath}
-                  onChange={(e) => setSubstreamPath(e.target.value)}
+                  onChange={(e) => {
+                    setSubstreamEditedManually(true);
+                    setSubstreamPath(e.target.value);
+                  }}
                   fullWidth
                   size="small"
                   placeholder="/Streaming/Channels/102"
-                  helperText="Optional low-resolution stream path for AI or motion detection"
+                  helperText="Auto-filled for Auto SD/HD Live Grid & low-CPU AI/motion detection"
                 />
               </Grid>
               <Grid size={{ xs: 12, sm: 6 }}>

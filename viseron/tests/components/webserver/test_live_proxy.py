@@ -333,6 +333,33 @@ class TestLiveProxyAuth(TestAppBaseAuth):
         await self._wait_deregistered()
 
     @gen_test(timeout=30)
+    async def test_substream_auth_checks_parent_camera_and_forwards_sub_src(
+        self,
+    ) -> None:
+        """/live?src=cam1__sub authorizes against cam1 and forwards src=cam1__sub."""
+        upstream = self._start_upstream()
+        MockCamera(self.vis, identifier="cam1", access_tokens=["good_tok"])
+        _user, allowed_pat = self._create_pat(
+            "pat_cam1_only",
+            role=Role.READ,
+            assigned_cameras=["cam1"],
+        )
+
+        request = HTTPRequest(
+            f"ws://127.0.0.1:{self.get_http_port()}/live?src=cam1__sub",
+            headers={"Authorization": f"Bearer {allowed_pat}"},
+        )
+        conn = await websocket_connect(request)
+        try:
+            await asyncio.wait_for(upstream.connected_event.wait(), timeout=5)
+            assert parse_qs(upstream.queries[0])["src"] == ["cam1__sub"]
+        finally:
+            conn.close()
+
+        await asyncio.wait_for(upstream.closed_event.wait(), timeout=5)
+        await self._wait_deregistered()
+
+    @gen_test(timeout=30)
     async def test_pat_auth_connects(self) -> None:
         """Admin Personal Access Token authorizes /live WebSocket upgrade."""
         upstream = self._start_upstream()

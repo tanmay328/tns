@@ -55,6 +55,9 @@ def test_update_credentials_fixes_password_in_camera_and_go2rtc(tmp_path) -> Non
     assert loaded["go2rtc"]["streams"]["tns_3"] == [
         "rtsp://admin:Tnspl%402026@192.168.11.26:554/video/live?channel=1&subtype=0"
     ]
+    assert loaded["go2rtc"]["streams"]["tns_3__sub"] == [
+        "rtsp://admin:Tnspl%402026@192.168.11.26:554/video/live?channel=1&subtype=1"
+    ]
     assert result["go2rtc"]["identifier"] == "tns_3"
 
 

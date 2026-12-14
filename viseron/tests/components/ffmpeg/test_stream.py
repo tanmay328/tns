@@ -252,10 +252,10 @@ class TestStream:
     @pytest.mark.parametrize(
         "stream_format, jetson_nano, expected_timeout_option",
         [
-            ("rtsp", True, ["-stimeout", "5000000"]),
+            ("rtsp", True, ["-stimeout", "15000000"]),
             ("mjpeg", True, ["-timeout", "5000000"]),
             ("rtmp", True, ["-rw_timeout", "5000000"]),
-            ("rtsp", False, ["-timeout", "5000000"]),
+            ("rtsp", False, ["-timeout", "15000000"]),
         ],
     )
     def test_stream_command_jetson_nano_timeout_option(

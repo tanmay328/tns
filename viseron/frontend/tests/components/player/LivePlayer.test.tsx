@@ -12,6 +12,22 @@ import {
   findLiveVideoElement,
   uploadCachedSnapshot,
 } from "components/player/liveplayer/LivePlayer";
+import {
+  MSE_KEEP_BUFFER_SEC,
+  MSE_LIVE_CATCHUP_TARGET_SEC,
+  MSE_MAX_BUFFER_SEC,
+  MSE_TRIM_INTERVAL_MS,
+  RECONNECT_MAX_DELAY_MS,
+  RECONNECT_MIN_DELAY_MS,
+  computeLiveMsePlaybackAction,
+  computeMseTrimRange,
+  computeReconnectDelayMs,
+  isLocalOrPrivateHost,
+} from "components/player/liveplayer/video-rtc.js";
+import {
+  computeGridConnectDelayMs,
+  resolveLiveStreamMode,
+} from "lib/streamUtils";
 import * as types from "lib/types";
 
 vi.mock("screenfull", () => ({
@@ -331,5 +347,322 @@ describe("LivePlayer fullscreen and View-First snapshot upload", () => {
       "aria-label",
       "Updating recording...",
     );
+  });
+
+  it("automatically falls back from subSrc to main src if substream errors", async () => {
+    const { container } = renderWithContext(
+      <LivePlayer
+        camera={camera}
+        src="/live?src=camera1"
+        subSrc="/live?src=camera1__sub"
+        preferredTier="sub"
+        streamQualityMode="auto"
+        showTierBadge
+      />,
+    );
+    const streamEl = container.querySelector("video-stream") as HTMLElement & {
+      src: string;
+    };
+    expect(streamEl.src).toBe("/live?src=camera1__sub");
+    expect(streamEl).toHaveAttribute("data-stream-tier", "sub");
+
+    act(() => {
+      streamEl.dispatchEvent(
+        new CustomEvent("status", {
+          detail: { value: "Connection failed" },
+        }),
+      );
+    });
+
+    await act(async () => {
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 20);
+      });
+    });
+
+    expect(streamEl.src).toBe("/live?src=camera1");
+    expect(streamEl).toHaveAttribute("data-stream-tier", "main");
+  });
+
+  it("keeps loading spinner on MSE status until first video frame renders", () => {
+    const { container } = renderWithContext(
+      <LivePlayer camera={camera} src="/live?src=camera1" showTierBadge />,
+    );
+    const streamEl = container.querySelector("video-stream")!;
+    const unreadyVideo = makeMockVideo(704, 576, 0);
+    streamEl.appendChild(unreadyVideo);
+
+    act(() => {
+      streamEl.dispatchEvent(
+        new CustomEvent("status", { detail: { value: "MSE" } }),
+      );
+    });
+    // Still waiting for keyframe -> spinner remains visible
+    expect(container.querySelector(".MuiCircularProgress-root")).not.toBeNull();
+
+    act(() => {
+      unreadyVideo.dispatchEvent(new Event("loadeddata"));
+    });
+    // First frame decoded -> spinner disappears
+    expect(container.querySelector(".MuiCircularProgress-root")).toBeNull();
+  });
+
+  it("staggers initial grid connection via connectDelayMs and applies streamMode", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    const { container } = renderWithContext(
+      <LivePlayer
+        camera={camera}
+        src="/live?src=camera1"
+        subSrc="/live?src=camera1__sub"
+        preferredTier="sub"
+        streamQualityMode="auto"
+        connectDelayMs={400}
+        streamMode="mse,hls,mjpeg"
+      />,
+    );
+    const streamEl = container.querySelector("video-stream") as HTMLElement & {
+      src?: string;
+      mode?: string;
+    };
+
+    expect(streamEl.src).toBeUndefined();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(streamEl.mode).toBe("mse,hls,mjpeg");
+    expect(streamEl.src).toBe("/live?src=camera1__sub");
+  });
+
+  it("computes grid stagger delays, multi-cam MSE mode, and local LAN host detection", () => {
+    expect(computeGridConnectDelayMs(0, 4)).toBe(0);
+    expect(computeGridConnectDelayMs(3, 16)).toBe(0);
+    expect(computeGridConnectDelayMs(4, 16)).toBe(200);
+    expect(computeGridConnectDelayMs(8, 16)).toBe(400);
+    expect(computeGridConnectDelayMs(15, 16)).toBe(600);
+    expect(computeGridConnectDelayMs(60, 64)).toBe(2000);
+
+    expect(resolveLiveStreamMode({ totalTiles: 4, isFullscreen: false })).toBe(
+      "webrtc,mse,hls,mjpeg",
+    );
+    expect(resolveLiveStreamMode({ totalTiles: 16, isFullscreen: false })).toBe(
+      "mse,hls,mjpeg",
+    );
+    expect(resolveLiveStreamMode({ totalTiles: 16, isFullscreen: true })).toBe(
+      "webrtc,mse,hls,mjpeg",
+    );
+
+    expect(isLocalOrPrivateHost("localhost")).toBe(true);
+    expect(isLocalOrPrivateHost("127.0.0.1")).toBe(true);
+    expect(isLocalOrPrivateHost("192.168.11.75")).toBe(true);
+    expect(isLocalOrPrivateHost("10.0.0.5")).toBe(true);
+    expect(isLocalOrPrivateHost("172.16.0.2")).toBe(true);
+    expect(isLocalOrPrivateHost("nvr.local")).toBe(true);
+    expect(isLocalOrPrivateHost("cameras.example.com")).toBe(false);
+  });
+
+  it("ignores synthetic empty-src video error when switching HD/SD/AUTO tiers", () => {
+    const { container, rerender } = renderWithContext(
+      <LivePlayer
+        camera={camera}
+        src="/live?src=camera1"
+        subSrc="/live?src=camera1__sub"
+        preferredTier="sub"
+        streamQualityMode="auto"
+        showTierBadge
+      />,
+    );
+    const streamEl = container.querySelector("video-stream") as HTMLElement & {
+      src?: string;
+    };
+    const innerVideo = makeMockVideo(704, 576, 2);
+    streamEl.appendChild(innerVideo);
+
+    // Switch from AUTO (SD) to HD (main): video has no src/srcObject during teardown
+    rerender(
+      <LivePlayer
+        camera={camera}
+        src="/live?src=camera1"
+        subSrc="/live?src=camera1__sub"
+        preferredTier="sub"
+        streamQualityMode="main"
+        showTierBadge
+      />,
+    );
+    expect(streamEl.src).toBe("/live?src=camera1");
+
+    act(() => {
+      innerVideo.dispatchEvent(new Event("error"));
+    });
+    expect(screen.queryByText("Connection failed")).toBeNull();
+  });
+
+  it("keeps live MSE playback rate steady with hysteresis instead of 0.1x/4x oscillations", () => {
+    // Small live jitter stays strictly 1.0x (never slows to 0.1x)
+    expect(computeLiveMsePlaybackAction(10.0, 5.0, 10.05, false)).toEqual({
+      jumpToTime: null,
+      targetPlaybackRate: 1.0,
+      lagSec: expect.any(Number),
+    });
+    expect(
+      computeLiveMsePlaybackAction(10.0, 5.0, 10.9, false).targetPlaybackRate,
+    ).toBe(1.0);
+
+    // Gentle catch-up speeds rather than 2x-5x spikes
+    expect(computeLiveMsePlaybackAction(10.0, 5.0, 11.5, false)).toEqual({
+      jumpToTime: null,
+      targetPlaybackRate: 1.06,
+      lagSec: 1.5,
+    });
+    expect(computeLiveMsePlaybackAction(10.0, 5.0, 12.5, false)).toEqual({
+      jumpToTime: null,
+      targetPlaybackRate: 1.2,
+      lagSec: 2.5,
+    });
+
+    // Large drift (>4s) jumps cleanly to live edge and resets rate to 1.0x
+    const jump = computeLiveMsePlaybackAction(10.0, 5.0, 16.0, false);
+    expect(jump.jumpToTime).toBeCloseTo(16.0 - MSE_LIVE_CATCHUP_TARGET_SEC, 5);
+    expect(jump.targetPlaybackRate).toBe(1.0);
+
+    // Playhead behind buffered start jumps forward cleanly
+    const behindStart = computeLiveMsePlaybackAction(2.0, 8.0, 12.0, false);
+    expect(behindStart.jumpToTime).toBeCloseTo(
+      12.0 - MSE_LIVE_CATCHUP_TARGET_SEC,
+      5,
+    );
+    expect(behindStart.targetPlaybackRate).toBe(1.0);
+  });
+
+  it("throttles MSE buffer trimming and preserves playhead safety margin", () => {
+    const now = 50_000;
+    // Skipped if buffer <= MSE_MAX_BUFFER_SEC
+    expect(
+      computeMseTrimRange(0, MSE_MAX_BUFFER_SEC - 1, 8.5, 0, now, false),
+    ).toBeNull();
+
+    // Skipped if trimmed too recently
+    expect(
+      computeMseTrimRange(
+        0,
+        MSE_MAX_BUFFER_SEC + 5,
+        14.0,
+        now - MSE_TRIM_INTERVAL_MS + 100,
+        now,
+        false,
+      ),
+    ).toBeNull();
+
+    // Trims safely behind currentTime once interval elapsed & buffer > threshold
+    const trim = computeMseTrimRange(
+      0,
+      20.0,
+      19.0,
+      now - MSE_TRIM_INTERVAL_MS - 10,
+      now,
+      false,
+    );
+    expect(trim).toEqual({
+      removeStart: 0,
+      removeEnd: 20.0 - MSE_KEEP_BUFFER_SEC,
+      seekRangeStart: 20.0 - MSE_KEEP_BUFFER_SEC,
+    });
+
+    // Does not evict active frames if playhead lagged far behind end
+    expect(computeMseTrimRange(0, 20.0, 0.5, 0, now, false)).toBeNull();
+
+    // Force trim (QuotaExceededError path) bypasses interval check
+    expect(computeMseTrimRange(0, 6.0, 5.5, now, now, true)).toEqual({
+      removeStart: 0,
+      removeEnd: 5.0,
+      seekRangeStart: 5.0,
+    });
+  });
+
+  it("computes progressive reconnect backoff delays and exposes manual Retry on every card", () => {
+    expect(computeReconnectDelayMs(0, 0)).toBe(RECONNECT_MIN_DELAY_MS);
+    expect(computeReconnectDelayMs(1, 0)).toBe(4000);
+    expect(computeReconnectDelayMs(2, 0)).toBe(8000);
+    expect(computeReconnectDelayMs(3, 0)).toBe(RECONNECT_MAX_DELAY_MS);
+    expect(computeReconnectDelayMs(0, 1200)).toBe(800);
+    expect(computeReconnectDelayMs(0, 1800)).toBe(500);
+
+    const onRetry = vi.fn();
+    const { container } = renderWithContext(
+      <LivePlayer camera={camera} src="/live?src=camera1" onRetry={onRetry} />,
+    );
+    const streamEl = container.querySelector("video-stream") as HTMLElement & {
+      reconnect?: () => void;
+    };
+    const reconnectSpy = vi.fn();
+    streamEl.reconnect = reconnectSpy;
+
+    const cardRetryBtn = screen.getByTestId("live-player-retry-button");
+    fireEvent.click(cardRetryBtn);
+
+    expect(reconnectSpy).toHaveBeenCalledTimes(1);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders unavailable retry overlay (hiding raw MSE status) and auto-retries failed/disconnected streams", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    const onAutoRetry = vi.fn();
+
+    const { container, rerender } = renderWithContext(
+      <LivePlayer
+        camera={{ ...camera, connected: false }}
+        src="/live?src=camera1"
+        onAutoRetry={onAutoRetry}
+      />,
+    );
+    const streamEl = container.querySelector("video-stream") as HTMLElement & {
+      reconnect?: () => void;
+    };
+    const reconnectSpy = vi.fn();
+    streamEl.reconnect = reconnectSpy;
+
+    // Even if go2rtc sent "MSE" while disconnected, overlay shows human label + Retry button
+    act(() => {
+      streamEl.dispatchEvent(
+        new CustomEvent("status", { detail: { value: "MSE" } }),
+      );
+    });
+    const overlay = screen.getByTestId("live-player-unavailable-overlay");
+    expect(overlay).toHaveTextContent("Camera Disconnected");
+    expect(overlay).toHaveTextContent("Retrying automatically...");
+    expect(overlay).not.toHaveTextContent(/^MSE$/);
+    expect(
+      screen.getByTestId("live-player-retry-overlay-button"),
+    ).toBeInTheDocument();
+
+    // Disconnected camera triggers backend + player auto-retry after 5000ms
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(onAutoRetry).toHaveBeenCalledTimes(1);
+    expect(reconnectSpy).toHaveBeenCalledTimes(1);
+
+    // Connected camera hitting a go2rtc stream error auto-retries in 3000ms
+    rerender(
+      <LivePlayer
+        camera={{ ...camera, connected: true }}
+        src="/live?src=camera1"
+        onAutoRetry={onAutoRetry}
+      />,
+    );
+    act(() => {
+      streamEl.dispatchEvent(
+        new CustomEvent("error", { detail: { value: "Connection failed" } }),
+      );
+    });
+    expect(
+      screen.getByTestId("live-player-unavailable-overlay"),
+    ).toHaveTextContent("Connection failed");
+
+    reconnectSpy.mockClear();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(reconnectSpy).toHaveBeenCalledTimes(1);
   });
 });

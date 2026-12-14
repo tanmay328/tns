@@ -14,12 +14,161 @@
  * - Customized built-in elements (extends HTMLVideoElement) because Safari
  * - Autoplay for WebRTC in Safari
  */
+const LOCAL_PRIVATE_HOST_RE =
+  /^(localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[0-1])\.\d+\.\d+|\[?::1\]?|.*\.local|.*\.lan)$/i;
+
+/**
+ * Returns true for localhost and RFC1918/mDNS LAN hostnames where host ICE
+ * candidates connect directly without querying an external STUN server.
+ * @param {string} hostname
+ * @return {boolean}
+ */
+export function isLocalOrPrivateHost(hostname) {
+  return Boolean(hostname && LOCAL_PRIVATE_HOST_RE.test(hostname.trim()));
+}
+
+export const MSE_MAX_BUFFER_SEC = 10;
+export const MSE_KEEP_BUFFER_SEC = 4;
+export const MSE_TRIM_INTERVAL_MS = 3000;
+export const MSE_LIVE_JUMP_GAP_SEC = 4.0;
+export const MSE_LIVE_CATCHUP_TARGET_SEC = 0.6;
+export const MSE_MAX_QUEUE_BYTES = 8 * 1024 * 1024;
+export const MSE_COALESCE_LIMIT_BYTES = 1024 * 1024;
+export const LIVE_WATCHDOG_INTERVAL_MS = 3000;
+export const LIVE_STALL_RECOVERY_MS = 12000;
+export const LIVE_FEED_TIMEOUT_MS = 15000;
+export const RECONNECT_MIN_DELAY_MS = 2000;
+export const RECONNECT_MAX_DELAY_MS = 15000;
+
+/**
+ * Compute progressive reconnect backoff delay for transient stream disconnects.
+ * Starts fast (2s) on the first drop and backs off up to 15s, subtracting any
+ * elapsed time already spent trying to connect.
+ * @param {number} attempt
+ * @param {number} elapsedMs
+ * @return {number}
+ */
+export function computeReconnectDelayMs(attempt = 0, elapsedMs = 0) {
+  const safeAttempt = Math.max(0, Math.min(Number(attempt) || 0, 3));
+  const target = Math.min(
+    RECONNECT_MAX_DELAY_MS,
+    RECONNECT_MIN_DELAY_MS * Math.pow(2, safeAttempt),
+  );
+  const safeElapsed = Math.max(0, Number(elapsedMs) || 0);
+  return Math.max(target - safeElapsed, 500);
+}
+
+/**
+ * Compute smooth live MSE catch-up action with hysteresis instead of setting
+ * playbackRate = gap on every chunk (which caused wild 0.1x <-> 4x speed swings).
+ * @param {number} currentTime
+ * @param {number} start
+ * @param {number} end
+ * @param {boolean} paused
+ * @return {{ jumpToTime: number | null, targetPlaybackRate: number, lagSec: number }}
+ */
+export function computeLiveMsePlaybackAction(
+  currentTime,
+  start,
+  end,
+  paused = false,
+) {
+  if (
+    paused ||
+    !Number.isFinite(currentTime) ||
+    !Number.isFinite(start) ||
+    !Number.isFinite(end) ||
+    end <= start
+  ) {
+    return { jumpToTime: null, targetPlaybackRate: 1.0, lagSec: 0 };
+  }
+
+  if (currentTime < start) {
+    return {
+      jumpToTime: Math.max(end - MSE_LIVE_CATCHUP_TARGET_SEC, start),
+      targetPlaybackRate: 1.0,
+      lagSec: 0,
+    };
+  }
+
+  const lagSec = Math.max(0, end - currentTime);
+  if (lagSec > MSE_LIVE_JUMP_GAP_SEC) {
+    return {
+      jumpToTime: Math.max(end - MSE_LIVE_CATCHUP_TARGET_SEC, start),
+      targetPlaybackRate: 1.0,
+      lagSec,
+    };
+  }
+
+  let targetPlaybackRate = 1.0;
+  if (lagSec > 2.0) {
+    targetPlaybackRate = 1.2;
+  } else if (lagSec > 1.0) {
+    targetPlaybackRate = 1.06;
+  }
+
+  return { jumpToTime: null, targetPlaybackRate, lagSec };
+}
+
+/**
+ * Determine whether old MSE buffered media should be evicted on this update.
+ * Throttles removal to avoid 30Hz SourceBuffer.remove() storms across 16+ streams,
+ * and always keeps a safety margin behind `currentTime`.
+ * @param {number} start0
+ * @param {number} end
+ * @param {number} currentTime
+ * @param {number} lastTrimTs
+ * @param {number} nowTs
+ * @param {boolean} force
+ * @return {{ removeStart: number, removeEnd: number, seekRangeStart: number } | null}
+ */
+export function computeMseTrimRange(
+  start0,
+  end,
+  currentTime,
+  lastTrimTs,
+  nowTs,
+  force = false,
+) {
+  if (
+    !Number.isFinite(start0) ||
+    !Number.isFinite(end) ||
+    !Number.isFinite(currentTime) ||
+    end <= start0
+  ) {
+    return null;
+  }
+
+  if (!force) {
+    if (nowTs - lastTrimTs < MSE_TRIM_INTERVAL_MS) {
+      return null;
+    }
+    if (end - start0 <= MSE_MAX_BUFFER_SEC) {
+      return null;
+    }
+  }
+
+  const keepSec = force ? 1.0 : MSE_KEEP_BUFFER_SEC;
+  const minEvictSec = force ? 0.25 : 1.0;
+  const playheadMargin = force ? 0.2 : 1.0;
+  const safeEnd = Math.min(end - keepSec, currentTime - playheadMargin);
+
+  if (safeEnd > start0 + minEvictSec) {
+    return {
+      removeStart: start0,
+      removeEnd: safeEnd,
+      seekRangeStart: safeEnd,
+    };
+  }
+  return null;
+}
+
 export class VideoRTC extends HTMLElement {
   constructor() {
     super();
 
-    this.DISCONNECT_TIMEOUT = 5000;
-    this.RECONNECT_TIMEOUT = 15000;
+    this.DISCONNECT_TIMEOUT = 30000;
+    this.RECONNECT_TIMEOUT = RECONNECT_MAX_DELAY_MS;
 
     this.CODECS = [
       "avc1.640029", // H.264 high 4.1 (Chromecast 1st and 2nd Gen)
@@ -69,9 +218,15 @@ export class VideoRTC extends HTMLElement {
      * [config] WebRTC configuration
      * @type {RTCConfiguration}
      */
+    const hostname =
+      typeof window !== "undefined" && window.location
+        ? window.location.hostname
+        : "";
     this.pcConfig = {
       bundlePolicy: "max-bundle",
-      iceServers: [{ urls: "stun:stun.l.google.com:19302" }],
+      iceServers: isLocalOrPrivateHost(hostname)
+        ? []
+        : [{ urls: "stun:stun.l.google.com:19302" }],
       sdpSemantics: "unified-plan", // important for Chromecast 1
     };
 
@@ -130,6 +285,45 @@ export class VideoRTC extends HTMLElement {
     this.reconnectTID = 0;
 
     /**
+     * [internal] Live stall watchdog interval ID.
+     * @type {number}
+     */
+    this._watchdogTID = 0;
+
+    /**
+     * [internal] Cleanups for active MSE pipeline / listeners.
+     * @type {Function|null}
+     */
+    this._mseCleanup = null;
+
+    /**
+     * [internal] Snap MSE video element to live buffered edge.
+     * @type {Function|null}
+     */
+    this._mseJumpToLive = null;
+
+    /**
+     * [internal] Document visibilitychange handler reference for teardown.
+     * @type {Function|null}
+     */
+    this._visibilityHandler = null;
+
+    /**
+     * [internal] IntersectionObserver reference for teardown.
+     * @type {IntersectionObserver|null}
+     */
+    this._intersectionObserver = null;
+
+    /**
+     * [internal] Timestamps for watchdog stall detection.
+     */
+    this._lastMediaTS = 0;
+    this._lastVideoProgressTS = 0;
+    this._lastVideoTime = -1;
+    this._recovering = false;
+    this._reconnectAttempts = 0;
+
+    /**
      * [internal] Handler for receiving Binary from WebSocket.
      * @type {Function}
      */
@@ -147,11 +341,52 @@ export class VideoRTC extends HTMLElement {
    * @param {string|URL} value
    */
   set src(value) {
+    if (!value) {
+      if (this.reconnectTID) {
+        clearTimeout(this.reconnectTID);
+        this.reconnectTID = 0;
+      }
+      if (this.ws || this.pc) {
+        if (this.video) {
+          this.ondisconnect();
+        } else {
+          this.wsState = WebSocket.CLOSED;
+          if (this.ws) {
+            this.ws.close();
+            this.ws = null;
+          }
+        }
+      }
+      this.wsURL = "";
+      return;
+    }
     if (typeof value !== "string") value = value.toString();
     if (value.startsWith("http")) {
       value = `ws${value.substring(4)}`;
     } else if (value.startsWith("/")) {
       value = `ws${location.origin.substring(4)}${value}`;
+    }
+
+    if (this.wsURL === value && (this.ws || this.pc)) {
+      return;
+    }
+
+    if (this.wsURL && this.wsURL !== value) {
+      if (this.reconnectTID) {
+        clearTimeout(this.reconnectTID);
+        this.reconnectTID = 0;
+      }
+      if (this.ws || this.pc) {
+        if (this.video) {
+          this.ondisconnect();
+        } else {
+          this.wsState = WebSocket.CLOSED;
+          if (this.ws) {
+            this.ws.close();
+            this.ws = null;
+          }
+        }
+      }
     }
 
     this.wsURL = value;
@@ -221,6 +456,9 @@ export class VideoRTC extends HTMLElement {
    * document's DOM.
    */
   disconnectedCallback() {
+    if (!this.isConnected) {
+      this._teardownObservers();
+    }
     if (this.background || this.disconnectTID) return;
     if (this.wsState === WebSocket.CLOSED && this.pcState === WebSocket.CLOSED)
       return;
@@ -248,6 +486,134 @@ export class VideoRTC extends HTMLElement {
     }, this.DISCONNECT_TIMEOUT);
   }
 
+  _teardownObservers() {
+    if (this._visibilityHandler && typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", this._visibilityHandler);
+      this._visibilityHandler = null;
+    }
+    if (this._intersectionObserver) {
+      this._intersectionObserver.disconnect();
+      this._intersectionObserver = null;
+    }
+  }
+
+  _startWatchdog() {
+    this._stopWatchdog();
+    const now = Date.now();
+    this._lastMediaTS = now;
+    this._lastVideoProgressTS = now;
+    this._lastVideoTime = this.video ? this.video.currentTime : -1;
+
+    this._watchdogTID = setInterval(() => {
+      if (
+        !this.isConnected ||
+        !this.video ||
+        this._recovering ||
+        (typeof document !== "undefined" && document.hidden) ||
+        this.video.paused
+      ) {
+        this._lastVideoProgressTS = Date.now();
+        return;
+      }
+
+      const currentNow = Date.now();
+
+      // If WebSocket is open in MSE/MP4/MJPEG mode and no packets arrived for 15s
+      if (
+        this.wsState === WebSocket.OPEN &&
+        this._lastMediaTS > 0 &&
+        currentNow - this._lastMediaTS > LIVE_FEED_TIMEOUT_MS
+      ) {
+        this._recoverStream("feed-timeout");
+        return;
+      }
+
+      // Catch stuck initial WS/WebRTC handshakes before first frame decodes
+      if (
+        this.connectTS > 0 &&
+        currentNow - this.connectTS > LIVE_FEED_TIMEOUT_MS &&
+        this.video.readyState < 2 &&
+        (this.wsState === WebSocket.CONNECTING ||
+          this.pcState === WebSocket.CONNECTING)
+      ) {
+        this._recoverStream("connect-timeout");
+        return;
+      }
+
+      const streamActive =
+        this.wsState === WebSocket.OPEN || this.pcState === WebSocket.OPEN;
+      if (!streamActive || this.video.readyState < 2) {
+        this._lastVideoProgressTS = currentNow;
+        return;
+      }
+
+      const curTime = this.video.currentTime;
+      if (Math.abs(curTime - this._lastVideoTime) > 0.01) {
+        this._lastVideoTime = curTime;
+        this._lastVideoProgressTS = currentNow;
+        return;
+      }
+
+      const stalledForMs = currentNow - this._lastVideoProgressTS;
+      if (stalledForMs > LIVE_STALL_RECOVERY_MS) {
+        this._recoverStream("stalled");
+      } else if (
+        stalledForMs > LIVE_STALL_RECOVERY_MS / 2 &&
+        this._mseJumpToLive
+      ) {
+        this._mseJumpToLive();
+      }
+    }, LIVE_WATCHDOG_INTERVAL_MS);
+  }
+
+  _stopWatchdog() {
+    if (this._watchdogTID) {
+      clearInterval(this._watchdogTID);
+      this._watchdogTID = 0;
+    }
+  }
+
+  _recoverStream(reason) {
+    if (this._recovering || !this.isConnected || !this.wsURL) {
+      return;
+    }
+    this._recovering = true;
+    console.debug("VideoRTC: recovering stream due to", reason);
+    if (this.reconnectTID) {
+      clearTimeout(this.reconnectTID);
+      this.reconnectTID = 0;
+    }
+    this.ondisconnect();
+    this.reconnectTID = setTimeout(() => {
+      this.reconnectTID = 0;
+      this._recovering = false;
+      if (this.isConnected && this.wsURL) {
+        this.onconnect();
+      }
+    }, 250);
+  }
+
+  /**
+   * Immediately reset and reconnect the live stream (e.g. from manual or
+   * card-level retry).
+   */
+  reconnect() {
+    if (this.disconnectTID) {
+      clearTimeout(this.disconnectTID);
+      this.disconnectTID = 0;
+    }
+    if (this.reconnectTID) {
+      clearTimeout(this.reconnectTID);
+      this.reconnectTID = 0;
+    }
+    this._recovering = false;
+    this._reconnectAttempts = 0;
+    this.ondisconnect();
+    if (this.isConnected && this.wsURL) {
+      this.onconnect();
+    }
+  }
+
   /**
    * Creates child DOM elements. Called automatically once on `connectedCallback`.
    */
@@ -264,6 +630,8 @@ export class VideoRTC extends HTMLElement {
     this.appendChild(this.video);
 
     this.video.addEventListener("error", (ev) => {
+      // Ignore synthetic errors caused when video src is cleared during teardown/switch
+      if (!this.video.getAttribute("src") && !this.video.srcObject) return;
       // console.warn(ev);
       if (this.ws) this.ws.close(); // run reconnect for broken MSE stream
     });
@@ -295,18 +663,30 @@ export class VideoRTC extends HTMLElement {
 
     if (this.background) return;
 
-    if ("hidden" in document && this.visibilityCheck) {
-      document.addEventListener("visibilitychange", () => {
+    if (
+      "hidden" in document &&
+      this.visibilityCheck &&
+      !this._visibilityHandler
+    ) {
+      this._visibilityHandler = () => {
         if (document.hidden) {
           this.disconnectedCallback();
         } else if (this.isConnected) {
           this.connectedCallback();
+          if (this._mseJumpToLive) {
+            this._mseJumpToLive();
+          }
         }
-      });
+      };
+      document.addEventListener("visibilitychange", this._visibilityHandler);
     }
 
-    if ("IntersectionObserver" in window && this.visibilityThreshold) {
-      const observer = new IntersectionObserver(
+    if (
+      "IntersectionObserver" in window &&
+      this.visibilityThreshold &&
+      !this._intersectionObserver
+    ) {
+      this._intersectionObserver = new IntersectionObserver(
         (entries) => {
           entries.forEach((entry) => {
             if (!entry.isIntersecting) {
@@ -318,7 +698,7 @@ export class VideoRTC extends HTMLElement {
         },
         { threshold: this.visibilityThreshold },
       );
-      observer.observe(this);
+      this._intersectionObserver.observe(this);
     }
   }
 
@@ -329,20 +709,59 @@ export class VideoRTC extends HTMLElement {
   onconnect() {
     if (!this.isConnected || !this.wsURL || this.ws || this.pc) return false;
 
+    if (
+      this.visibilityCheck &&
+      typeof document !== "undefined" &&
+      !this._visibilityHandler
+    ) {
+      this._visibilityHandler = () => {
+        if (document.hidden) {
+          this.disconnectedCallback();
+        } else if (this.isConnected) {
+          this.connectedCallback();
+          if (this._mseJumpToLive) {
+            this._mseJumpToLive();
+          }
+        }
+      };
+      document.addEventListener("visibilitychange", this._visibilityHandler);
+    }
+
+    this._recovering = false;
+    if (this.video) {
+      this.video.playbackRate = 1.0;
+    }
+
     // CLOSED or CONNECTING => CONNECTING
     this.wsState = WebSocket.CONNECTING;
 
     this.connectTS = Date.now();
 
-    this.ws = new WebSocket(this.wsURL);
-    this.ws.binaryType = "arraybuffer";
-    this.ws.addEventListener("open", () => this.onopen());
-    this.ws.addEventListener("close", () => this.onclose());
+    const ws = new WebSocket(this.wsURL);
+    this.ws = ws;
+    ws.binaryType = "arraybuffer";
+    ws.addEventListener("open", () => {
+      if (this.ws === ws) this.onopen();
+    });
+    ws.addEventListener("close", () => {
+      if (this.ws === ws) this.onclose();
+    });
+
+    this._startWatchdog();
 
     return true;
   }
 
   ondisconnect() {
+    this._stopWatchdog();
+    if (this._mseCleanup) {
+      this._mseCleanup();
+      this._mseCleanup = null;
+    }
+    this._mseJumpToLive = null;
+    this.ondata = null;
+    this.onmessage = {};
+
     this.wsState = WebSocket.CLOSED;
     if (this.ws) {
       this.ws.close();
@@ -358,8 +777,12 @@ export class VideoRTC extends HTMLElement {
       this.pc = null;
     }
 
-    this.video.src = "";
-    this.video.srcObject = null;
+    if (this.video) {
+      this.video.playbackRate = 1.0;
+      this.video.srcObject = null;
+      this.video.removeAttribute("src");
+      this.video.load();
+    }
   }
 
   /**
@@ -369,21 +792,46 @@ export class VideoRTC extends HTMLElement {
     // CONNECTING => OPEN
     this.wsState = WebSocket.OPEN;
 
+    this.ondata = null;
+    this.onmessage = {};
+
+    const modes = [];
+    let mjpegFallbackPending = false;
+
     this.ws.addEventListener("message", (ev) => {
       if (typeof ev.data === "string") {
         const msg = JSON.parse(ev.data);
         for (const mode in this.onmessage) {
           this.onmessage[mode](msg);
         }
+        if (msg.type === "error") {
+          const val = String(msg.value || "");
+          const isWebrtcOnlyError =
+            val.indexOf("webrtc/offer") >= 0 &&
+            modes.some((m) => m !== "webrtc");
+          const handledByMjpegFallback = mjpegFallbackPending;
+          mjpegFallbackPending = false;
+          if (!isWebrtcOnlyError && !handledByMjpegFallback) {
+            if ("localError" in this) {
+              this.localError = val;
+            } else {
+              this.dispatchEvent(
+                new CustomEvent("error", { detail: { value: val } }),
+              );
+            }
+            if (this.ws) {
+              // Closing the WS triggers progressive backoff reconnect in onclose()
+              this.ws.close();
+            }
+          }
+        }
       } else {
-        this.ondata(ev.data);
+        this._reconnectAttempts = 0;
+        if (this.ondata) {
+          this.ondata(ev.data);
+        }
       }
     });
-
-    this.ondata = null;
-    this.onmessage = {};
-
-    const modes = [];
 
     if (
       this.mode.indexOf("mse") >= 0 &&
@@ -411,6 +859,8 @@ export class VideoRTC extends HTMLElement {
       if (modes.length) {
         this.onmessage.mjpeg = (msg) => {
           if (msg.type !== "error" || msg.value.indexOf(modes[0]) !== 0) return;
+          mjpegFallbackPending = true;
+          delete this.onmessage.mjpeg;
           this.onmjpeg();
         };
       } else {
@@ -432,11 +882,16 @@ export class VideoRTC extends HTMLElement {
     this.wsState = WebSocket.CONNECTING;
     this.ws = null;
 
-    // reconnect no more than once every X seconds
-    const delay = Math.max(
-      this.RECONNECT_TIMEOUT - (Date.now() - this.connectTS),
-      0,
+    if (this.reconnectTID) {
+      clearTimeout(this.reconnectTID);
+      this.reconnectTID = 0;
+    }
+
+    const delay = computeReconnectDelayMs(
+      this._reconnectAttempts,
+      Date.now() - this.connectTS,
     );
+    this._reconnectAttempts += 1;
 
     this.reconnectTID = setTimeout(() => {
       this.reconnectTID = 0;
@@ -447,19 +902,27 @@ export class VideoRTC extends HTMLElement {
   }
 
   onmse() {
+    if (this._mseCleanup) {
+      this._mseCleanup();
+      this._mseCleanup = null;
+    }
+
     /** @type {MediaSource} */
     let ms;
+    let mseActive = true;
+    let objectUrl = "";
 
     if ("ManagedMediaSource" in window) {
-      const MediaSource = window.ManagedMediaSource;
+      const ManagedMS = window.ManagedMediaSource;
 
-      ms = new MediaSource();
+      ms = new ManagedMS();
       ms.addEventListener(
         "sourceopen",
         () => {
+          if (!mseActive) return;
           this.send({
             type: "mse",
-            value: this.codecs(MediaSource.isTypeSupported),
+            value: this.codecs(ManagedMS.isTypeSupported),
           });
         },
         { once: true },
@@ -469,10 +932,13 @@ export class VideoRTC extends HTMLElement {
       this.video.srcObject = ms;
     } else {
       ms = new MediaSource();
+      objectUrl = URL.createObjectURL(ms);
       ms.addEventListener(
         "sourceopen",
         () => {
-          URL.revokeObjectURL(this.video.src);
+          URL.revokeObjectURL(objectUrl);
+          objectUrl = "";
+          if (!mseActive) return;
           this.send({
             type: "mse",
             value: this.codecs(MediaSource.isTypeSupported),
@@ -481,7 +947,7 @@ export class VideoRTC extends HTMLElement {
         { once: true },
       );
 
-      this.video.src = URL.createObjectURL(ms);
+      this.video.src = objectUrl;
       this.video.srcObject = null;
     }
 
@@ -489,69 +955,220 @@ export class VideoRTC extends HTMLElement {
 
     this.mseCodecs = "";
 
+    /** @type {Uint8Array[]} */
+    const queue = [];
+    let queuedBytes = 0;
+    let lastTrimTs = Date.now();
+
+    this._mseCleanup = () => {
+      mseActive = false;
+      queue.length = 0;
+      queuedBytes = 0;
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl);
+        objectUrl = "";
+      }
+    };
+
     this.onmessage.mse = (msg) => {
-      if (msg.type !== "mse") return;
+      if (msg.type !== "mse" || !mseActive || ms.readyState !== "open") return;
 
       this.mseCodecs = msg.value;
 
-      const sb = ms.addSourceBuffer(msg.value);
-      sb.mode = "segments"; // segments or sequence
-      sb.addEventListener("updateend", () => {
-        // Check if SourceBuffer is still attached to MediaSource
-        try {
-          // Accessing buffered will throw if SourceBuffer has been removed
-          if (!sb.updating && bufLen > 0) {
-            try {
-              const data = buf.slice(0, bufLen);
-              sb.appendBuffer(data);
-              bufLen = 0;
-            } catch (e) {
-              // console.debug(e);
-            }
-          }
+      let sb;
+      try {
+        sb = ms.addSourceBuffer(msg.value);
+        sb.mode = "segments"; // segments or sequence
+      } catch (err) {
+        console.debug("VideoRTC: failed to add SourceBuffer", err);
+        this._recoverStream("add-sourcebuffer");
+        return;
+      }
 
-          if (!sb.updating && sb.buffered && sb.buffered.length) {
-            const end = sb.buffered.end(sb.buffered.length - 1);
-            const start = end - 5;
-            const start0 = sb.buffered.start(0);
-            if (start > start0) {
-              sb.remove(start0, start);
-              ms.setLiveSeekableRange(start, end);
-            }
-            if (this.video.currentTime < start) {
-              this.video.currentTime = start;
-            }
-            const gap = end - this.video.currentTime;
-            this.video.playbackRate = gap > 0.1 ? gap : 0.1;
-            // console.debug('VideoRTC.buffered', gap, this.video.playbackRate, this.video.readyState);
+      const trimBuffer = (force = false) => {
+        if (
+          !mseActive ||
+          ms.readyState !== "open" ||
+          sb.updating ||
+          !sb.buffered ||
+          !sb.buffered.length
+        ) {
+          return false;
+        }
+        const start0 = sb.buffered.start(0);
+        const end = sb.buffered.end(sb.buffered.length - 1);
+        const trim = computeMseTrimRange(
+          start0,
+          end,
+          this.video.currentTime,
+          lastTrimTs,
+          Date.now(),
+          force,
+        );
+        if (!trim) {
+          return false;
+        }
+        lastTrimTs = Date.now();
+        try {
+          sb.remove(trim.removeStart, trim.removeEnd);
+          if (typeof ms.setLiveSeekableRange === "function") {
+            ms.setLiveSeekableRange(trim.seekRangeStart, end);
           }
-        } catch (e) {
-          // SourceBuffer has been removed from MediaSource, ignore silently
-          // This can happen during disconnect/reconnect or when stream switches
-          // console.debug('SourceBuffer updateend error (SourceBuffer removed):', e);
+          return true;
+        } catch (err) {
+          console.debug("VideoRTC: SourceBuffer remove failed", err);
+          return false;
+        }
+      };
+
+      const syncPlayback = () => {
+        if (!mseActive || !this.video || !sb.buffered || !sb.buffered.length) {
+          return;
+        }
+        const start0 = sb.buffered.start(0);
+        const end = sb.buffered.end(sb.buffered.length - 1);
+        const action = computeLiveMsePlaybackAction(
+          this.video.currentTime,
+          start0,
+          end,
+          this.video.paused,
+        );
+        if (action.jumpToTime !== null) {
+          this.video.currentTime = action.jumpToTime;
+        }
+        if (
+          Math.abs(this.video.playbackRate - action.targetPlaybackRate) > 0.01
+        ) {
+          this.video.playbackRate = action.targetPlaybackRate;
+        }
+      };
+
+      this._mseJumpToLive = () => {
+        if (!mseActive || !this.video) return;
+        try {
+          if (sb.buffered && sb.buffered.length) {
+            const start0 = sb.buffered.start(0);
+            const end = sb.buffered.end(sb.buffered.length - 1);
+            if (end - this.video.currentTime > 1.2) {
+              this.video.currentTime = Math.max(
+                end - MSE_LIVE_CATCHUP_TARGET_SEC,
+                start0,
+              );
+              this.video.playbackRate = 1.0;
+            }
+          }
+        } catch (err) {
+          // SourceBuffer may already be detached during teardown
+        }
+      };
+
+      const appendPayload = (payload, poppedBatch) => {
+        if (!mseActive || ms.readyState !== "open" || sb.updating) return false;
+        try {
+          sb.appendBuffer(payload);
+          return true;
+        } catch (err) {
+          if (err && err.name === "QuotaExceededError") {
+            if (poppedBatch && poppedBatch.length) {
+              for (let i = poppedBatch.length - 1; i >= 0; i -= 1) {
+                queue.unshift(poppedBatch[i]);
+                queuedBytes += poppedBatch[i].byteLength;
+              }
+            }
+            if (!trimBuffer(true)) {
+              this._recoverStream("quota");
+            }
+            return false;
+          }
+          console.debug("VideoRTC: appendBuffer error", err);
+          this._recoverStream("append-error");
+          return false;
+        }
+      };
+
+      const drainQueue = () => {
+        if (!mseActive || ms.readyState !== "open" || sb.updating) return;
+        if (queue.length === 0) return;
+
+        if (queue.length === 1) {
+          const single = queue.shift();
+          queuedBytes -= single.byteLength;
+          appendPayload(single, [single]);
+          return;
+        }
+
+        const batch = [];
+        let batchBytes = 0;
+        while (
+          queue.length > 0 &&
+          (batchBytes === 0 ||
+            batchBytes + queue[0].byteLength <= MSE_COALESCE_LIMIT_BYTES)
+        ) {
+          const item = queue.shift();
+          batch.push(item);
+          batchBytes += item.byteLength;
+          queuedBytes -= item.byteLength;
+        }
+
+        if (batch.length === 1) {
+          appendPayload(batch[0], batch);
+          return;
+        }
+
+        const merged = new Uint8Array(batchBytes);
+        let offset = 0;
+        for (let i = 0; i < batch.length; i += 1) {
+          merged.set(batch[i], offset);
+          offset += batch[i].byteLength;
+        }
+        appendPayload(merged, batch);
+      };
+
+      sb.addEventListener("error", () => {
+        if (mseActive) {
+          this._recoverStream("sourcebuffer-error");
         }
       });
 
-      const buf = new Uint8Array(2 * 1024 * 1024);
-      let bufLen = 0;
-
-      this.ondata = (data) => {
+      sb.addEventListener("updateend", () => {
+        if (!mseActive || ms.readyState !== "open") return;
         try {
-          if (sb.updating || bufLen > 0) {
-            const b = new Uint8Array(data);
-            buf.set(b, bufLen);
-            bufLen += b.byteLength;
-            // console.debug('VideoRTC.buffer', b.byteLength, bufLen);
-          } else {
-            try {
-              sb.appendBuffer(data);
-            } catch (e) {
-              // console.debug(e);
+          if (sb.updating) return;
+
+          if (sb.buffered && sb.buffered.length) {
+            syncPlayback();
+            if (trimBuffer(false)) {
+              return;
             }
           }
-        } catch (e) {
-          // SourceBuffer has been removed, stop processing data
-          // console.debug('SourceBuffer ondata error (SourceBuffer removed):', e);
+
+          if (queue.length > 0) {
+            drainQueue();
+          }
+        } catch (err) {
+          // SourceBuffer removed during disconnect/reconnect
+        }
+      });
+
+      this.ondata = (data) => {
+        if (!mseActive || ms.readyState !== "open") return;
+        this._lastMediaTS = Date.now();
+        const chunk = new Uint8Array(data);
+        if (!chunk.byteLength) return;
+
+        try {
+          if (sb.updating || queue.length > 0) {
+            if (queuedBytes + chunk.byteLength > MSE_MAX_QUEUE_BYTES) {
+              this._recoverStream("queue-overflow");
+              return;
+            }
+            queue.push(chunk);
+            queuedBytes += chunk.byteLength;
+          } else {
+            appendPayload(chunk, [chunk]);
+          }
+        } catch (err) {
+          this._recoverStream("ondata-error");
         }
       };
     };
@@ -681,6 +1298,14 @@ export class VideoRTC extends HTMLElement {
       if (this.mseCodecs.indexOf("mp4a.") >= 0) msePriority += 0x101;
 
       if (rtcPriority >= msePriority) {
+        this._reconnectAttempts = 0;
+        if (this._mseCleanup) {
+          this._mseCleanup();
+          this._mseCleanup = null;
+        }
+        this._mseJumpToLive = null;
+        this.ondata = null;
+        this.video.playbackRate = 1.0;
         this.video.srcObject = stream;
         this.play();
 

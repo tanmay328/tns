@@ -247,6 +247,24 @@ def test_normalize_file_handler_pattern_handles_windows_paths() -> None:
     )
     assert posix_pattern == "/segments/camera_1/(.*.m4s$)"
 
+    spaced_win_path = r"C:\Users\ACER\Desktop\tns recordings\segments\cp_vnr_3216_ch1"
+    spaced_pattern = _normalize_file_handler_pattern(
+        spaced_win_path, rf"{spaced_win_path}/(.*.mp4$)"
+    )
+    spaced_compiled = re.compile(rf"/files{spaced_pattern}")
+    encoded_match = spaced_compiled.match(
+        "/files/C:/Users/ACER/Desktop/tns%20recordings/"
+        "segments/cp_vnr_3216_ch1/2026-12-11_15-00.mp4"
+    )
+    assert encoded_match is not None
+    assert encoded_match.group(1) == "2026-12-11_15-00.mp4"
+    raw_match = spaced_compiled.match(
+        "/files/C:/Users/ACER/Desktop/tns recordings/"
+        "segments/cp_vnr_3216_ch1/2026-12-11_15-00.mp4"
+    )
+    assert raw_match is not None
+    assert raw_match.group(1) == "2026-12-11_15-00.mp4"
+
 
 def test_to_files_url_normalizes_windows_and_posix_paths() -> None:
     """to_files_url produces valid /files URLs on both Windows and POSIX."""

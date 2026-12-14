@@ -1,6 +1,7 @@
 import {
   UseMutationOptions,
   useMutation,
+  useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
 import { AxiosError } from "axios";
@@ -111,6 +112,149 @@ export interface OnvifEnableAllResponse {
   failed: OnvifEnableAllFailedItem[];
   total_configured: number;
   reloaded: boolean;
+}
+
+export interface OnvifConfiguredDevice {
+  host: string;
+  port: number | null;
+  use_https: boolean;
+  camera_count: number;
+  camera_ids: string[];
+  camera_names: string[];
+  has_credentials: boolean;
+  has_onvif_config: boolean;
+}
+
+export interface OnvifConfiguredDevicesResponse {
+  devices: OnvifConfiguredDevice[];
+  count: number;
+}
+
+export interface OnvifEncoderResolution {
+  width: number;
+  height: number;
+}
+
+export interface OnvifEncoderOptions {
+  gov_min?: number | null;
+  gov_max?: number | null;
+  fps_min?: number | null;
+  fps_max?: number | null;
+  bitrate_min?: number | null;
+  bitrate_max?: number | null;
+  resolutions?: OnvifEncoderResolution[];
+}
+
+export interface OnvifEncoderTarget {
+  gov_length: number;
+  bitrate_kbps: number;
+  fps: number;
+  width: number | null;
+  height: number | null;
+  changed: boolean;
+}
+
+export interface OnvifEncoderRecord {
+  profile_token: string;
+  profile_name: string;
+  encoder_token: string;
+  encoder_name: string;
+  channel_index: number;
+  stream_role: "main" | "sub" | "sub2";
+  encoding: string;
+  width: number | null;
+  height: number | null;
+  fps: number | null;
+  bitrate_kbps: number | null;
+  encoding_interval: number | null;
+  gov_length: number | null;
+  keyframe_interval_sec: number | null;
+  quality: number | null;
+  options: OnvifEncoderOptions;
+  recommended: OnvifEncoderTarget | null;
+  needs_optimization: boolean;
+}
+
+export interface OnvifEncodersRequest {
+  host: string;
+  port?: "auto" | number | string | null;
+  username?: string;
+  password?: string;
+  use_https?: boolean;
+  include_options?: boolean;
+  timeout?: number;
+}
+
+export interface OnvifEncodersResponse {
+  host: string;
+  resolved_port: number;
+  use_https: boolean;
+  media_version?: "v1" | "v2";
+  device_info: OnvifDeviceInfo;
+  encoders: OnvifEncoderRecord[];
+  substream_count: number;
+  optimizable_count: number;
+}
+
+export interface OnvifEncoderUpdateItem {
+  encoder_token: string;
+  gov_length?: number;
+  bitrate_kbps?: number;
+  fps?: number;
+  width?: number;
+  height?: number;
+}
+
+export interface OnvifEncoderUpdateRequest {
+  host: string;
+  port?: "auto" | number | string | null;
+  username?: string;
+  password?: string;
+  use_https?: boolean;
+  timeout?: number;
+  updates: OnvifEncoderUpdateItem[];
+}
+
+export interface OnvifEncoderResultItem {
+  encoder_token: string;
+  ok: boolean;
+  applied?: Record<string, number>;
+  error_code?: string;
+  error?: string;
+}
+
+export interface OnvifEncoderUpdateResponse {
+  host: string;
+  resolved_port: number;
+  updated_count: number;
+  failed_count: number;
+  aborted?: boolean;
+  abort_reason?: string | null;
+  results: OnvifEncoderResultItem[];
+}
+
+export interface OnvifOptimizeSubstreamsRequest {
+  host: string;
+  port?: "auto" | number | string | null;
+  username?: string;
+  password?: string;
+  use_https?: boolean;
+  timeout?: number;
+  target_gop_seconds?: number;
+  max_bitrate_kbps?: number;
+  max_width?: number;
+  encoder_tokens?: string[];
+}
+
+export interface OnvifOptimizeSubstreamsResponse {
+  host: string;
+  resolved_port: number;
+  optimized_count: number;
+  skipped_count: number;
+  failed_count: number;
+  aborted?: boolean;
+  abort_reason?: string | null;
+  results: OnvifEncoderResultItem[];
 }
 
 export type OnvifAPIErrorResponse = AxiosError<{
@@ -292,3 +436,103 @@ export const useEnableOnvifAll = (
     },
   });
 };
+
+export async function fetchOnvifConfiguredDevices(): Promise<OnvifConfiguredDevicesResponse> {
+  const response =
+    await viseronAPI.get<OnvifConfiguredDevicesResponse>("/onvif/devices");
+  return response.data;
+}
+
+export async function fetchOnvifEncoders(
+  payload: OnvifEncodersRequest,
+): Promise<OnvifEncodersResponse> {
+  const response = await viseronAPI.post<OnvifEncodersResponse>(
+    "/onvif/encoders",
+    payload,
+  );
+  return response.data;
+}
+
+export async function updateOnvifEncoders(
+  payload: OnvifEncoderUpdateRequest,
+): Promise<OnvifEncoderUpdateResponse> {
+  const response = await viseronAPI.post<OnvifEncoderUpdateResponse>(
+    "/onvif/encoders/update",
+    payload,
+  );
+  return response.data;
+}
+
+export async function optimizeOnvifSubstreams(
+  payload: OnvifOptimizeSubstreamsRequest,
+): Promise<OnvifOptimizeSubstreamsResponse> {
+  const response = await viseronAPI.post<OnvifOptimizeSubstreamsResponse>(
+    "/onvif/encoders/optimize-substreams",
+    payload,
+  );
+  return response.data;
+}
+
+export const useOnvifConfiguredDevices = (enabled = true) =>
+  useQuery<OnvifConfiguredDevicesResponse, OnvifAPIErrorResponse>({
+    queryKey: ["onvif", "devices"],
+    queryFn: fetchOnvifConfiguredDevices,
+    enabled,
+  });
+
+export const useFetchOnvifEncoders = (
+  mutationOptions?: Omit<
+    UseMutationOptions<
+      OnvifEncodersResponse,
+      OnvifAPIErrorResponse,
+      OnvifEncodersRequest
+    >,
+    "mutationFn"
+  >,
+) =>
+  useMutation<
+    OnvifEncodersResponse,
+    OnvifAPIErrorResponse,
+    OnvifEncodersRequest
+  >({
+    mutationFn: fetchOnvifEncoders,
+    ...mutationOptions,
+  });
+
+export const useUpdateOnvifEncoders = (
+  mutationOptions?: Omit<
+    UseMutationOptions<
+      OnvifEncoderUpdateResponse,
+      OnvifAPIErrorResponse,
+      OnvifEncoderUpdateRequest
+    >,
+    "mutationFn"
+  >,
+) =>
+  useMutation<
+    OnvifEncoderUpdateResponse,
+    OnvifAPIErrorResponse,
+    OnvifEncoderUpdateRequest
+  >({
+    mutationFn: updateOnvifEncoders,
+    ...mutationOptions,
+  });
+
+export const useOptimizeOnvifSubstreams = (
+  mutationOptions?: Omit<
+    UseMutationOptions<
+      OnvifOptimizeSubstreamsResponse,
+      OnvifAPIErrorResponse,
+      OnvifOptimizeSubstreamsRequest
+    >,
+    "mutationFn"
+  >,
+) =>
+  useMutation<
+    OnvifOptimizeSubstreamsResponse,
+    OnvifAPIErrorResponse,
+    OnvifOptimizeSubstreamsRequest
+  >({
+    mutationFn: optimizeOnvifSubstreams,
+    ...mutationOptions,
+  });

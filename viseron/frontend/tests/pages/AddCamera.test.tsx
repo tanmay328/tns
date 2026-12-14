@@ -101,6 +101,7 @@ describe("Cameras Add Camera button and dialog", () => {
         host: "192.168.11.24",
         port: 554,
         path: "/video/live?channel=2&subtype=0",
+        substream_path: "/video/live?channel=2&subtype=1",
         stream_format: "rtsp",
         username: "admin",
         password: "Tnspl@2026",
@@ -115,24 +116,7 @@ describe("Cameras Add Camera button and dialog", () => {
     });
   });
 
-  it("triggers POST /api/v1/onvif/enable-all from Cameras toolbar and renders feedback", async () => {
-    let enableAllBody: Record<string, unknown> | null = null;
-    server.use(
-      http.post("/api/v1/onvif/enable-all", async ({ request }) => {
-        enableAllBody = (await request.json()) as Record<string, unknown>;
-        return HttpResponse.json(
-          {
-            added: ["camera1", "camera3"],
-            skipped: ["camera2"],
-            failed: [],
-            total_configured: 3,
-            reloaded: true,
-          },
-          { status: 200 },
-        );
-      }),
-    );
-
+  it("omits Enable ONVIF and Stream Encoder toolbar buttons on Cameras page", async () => {
     renderWithContext(<Cameras />, {
       auth: { enabled: true, onboarding_complete: true },
       user: {
@@ -145,15 +129,15 @@ describe("Cameras Add Camera button and dialog", () => {
       },
     });
 
-    const enableOnvifBtn = await screen.findByTestId("enable-onvif-all-button");
-    fireEvent.click(enableOnvifBtn);
-
-    await waitFor(() => {
-      expect(enableAllBody).toEqual({ probe_ports: true });
-    });
     expect(
-      await screen.findByTestId("enable-onvif-feedback"),
-    ).toHaveTextContent("Enabled ONVIF on 2 cameras (1 already configured)");
+      await screen.findByTestId("retry-all-cameras-button"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("onvif-encoder-dialog-button"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("enable-onvif-all-button"),
+    ).not.toBeInTheDocument();
   });
 
   it("defaults to ONVIF mode, syncs Autocomplete devices & profiles, updates preview immediately, and submits ONVIF camera", async () => {
@@ -569,6 +553,9 @@ describe("Cameras Add Camera button and dialog", () => {
     ).not.toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: /add nvr \/ dvr/i }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("onvif-encoder-dialog-button"),
     ).not.toBeInTheDocument();
     expect(
       screen.queryByTestId("enable-onvif-all-button"),

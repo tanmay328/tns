@@ -920,3 +920,33 @@ class TestCameraAPIHandlerViewFirstSnapshotCache(TestAppBaseAuth):
                 body=jpeg_bytes,
             )
             assert resp_404.code == 404
+
+    def test_get_snapshot_recording_only_falls_back_to_cached_snapshot(self):
+        """Recording-only cameras serve cached snapshots and 404 when cold."""
+        ok, encoded = cv2.imencode(".jpg", np.zeros((120, 160, 3), dtype=np.uint8))
+        assert ok is True
+        jpeg_bytes = encoded.tobytes()
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            camera = self._build_idle_camera(tmp_dir)
+            camera.view_first_idle = False
+            camera.is_recording_only = True
+            camera.current_frame = None
+
+            with patch(GET_CAMERA, return_value=camera):
+                cold_resp = self.fetch(
+                    "/api/v1/camera/idle_cam/snapshot?access_token=test_access_token",
+                    method="GET",
+                )
+                assert cold_resp.code == 404
+
+                cache_path = os.path.join(tmp_dir, LATEST_SNAPSHOT_FILENAME)
+                with open(cache_path, "wb") as snapshot_file:
+                    snapshot_file.write(jpeg_bytes)
+
+                cached_resp = self.fetch(
+                    "/api/v1/camera/idle_cam/snapshot?access_token=test_access_token",
+                    method="GET",
+                )
+                assert cached_resp.code == 200
+                assert cached_resp.body == jpeg_bytes

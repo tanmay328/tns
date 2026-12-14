@@ -17,7 +17,7 @@ import subprocess as sp
 from typing import TYPE_CHECKING
 import uuid
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from tns.components.storage.const import (
@@ -26,9 +26,10 @@ from tns.components.storage.const import (
 )
 from tns.components.storage.models import FILE_KEY_SEQUENCE, Files, FilesMeta
 from tns.const import CAMERA_SEGMENT_DURATION, TEMP_DIR
+from tns.domains.camera.const import CHUNKS_DIR_NAME
 from tns.domains.camera.fragmenter import Fragment, generate_playlist
 from tns.helpers import utcnow
-from tns.helpers.platform import find_ffmpeg_binary
+from tns.helpers.platform import find_ffmpeg_binary, hide_path
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -86,13 +87,16 @@ def _is_valid_output(path: str) -> bool:
 
 
 def _find_init_file(target_dir: str, segments_folder: str) -> str | None:
-    """Locate init.mp4 in target_dir or segments_folder."""
+    """Locate init.mp4 in target_dir, segments_folder, or their .chunks subdir."""
     for directory in (target_dir, segments_folder):
         if not directory:
             continue
-        candidate = os.path.join(directory, INIT_SEGMENT_FILENAME)
-        if os.path.isfile(candidate):
-            return candidate
+        for candidate in (
+            os.path.join(directory, CHUNKS_DIR_NAME, INIT_SEGMENT_FILENAME),
+            os.path.join(directory, INIT_SEGMENT_FILENAME),
+        ):
+            if os.path.isfile(candidate):
+                return candidate
     return None
 
 
@@ -340,6 +344,72 @@ def _commit_compacted_row(
         session.commit()
 
 
+def migrate_legacy_chunks_to_hidden_dir(
+    get_session: Callable[[], Session],
+    camera_identifier: str,
+    segments_folder: str,
+) -> int:
+    """Move legacy top-level chunk files into .chunks/ and sync DB paths."""
+    if not segments_folder or not os.path.isdir(segments_folder):
+        return 0
+
+    legacy_entries: list[tuple[str, str]] = []
+    try:
+        with os.scandir(segments_folder) as entries:
+            for entry in entries:
+                if not entry.is_file():
+                    continue
+                if entry.name == INIT_SEGMENT_FILENAME or (
+                    entry.name.endswith((".mp4", ".m4s"))
+                    and not HOURLY_FILENAME_RE.match(entry.name)
+                ):
+                    legacy_entries.append((entry.name, entry.path))
+    except OSError:
+        return 0
+
+    if not legacy_entries:
+        return 0
+
+    chunks_dir = os.path.join(segments_folder, CHUNKS_DIR_NAME)
+    os.makedirs(chunks_dir, exist_ok=True)
+    hide_path(chunks_dir)
+
+    moved_pairs: list[tuple[str, str]] = []
+    for name, src_path in legacy_entries:
+        dst_path = os.path.join(chunks_dir, name)
+        try:
+            if name == INIT_SEGMENT_FILENAME and os.path.exists(dst_path):
+                _safe_unlink(src_path)
+                continue
+            if os.path.exists(dst_path):
+                continue
+            os.replace(src_path, dst_path)
+            moved_pairs.append((src_path, dst_path))
+        except OSError as err:
+            LOGGER.debug("Skipping legacy chunk move %s: %s", src_path, err)
+
+    if moved_pairs:
+        try:
+            with get_session() as session:
+                for src_path, dst_path in moved_pairs:
+                    session.execute(
+                        update(Files)
+                        .where(Files.camera_identifier == camera_identifier)
+                        .where(Files.path == src_path)
+                        .values(path=dst_path, directory=chunks_dir)
+                    )
+                session.commit()
+        except Exception:  # pylint: disable=broad-except
+            LOGGER.debug(
+                "Could not update DB paths for %d migrated chunks in %s",
+                len(moved_pairs),
+                segments_folder,
+                exc_info=True,
+            )
+
+    return len(moved_pairs)
+
+
 def compact_completed_hours(
     get_session: Callable[[], Session],
     camera_identifier: str,
@@ -414,6 +484,8 @@ def compact_completed_hours(
 
         first_row = existing_rows[0]
         target_dir = first_row.directory or segments_folder
+        if os.path.basename(target_dir) == CHUNKS_DIR_NAME:
+            target_dir = os.path.dirname(target_dir) or segments_folder
         target_filename = f"{date_str}_{hour:02d}-00.mp4"
         target_path = os.path.join(target_dir, target_filename)
         tmp_path = os.path.join(target_dir, f".{target_filename}.tmp")

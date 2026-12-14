@@ -160,7 +160,7 @@ NVR_BRAND_PRESETS: list[dict[str, Any]] = [
         "label": "Custom NVR / DVR Template",
         "vendor_group": "Custom",
         "main_path_template": "/video/live?channel={ch}&subtype=0",
-        "sub_path_template": "",
+        "sub_path_template": "/video/live?channel={ch}&subtype=1",
         "default_port": 554,
         "default_stream_format": "rtsp",
         "notes": "Use {ch} for 1, 2, 3... or {ch:02d} for 01, 02, 03...",

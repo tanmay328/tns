@@ -8,6 +8,7 @@ import os
 import re
 import threading
 import time
+import urllib.parse
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import timedelta
@@ -80,6 +81,7 @@ from tns.domains.camera.const import (
     CONFIG_SCHEDULE,
     CONFIG_SCHEDULE_CONTINUOUS,
 )
+from tns.domains.camera.hourly_compactor import migrate_legacy_chunks_to_hidden_dir
 from tns.domains.camera.schedule import resolve_timezone
 from tns.events import Event, EventEmptyData
 from tns.helpers import utcnow
@@ -840,6 +842,11 @@ class SegmentsTierHandler(TierHandler):
     def initialize(self) -> None:
         """Initialize recorder tier."""
         self._path = get_segments_path(self._tier, self._camera)
+        migrate_legacy_chunks_to_hidden_dir(
+            self._storage.get_session,
+            self._camera.identifier,
+            self._path,
+        )
 
         continuous = self._tier.continuous
         self._continuous_max_bytes = continuous.max_size.to_bytes()
@@ -1693,6 +1700,21 @@ def force_move_files(
         session.commit()
 
 
+def _escape_url_path_prefix(normalized_prefix: str) -> str:
+    """Escape a URL path prefix while matching raw and percent-encoded chars."""
+    parts: list[str] = []
+    for ch in normalized_prefix:
+        if ch == " ":
+            parts.append("(?: |%20)")
+            continue
+        quoted = urllib.parse.quote(ch, safe="/:")
+        if quoted != ch:
+            parts.append(f"(?:{re.escape(ch)}|{re.escape(quoted)})")
+        else:
+            parts.append(re.escape(ch))
+    return "".join(parts)
+
+
 def _normalize_file_handler_pattern(path: str, pattern: str) -> str:
     """Escape filesystem path prefixes and normalize separators for Tornado regexes."""
     if path and pattern.startswith(path):
@@ -1700,7 +1722,7 @@ def _normalize_file_handler_pattern(path: str, pattern: str) -> str:
         normalized_prefix = path.replace("\\", "/")
         if not normalized_prefix.startswith("/"):
             normalized_prefix = f"/{normalized_prefix}"
-        return f"{re.escape(normalized_prefix)}{suffix}"
+        return f"{_escape_url_path_prefix(normalized_prefix)}{suffix}"
     normalized = pattern.replace("\\", "/")
     if not normalized.startswith("/"):
         normalized = f"/{normalized}"

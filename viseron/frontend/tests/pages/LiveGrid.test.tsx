@@ -1,9 +1,12 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { HttpResponse, http } from "msw";
 import { useGridLayoutStore } from "stores/GridLayoutStore";
+import { server } from "tests/mocks/server";
 import { renderWithContext } from "tests/utils/renderWithContext";
 import { beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { useCameraStore } from "components/camera/useCameraStore";
+import { usePlayerSettingsStore } from "components/player/UsePlayerSettingsStore";
 import { GridLayoutSelectorDialog } from "components/player/grid/GridLayoutSelectorDialog";
 import { SurveillanceGridMatrix } from "components/player/grid/SurveillanceGridMatrix";
 import * as types from "lib/types";
@@ -69,6 +72,7 @@ describe("SurveillanceGridMatrix & Live Grid Layout", () => {
   beforeEach(() => {
     useGridLayoutStore.getState().resetLayout();
     useCameraStore.getState().clearSelectedCameras();
+    usePlayerSettingsStore.getState().setGlobalStreamQuality("auto");
   });
 
   test.each([4, 8, 16, 32, 48, 64])(
@@ -185,7 +189,17 @@ describe("SurveillanceGridMatrix & Live Grid Layout", () => {
     useCameraStore.getState().setSelectedCameras(["camera1", "camera2"]);
     useCameraStore.getState().setSelectionOrder(["camera1", "camera2"]);
 
-    renderWithContext(<Live />);
+    renderWithContext(<Live />, {
+      auth: { enabled: true, onboarding_complete: true },
+      user: {
+        id: "admin-1",
+        name: "Super Admin",
+        username: "admin",
+        role: "admin",
+        assigned_cameras: null,
+        preferences: null,
+      },
+    });
 
     const presetGroup = await screen.findByRole("group", {
       name: "Live grid layout presets",
@@ -214,10 +228,171 @@ describe("SurveillanceGridMatrix & Live Grid Layout", () => {
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText("Select Cameras")).toBeInTheDocument();
 
+    const selectAllBtn = within(dialog).getByRole("button", {
+      name: "Select All",
+    });
+    const deselectAllBtn = within(dialog).getByRole("button", {
+      name: "Deselect All",
+    });
+    expect(within(dialog).getByText("2 / 3 selected")).toBeInTheDocument();
+    expect(selectAllBtn).toBeEnabled();
+    expect(deselectAllBtn).toBeEnabled();
+
+    fireEvent.click(selectAllBtn);
+    expect(useCameraStore.getState().selectedCameras).toEqual([
+      "camera1",
+      "camera2",
+      "camera3",
+    ]);
+    expect(within(dialog).getByText("3 / 3 selected")).toBeInTheDocument();
+    expect(selectAllBtn).toBeDisabled();
+    expect(deselectAllBtn).toBeEnabled();
+
+    fireEvent.click(deselectAllBtn);
+    expect(useCameraStore.getState().selectedCameras).toEqual([]);
+    expect(within(dialog).getByText("0 / 3 selected")).toBeInTheDocument();
+    expect(deselectAllBtn).toBeDisabled();
+    expect(selectAllBtn).toBeEnabled();
+
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     fireEvent.click(within(presetGroup).getByRole("button", { name: "Auto" }));
     expect(useGridLayoutStore.getState().currentLayout).toBe("auto");
     expect(screen.queryByTestId("surveillance-grid-matrix")).toBeNull();
+  });
+
+  test("defaults to AUTO stream mode: HD main in <=4 grid, SD __sub in 8-64 grid, HD on fullscreen, and manual HD/SD override", async () => {
+    useCameraStore.getState().setSelectedCameras(["camera1", "camera2"]);
+    useCameraStore.getState().setSelectionOrder(["camera1", "camera2"]);
+
+    renderWithContext(<Live />, {
+      auth: { enabled: true, onboarding_complete: true },
+      user: {
+        id: "admin-1",
+        name: "Super Admin",
+        username: "admin",
+        role: "admin",
+        assigned_cameras: null,
+        preferences: null,
+      },
+    });
+
+    const presetGroup = await screen.findByRole("group", {
+      name: "Live grid layout presets",
+    });
+    const streamGroup = await screen.findByRole("group", {
+      name: "Live stream quality mode",
+    });
+    expect(
+      within(streamGroup).getByRole("button", { name: "AUTO" }),
+    ).toHaveAttribute("aria-pressed", "true");
+
+    // 4-grid in AUTO -> Main stream (HD)
+    fireEvent.click(within(presetGroup).getByRole("button", { name: "4" }));
+    let videoStreams = document.querySelectorAll("video-stream");
+    expect((videoStreams[0] as HTMLElement & { src: string }).src).toContain(
+      "/live?src=camera1",
+    );
+    expect(
+      (videoStreams[0] as HTMLElement & { src: string }).src,
+    ).not.toContain("__sub");
+
+    // 16-grid in AUTO -> Substream (SD)
+    fireEvent.click(within(presetGroup).getByRole("button", { name: "16" }));
+    videoStreams = document.querySelectorAll("video-stream");
+    expect((videoStreams[0] as HTMLElement & { src: string }).src).toContain(
+      "/live?src=camera1__sub",
+    );
+    expect((videoStreams[1] as HTMLElement & { src: string }).src).toContain(
+      "/live?src=camera2__sub",
+    );
+
+    // Maximizing tile 1 to fullscreen in 16-grid upgrades ONLY tile 1 to HD main stream
+    const players = screen.getAllByRole("button", { name: /video player/i });
+    fireEvent.touchStart(players[0]);
+    const fullscreenButtons = screen.getAllByRole("button", {
+      name: "Fullscreen",
+    });
+    fireEvent.click(fullscreenButtons[0]);
+
+    videoStreams = document.querySelectorAll("video-stream");
+    expect((videoStreams[0] as HTMLElement & { src: string }).src).toBe(
+      "/live?src=camera1",
+    );
+    expect((videoStreams[1] as HTMLElement & { src: string }).src).toBe(
+      "/live?src=camera2__sub",
+    );
+
+    // Exiting fullscreen drops tile 1 back to SD substream
+    fireEvent.click(screen.getByRole("button", { name: "Exit fullscreen" }));
+    videoStreams = document.querySelectorAll("video-stream");
+    expect((videoStreams[0] as HTMLElement & { src: string }).src).toBe(
+      "/live?src=camera1__sub",
+    );
+
+    // Manual HD override forces Main stream even in 16-grid
+    fireEvent.click(within(streamGroup).getByRole("button", { name: "HD" }));
+    videoStreams = document.querySelectorAll("video-stream");
+    expect((videoStreams[0] as HTMLElement & { src: string }).src).toBe(
+      "/live?src=camera1",
+    );
+
+    // Manual SD override forces Substream even in 4-grid
+    fireEvent.click(within(presetGroup).getByRole("button", { name: "4" }));
+    fireEvent.click(within(streamGroup).getByRole("button", { name: "SD" }));
+    videoStreams = document.querySelectorAll("video-stream");
+    expect((videoStreams[0] as HTMLElement & { src: string }).src).toBe(
+      "/live?src=camera1__sub",
+    );
+  });
+
+  test("renders Retry buttons on all Live camera cards and calls backend retry for disconnected cameras", async () => {
+    let retriedCameraId: string | null = null;
+    server.use(
+      http.get("/api/v1/cameras", () =>
+        HttpResponse.json({
+          camera1: { ...createMockCameras(2).camera1, connected: true },
+          camera2: { ...createMockCameras(2).camera2, connected: false },
+        }),
+      ),
+      http.post("/api/v1/cameras/:cameraId/retry", ({ params }) => {
+        retriedCameraId = String(params.cameraId);
+        return HttpResponse.json({
+          identifier: retriedCameraId,
+          retried: [retriedCameraId],
+          message: `Retrying connection for '${retriedCameraId}'`,
+        });
+      }),
+    );
+
+    useCameraStore.getState().setSelectedCameras(["camera1", "camera2"]);
+    useCameraStore.getState().setSelectionOrder(["camera1", "camera2"]);
+
+    renderWithContext(<Live />, {
+      auth: { enabled: true, onboarding_complete: true },
+      user: {
+        id: "admin-1",
+        name: "Super Admin",
+        username: "admin",
+        role: "admin",
+        assigned_cameras: null,
+        preferences: null,
+      },
+    });
+
+    const retryButtons = await screen.findAllByTestId(
+      "live-player-retry-button",
+    );
+    expect(retryButtons).toHaveLength(2);
+
+    // Disconnected camera2 card also renders an always-visible centered Retry button
+    const overlayRetryBtn = await screen.findByTestId(
+      "live-player-retry-overlay-button",
+    );
+    fireEvent.click(overlayRetryBtn);
+
+    await waitFor(() => {
+      expect(retriedCameraId).toBe("camera2");
+    });
   });
 });

@@ -13,18 +13,37 @@ import os
 import re
 import shutil
 import subprocess as sp
+import time
 from typing import TYPE_CHECKING, Any, Protocol
 
 import psutil
 from path import Path
 
-from tns.domains.camera.const import MP4BOX_PATH
+from tns.domains.camera.const import CHUNKS_DIR_NAME, MP4BOX_PATH
 from tns.helpers import get_utc_offset
 from tns.helpers.logs import LogPipe
-from tns.helpers.platform import find_ffmpeg_binary, find_mp4box_binary
+from tns.helpers.platform import find_ffmpeg_binary, find_mp4box_binary, hide_path
 
 if TYPE_CHECKING:
     import threading
+
+
+def _read_text_with_retry(
+    path: str, retries: int = 6, base_delay: float = 0.02
+) -> str:
+    """Read a UTF-8 file, retrying brief Windows rename/lock contention."""
+    for attempt in range(retries):
+        try:
+            with open(path, encoding="utf-8") as handle:
+                return handle.read()
+        except (PermissionError, FileNotFoundError):
+            if attempt == retries - 1:
+                raise
+            time.sleep(base_delay * (attempt + 1))
+    return ""
+
+
+_HOURLY_FILENAME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}_\d{2}-00\.mp4$")
 
 
 class OutputQueue(Protocol):
@@ -58,6 +77,8 @@ def _get_mp4_files_to_fragment(path: str) -> list[str]:
     mp4_files = [
         file for file in Path(path).walkfiles() if file.endswith((".mp4", ".m4s"))
     ]
+    if not mp4_files:
+        return []
     m3u8_path = os.path.join(path, "index.m3u8")
     if os.path.isfile(m3u8_path):
         # FFmpeg writes a segment filename into index.m3u8 only after closing it.
@@ -76,6 +97,8 @@ def _get_mp4_files_to_fragment(path: str) -> list[str]:
                 and str(f.name).endswith(".m4s")
                 and str(f.name) in playlist_content
             ]
+        if any(str(f.name).endswith(".m4s") for f in mp4_files):
+            return []
 
     files_in_use = ["init.mp4"]
     for process in psutil.process_iter():
@@ -228,12 +251,43 @@ class FragmenterWork:
         """Return the names of the loggers the work uses in the child process."""
         return fragmenter_logger_names(self._camera_identifier)
 
+    def _chunks_path(self) -> str:
+        """Return hidden directory path for raw 5s chunks and init.mp4."""
+        return os.path.join(self.segments_folder, CHUNKS_DIR_NAME)
+
+    def _chunks_folder(self) -> str:
+        """Create and hide the directory for raw 5s chunks and init.mp4."""
+        chunks_dir = self._chunks_path()
+        os.makedirs(chunks_dir, exist_ok=True)
+        hide_path(chunks_dir)
+        return chunks_dir
+
+    def _hide_legacy_top_level_chunks(self) -> None:
+        """Hide legacy raw chunk files sitting directly in segments_folder."""
+        if not self.segments_folder or not os.path.isdir(self.segments_folder):
+            return
+        try:
+            with os.scandir(self.segments_folder) as entries:
+                for entry in entries:
+                    if not entry.is_file():
+                        continue
+                    if entry.name == "init.mp4" or (
+                        entry.name.endswith(".mp4")
+                        and not _HOURLY_FILENAME_RE.match(entry.name)
+                    ):
+                        hide_path(entry.path)
+        except OSError:
+            pass
+
     def initialize(self) -> None:
-        """Create the MP4Box log pipe, which can't be pickled."""
+        """Create the MP4Box log pipe and hidden chunks folder."""
         self._log_pipe = LogPipe(
             logging.getLogger(fragmenter_logger_names(self._camera_identifier)[1]),
             logging.DEBUG,
         )
+        if self.segments_folder:
+            self._chunks_folder()
+            self._hide_legacy_top_level_chunks()
 
     def work_input(self, item) -> dict | None:
         """Handle input commands in the child process."""
@@ -417,14 +471,15 @@ class FragmenterWork:
         )
         seg_src = os.path.join(self.temp_segments_folder, outdir_name, "clip_1.m4s")
         try:
-            _write_standalone_mp4(init_src, seg_src, self.segments_folder, mp4_file)
+            chunks_dir = self._chunks_folder()
+            _write_standalone_mp4(init_src, seg_src, chunks_dir, mp4_file)
             try:
                 os.remove(seg_src)
             except FileNotFoundError:
                 pass
             shutil.copy(
                 init_src,
-                os.path.join(self.segments_folder, "init.mp4"),
+                os.path.join(chunks_dir, "init.mp4"),
             )
         except FileNotFoundError:
             self._logger.debug(f"{file} not found")
@@ -447,14 +502,15 @@ class FragmenterWork:
         init_src = os.path.join(self.temp_segments_folder, "init.mp4")
         seg_src = os.path.join(self.temp_segments_folder, file)
         try:
-            _write_standalone_mp4(init_src, seg_src, self.segments_folder, mp4_file)
+            chunks_dir = self._chunks_folder()
+            _write_standalone_mp4(init_src, seg_src, chunks_dir, mp4_file)
             try:
                 os.remove(seg_src)
             except FileNotFoundError:
                 pass
             shutil.copy(
                 init_src,
-                os.path.join(self.segments_folder, "init.mp4"),
+                os.path.join(chunks_dir, "init.mp4"),
             )
         except FileNotFoundError:
             self._logger.debug(f"{file} not found", exc_info=True)
@@ -480,24 +536,22 @@ class FragmenterWork:
 
     def _read_m3u8_mp4box(self, file: str) -> str:
         """Read m3u8 file created by MP4Box."""
-        return open(
+        return _read_text_with_retry(
             os.path.join(
                 self.temp_segments_folder,
                 file.split(".", maxsplit=1)[0],
                 "master_1.m3u8",
-            ),
-            encoding="utf-8",
-        ).read()
+            )
+        )
 
     def _read_m3u8(self) -> str:
         """Read m3u8 file created by encoder."""
-        return open(
+        return _read_text_with_retry(
             os.path.join(
                 self.temp_segments_folder,
                 "index.m3u8",
-            ),
-            encoding="utf-8",
-        ).read()
+            )
+        )
 
     def _handle_mp4(self, file: str) -> None:
         """Handle mp4 files."""
@@ -510,7 +564,7 @@ class FragmenterWork:
                     orig_ctime = _get_orig_ctime(file, None)
                     mp4_file = _segment_mp4_filename(file)
                     self._send_files_metadata(
-                        os.path.join(self.segments_folder, mp4_file),
+                        os.path.join(self._chunks_path(), mp4_file),
                         orig_ctime,
                         extinf,
                     )
@@ -532,17 +586,29 @@ class FragmenterWork:
         """Handle m4s (fragmented mp4) files."""
         try:
             m3u8 = self._read_m3u8()
+        except (PermissionError, FileNotFoundError) as err:
+            self._logger.debug(
+                f"Deferring m4s file {file}; playlist busy or unavailable: {err}"
+            )
+            return
+
+        try:
             extinf = _extract_extinf_number(m3u8, file)
             program_date_time = _extract_program_date_time(m3u8, file)
             if extinf:
                 orig_ctime = _get_orig_ctime(file, program_date_time)
                 mp4_file = _segment_mp4_filename(file)
                 self._send_files_metadata(
-                    os.path.join(self.segments_folder, mp4_file), orig_ctime, extinf
+                    os.path.join(self._chunks_path(), mp4_file), orig_ctime, extinf
                 )
                 self._move_to_segments_folder(file, orig_ctime)
             else:
-                self._logger.error(f"Failed to get extinf for {file}")
+                if file in m3u8:
+                    self._logger.error(f"Failed to get extinf for {file}")
+                else:
+                    self._logger.debug(
+                        f"Skipping stale segment {file} not present in index.m3u8"
+                    )
                 try:
                     os.remove(os.path.join(self.temp_segments_folder, file))
                 except FileNotFoundError:

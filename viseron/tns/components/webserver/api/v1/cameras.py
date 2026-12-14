@@ -30,6 +30,7 @@ from tns.helpers.camera_sources import (
     remove_camera_sources_safe,
     resolve_camera_source_types,
 )
+from tns.helpers.go2rtc_streams import infer_substream_path, make_substream_id
 from tns.helpers.notifications import (
     NOTIFICATIONS_SCHEMA,
     notifications_configured,
@@ -137,7 +138,19 @@ def remove_cameras_from_config(
             continue
         if comp_name == "go2rtc":
             streams = comp_cfg.get("streams")
-            if _prune(streams) and isinstance(streams, dict) and not streams:
+            sub_ids = {make_substream_id(cam_id) for cam_id in ids}
+            pruned_main = _prune(streams)
+            pruned_sub = False
+            if isinstance(streams, dict):
+                for sub_id in list(streams.keys()):
+                    if sub_id in sub_ids:
+                        del streams[sub_id]
+                        pruned_sub = True
+            if (
+                (pruned_main or pruned_sub)
+                and isinstance(streams, dict)
+                and not streams
+            ):
                 del comp_cfg["streams"]
             continue
 
@@ -296,19 +309,59 @@ def _update_camera_credentials(
 
     go2rtc_cfg = None
     if identifier in streams:
+        cam_format = str(cam.get("stream_format", "rtsp"))
+        cam_host = str(cam["host"])
+        cam_port = int(cam.get("port", 554))
+        cam_path = str(cam["path"])
         streams[identifier] = [
             _build_stream_url(
-                str(cam.get("stream_format", "rtsp")),
-                str(cam["host"]),
-                int(cam.get("port", 554)),
-                str(cam["path"]),
+                cam_format,
+                cam_host,
+                cam_port,
+                cam_path,
                 username,
                 password,
             )
         ]
+        sub_id = make_substream_id(identifier)
+        sub_cfg_obj = cam.get("substream")
+        explicit_sub_path = (
+            str(sub_cfg_obj.get("path") or "").strip()
+            if isinstance(sub_cfg_obj, dict)
+            else ""
+        )
+        effective_sub_path = explicit_sub_path or (
+            infer_substream_path(cam_path) if cam_format != "mjpeg" else ""
+        )
+        sub_url: str | None = None
+        if effective_sub_path and effective_sub_path != cam_path:
+            sub_port = (
+                int(sub_cfg_obj.get("port", cam_port))
+                if isinstance(sub_cfg_obj, dict)
+                else cam_port
+            )
+            sub_format = (
+                str(sub_cfg_obj.get("stream_format", cam_format))
+                if isinstance(sub_cfg_obj, dict)
+                else cam_format
+            )
+            sub_url = _build_stream_url(
+                sub_format,
+                cam_host,
+                sub_port,
+                effective_sub_path,
+                username,
+                password,
+            )
+            streams[sub_id] = [sub_url]
+        elif sub_id in streams:
+            del streams[sub_id]
+
         go2rtc_cfg = {
             "identifier": identifier,
             "url": streams[identifier][0],
+            "sub_identifier": sub_id,
+            "sub_url": sub_url,
             "config": dict(data[GO2RTC_COMPONENT]),
         }
 
@@ -445,6 +498,21 @@ def _add_camera_to_config(
         streams_cfg[identifier] = [
             _build_stream_url(stream_format, host, port, path, username, password)
         ]
+        go2rtc_sub_path = (
+            (
+                substream_path
+                if substream_path.startswith("/")
+                else f"/{substream_path}"
+            )
+            if substream_path
+            else (infer_substream_path(path) if stream_format != "mjpeg" else "")
+        )
+        if go2rtc_sub_path and go2rtc_sub_path != path:
+            streams_cfg[make_substream_id(identifier)] = [
+                _build_stream_url(
+                    stream_format, host, port, go2rtc_sub_path, username, password
+                )
+            ]
         go2rtc_streams_updated = dict(go2rtc_root)
 
     resolved_onvif_port: int | None = None
@@ -684,7 +752,7 @@ class CamerasAPIHandler(BaseAPIHandler):
             go2rtc = self._vis.data.get(GO2RTC_COMPONENT)
 
             def _refresh_go2rtc() -> None:
-                # Hot-replace only this stream; no go2rtc restart.
+                # Hot-replace only this stream (and its substream); no go2rtc restart.
                 if go2rtc is not None and hasattr(go2rtc, "_config"):
                     go2rtc._config[GO2RTC_COMPONENT] = go2rtc_info["config"]
                     go2rtc._create_config()
@@ -696,6 +764,20 @@ class CamerasAPIHandler(BaseAPIHandler):
                     },
                     timeout=5,
                 )
+                sub_id = go2rtc_info.get("sub_identifier")
+                sub_url = go2rtc_info.get("sub_url")
+                if sub_id and sub_url:
+                    requests.put(
+                        f"{GO2RTC_API_URL}/api/streams",
+                        params={"name": sub_id, "src": sub_url},
+                        timeout=5,
+                    )
+                elif sub_id:
+                    requests.delete(
+                        f"{GO2RTC_API_URL}/api/streams",
+                        params={"src": sub_id},
+                        timeout=5,
+                    )
 
             try:
                 await self.run_in_executor(_refresh_go2rtc)

@@ -44,6 +44,7 @@ except ImportError:
 
 
 _REAL_ONVIF_DISCOVERY = ONVIFDiscovery
+_REAL_ONVIF_CLIENT = ONVIFClient
 
 try:
     from onvif.utils.discovery import ONVIF_NAMESPACE_MAP  # type: ignore[import-untyped]
@@ -53,7 +54,7 @@ except ImportError:
 
 LOGGER = logging.getLogger(__name__)
 
-DEFAULT_ONVIF_PORTS: tuple[int, ...] = (80, 8000, 8080, 8899)
+DEFAULT_ONVIF_PORTS: tuple[int, ...] = (80, 8000, 8080, 8899, 2020)
 _MAX_PORT = 65535
 _MAX_NVR_CHANNELS = 64
 _STREAM_ROLE_MAIN = 2
@@ -327,12 +328,19 @@ def _probe_port_responsive(
     timeout: float,
 ) -> bool:
     """Return True if an ONVIF endpoint appears responsive on ``candidate_port``."""
-    if ONVIFClient is None:
+    # Fast TCP pre-check avoids noisy onvif.client [ERROR] logs on closed ports
+    # during live probing while preserving unit tests that patch ONVIFClient.
+    if ONVIFClient is None or ONVIFClient is _REAL_ONVIF_CLIENT:
         try:
-            with socket.create_connection((host, candidate_port), timeout=timeout):
-                return True
+            with socket.create_connection(
+                (host, candidate_port), timeout=min(timeout, 0.8)
+            ):
+                pass
         except OSError:
             return False
+
+    if ONVIFClient is None:
+        return True
 
     try:
         client = ONVIFClient(

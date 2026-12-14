@@ -482,14 +482,15 @@ class TestFragmenterWork:
 
         self.work._move_to_segments_folder_mp4box("test.mp4", utcnow())
 
-        dst_mp4 = os.path.join(self.segments_folder, "test.mp4")
-        dst_init = os.path.join(self.segments_folder, "init.mp4")
+        chunks_dir = os.path.join(self.segments_folder, ".chunks")
+        dst_mp4 = os.path.join(chunks_dir, "test.mp4")
+        dst_init = os.path.join(chunks_dir, "init.mp4")
         assert os.path.isfile(dst_mp4)
         assert os.path.isfile(dst_init)
         assert not os.path.exists(seg_src)
         assert not any(
             name.endswith(".m4s") or name.endswith(".tmp")
-            for name in os.listdir(self.segments_folder)
+            for name in os.listdir(chunks_dir)
         )
         with open(dst_mp4, "rb") as handle:
             assert handle.read() == b"INIT_MP4BOX_SEG_MP4BOX_DATA"
@@ -507,13 +508,15 @@ class TestFragmenterWork:
 
         self.work._move_to_segments_folder("1723111156.m4s", utcnow())
 
-        dst_mp4 = os.path.join(self.segments_folder, "1723111156.mp4")
-        dst_init = os.path.join(self.segments_folder, "init.mp4")
+        chunks_dir = os.path.join(self.segments_folder, ".chunks")
+        dst_mp4 = os.path.join(chunks_dir, "1723111156.mp4")
+        dst_init = os.path.join(chunks_dir, "init.mp4")
         assert os.path.isfile(dst_mp4)
         assert os.path.isfile(dst_init)
         assert not os.path.exists(seg_src)
         assert os.path.isfile(init_src)
-        assert sorted(os.listdir(self.segments_folder)) == [
+        assert os.listdir(self.segments_folder) == [".chunks"]
+        assert sorted(os.listdir(chunks_dir)) == [
             "1723111156.mp4",
             "init.mp4",
         ]
@@ -538,7 +541,7 @@ class TestFragmenterWork:
 
         self.work._handle_m4s("1723111156.m4s")
 
-        expected_mp4 = os.path.join(self.segments_folder, "1723111156.mp4")
+        expected_mp4 = os.path.join(self.segments_folder, ".chunks", "1723111156.mp4")
         self.work.output_queue.put.assert_called_once_with(
             {
                 "path": expected_mp4,
@@ -918,6 +921,9 @@ def test_timelapse_frame_metadata_uses_segment_orig_ctime(
         patch("tns.domains.camera.fragmenter_process.sp.run") as mock_run,
         patch("tns.domains.camera.fragmenter_process.shutil", order.shutil),
         patch("tns.domains.camera.fragmenter_process.os.remove"),
+        patch.object(
+            work, "_chunks_folder", return_value=os.path.join("/segments", ".chunks")
+        ),
     ):
         mock_run.return_value.returncode = 0
         getattr(work, handler)(file)
@@ -934,7 +940,9 @@ def test_timelapse_frame_metadata_uses_segment_orig_ctime(
     assert order.mock_calls.index(frame_meta) < order.mock_calls.index(frame_move)
     segment_meta = order.output_queue.put.call_args_list[0].args[0]
     assert segment_meta["orig_ctime"] == expected_orig_ctime
-    assert segment_meta["path"] == os.path.join("/segments", "1723111156.mp4")
+    assert segment_meta["path"] == os.path.join(
+        "/segments", ".chunks", "1723111156.mp4"
+    )
 
 
 def test_fragmenter_lazy_log_pipe_creation_and_stop_cleanup(tmp_path) -> None:

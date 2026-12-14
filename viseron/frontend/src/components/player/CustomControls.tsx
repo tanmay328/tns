@@ -7,6 +7,7 @@ import {
   Play,
   PopIn,
   RecordingFilled,
+  Renew,
   Rewind_10 as Rewind10,
   ShrinkScreen,
   StopFilledAlt,
@@ -57,7 +58,12 @@ export function CustomFab({
 
   const fab = (
     <Fab
-      onClick={onClick}
+      onMouseDown={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation();
+        onClick(e);
+      }}
       onTouchStart={(e) => e.stopPropagation()}
       size={size}
       color={color}
@@ -109,6 +115,8 @@ interface CustomControlsProps {
   isFullscreenSupported?: boolean;
   onPictureInPictureToggle?: () => void;
   isPictureInPictureSupported?: boolean;
+  onRetry?: () => void;
+  retrying?: boolean;
   extraButtons?: React.ReactNode;
   videoRef?: React.RefObject<HTMLVideoElement | null>;
   showProgressBar?: boolean;
@@ -136,6 +144,8 @@ export function CustomControls({
   isFullscreenSupported,
   onPictureInPictureToggle,
   isPictureInPictureSupported = false,
+  onRetry,
+  retrying = false,
   extraButtons,
   videoRef,
   showProgressBar = false,
@@ -500,6 +510,21 @@ export function CustomControls({
                   </MenuItem>
                 </Menu>
               </>
+            )}
+            {onRetry && (
+              <CustomFab
+                onClick={onRetry}
+                title={retrying ? "Retrying stream..." : "Retry stream"}
+                isFullscreen={isFullscreen}
+                disabled={retrying}
+                data-testid="live-player-retry-button"
+              >
+                {retrying ? (
+                  <CircularProgress enableTrackSlot size={16} color="inherit" />
+                ) : (
+                  <Renew size={20} />
+                )}
+              </CustomFab>
             )}
             {extraButtons}
             {onPictureInPictureToggle && isPictureInPictureSupported && (

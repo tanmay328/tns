@@ -64,7 +64,9 @@ import {
 import { Loading } from "components/loading/Loading";
 import { PlayerMenu, PlayerMenuItems } from "components/player/PlayerMenu";
 import { usePlayerSettingsStore } from "components/player/UsePlayerSettingsStore";
-import CustomGridLayout from "components/player/grid/CustomGridLayout";
+import CustomGridLayout, {
+  type CustomGridPlayerSlotMeta,
+} from "components/player/grid/CustomGridLayout";
 import { GridLayoutSelectorDialog } from "components/player/grid/GridLayoutSelectorDialog";
 import { PlayerGrid } from "components/player/grid/PlayerGrid";
 import { SurveillanceGridMatrix } from "components/player/grid/SurveillanceGridMatrix";
@@ -72,12 +74,21 @@ import { LivePlayer } from "components/player/liveplayer/LivePlayer";
 import { VideoRTC } from "components/player/liveplayer/video-rtc";
 import { MjpegPlayer } from "components/player/mjpegplayer/MjpegPlayer";
 import { ViewSpeedDial } from "components/player/view/ViewSpeedDial";
+import { useAuthContext } from "context/AuthContext";
 import { useFullscreen } from "context/FullscreenContext";
 import { useHasCamerasConfigured } from "hooks/UseHasCamerasConfigured";
 import { useTitle } from "hooks/UseTitle";
-import { useCameras } from "lib/api/cameras";
+import { useCameras, useRetryCamera } from "lib/api/cameras";
 import { BASE_PATH } from "lib/api/client";
 import { objHasValues, removeURLParameter } from "lib/helpers";
+import {
+  type LiveStreamQualityMode,
+  type LiveStreamTier,
+  computeGridConnectDelayMs,
+  makeSubstreamId,
+  resolveAutoLiveStreamTier,
+  resolveLiveStreamMode,
+} from "lib/streamUtils";
 import * as types from "lib/types";
 
 // Context for managing menu state across players
@@ -690,13 +701,64 @@ const CameraPlayer = memo(
   ({
     camera,
     playerRef,
+    preferredTier = "main",
+    connectDelayMs = 0,
+    streamMode,
   }: {
     camera: types.Camera | types.FailedCamera;
     playerRef: React.RefObject<VideoRTC | null>;
+    preferredTier?: LiveStreamTier;
+    connectDelayMs?: number;
+    streamMode?: string;
   }) => {
     const theme = useTheme();
+    const { auth, user } = useAuthContext();
+    const retryCamera = useRetryCamera();
+    const autoRetryCamera = useRetryCamera({ silent: true });
+    const canManageBackendRetry = !auth.enabled || user?.role === "admin";
+    const lastBackendRetryAtRef = useRef<number>(0);
     const menuContext = useContext(MenuContext);
     const playerKey = menuContext?.getPlayerKey(camera.identifier) || 0;
+    const isCameraUnavailableInBackend =
+      Boolean(camera.failed) || !(camera as types.Camera).connected;
+
+    const handleCardRetry = useCallback(() => {
+      if (
+        isCameraUnavailableInBackend &&
+        canManageBackendRetry &&
+        !retryCamera.isPending
+      ) {
+        lastBackendRetryAtRef.current = Date.now();
+        retryCamera.mutate(camera.identifier);
+      }
+      menuContext?.reconnectCamera(camera);
+    }, [
+      camera,
+      canManageBackendRetry,
+      isCameraUnavailableInBackend,
+      menuContext,
+      retryCamera,
+    ]);
+
+    const handleCardAutoRetry = useCallback(() => {
+      if (!isCameraUnavailableInBackend || !canManageBackendRetry) {
+        return;
+      }
+      const now = Date.now();
+      if (
+        autoRetryCamera.isPending ||
+        now - lastBackendRetryAtRef.current < 10000
+      ) {
+        return;
+      }
+      lastBackendRetryAtRef.current = now;
+      autoRetryCamera.mutate(camera.identifier);
+    }, [
+      autoRetryCamera,
+      camera.identifier,
+      canManageBackendRetry,
+      isCameraUnavailableInBackend,
+    ]);
 
     // Ensure we always have a valid ref - but don't use a stale fallback
     const safePlayerRef = useMemo(
@@ -732,6 +794,7 @@ const CameraPlayer = memo(
     const isMenuOpen = menuContext?.isMenuOpenForCamera(camera) ?? false;
 
     const {
+      streamQualityMode,
       mjpegPlayer,
       drawObjects,
       drawMotion,
@@ -742,7 +805,10 @@ const CameraPlayer = memo(
       flipView,
     } = usePlayerSettingsStore(
       useShallow((state) => ({
-        // mjpegPlayer defaults to true if live_stream_available is false, otherwise true
+        streamQualityMode:
+          state.streamQualityMap[camera.identifier] ??
+          state.globalStreamQuality,
+        // mjpegPlayer defaults to true if live_stream_available is false, otherwise false
         mjpegPlayer: !camera.live_stream_available
           ? true
           : (state.mjpegPlayerMap[camera.identifier] ?? false),
@@ -756,6 +822,11 @@ const CameraPlayer = memo(
         flipView: state.flipViewMap[camera.identifier] ?? false,
       })),
     );
+
+    const hasSubstream = camera.live_substream_available !== false;
+    const subStreamSrc = hasSubstream
+      ? `${BASE_PATH}/live?src=${makeSubstreamId(camera.identifier)}`
+      : undefined;
 
     const playerMenuButton = useMemo(
       () => <PlayerMenu onMenuOpen={handleMenuOpen} camera={camera} />,
@@ -790,6 +861,9 @@ const CameraPlayer = memo(
           flipView={flipView}
           isMenuOpen={isMenuOpen}
           extraButtons={playerMenuButton}
+          onRetry={handleCardRetry}
+          onAutoRetry={handleCardAutoRetry}
+          retrying={retryCamera.isPending || autoRetryCamera.isPending}
           onPlayerFullscreenChange={handlePlayerFullscreenChange}
         />
       </div>
@@ -807,6 +881,12 @@ const CameraPlayer = memo(
           playerRef={safePlayerRef}
           camera={camera}
           src={`${BASE_PATH}/live?src=${camera.identifier}`}
+          subSrc={subStreamSrc}
+          preferredTier={preferredTier}
+          streamQualityMode={streamQualityMode}
+          showTierBadge
+          connectDelayMs={connectDelayMs}
+          streamMode={streamMode}
           style={{
             width: "100%",
             height: "100%",
@@ -816,6 +896,9 @@ const CameraPlayer = memo(
           flipView={flipView}
           isMenuOpen={isMenuOpen}
           extraButtons={playerMenuButton}
+          onRetry={handleCardRetry}
+          onAutoRetry={handleCardAutoRetry}
+          retrying={retryCamera.isPending || autoRetryCamera.isPending}
           onPlayerFullscreenChange={handlePlayerFullscreenChange}
         />
       </div>
@@ -834,17 +917,48 @@ export function PlayerCard({
   const paperRef: React.MutableRefObject<HTMLDivElement | null> = useRef(null);
   const [cameraDialogOpen, setCameraDialogOpen] = useState(false);
 
+  const filteredCameras = useFilteredCameras();
+  const visibleCameraCount = useMemo(
+    () => Object.keys(filteredCameras).length,
+    [filteredCameras],
+  );
+  const numericSlotCount = getNumericGridSlotCount(currentLayout);
+  const isMatrixLayout = numericSlotCount !== null;
+
   const renderPlayer = useCallback(
     (
       camera: types.Camera | types.FailedCamera,
       playerRef: React.RefObject<VideoRTC | null>,
-    ) => <CameraPlayer camera={camera} playerRef={playerRef} />,
-    [],
+      slotMeta?: CustomGridPlayerSlotMeta,
+    ) => {
+      const totalTiles =
+        numericSlotCount !== null
+          ? Math.min(numericSlotCount, visibleCameraCount)
+          : visibleCameraCount;
+      const slotIndex = slotMeta?.slotIndex ?? 0;
+      const preferredTier = resolveAutoLiveStreamTier({
+        slotCount: numericSlotCount,
+        visibleCameraCount,
+        isMainSlot: slotMeta?.isMainSlot ?? false,
+        isSideSlot: slotMeta?.isSideSlot ?? false,
+      });
+      const connectDelayMs = computeGridConnectDelayMs(slotIndex, totalTiles);
+      const streamMode = resolveLiveStreamMode({
+        totalTiles,
+        isFullscreen: false,
+      });
+      return (
+        <CameraPlayer
+          camera={camera}
+          playerRef={playerRef}
+          preferredTier={preferredTier}
+          connectDelayMs={connectDelayMs}
+          streamMode={streamMode}
+        />
+      );
+    },
+    [numericSlotCount, visibleCameraCount],
   );
-
-  const filteredCameras = useFilteredCameras();
-  const numericSlotCount = getNumericGridSlotCount(currentLayout);
-  const isMatrixLayout = numericSlotCount !== null;
 
   const handleEmptySlotClick = useCallback(() => {
     if (onOpenCameraPicker) {
@@ -956,12 +1070,42 @@ const QUICK_LAYOUT_PRESETS: ReadonlyArray<{
   ...NUMERIC_GRID_LAYOUT_TYPES.map((value) => ({ value, label: value })),
 ];
 
+const STREAM_QUALITY_PRESETS: ReadonlyArray<{
+  value: LiveStreamQualityMode;
+  label: string;
+  tooltip: string;
+}> = [
+  {
+    value: "auto",
+    label: "AUTO",
+    tooltip:
+      "Auto (Default): SD Substream in 8–64 multi-camera grids; HD Main Stream in 1–4 view, Fullscreen, or Digital Zoom",
+  },
+  {
+    value: "main",
+    label: "HD",
+    tooltip: "Main Stream (HD): Full resolution on all tiles",
+  },
+  {
+    value: "sub",
+    label: "SD",
+    tooltip: "Sub Stream (SD): Low-bandwidth substream on all tiles",
+  },
+];
+
 function Live() {
   useTitle("Live");
   const theme = useTheme();
   const [searchParams] = useSearchParams();
   const { selectSingleCamera } = useCameraStore();
   const { currentLayout, setLayout, resetLayout } = useGridLayoutStore();
+  const { globalStreamQuality, setGlobalStreamQuality } =
+    usePlayerSettingsStore(
+      useShallow((state) => ({
+        globalStreamQuality: state.globalStreamQuality,
+        setGlobalStreamQuality: state.setGlobalStreamQuality,
+      })),
+    );
   const { isFullscreen } = useFullscreen();
   const cameras = useCameras({});
   const hasCamerasConfigured = useHasCamerasConfigured();
@@ -1102,6 +1246,43 @@ function Live() {
                     key={preset.value}
                     value={preset.value}
                     sx={{ px: 1.25, py: 0.25, fontSize: "0.75rem" }}
+                  >
+                    {preset.label}
+                  </ToggleButton>
+                ))}
+              </ToggleButtonGroup>
+
+              <Typography
+                variant="caption"
+                sx={{
+                  fontWeight: 700,
+                  letterSpacing: 0.5,
+                  color: "text.secondary",
+                  display: { xs: "none", sm: "block" },
+                }}
+              >
+                Stream:
+              </Typography>
+              <ToggleButtonGroup
+                size="small"
+                exclusive
+                value={globalStreamQuality}
+                onChange={(
+                  _event,
+                  nextQuality: LiveStreamQualityMode | null,
+                ) => {
+                  if (nextQuality !== null) {
+                    setGlobalStreamQuality(nextQuality);
+                  }
+                }}
+                aria-label="Live stream quality mode"
+              >
+                {STREAM_QUALITY_PRESETS.map((preset) => (
+                  <ToggleButton
+                    key={preset.value}
+                    value={preset.value}
+                    title={preset.tooltip}
+                    sx={{ px: 1, py: 0.25, fontSize: "0.75rem" }}
                   >
                     {preset.label}
                   </ToggleButton>

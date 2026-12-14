@@ -1,8 +1,10 @@
 import { GlobalFilters } from "@carbon/icons-react";
 import Checkbox from "@mui/material/Checkbox";
+import Divider from "@mui/material/Divider";
 import ListItemIcon from "@mui/material/ListItemIcon";
 import ListItemText from "@mui/material/ListItemText";
 import MenuItem from "@mui/material/MenuItem";
+import Radio from "@mui/material/Radio";
 import React from "react";
 import { useShallow } from "zustand/react/shallow";
 
@@ -10,6 +12,7 @@ import { OnvifPtzController } from "components/actions/ptz/OnvifPtzController";
 import { CustomFab } from "components/player/CustomControls";
 import { usePlayerSettingsStore } from "components/player/UsePlayerSettingsStore";
 import { useAuthContext } from "context/AuthContext";
+import type { LiveStreamQualityMode } from "lib/streamUtils";
 import * as types from "lib/types";
 
 interface PlayerMenuProps {
@@ -60,8 +63,32 @@ interface PlayerMenuItemsProps {
   camera: types.Camera | types.FailedCamera;
 }
 
+const STREAM_QUALITY_OPTIONS: ReadonlyArray<{
+  value: LiveStreamQualityMode;
+  label: string;
+  secondary: string;
+}> = [
+  {
+    value: "auto",
+    label: "Stream: Auto (HD / SD)",
+    secondary: "SD in multi-grid, HD on 1–4 / fullscreen / zoom",
+  },
+  {
+    value: "main",
+    label: "Stream: HD (Main)",
+    secondary: "Always full resolution",
+  },
+  {
+    value: "sub",
+    label: "Stream: SD (Sub)",
+    secondary: "Low bandwidth substream",
+  },
+];
+
 export function PlayerMenuItems({ camera }: PlayerMenuItemsProps) {
   const {
+    effectiveStreamQuality,
+    setStreamQuality,
     mjpegPlayer,
     setMjpegPlayer,
     drawObjects,
@@ -78,6 +105,9 @@ export function PlayerMenuItems({ camera }: PlayerMenuItemsProps) {
     setDrawPostProcessorMask,
   } = usePlayerSettingsStore(
     useShallow((state) => ({
+      effectiveStreamQuality:
+        state.streamQualityMap[camera.identifier] ?? state.globalStreamQuality,
+      setStreamQuality: state.setStreamQuality,
       // mjpegPlayer defaults to true if live_stream_available is false, otherwise false
       mjpegPlayer: !camera.live_stream_available
         ? true
@@ -99,8 +129,44 @@ export function PlayerMenuItems({ camera }: PlayerMenuItemsProps) {
     })),
   );
 
+  const showDualStreamSelector =
+    camera.live_stream_available &&
+    !mjpegPlayer &&
+    camera.live_substream_available !== false;
+
   return (
     <>
+      {showDualStreamSelector && (
+        <>
+          {STREAM_QUALITY_OPTIONS.map((option) => {
+            const selected = effectiveStreamQuality === option.value;
+            return (
+              <MenuItem
+                key={option.value}
+                onClick={() => setStreamQuality(camera.identifier, option.value)}
+                sx={{
+                  backgroundColor: selected ? "action.selected" : "transparent",
+                  minHeight: "auto",
+                  py: 0.25,
+                }}
+              >
+                <ListItemIcon>
+                  <Radio checked={selected} size="small" />
+                </ListItemIcon>
+                <ListItemText
+                  primary={option.label}
+                  secondary={option.secondary}
+                  slotProps={{
+                    primary: { sx: { fontSize: "0.85rem", fontWeight: 600 } },
+                    secondary: { sx: { fontSize: "0.7rem" } },
+                  }}
+                />
+              </MenuItem>
+            );
+          })}
+          <Divider sx={{ my: 0.5 }} />
+        </>
+      )}
       {/* Parent MenuItem - Use MJPEG Player */}
       <MenuItem
         onClick={() => {

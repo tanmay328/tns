@@ -26,8 +26,11 @@ from tns.watchdog.subprocess_watchdog import RestartablePopen
 
 from .const import (
     COMPONENT,
+    DEFAULT_GO2RTC_RTSP_PORT,
     DESC_COMPONENT,
     ENV_GO2RTC_BIN,
+    ENV_GO2RTC_RESTREAM,
+    ENV_GO2RTC_RTSP_PORT,
     GO2RTC_API_URL,
     GO2RTC_CONFIG,
     GO2RTC_LOG_PATH,
@@ -287,6 +290,81 @@ class Go2RTC:
 
         cameras = response.json()
         return list(cameras)
+
+    @property
+    def is_running(self) -> bool:
+        """Return whether the managed go2rtc subprocess is currently alive."""
+        with self._lock:
+            return (
+                not self._stopping
+                and self._process is not None
+                and self._process.poll() is None
+            )
+
+    @property
+    def rtsp_port(self) -> int | None:
+        """Return the local go2rtc RTSP restream port, or None if disabled."""
+        go2rtc_cfg = self._config.get(COMPONENT)
+        if isinstance(go2rtc_cfg, dict):
+            rtsp_cfg = go2rtc_cfg.get("rtsp")
+            if isinstance(rtsp_cfg, dict) and "listen" in rtsp_cfg:
+                listen = str(rtsp_cfg.get("listen") or "").strip()
+                if not listen:
+                    return None
+                port_part = listen.rsplit(":", 1)[-1]
+                try:
+                    return int(port_part)
+                except ValueError:
+                    return None
+        env_port = (os.getenv(ENV_GO2RTC_RTSP_PORT) or "").strip()
+        if env_port:
+            try:
+                return int(env_port)
+            except ValueError:
+                return DEFAULT_GO2RTC_RTSP_PORT
+        return DEFAULT_GO2RTC_RTSP_PORT
+
+    def get_restream_rtsp_url(self, stream_name: str) -> str | None:
+        """Return local go2rtc RTSP URL for stream_name when safe to share.
+
+        Allows FFmpeg recording/analysis to share a single upstream RTSP
+        connection with go2rtc live view (eliminating duplicate NVR pulls and
+        keeping HD live streams warm in memory).
+        """
+        restream_env = (os.getenv(ENV_GO2RTC_RESTREAM) or "true").strip().lower()
+        if restream_env in {"0", "false", "no", "off"}:
+            return None
+        if not self.is_running:
+            return None
+        port = self.rtsp_port
+        if not port:
+            return None
+
+        go2rtc_cfg = self._config.get(COMPONENT)
+        streams = (
+            go2rtc_cfg.get("streams")
+            if isinstance(go2rtc_cfg, dict)
+            and isinstance(go2rtc_cfg.get("streams"), dict)
+            else {}
+        )
+        raw_sources = streams.get(stream_name)
+        if not raw_sources:
+            return None
+
+        source_list = raw_sources if isinstance(raw_sources, list) else [raw_sources]
+        loop_markers = (f"127.0.0.1:{port}", f"localhost:{port}")
+        valid_source = False
+        for src in source_list:
+            src_str = str(src or "").strip()
+            if not src_str:
+                continue
+            if any(marker in src_str for marker in loop_markers):
+                return None
+            valid_source = True
+        if not valid_source:
+            return None
+
+        return f"rtsp://127.0.0.1:{port}/{stream_name}"
 
     def sync_streams_live(self, new_go2rtc_config: dict[str, Any]) -> bool:
         """Hot-sync go2rtc streams via HTTP API without restarting the process."""

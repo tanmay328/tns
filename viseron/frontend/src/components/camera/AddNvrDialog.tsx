@@ -53,6 +53,7 @@ import {
   useFetchOnvifProfiles,
 } from "lib/api/onvif";
 import { useRecordingSettings } from "lib/api/recording";
+import { inferSubstreamPath } from "lib/streamUtils";
 
 interface AddNvrDialogProps {
   open: boolean;
@@ -129,6 +130,8 @@ export function AddNvrDialog({
   const [subPathTemplate, setSubPathTemplate] = useState(
     "/Streaming/Channels/{ch}02",
   );
+  const [subTemplateEditedManually, setSubTemplateEditedManually] =
+    useState(false);
   const [useSubstream, setUseSubstream] = useState(true);
   const [username, setUsername] = useState("admin");
   const [password, setPassword] = useState("");
@@ -357,9 +360,12 @@ export function AddNvrDialog({
     setBrandId(newBrandId);
     const found = presets.find((p) => p.id === newBrandId);
     if (found) {
+      const nextSub =
+        found.sub_path_template || inferSubstreamPath(found.main_path_template);
       setPathTemplate(found.main_path_template);
-      setSubPathTemplate(found.sub_path_template);
-      setUseSubstream(Boolean(found.sub_path_template));
+      setSubPathTemplate(nextSub);
+      setSubTemplateEditedManually(false);
+      setUseSubstream(Boolean(nextSub));
       setPort(String(found.default_port));
       setStreamFormat(found.default_stream_format);
       setProbeMap({});
@@ -696,6 +702,7 @@ export function AddNvrDialog({
     setStreamFormat("rtsp");
     setPathTemplate("/Streaming/Channels/{ch}01");
     setSubPathTemplate("/Streaming/Channels/{ch}02");
+    setSubTemplateEditedManually(false);
     setUseSubstream(true);
     setUsername("admin");
     setPassword("");
@@ -1155,7 +1162,17 @@ export function AddNvrDialog({
                     <TextField
                       label="Main Stream Path Template"
                       value={pathTemplate}
-                      onChange={(e) => setPathTemplate(e.target.value)}
+                      onChange={(e) => {
+                        const nextMain = e.target.value;
+                        setPathTemplate(nextMain);
+                        if (!subTemplateEditedManually) {
+                          const inferred = inferSubstreamPath(nextMain);
+                          setSubPathTemplate(inferred);
+                          if (inferred) {
+                            setUseSubstream(true);
+                          }
+                        }
+                      }}
                       fullWidth
                       required
                       size="small"
@@ -1166,10 +1183,13 @@ export function AddNvrDialog({
                     <TextField
                       label="Substream Path Template (Optional)"
                       value={subPathTemplate}
-                      onChange={(e) => setSubPathTemplate(e.target.value)}
+                      onChange={(e) => {
+                        setSubTemplateEditedManually(true);
+                        setSubPathTemplate(e.target.value);
+                      }}
                       fullWidth
                       size="small"
-                      helperText="Recommended for 8/16/32-channel NVRs"
+                      helperText="Auto-filled for Auto SD/HD Live Grid & detection"
                     />
                   </Grid>
                 </>
@@ -1725,7 +1745,7 @@ export function AddNvrDialog({
                                 size="small"
                               />
                             }
-                            label="Use Substream for Detection (recommended for multi-channel)"
+                            label="Use Substream for Detection & Auto Live Grid (recommended)"
                           />
                           <FormControlLabel
                             control={

@@ -396,6 +396,10 @@ def test_get_mp4_files_to_fragment_uses_m3u8_fast_path(
     )
     assert sorted(_get_mp4_files_to_fragment(str(tmp_path))) == ["1.m4s", "2.m4s"]
 
+    # Empty index.m3u8 during FFmpeg restart must not fall back to psutil for .m4s
+    (tmp_path / "index.m3u8").write_text("", encoding="utf-8")
+    assert _get_mp4_files_to_fragment(str(tmp_path)) == []
+
 
 def test_get_orig_ctime_and_program_date_time() -> None:
     """Segment timestamps parse epoch, 14-digit strftime, and explicit offsets."""
@@ -545,3 +549,45 @@ def test_fragmenter_concatenate_fragments_uses_find_ffmpeg_binary(
     )
     assert result
     assert called_cmd[0] == "/custom/bin/ffmpeg"
+
+
+def test_read_m3u8_retries_permission_error_and_defer_preserves_m4s(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """Transient PermissionError retries succeed; persistent lock keeps .m4s file."""
+    from unittest.mock import MagicMock  # noqa: PLC0415
+
+    from tns.domains.camera.fragmenter_process import (  # noqa: PLC0415
+        FragmenterWork,
+        _read_text_with_retry,
+    )
+
+    m3u8_path = tmp_path / "index.m3u8"
+    m3u8_path.write_text("#EXTM3U\n#EXTINF:5.0,\n1.m4s\n", encoding="utf-8")
+
+    real_open = open
+    attempts = {"count": 0}
+
+    def _flaky_open(path, *args, **kwargs):
+        if str(path) == str(m3u8_path) and attempts["count"] < 2:
+            attempts["count"] += 1
+            raise PermissionError("locked")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", _flaky_open)
+    monkeypatch.setattr(
+        "tns.domains.camera.fragmenter_process.time.sleep", lambda _: None
+    )
+    assert "1.m4s" in _read_text_with_retry(str(m3u8_path), retries=4, base_delay=0.0)
+    assert attempts["count"] == 2
+
+    temp_dir = tmp_path / "temp"
+    temp_dir.mkdir()
+    seg_path = temp_dir / "20261211164208.m4s"
+    seg_path.write_bytes(b"valid-m4s")
+    work = object.__new__(FragmenterWork)
+    work.temp_segments_folder = str(temp_dir)
+    work._logger = MagicMock()
+    work._read_m3u8 = MagicMock(side_effect=PermissionError("still locked"))
+    work._handle_m4s("20261211164208.m4s")
+    assert seg_path.exists()

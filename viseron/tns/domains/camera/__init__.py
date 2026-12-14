@@ -23,6 +23,7 @@ from sqlalchemy import or_, select
 from typing_extensions import assert_never
 
 from tns.components.go2rtc.const import COMPONENT as GO2RTC_COMPONENT
+from tns.helpers.go2rtc_streams import make_substream_id
 from tns.components.storage.config import validate_tiers
 from tns.components.storage.const import (
     COMPONENT as STORAGE_COMPONENT,
@@ -277,6 +278,7 @@ class AbstractCamera(AbstractDomain):
             "connected_since": self.connected_since,
             "view_first_idle": self.view_first_idle,
             "live_stream_available": self.live_stream_available,
+            "live_substream_available": self.live_substream_available,
             "is_recording": self.is_recording,
             "is_manual_recording": self.is_manual_recording,
             "ptz_support": self.ptz_support,
@@ -658,6 +660,22 @@ class AbstractCamera(AbstractDomain):
         """Return if live stream is available."""
         go2rtc = self._vis.data.get(GO2RTC_COMPONENT, None)
         return bool(go2rtc and self.identifier in go2rtc.configured_cameras())
+
+    @property
+    def live_substream_available(self) -> bool:
+        """Return if a dedicated go2rtc substream is available for Live View."""
+        go2rtc = self._vis.data.get(GO2RTC_COMPONENT, None)
+        if not go2rtc:
+            return False
+        sub_id = make_substream_id(self.identifier)
+        go2rtc_cfg = getattr(go2rtc, "_config", None)
+        if isinstance(go2rtc_cfg, dict):
+            comp_cfg = go2rtc_cfg.get(GO2RTC_COMPONENT)
+            if isinstance(comp_cfg, dict):
+                streams = comp_cfg.get("streams")
+                if isinstance(streams, dict) and sub_id in streams:
+                    return True
+        return sub_id in go2rtc.configured_cameras()
 
     @property
     def config(self) -> dict[str, Any]:

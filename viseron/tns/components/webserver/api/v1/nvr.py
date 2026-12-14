@@ -16,9 +16,14 @@ from tns.components.webserver.api.handlers import BaseAPIHandler
 from tns.components.webserver.auth import Role
 from tns.const import CONFIG_PATH
 from tns.helpers.camera_sources import record_camera_sources_safe
-from tns.helpers.go2rtc_streams import build_stream_url
+from tns.helpers.go2rtc_streams import (
+    build_stream_url,
+    infer_substream_path,
+    make_substream_id,
+)
 from tns.helpers.nvr_presets import (
     NVR_BRAND_PRESETS,
+    NVR_PRESETS_BY_ID,
     make_channel_identifier,
     probe_nvr_channels,
     render_channel_path,
@@ -187,10 +192,20 @@ def _add_nvr_channels_to_config(
                     "'path_template' is omitted"
                 )
     sub_template = (payload.get("substream_path_template") or "").strip()
+    brand_id = str(payload.get("brand") or "").strip().lower()
+    if (
+        not sub_template
+        and path_template
+        and brand_id in NVR_PRESETS_BY_ID
+        and brand_id != "custom"
+    ):
+        sub_template = str(
+            NVR_PRESETS_BY_ID[brand_id].get("sub_path_template") or ""
+        ).strip()
     use_substream_explicit_false = (
         "use_substream" in payload and payload["use_substream"] is False
     )
-    use_substream = bool(payload.get("use_substream", False))
+    use_substream = bool(payload.get("use_substream", bool(sub_template)))
     username = (payload.get("username") or "").strip()
     password = payload.get("password") or ""
     raw_onvif_user = payload.get("onvif_username")
@@ -328,6 +343,22 @@ def _add_nvr_channels_to_config(
                     stream_format, host, ch_port, main_path, username, password
                 )
             ]
+            go2rtc_sub_path = sub_path or (
+                infer_substream_path(main_path)
+                if not use_substream_explicit_false and stream_format != "mjpeg"
+                else ""
+            )
+            if go2rtc_sub_path and go2rtc_sub_path != main_path:
+                streams_cfg[make_substream_id(identifier)] = [
+                    build_stream_url(
+                        stream_format,
+                        host,
+                        ch_port,
+                        go2rtc_sub_path,
+                        username,
+                        password,
+                    )
+                ]
 
         added.append(
             {

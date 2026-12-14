@@ -154,7 +154,7 @@ class Files(Base):
     path: Mapped[str] = mapped_column(String, unique=True)
     directory: Mapped[str] = mapped_column(String)
     filename: Mapped[str] = mapped_column(String)
-    size: Mapped[int] = mapped_column(Integer)
+    size: Mapped[int] = mapped_column(BigInteger)
     duration: Mapped[float] = mapped_column(Float, nullable=True)
     orig_ctime: Mapped[datetime.datetime] = mapped_column(
         UTCDateTime(timezone=False), nullable=False

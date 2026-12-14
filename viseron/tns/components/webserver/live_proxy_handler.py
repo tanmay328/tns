@@ -16,6 +16,7 @@ from tornado.ioloop import IOLoop
 
 from tns.components.go2rtc.const import GO2RTC_API_PORT
 from tns.components.webserver.request_handler import TNSRequestHandler
+from tns.helpers.go2rtc_streams import strip_substream_suffix
 
 if TYPE_CHECKING:
     from tns import TNS
@@ -89,10 +90,16 @@ class LiveStreamProxyHandler(TNSRequestHandler, tornado.websocket.WebSocketHandl
 
         if self._webserver.auth:
             camera = await self.run_in_executor(self._get_camera, src)
+            target_identifier = src
+            if not camera:
+                base_id, is_sub = strip_substream_suffix(src)
+                if is_sub:
+                    target_identifier = base_id
+                    camera = await self.run_in_executor(self._get_camera, base_id)
             if not camera:
                 self.set_status(
                     HTTPStatus.NOT_FOUND,
-                    reason=f"Camera {src} not found",
+                    reason=f"Camera {target_identifier} not found",
                 )
                 self.finish()
                 return

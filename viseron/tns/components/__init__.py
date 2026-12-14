@@ -603,6 +603,13 @@ class CriticalComponentsConfigStore:
         self._store.save(critical_components_config)
 
 
+def _order_default_components(components: set[str]) -> list[str]:
+    """Order default components so storage always initializes before webserver."""
+    return [
+        comp for comp in ("storage", "webserver") if comp in components
+    ] + sorted(components - {"storage", "webserver"})
+
+
 def activate_safe_mode(vis: TNS) -> None:
     """Activate safe mode."""
     vis.safe_mode = True
@@ -625,12 +632,8 @@ def activate_safe_mode(vis: TNS) -> None:
         setup_component(vis, get_component(vis, component, critical_components_config))
 
     # Setup default components (ensure storage initializes before webserver so
-    # Tornado handlers never see KeyError('storage') during safe-mode startup)
-    remaining_defaults = DEFAULT_COMPONENTS - loaded_set
-    ordered_defaults = [
-        comp for comp in ("storage", "webserver") if comp in remaining_defaults
-    ] + sorted(remaining_defaults - {"storage", "webserver"})
-    for component in ordered_defaults:
+    # Tornado handlers never see KeyError('storage') during startup or safe mode)
+    for component in _order_default_components(DEFAULT_COMPONENTS - loaded_set):
         setup_component(vis, get_component(vis, component, critical_components_config))
 
 
@@ -659,11 +662,12 @@ def setup_components(
 
     # Setup all default components, even if they are not present in config.
     # When reloading, only setup default components that are being reloaded.
-    for component in (
+    default_components = (
         DEFAULT_COMPONENTS
         if not reloading
         else components_to_setup & DEFAULT_COMPONENTS
-    ):
+    )
+    for component in _order_default_components(default_components):
         setup_component(vis, get_component(vis, component, config))
 
     if vis.safe_mode:
