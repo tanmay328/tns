@@ -204,9 +204,55 @@ export interface RecordingsCamera {
   };
 }
 
+export type RecordingFormatId = "copy" | "mp4" | "h265" | "h265_plus";
+
+export interface ContinuousRecordingBlock {
+  id: string;
+  camera_identifier: string;
+  date: string;
+  hour: number;
+  start_time: string;
+  end_time: string;
+  start_timestamp: number;
+  end_timestamp: number;
+  duration_seconds: number;
+  segment_count: number;
+  size_bytes: number;
+  hls_url: string;
+  thumbnail_path: string;
+  consolidated?: boolean;
+  in_progress?: boolean;
+  video_url?: string | null;
+  recording_format?: RecordingFormatId;
+}
+
+export type ContinuousRecordingsByDate = Record<
+  string,
+  ContinuousRecordingBlock[]
+>;
+
+export type ContinuousRecordingsAll = Record<
+  string,
+  ContinuousRecordingsByDate
+>;
+
+export interface DeleteContinuousRecordingResponse {
+  deleted_segments: number;
+  deleted_files_on_disk: number;
+}
+
+export interface DeleteAllRecordingsResponse {
+  deleted_recordings: number;
+  deleted_segments: number;
+  deleted_files_on_disk: number;
+}
+
+export type CameraSourceType = "camera" | "nvr";
+
 export interface Camera {
   identifier: string;
   name: string;
+  source_type?: CameraSourceType;
   width: number;
   height: number;
   access_token: string;
@@ -223,7 +269,10 @@ export interface Camera {
   failed: false;
   is_on: boolean;
   connected: boolean;
+  connected_since?: number | null;
+  view_first_idle?: boolean;
   live_stream_available: boolean;
+  live_substream_available?: boolean;
   is_recording: boolean;
   is_manual_recording: boolean;
   ptz_support?: string | null;
@@ -243,6 +292,7 @@ export interface Cameras {
 export interface FailedCamera {
   identifier: string;
   name: string;
+  source_type?: CameraSourceType;
   width: number;
   height: number;
   mainstream: {
@@ -250,6 +300,7 @@ export interface FailedCamera {
     height: number;
   };
   live_stream_available: boolean;
+  live_substream_available?: boolean;
   error: string;
   retrying: boolean;
   failed: true;

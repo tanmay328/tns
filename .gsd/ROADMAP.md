@@ -1,23 +1,24 @@
 ---
 milestone: v1.0-native
 version: 1.0.0
-updated: 2026-12-04T22:48:00+05:30
+updated: 2026-12-11T10:55:00+05:30
 ---
 
 # Roadmap
 
-> **Current Phase:** 6 - Windows & Ubuntu Linux Installers (Phase 5.6 Complete)
-> **Status:** ready to plan
+> **Current Position:** Phase 5.9 Complete -> Ready for **Phase 5.10** (Recording Audit & Fixes) -> **Phase 5.11** (Granular RBAC) -> **Linux Gate** -> **Phase 6** (Electron Offline Installers)
 
 ## Must-Haves (from SPEC)
 
-- [ ] Backend completely rebranded from `Viseron`/`viseron` to `TNS`/`tns` (package, CLI, symbols, env vars, logs, DB, services)
-- [ ] Frontend completely rebranded to **"TNS Surveillance"** with `assets/tns-logo.png` replacing all Viseron logos/icons
-- [ ] TNS runs natively on Windows 10/11 and Ubuntu Linux without Docker, s6-overlay, or Nginx
-- [ ] All 25 backend components (24 user-facing + `data_stream`) and 8 domains remain functional natively and appear in the **TNS Surveillance** Web UI (`Components` page)
-- [ ] Native Tornado webserver serves built React UI and authenticated `/live` WebSocket proxy to `go2rtc` on port `8888`
-- [ ] Native PostgreSQL & `go2rtc` lifecycle management works cleanly on Windows and Ubuntu
-- [ ] Turnkey installers built for Windows and Ubuntu Linux (`TNS Surveillance`)
+- [x] Backend completely rebranded from `Viseron`/`viseron` to `TNS`/`tns` (package, CLI, symbols, env vars, logs, DB, services)
+- [x] Frontend completely rebranded to **"TNS Surveillance"** with `assets/tns-logo.png` replacing all Viseron logos/icons
+- [x] TNS runs natively on Windows 10/11 and Ubuntu Linux without Docker, s6-overlay, or Nginx
+- [x] All 25 backend components (24 user-facing + `data_stream`) and 8 domains remain functional natively and appear in the **TNS Surveillance** Web UI (`Components` page)
+- [x] Native Tornado webserver serves built React UI and authenticated `/live` WebSocket proxy to `go2rtc` on port `8888`
+- [x] Native PostgreSQL (`55432`) & `go2rtc` (`1984`) lifecycle management works cleanly on Windows and Ubuntu
+- [ ] All 7 recording modes, hourly compaction, retention cleanup, and playback/timeline verified end-to-end (`Phase 5.10`)
+- [ ] Granular per-user RBAC permissions enforced across API, WebSockets, and UI (`Phase 5.11`)
+- [ ] Turnkey 100% offline Electron installers built for Windows (`.exe`) and Ubuntu Linux (`.deb`/`.AppImage`) (`Phase 6`)
 
 ---
 
@@ -125,16 +126,70 @@ updated: 2026-12-04T22:48:00+05:30
 
 ---
 
-### Phase 6: Windows & Ubuntu Linux Installers
-**Status:** ⬜ Not Started
-**Objective:** Build reproducible, turnkey native installers for Windows (`TNS-Surveillance-Setup.exe` via Inno Setup + PowerShell bootstrapper + `TNS` Windows Service/launcher) and Ubuntu Linux (`tns-surveillance.deb` / `install.sh` + `tns.service` `systemd` units + `tns` system user), bundling or provisioning Python runtime, PostgreSQL, FFmpeg, go2rtc, and built UI.
-**Depends on:** Phase 3, Phase 4, Phase 5
-**Requirements:** REQ-13, REQ-14
+### Phase 5.7: ONVIF Discovery, Stream-Through-ONVIF & Global ONVIF Enablement
+**Status:** ✅ Complete
+**Objective:** Enable ONVIF across all cameras and NVRs/DVRs with zero manual RTSP path guessing: (1) LAN WS-Discovery (`ONVIFDiscovery`) and multi-port (`Auto: 80/8000/8080/8899` + manual) Media `GetProfiles`/`GetStreamUri` probing helper & `/api/v1/onvif/*` endpoints (`discover`, `profiles`, `enable-all`), (2) Graceful per-camera ONVIF setup + auto-writing `onvif: cameras:` entries from `Add Camera` & `Add NVR / DVR` (`enable_onvif: true` default), and (3) UI support in `AddCameraDialog.tsx`, `AddNvrDialog.tsx` ("Scan LAN ONVIF", "Fetch ONVIF Streams / Stream through ONVIF", "Enable ONVIF"), plus 1-click "Enable ONVIF for Existing Cameras" action, backend/frontend tests, Vite build, and dual-OS + GSD changelog sync (`POST_PHASE_5_CHANGES.md`, `LINUX_GUIDE.md`, `WINDOWS_GUIDE.md`).
+**Depends on:** Phase 5.6
 
 **Plans:**
-- [ ] Plan 6.1: Shared native build & packaging pipeline (Python wheelhouse/venv + frontend dist + binary manifest)
-- [ ] Plan 6.2: Windows installer (`installers/windows/` — Inno Setup + PowerShell service/tray setup + uninstaller)
-- [ ] Plan 6.3: Ubuntu Linux installer (`installers/ubuntu/` — `.deb` / `install.sh` + `systemd` units + PostgreSQL/FFmpeg/go2rtc setup)
+- [x] Plan 5.7.1: Harden ONVIF runtime/hot-reload lifecycle and build `onvif_discovery` helper + unit tests (Wave 1)
+- [x] Plan 5.7.2: Add `/api/v1/onvif/*` endpoints, default ONVIF + auto-port in cameras/NVR APIs, and backend API tests (Wave 2)
+- [x] Plan 5.7.3: Add frontend ONVIF API hooks/types/MSW mocks and upgrade `AddCameraDialog` with LAN scan & Stream-through-ONVIF (Wave 3)
+- [x] Plan 5.7.4: Upgrade `AddNvrDialog` & `Cameras` 1-click Enable ONVIF, extend Vitest + full verification build, and sync GSD/OS guides (Wave 4)
+
+---
+
+### Phase 5.8: ONVIF UX Polish, Channel Ordering/Names Sync, Exclusive ONVIF Mode & Accurate Channel Probing
+**Status:** ✅ Complete
+**Objective:** Fix live-verified ONVIF NVR/camera onboarding defects and polish UX: (1) Backend IP-sorted WS-Discovery, exclusion of bogus `video_source_token=None` profiles, pre-ranking channel grouping with natural numeric channel ordering (`1..16`), Main/Substream hint-aware ranking (`0x0` MainStream outranking `352x288` SubStream1), ONVIF `GetOSDs(ConfigurationToken=vsc.token)` real channel name extraction (`channel_name`) + `rtsp_port` parsing, and `channel_paths` explicit probing + template-optional NVR probe/bulk APIs; (2) Frontend exclusive `ONVIF` vs `Manual RTSP` mode (default `ONVIF` hiding manual RTSP fields), searchable MUI `Autocomplete` device/profile dropdowns, full device/profile field sync on switch, OSD channel names + channel search bar, non-wrapping toolbar alignment, and ONVIF-aware `Probe Online Channels`; (3) Comprehensive backend/frontend tests, Vite `dist` rebuild, and dual-OS + GSD changelog sync.
+**Depends on:** Phase 5.7
+
+**Plans:**
+- [x] Plan 5.8.1: Backend ONVIF discovery IP sorting, channel ordering, OSD `channel_name`, Main/Sub ranking & explicit-path NVR probe/bulk (Wave 1)
+- [x] Plan 5.8.2: Frontend exclusive `ONVIF` mode, searchable `Autocomplete` selectors, field sync, OSD channel names, search bar & toolbar polish (Wave 2)
+- [x] Plan 5.8.3: Backend/Frontend verification suites, `npm run build`, and `POST_PHASE_5_CHANGES.md` / `LINUX_GUIDE.md` / `WINDOWS_GUIDE.md` sync (Wave 3)
+
+---
+
+### Phase 5.9: Multi-Channel NVR Scalability, Option C View-First Smart Idle & Resource Optimization
+**Status:** ✅ Complete
+**Objective:** Eliminate multi-channel CPU, RAM, DB connection, and RTSP connection explosions across Windows and Linux NVR setups (16–32+ channels) using **Option C (KVMS Pro On-Demand + View-First Smart Idle + Everything Off by Default)**: (1) **Lazy SQLAlchemy Engine & Bounded Worker Pools** — defer `ENGINE` creation with `get_engine()` (`10/90`) and `get_worker_engine()` (`2/5`); (2) **In-Process Threads for Fragmenter & FFmpeg `frame_reader`** — convert both 148 MB child-process workers into lightweight shared thread-pool / `RestartableThread` + zero-copy `queue.Queue(maxsize=2)` pipelines (leaving `AbstractMotionDetectorScanner` untouched); (3) **Per-Host RTSP Throttle & Shared ONVIF Client** — bound concurrent `ffprobe` probes per host to 3 (`acquire_host_slot`) and reuse one `ONVIFClient` + cached WSDL handles per `(host, port, username)` with clean `ThreadWatchDog` teardown on `unload()`; (4) **View-First Smart Idle & Lazy `ffprobe`** — let `go2rtc` stay naturally pull-on-demand for `/live` with zero manual boot gate or streaming-mode toggle, boot Everything-Off cameras/channels in `view_first_idle=True, is_on=True, connected=True, live_stream_available=True` (`Stream(..., lazy_probe=True)` with ZERO eager `ffprobe`, ZERO `ffmpeg.exe`, and `<1s` boot for 17+ channels), wake lazily via `ensure_probed()` under `acquire_host_slot(3)` only on manual recording (returning to idle on stop), and keep active Recording/Motion/AI/Timelapse cameras running across restarts; (5) **Browser Canvas JPEG Cache & "Everything Off by Default"** — serve zero-burst cached `latest_snapshot.jpg` or `404` on `GET /api/v1/camera/<id>/snapshot`, upload browser `<canvas>` last-preview JPEGs from `LivePlayer` to `POST /api/v1/camera/<id>/snapshot/cache` (skipping `CameraCard` snapshot `setInterval` timers with `"Live View Ready"` placeholder when cold, while leaving `/live` and `Enable ONVIF` intact), and enforce `"motion_detector": "none"`, `enable_yolo: false`, `trigger_motion_recording: false`, and explicit `continuous_recording: false` across single cameras (`cameras.py` + `AddCameraDialog`), NVR/DVR bulk additions (`nvr.py` + `AddNvrDialog`), and global recording defaults/preset switching (`recording_config.py` + `RecordingSettings`).
+**Depends on:** Phase 5.8
+
+**Plans:**
+- [x] Plan 5.9.1: Backend Resource Layer — Lazy DB Engine, In-Process `Fragmenter` & `frame_reader` Threads, RTSP Host Throttle & Shared ONVIF (`fbbf266`, `c9ab7ec`, `17abc3e`)
+- [x] Plan 5.9.2: View-First Smart Idle (`75ece8a`), `5.9-1` Option C Hardening (`f766599`), Zero-Burst JPEG Cache (`2ddd494`), `system.py` Health & "Everything Off by Default" (`06c4e44`)
+- [x] Plan 5.9.3: Frontend Option C UI — Minimal Add Dialogs, View-First `CameraCard`, `<canvas>` Cache, `EditCredentialsDialog` Substream, `Live` Record Wake Feedback & `Health` `"Live Ready"` (`cf81e5b`, `365e53e`, `f809250`)
+- [x] Plan 5.9.4: Backend & Frontend Regression Tests, Production Build & Mandatory Dual-OS GSD Sync (`5c68113`, `2af3620`, `efe02c0`)
+
+---
+
+### Phase 5.10: End-to-End Recording Pipeline Audit & Fixes
+**Status:** ⬜ Not Started
+**Objective:** Audit and resolve all recording, compaction, retention, playback, and idle wake-up issues across all 7 recording modes (`off`, `motion_only`, `continuous_only`, `continuous_motion`, `ai_yolo`, `continuous_ai`, `motion_ai_hybrid`), FFmpeg/fragmenter/hourly `.mp4` compactor (`hourly_compactor.py`), disk-quota & age cleanup (`check_tier.py`), `Events`/`Timeline`/continuous playback, format transcoding (`copy`, `mp4`, `h265`, `h265_plus`), and Option C View-First Smart Idle wake/sleep transitions, while keeping **View-First Smart Idle (`Off` by default)** for fresh installs.
+**Depends on:** Phase 5.9
+**Requirements:** REQ-19, DECISION-009
+
+---
+
+### Phase 5.11: Granular Per-User Role-Based Access Control (RBAC)
+**Status:** ⬜ Not Started
+**Objective:** Keep the 3 fixed base roles (`admin` / Super Admin, `write` / Live View + Playback, `read` / Live View Only) as presets and add customizable per-user permission checkboxes (`live_view`, `ptz_control`, `playback`, `download_recordings`, `delete_recordings`, `manual_recording`, `manage_cameras`, `view_logs_health`, `recording_settings`, `admin_system`) scoped strictly to `assigned_cameras`, enforced uniformly across backend REST/WebSocket handlers, `ApproveRequestDialog`, `Users.tsx`, `Drawer.tsx`, and page/action guards, while protecting Super Admin from self-lockout.
+**Depends on:** Phase 5.10
+**Requirements:** REQ-20, DECISION-010
+
+---
+
+### Phase 6: Electron Desktop App & 100% Offline Windows / Ubuntu Installers
+**Status:** ⬜ Not Started
+**Objective:** After passing the Ubuntu Linux verification gate (`.gsd/LINUX_VERIFICATION.md`), package TNS Surveillance into an **Electron (`electron-builder`) desktop app** with system tray and Electron-managed backend supervision (`TNS_NO_SUPERVISOR=1`, graceful `SIGINT`/`SIGTERM` shutdown of FFmpeg/`go2rtc`/PostgreSQL `55432` on quit), producing **100% offline self-contained installers** for Windows (`TNS-Surveillance-Setup.exe` via NSIS) and Ubuntu Linux (`tns-surveillance.deb` / `.AppImage`) bundling portable Python 3.12, full CUDA PyTorch wheels (with CPU fallback), pre-cached `yolov8n.pt`, PostgreSQL 16, FFmpeg/FFprobe (`libx264`+`libx265`), `go2rtc`, and rebuilt `viseron/frontend/dist/`.
+**Depends on:** Phase 5.11, `.gsd/LINUX_VERIFICATION.md`
+**Requirements:** REQ-13, REQ-14, DECISION-011
+
+**Plans:**
+- [ ] Plan 6.1: Electron shell, system tray & cross-platform backend supervisor + offline runtime bundle builder (Python 3.12 + CUDA PyTorch + `yolov8n.pt` + PG 16 + FFmpeg + `go2rtc` + `frontend/dist`)
+- [ ] Plan 6.2: Windows offline Electron installer (`installers/windows/` / `electron-builder` NSIS `.exe`) + fresh-machine verification
+- [ ] Plan 6.3: Ubuntu Linux offline Electron installer (`installers/ubuntu/` / `electron-builder` `.deb` & `.AppImage`) + fresh-machine verification
 
 ---
 
@@ -149,6 +204,11 @@ updated: 2026-12-04T22:48:00+05:30
 | 5 | ✅ | 5/5 | 100% |
 | 5.5 | ✅ | 3/3 | 100% |
 | 5.6 | ✅ | 7/7 | 100% |
+| 5.7 | ✅ | 4/4 | 100% |
+| 5.8 | ✅ | 3/3 | 100% |
+| 5.9 | ✅ | 4/4 | 100% |
+| 5.10 | ⬜ | 0/TBD | 0% |
+| 5.11 | ⬜ | 0/TBD | 0% |
 | 6 | ⬜ | 0/3 | 0% |
 
 ---
@@ -164,4 +224,9 @@ updated: 2026-12-04T22:48:00+05:30
 | 5 | 2026-12-04 | 2026-12-04 | — |
 | 5.5 | 2026-12-04 | 2026-12-04 | — |
 | 5.6 | 2026-12-04 | 2026-12-04 | — |
+| 5.7 | 2026-12-08 | 2026-12-08 | — |
+| 5.8 | 2026-12-09 | 2026-12-09 | — |
+| 5.9 | 2026-12-09 | 2026-12-10 | — |
+| 5.10 | — | — | — |
+| 5.11 | — | — | — |
 | 6 | — | — | — |

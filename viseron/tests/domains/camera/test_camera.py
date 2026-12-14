@@ -391,3 +391,76 @@ class TestNotificationsPause:
         assert camera.notifications_paused is False
         assert camera.notifications_paused_until is None
         assert _sensor_state(camera) == "off"
+
+
+class _ConnectionStub:
+    """Carries only the camera's connection timestamp and lifecycle logic."""
+
+    connected = AbstractCamera.connected
+    connected_since = AbstractCamera.connected_since
+    stop_camera = AbstractCamera.stop_camera
+
+    def __init__(self) -> None:
+        self._vis = MagicMock()
+        self.identifier = "test_camera"
+        self._connected = False
+        self._connected_since: float | None = None
+        self._view_first_idle = False
+        self.stopped = MagicMock()
+        self.fragmenter = MagicMock()
+        self.is_recording = False
+        self.current_frame = None
+        self.still_image_configured = False
+        self.still_image_available = False
+
+    def _stop_camera(self) -> None:
+        pass
+
+    def get_cached_snapshot_path(self) -> None:
+        return None
+
+
+@pytest.mark.usefixtures("utcnow")
+class TestConnectedSince:
+    """Tests for authoritative server-side camera connection uptime timestamps."""
+
+    def test_connect_and_disconnect_updates_connected_since(
+        self, utcnow: MagicMock
+    ) -> None:
+        """Connecting sets connected_since once and disconnecting clears it."""
+        camera = _ConnectionStub()
+        assert camera.connected_since is None
+
+        camera.connected = True
+        assert camera.connected_since == NOW.timestamp()
+
+        # Repeated True assignments keep the initial connection timestamp
+        utcnow.return_value = NOW + datetime.timedelta(seconds=30)
+        camera.connected = True
+        assert camera.connected_since == NOW.timestamp()
+
+        # Disconnecting clears connected_since
+        camera.connected = False
+        assert camera.connected_since is None
+
+    def test_stop_camera_clears_connected_since(self) -> None:
+        """Stopping a connected camera (including View-First Idle) resets uptime."""
+        camera = _ConnectionStub()
+        camera.connected = True
+        assert camera.connected_since == NOW.timestamp()
+
+        camera.stop_camera()
+
+        assert camera.connected is False
+        assert camera.connected_since is None
+
+    def test_as_dict_exposes_connected_since(self) -> None:
+        """Camera as_dict exposes connected_since for the UI."""
+        stub = MagicMock()
+        stub.resolution = RESOLUTION
+        stub.mainstream_resolution = RESOLUTION
+        stub.connected = True
+        stub.connected_since = NOW.timestamp()
+
+        payload = AbstractCamera.as_dict(stub)
+        assert payload["connected_since"] == NOW.timestamp()

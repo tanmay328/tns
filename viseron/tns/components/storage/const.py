@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import os
+import threading
 from enum import Enum
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from sqlalchemy import create_engine, make_url
 
 from tns.const import TEMP_DIR
 from tns.helpers.platform import get_default_tier_path
+
+if TYPE_CHECKING:
+    from sqlalchemy import Engine
+
+    ENGINE: Engine
 
 COMPONENT: Final = "storage"
 
@@ -48,12 +54,58 @@ def _database_url(url: str) -> str:
 
 
 DATABASE_URL = _database_url(get_default_database_url())
-ENGINE = create_engine(
-    DATABASE_URL,
-    connect_args={"options": "-c timezone=UTC"},
-    pool_size=10,
-    max_overflow=90,
-)
+_ENGINE_LOCK = threading.Lock()
+_MAIN_ENGINE: Engine | None = None
+_WORKER_ENGINE: Engine | None = None
+
+
+def get_engine() -> Engine:
+    """Return the lazily initialized main SQLAlchemy engine."""
+    global _MAIN_ENGINE  # noqa: PLW0603
+    if _MAIN_ENGINE is None:
+        with _ENGINE_LOCK:
+            if _MAIN_ENGINE is None:
+                _MAIN_ENGINE = create_engine(
+                    DATABASE_URL,
+                    connect_args={"options": "-c timezone=UTC"},
+                    pool_size=10,
+                    max_overflow=90,
+                )
+    return _MAIN_ENGINE
+
+
+def get_worker_engine() -> Engine:
+    """Return a lazily initialized bounded SQLAlchemy engine for workers."""
+    global _WORKER_ENGINE  # noqa: PLW0603
+    if _WORKER_ENGINE is None:
+        with _ENGINE_LOCK:
+            if _WORKER_ENGINE is None:
+                _WORKER_ENGINE = create_engine(
+                    DATABASE_URL,
+                    connect_args={"options": "-c timezone=UTC"},
+                    pool_size=2,
+                    max_overflow=5,
+                )
+    return _WORKER_ENGINE
+
+
+def dispose_engines() -> None:
+    """Dispose any initialized main or worker SQLAlchemy engines."""
+    global _MAIN_ENGINE, _WORKER_ENGINE  # noqa: PLW0603
+    with _ENGINE_LOCK:
+        if _MAIN_ENGINE is not None:
+            _MAIN_ENGINE.dispose()
+            _MAIN_ENGINE = None
+        if _WORKER_ENGINE is not None:
+            _WORKER_ENGINE.dispose()
+            _WORKER_ENGINE = None
+
+
+def __getattr__(name: str) -> Any:
+    """Provide lazy module-level ENGINE attribute compatibility."""
+    if name == "ENGINE":
+        return get_engine()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 class CleanupJobNames(Enum):

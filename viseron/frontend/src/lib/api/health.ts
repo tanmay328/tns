@@ -60,6 +60,7 @@ export interface CameraHealth {
   component?: string | null;
   connected?: boolean;
   reconnecting?: boolean;
+  view_first_idle?: boolean;
   is_on?: boolean;
   is_recording?: boolean;
   live_stream_available?: boolean;
@@ -97,10 +98,7 @@ export async function getSystemHealth(): Promise<SystemHealthResponse> {
   return response.data;
 }
 
-export const useSystemHealth = (
-  liveRefresh = true,
-  refetchIntervalMs = 2000,
-) =>
+export const useSystemHealth = (liveRefresh = true, refetchIntervalMs = 2000) =>
   useQuery({
     queryKey: ["system", "health"],
     queryFn: getSystemHealth,

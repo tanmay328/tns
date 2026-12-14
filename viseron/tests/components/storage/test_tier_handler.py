@@ -3,19 +3,21 @@
 from __future__ import annotations
 
 import datetime
+import errno
 import logging
 import os
 import shutil
 import threading
 import time
 from dataclasses import dataclass
+from queue import Queue
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 from unittest.mock import MagicMock, Mock, patch
 
 import numpy as np
 import pytest
 from sqlalchemy import event, insert, select, text
-from watchdog.events import FileCreatedEvent, FileDeletedEvent
+from watchdog.events import FileCreatedEvent, FileDeletedEvent, FileMovedEvent
 
 from tns.components.storage import TIER_CATEGORIES, Storage
 from tns.components.storage.config import RecorderTier, Tier
@@ -53,6 +55,8 @@ from tns.components.storage.tier_handler import (
     SnapshotTierHandler,
     ThumbnailTierHandler,
     TierHandler,
+    TierObserverManager,
+    _build_and_start_observer,
     find_next_tier_segments,
     handle_file,
     move_file,
@@ -1191,6 +1195,7 @@ def test_new_files_get_distinct_file_keys(
     vis: MockTNS, db_storage: Mock, tmp_path: Path
 ) -> None:
     """Test that new files get fresh keys, including those with fragmenter meta."""
+    db_storage.ignored_files = ["init.mp4"]
     tier0 = _make_bare_tier_handler(
         TierHandler,
         vis,
@@ -1325,6 +1330,7 @@ def test_snapshot_references_deleted_with_snapshot(
     values: dict[str, Any],
 ) -> None:
     """Test that detector rows are deleted when their snapshot leaves the last tier."""
+    db_storage.ignored_files = ["init.mp4"]
     tier0 = _make_bare_tier_handler(
         SnapshotTierHandler,
         vis,
@@ -1382,3 +1388,233 @@ def test_snapshot_references_untouched_on_move_failure(
     callback(DataItemMoveFile(cmd="move_file", src=src, dst=dst, error="boom"))
 
     assert _snapshot_paths(db_storage, model) == [src]
+
+
+def test_tier_handler_ignores_tmp_and_indexes_atomic_rename(
+    vis: MockTNS,
+    db_storage: Mock,
+    tmp_path: Path,
+) -> None:
+    """Atomic .tmp -> .mp4 rename ignores .tmp events and inserts the .mp4 row."""
+    db_storage.ignored_files = ["init.mp4"]
+    tier0 = _make_bare_tier_handler(
+        SegmentsTierHandler,
+        vis,
+        db_storage,
+        0,
+        os.path.join(tmp_path, "tier0"),
+        TIER_CATEGORY_RECORDER,
+        TIER_SUBCATEGORY_SEGMENTS,
+    )
+    tier0._event_queue = Queue()
+    seg_path = _tier_file(tier0, "1723111156.mp4")
+    tmp_file = os.path.join(os.path.dirname(seg_path), ".1723111156.mp4.tmp")
+    os.makedirs(os.path.dirname(seg_path), exist_ok=True)
+    with open(tmp_file, "wb") as handle:
+        handle.write(b"FTYP_MOOV_MOOF_MDAT")
+    orig_ctime = datetime.datetime(
+        2026, 12, 7, 10, 0, 0, tzinfo=datetime.timezone.utc
+    )
+    db_storage.temporary_files_meta[seg_path] = FilesMeta(
+        orig_ctime=orig_ctime, duration=5.0
+    )
+
+    # Hidden .tmp creation events are ignored before entering the queue.
+    tier0.on_any_event(FileCreatedEvent(tmp_file))
+    assert tier0._event_queue.empty()
+
+    # Atomic rename from hidden .tmp to final .mp4 is queued and indexed cleanly.
+    os.replace(tmp_file, seg_path)
+    move_event = FileMovedEvent(tmp_file, seg_path)
+    tier0.on_any_event(move_event)
+    assert tier0._event_queue.get_nowait() is move_event
+
+    tier0._on_moved(move_event)
+
+    with db_storage.get_session() as session:
+        rows = session.execute(select(Files)).scalars().all()
+    assert len(rows) == 1
+    assert rows[0].path == seg_path
+    assert rows[0].filename == "1723111156.mp4"
+    assert rows[0].duration == 5.0
+    assert rows[0].orig_ctime == orig_ctime
+
+
+def test_tier_handler_ignores_pid_tid_tmp_and_handles_missing_created_file(
+    vis: MockTNS,
+    db_storage: Mock,
+    tmp_path: Path,
+) -> None:
+    """Ignore latest_snapshot.jpg.tmp.<pid>.<tid> and missing created files."""
+    db_storage.ignored_files = ["init.mp4"]
+    tier0 = _make_bare_tier_handler(
+        SnapshotTierHandler,
+        vis,
+        db_storage,
+        0,
+        os.path.join(tmp_path, "snap_tier0"),
+        TIER_CATEGORY_SNAPSHOTS,
+        TIER_SUBCATEGORY_OBJECT_DETECTOR,
+    )
+    tier0._event_queue = Queue()
+    missing_stage = _tier_file(tier0, "latest_snapshot.jpg.tmp.25196.26884")
+    tier0.on_any_event(FileCreatedEvent(missing_stage))
+    assert tier0._event_queue.empty()
+
+    # Even if a created event reaches _on_created after atomic rename/delete, no crash.
+    tier0._on_created(FileCreatedEvent(missing_stage))
+    with db_storage.get_session() as session:
+        assert session.execute(select(Files)).scalars().all() == []
+
+
+def test_tier_observer_manager_shares_observer_and_routes_by_prefix(
+    tmp_path: Path,
+) -> None:
+    """Share one Observer per category root and route events without prefix bleed."""
+    started_observers: list[MagicMock] = []
+
+    def _make_fake_observer(*_args: Any, **_kwargs: Any) -> MagicMock:
+        obs = MagicMock()
+        obs.is_alive.return_value = True
+        started_observers.append(obs)
+        return obs
+
+    manager = TierObserverManager()
+    cam1 = MagicMock()
+    cam10 = MagicMock()
+    snap1 = MagicMock()
+
+    root_rec = os.path.join(tmp_path, "recorder")
+    root_snap = os.path.join(tmp_path, "snapshots")
+    path_cam1 = os.path.join(root_rec, "segments", "cam_1")
+    path_cam10 = os.path.join(root_rec, "segments", "cam_10")
+    path_snap1 = os.path.join(root_snap, "object_detector", "cam_1")
+
+    with patch(
+        "tns.components.storage.tier_handler.Observer",
+        side_effect=_make_fake_observer,
+    ):
+        obs_1 = manager.register(
+            cam1, watch_root=root_rec, handler_path=path_cam1, poll=False
+        )
+        obs_10 = manager.register(
+            cam10, watch_root=root_rec, handler_path=path_cam10, poll=False
+        )
+        obs_snap = manager.register(
+            snap1, watch_root=root_snap, handler_path=path_snap1, poll=False
+        )
+
+    assert obs_1 is obs_10
+    assert obs_snap is not obs_1
+    assert manager.bucket_count == 2
+    assert len(started_observers) == 2
+
+    # Dispatch event in cam_10 must not bleed into cam_1 prefix
+    bucket_rec = manager._buckets[
+        (os.path.normcase(os.path.normpath(os.path.abspath(root_rec))), False)
+    ]
+    evt_cam10 = FileCreatedEvent(os.path.join(path_cam10, "100.mp4"))
+    bucket_rec.dispatcher.on_any_event(evt_cam10)
+    cam10.on_any_event.assert_called_once_with(evt_cam10)
+    cam1.on_any_event.assert_not_called()
+
+    manager.unregister(cam1)
+    assert manager.bucket_count == 2
+    started_observers[0].stop.assert_not_called()
+
+    manager.unregister(cam10)
+    assert manager.bucket_count == 1
+    started_observers[0].stop.assert_called_once()
+    started_observers[0].join.assert_called_once()
+
+    manager.stop_all()
+    assert manager.bucket_count == 0
+    started_observers[1].stop.assert_called_once()
+
+
+def test_build_and_start_observer_falls_back_to_polling_on_emfile(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Fall back to PollingObserverVFS cleanly when native Observer hits EMFILE."""
+    failing_native = MagicMock()
+    failing_native.is_alive.return_value = False
+    failing_native.start.side_effect = OSError(
+        errno.EMFILE, "inotify instance limit reached"
+    )
+    polling_fallback = MagicMock()
+    polling_fallback.is_alive.return_value = True
+    handler = MagicMock()
+    watch_dir = os.path.join(tmp_path, "recorder")
+
+    with (
+        patch(
+            "tns.components.storage.tier_handler.Observer",
+            return_value=failing_native,
+        ),
+        patch(
+            "tns.components.storage.tier_handler.PollingObserverVFS",
+            return_value=polling_fallback,
+        ) as polling_cls,
+    ):
+        result = _build_and_start_observer(
+            handler,
+            watch_dir,
+            poll=False,
+            logger=logging.getLogger("test_tier_observer"),
+        )
+
+    assert result is polling_fallback
+    failing_native.join.assert_not_called()
+    polling_cls.assert_called_once()
+    polling_fallback.schedule.assert_called_once_with(
+        handler, watch_dir, recursive=True
+    )
+    polling_fallback.start.assert_called_once()
+    assert "falling back to PollingObserverVFS" in caplog.text
+
+
+def test_create_tier_handlers_rolls_back_partial_handlers_on_error() -> None:
+    """Storage.create_tier_handlers stops partial handlers if a later tier raises."""
+    storage = Storage.__new__(Storage)
+    storage._camera_tier_handlers = {}
+    storage.camera_requested_files_count = {}
+    storage._vis = MagicMock()
+    storage._config = MagicMock()
+    storage.observer_manager = TierObserverManager()
+
+    created_first = MagicMock()
+    call_count = 0
+
+    def _tier_factory(*_args: Any, **_kwargs: Any) -> MagicMock:
+        nonlocal call_count
+        call_count += 1
+        if call_count == 1:
+            return created_first
+        raise OSError(errno.EMFILE, "boom")
+
+    mock_camera = MagicMock()
+    mock_camera.identifier = "cam_fail"
+    tier_cfg = MagicMock()
+    tier_cfg.timelapse = None
+    mock_categories = {
+        TIER_CATEGORY_RECORDER: [
+            {"subcategory": TIER_SUBCATEGORY_SEGMENTS, "tier_handler": _tier_factory},
+            {"subcategory": "event_clips", "tier_handler": _tier_factory},
+        ]
+    }
+    dummy_tier = MagicMock()
+
+    with (
+        patch("tns.components.storage._get_tier_config", return_value=tier_cfg),
+        patch("tns.components.storage._get_tiers", return_value=[dummy_tier]),
+        patch.dict(
+            "tns.components.storage.TIER_CATEGORIES", mock_categories, clear=True
+        ),
+        pytest.raises(OSError, match="boom"),
+    ):
+        storage.create_tier_handlers(mock_camera)
+
+    created_first._stop_observer.assert_called_once()
+    assert "cam_fail" not in storage._camera_tier_handlers
+    assert "cam_fail" not in storage.camera_requested_files_count

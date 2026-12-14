@@ -347,6 +347,10 @@ class TestComponentsAPIHandler(TestAppBaseAuth):
 
     def test_post_component_config_yaml_and_secret_roundtrip(self) -> None:
         """Test POST /api/v1/components/<name>/config with YAML and !secret."""
+        secrets_path = os.path.join(self.config_dir, "secrets.yaml")
+        with open(secrets_path, "w", encoding="utf-8") as secrets_file:
+            secrets_file.write("webhook_token: Bearer secret-token\n")
+
         yaml_snippet = (
             "webhook:\n"
             "  cool_hook:\n"
@@ -369,6 +373,64 @@ class TestComponentsAPIHandler(TestAppBaseAuth):
         assert "cool_hook:" in updated_text
         assert "!secret webhook_token" in updated_text
         assert "# keep inline comment" in updated_text
+
+    def test_update_component_rejects_unresolved_secrets(self) -> None:
+        """Unresolved !secret references must return 400 and not corrupt config.yaml."""
+        yaml_snippet = (
+            "onvif:\n"
+            "  cameras:\n"
+            "    camera_1:\n"
+            "      port: 80\n"
+            "      username: !secret onvif_user\n"
+            "      password: !secret onvif_pass\n"
+        )
+        with patch(CONFIG_PATH_TARGET, self.config_path):
+            no_file_resp = self.fetch_with_auth(
+                "/api/v1/components/onvif/config",
+                method="POST",
+                body=json.dumps({"yaml": yaml_snippet}),
+            )
+
+        assert no_file_resp.code == 400
+        no_file_body = no_file_resp.body.decode("utf-8")
+        assert "onvif_user" in no_file_body
+        assert "secrets.yaml" in no_file_body
+        with open(self.config_path, encoding="utf-8") as config_file:
+            assert config_file.read() == self.initial_yaml
+
+        secrets_path = os.path.join(self.config_dir, "secrets.yaml")
+        with open(secrets_path, "w", encoding="utf-8") as secrets_file:
+            secrets_file.write("onvif_user: admin\n")
+
+        with patch(CONFIG_PATH_TARGET, self.config_path):
+            missing_key_resp = self.fetch_with_auth(
+                "/api/v1/components/onvif",
+                method="PUT",
+                body=json.dumps(
+                    {
+                        "config": {
+                            "cameras": {
+                                "camera_1": {
+                                    "port": 80,
+                                    "username": "!secret onvif_user",
+                                    "password": "!secret onvif_pass",
+                                }
+                            }
+                        }
+                    }
+                ),
+            )
+
+        assert missing_key_resp.code == 400
+        missing_key_body = missing_key_resp.body.decode("utf-8")
+        assert "onvif_pass" in missing_key_body
+        with open(self.config_path, encoding="utf-8") as config_file:
+            assert config_file.read() == self.initial_yaml
+
+        for name, meta in COMPONENT_REGISTRY.items():
+            assert "!secret" not in meta.yaml_template, (
+                f"Component '{name}' starter yaml_template must not embed !secret tags"
+            )
 
     def test_update_component_validation_errors_and_disable_and_reload(self) -> None:
         """Test validation errors, disable removal, internal guard, and reload."""

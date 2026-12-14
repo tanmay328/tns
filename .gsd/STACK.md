@@ -1,25 +1,25 @@
 # Technology Stack
 
-> Auto-generated from `viseron/pyproject.toml`, `viseron/requirements.txt`, `viseron/frontend/package.json`, and `viseron/rootfs/` on 2026-12-03
+> Updated on 2026-12-11 (`viseron/pyproject.toml`, `viseron/requirements.txt`, `viseron/frontend/package.json`, and Phase 6 Electron plan)
 
 ## Runtime
 
-| Technology | Upstream Version | Native Target (Windows & Ubuntu) | Purpose |
-|------------|------------------|----------------------------------|---------|
-| Python | 3.10+ (3.15 detected locally; pin compatible venv e.g. 3.11/3.12 for ML wheels) | Isolated native venv per OS | Core NVR engine & Tornado backend |
-| Node.js | v24+ (v24.21.0 locally) | Build-time only | Frontend Vite build & lint/test |
-| PostgreSQL | 16 | Native PostgreSQL 16 (managed or external URL) | Recordings, events, files, Alembic schema |
-| FFmpeg / FFprobe | 8.1 (in v3.6+) | Native FFmpeg/FFprobe binaries in PATH/bundled | Stream decoding, segmenting, snapshots, timelapse |
-| go2rtc | Bundled binary | Native `go2rtc.exe` / `go2rtc` managed by Viseron | WebRTC / MSE / RTSP live streaming |
+| Technology | Version / Target | Packaging Role (Phase 6 Offline Bundle) | Purpose |
+|---|---|---|---|
+| Python | `3.12` (pinned in `.venv` & portable bundle) | Portable `python-build-standalone` + prebuilt venv | Core NVR engine, AI pipelines & Tornado backend |
+| Electron | `electron-builder` (Phase 6) | NSIS `.exe` (Windows) & `.deb`/`.AppImage` (Ubuntu) | Desktop window, system tray, backend child supervisor |
+| Node.js | v22 / v24 LTS | Build-time only | Frontend Vite build, lint, Vitest & Electron packaging |
+| PostgreSQL | `16` (or `18` on newer Ubuntu) | Bundled binaries on dedicated port `55432` | Recordings, events, files, Alembic schema |
+| FFmpeg / FFprobe | 7.x / 8.x / 9.x (`libx264`, `libx265`) | Bundled binaries (`TNS_FFMPEG_PATH` / `TNS_FFPROBE_PATH`) | Stream decoding, HLS segments, `.mp4` compaction, transcoding |
+| `go2rtc` | Native binary (`go2rtc.exe` / `go2rtc`) | Bundled binary (`TNS_GO2RTC_BIN`, port `1984`) | WebRTC / MSE / RTSP live streaming |
 
-## Core Backend Dependencies (`viseron/requirements.txt`)
-- **Web & Async:** `tornado==6.6.1`, `aiofiles==25.1.0`, `httpx==0.28.1`, `requests==2.34.2`, `pyjwt==2.15.1`, `bcrypt==5.0.0`.
-- **Database:** `sqlalchemy==2.1.6`, `alembic==1.20.1`, `psycopg2-binary==2.9.13`.
-- **Config & Validation:** `PyYAML==6.0.3`, `ruamel.yaml==0.19.1`, `pydantic==2.14.1`, `voluptuous==0.16.0`, `Jinja2==3.1.6`.
-- **Scheduling & System:** `apscheduler==3.11.3`, `psutil==7.2.2`, `watchdog==6.0.0`, `setproctitle==1.3.8`.
-- **Computer Vision & AI:** `opencv` (via system/wheel), `numpy==1.26.4`, `pillow==13.0.0`, `ultralytics==8.4.185`, `torch==2.14.1`, `torchvision==0.29.1`, `supervision==0.31.1`, `fast-alpr[onnx]==0.4.0`, `dlib==20.0.1`, `face-recognition==1.3.0`, `deepstack-python==0.9`, `codeproject-ai-api==0.1`, `imutils==0.5.4`, `scikit-learn==1.9.1`, `scipy==1.17.1`.
-- **Protocols:** `paho-mqtt==2.1.0`, `onvif-python==0.4.7`, `python-telegram-bot==22.8`.
-- **Platform-sensitive packages to manage carefully in native installers:** `dlib` (C++/CMake build on Windows if no prebuilt wheel), `PyGObject` (GStreamer bindings, optional on Windows), `av`, `torch` (CPU vs CUDA variants), `edgetpu` / `hailort` (hardware-specific).
+## Core Backend Dependencies (`viseron/requirements.txt` + Native Extras)
+- **Web & Async:** `tornado`, `aiofiles`, `httpx`, `requests`, `pyjwt`, `bcrypt`.
+- **Database:** `sqlalchemy`, `alembic`, `psycopg2-binary`.
+- **Config & Validation:** `PyYAML`, `ruamel.yaml`, `pydantic`, `voluptuous`, `Jinja2`.
+- **Scheduling & System:** `apscheduler`, `psutil`, `watchdog`, `setproctitle`.
+- **Computer Vision & AI:** `opencv-python`, `opencv-contrib-python`, `numpy`, `pillow`, `ultralytics` (with pre-cached `yolov8n.pt` in Phase 6), `torch` + `torchvision` (full NVIDIA CUDA wheels with automatic CPU fallback in Phase 6), `supervision`, `fast-alpr[onnx]`, `dlib`, `face-recognition`, `deepstack-python`, `codeproject-ai-api`, `imutils`, `scikit-learn`, `scipy`.
+- **Protocols:** `paho-mqtt`, `onvif-python`, `zeep`, `compreface-sdk`, `python-telegram-bot`.
 
 ## Frontend Stack (`viseron/frontend/package.json`)
 - **UI Framework:** `react` (`19.3.1`), `react-dom` (`19.3.1`), `typescript` (`^5.9.3`), `@mui/material` (`^7.3.4`), `@mui/icons-material` (`^7.3.11`), `@mui/x-date-pickers` (`^9.17.0`).
@@ -28,9 +28,5 @@
 - **Build & Test:** `vite` (`^8.3.5`), `vitest` (`^5.0.0`), `@playwright/test` (`^1.64.1`), `msw` (`^3.0.3`), `eslint` (`^9.39.5`), `prettier` (`^3.9.10`).
 
 ## Linting & Quality Config
-- **Python:** Ruff (`viseron/pyproject.toml`, `target-version = "py310"`, Google docstrings, `os.path` preferred over `pathlib`), Mypy (`.mypy.ini`), Pylint (`.pylintrc`), pytest (`requirements_test.txt`).
-- **Frontend:** `npm run lint` (`prettier` + `eslint` + `tsc --noEmit`), `npm run test`, `npm run build`.
-
----
-
-*Last updated: 2026-12-03*
+- **Python:** Ruff (`viseron/pyproject.toml`, `os.path` preferred over `pathlib`, Google docstrings), `pytest` (`viseron/requirements_test.txt`).
+- **Frontend:** `npm run lint:eslint`, `npx tsc --noEmit`, `npm run test -- --run`, `npm run build`.

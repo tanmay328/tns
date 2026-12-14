@@ -1,8 +1,14 @@
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { HttpResponse, http } from "msw";
+import { API_BASE_URL } from "tests/mocks/handlers";
+import { server } from "tests/mocks/server";
 import { renderWithContext } from "tests/utils/renderWithContext";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { CameraCard } from "components/camera/CameraCard";
+import { FailedCameraCard } from "components/camera/FailedCameraCard";
+import queryClient from "lib/api/client";
+import * as types from "lib/types";
 
 // IntersectionObserver only reports visibility after the first render
 const { onScreenStore } = vi.hoisted(() => {
@@ -25,17 +31,38 @@ const { onScreenStore } = vi.hoisted(() => {
 vi.mock("hooks/UseOnScreen", async () => {
   const { useSyncExternalStore } = await import("react");
   return {
-    default: () =>
-      useSyncExternalStore(
+    default: function useOnScreenMock() {
+      return useSyncExternalStore(
         (listener: () => void) => onScreenStore.subscribe(listener),
         () => onScreenStore.value,
-      ),
+      );
+    },
   };
 });
 
 afterEach(() => {
   onScreenStore.value = false;
+  queryClient.clear();
+  vi.restoreAllMocks();
 });
+
+const adminUser: types.AuthUserResponse = {
+  id: "admin-1",
+  name: "Admin",
+  username: "admin",
+  role: "admin",
+  assigned_cameras: null,
+  preferences: null,
+};
+
+const readUser: types.AuthUserResponse = {
+  id: "read-1",
+  name: "Viewer",
+  username: "viewer",
+  role: "read",
+  assigned_cameras: null,
+  preferences: null,
+};
 
 const renderCameraCard = () =>
   renderWithContext(<CameraCard camera_identifier="camera1" buttons={false} />);
@@ -76,5 +103,289 @@ describe("CameraCard", () => {
     await waitFor(() =>
       expect(screen.queryByRole("progressbar")).not.toBeInTheDocument(),
     );
+    expect(screen.getByTestId("camera-mode-badge")).toHaveTextContent("Active");
+  });
+
+  test("skips snapshot polling and renders Live View Ready placeholder when view_first_idle is true and cold", async () => {
+    let snapshotRequests = 0;
+    const setIntervalSpy = vi.spyOn(globalThis, "setInterval");
+    server.use(
+      http.get(`${API_BASE_URL}/camera/camera1`, () =>
+        HttpResponse.json(
+          {
+            identifier: "camera1",
+            name: "Camera 1",
+            width: 1920,
+            height: 1080,
+            access_token: "testtoken",
+            mainstream: { width: 1920, height: 1080 },
+            still_image: {
+              refresh_interval: 5,
+              available: false,
+              width: 1920,
+              height: 1080,
+            },
+            failed: false,
+            is_on: true,
+            live_stream_available: true,
+            connected: true,
+            view_first_idle: true,
+            is_recording: false,
+            is_manual_recording: false,
+            timelapse: false,
+            notifications_configured: false,
+            notifications_paused: false,
+            notifications_paused_until: null,
+          } satisfies types.Camera,
+          { status: 200 },
+        ),
+      ),
+      http.get(`${API_BASE_URL}/camera/camera1/snapshot`, () => {
+        snapshotRequests += 1;
+        return new HttpResponse(null, { status: 404 });
+      }),
+    );
+
+    renderWithContext(<CameraCard camera_identifier="camera1" buttons />, {
+      user: adminUser,
+      queryClient,
+    });
+
+    const placeholder = await screen.findByTestId(
+      "camera-view-first-placeholder",
+    );
+    expect(placeholder).toHaveTextContent("Live View Ready");
+    expect(screen.getByTestId("camera-mode-badge")).toHaveTextContent(
+      "Live Only",
+    );
+    expect(screen.getByLabelText("Live View")).toBeInTheDocument();
+    expect(
+      screen.getByTestId("camera-edit-credentials-button"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("camera-retry-button")).toBeInTheDocument();
+
+    act(() => onScreenStore.set(true));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 60);
+    });
+
+    expect(snapshotRequests).toBe(0);
+    const snapshotIntervalCalls = setIntervalSpy.mock.calls.filter(
+      ([, delay]) => delay === 5000 || delay === 10000,
+    );
+    expect(snapshotIntervalCalls).toHaveLength(0);
+  });
+
+  test("fetches cached snapshot once without interval when view_first_idle is true and falls back cleanly on 404", async () => {
+    let snapshotRequests = 0;
+    const setIntervalSpy = vi.spyOn(globalThis, "setInterval");
+    const originalCreateObjectUrl = URL.createObjectURL;
+    const originalRevokeObjectUrl = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => "blob:cached-camera1");
+    URL.revokeObjectURL = vi.fn();
+
+    try {
+      server.use(
+        http.get(`${API_BASE_URL}/camera/camera1`, () =>
+          HttpResponse.json(
+            {
+              identifier: "camera1",
+              name: "Camera 1",
+              width: 1920,
+              height: 1080,
+              access_token: "testtoken",
+              mainstream: { width: 1920, height: 1080 },
+              still_image: {
+                refresh_interval: 5,
+                available: true,
+                width: 1920,
+                height: 1080,
+              },
+              failed: false,
+              is_on: true,
+              live_stream_available: true,
+              connected: true,
+              view_first_idle: true,
+              is_recording: false,
+              is_manual_recording: false,
+              timelapse: false,
+              notifications_configured: false,
+              notifications_paused: false,
+              notifications_paused_until: null,
+            } satisfies types.Camera,
+            { status: 200 },
+          ),
+        ),
+        http.get(`${API_BASE_URL}/camera/camera1/snapshot`, () => {
+          snapshotRequests += 1;
+          return HttpResponse.arrayBuffer(
+            new Uint8Array([0xff, 0xd8, 0xff]).buffer,
+            {
+              status: 200,
+              headers: { "Content-Type": "image/jpeg" },
+            },
+          );
+        }),
+      );
+
+      const { unmount } = renderWithContext(
+        <CameraCard camera_identifier="camera1" buttons={false} />,
+        { queryClient },
+      );
+
+      await screen.findByText("Camera 1");
+      expect(snapshotRequests).toBe(0);
+
+      act(() => onScreenStore.set(true));
+
+      const img = await screen.findByRole("img");
+      expect(img).toHaveAttribute("src", "blob:cached-camera1");
+      expect(snapshotRequests).toBe(1);
+      expect(
+        setIntervalSpy.mock.calls.filter(
+          ([, delay]) => typeof delay === "number" && delay >= 1000,
+        ),
+      ).toHaveLength(0);
+
+      unmount();
+      queryClient.clear();
+      snapshotRequests = 0;
+
+      // 404 clears cleanly back to "Live View Ready" placeholder without timer retries
+      server.use(
+        http.get(`${API_BASE_URL}/camera/camera1/snapshot`, () => {
+          snapshotRequests += 1;
+          return HttpResponse.json(
+            { status: 404, error: "No cached snapshot available" },
+            { status: 404 },
+          );
+        }),
+      );
+
+      renderWithContext(
+        <CameraCard camera_identifier="camera1" buttons={false} />,
+        { queryClient },
+      );
+      await screen.findByText("Camera 1");
+      act(() => onScreenStore.set(true));
+
+      const placeholder = await screen.findByTestId(
+        "camera-view-first-placeholder",
+      );
+      expect(placeholder).toHaveTextContent("Live View Ready");
+      expect(snapshotRequests).toBe(1);
+      expect(
+        setIntervalSpy.mock.calls.filter(
+          ([, delay]) => typeof delay === "number" && delay >= 1000,
+        ),
+      ).toHaveLength(0);
+    } finally {
+      URL.createObjectURL = originalCreateObjectUrl;
+      URL.revokeObjectURL = originalRevokeObjectUrl;
+    }
+  });
+
+  test("preserves interval polling for active non-idle cameras", async () => {
+    const setIntervalSpy = vi.spyOn(globalThis, "setInterval");
+    renderWithContext(
+      <CameraCard camera_identifier="camera1" buttons={false} />,
+      { queryClient },
+    );
+    await screen.findByText("Camera 1");
+
+    act(() => onScreenStore.set(true));
+
+    const snapshot = await screen.findByRole("img");
+    expect(snapshot).toHaveAttribute(
+      "src",
+      expect.stringContaining(snapshotSrc),
+    );
+    expect(setIntervalSpy).toHaveBeenCalledWith(expect.any(Function), 5000);
+    expect(screen.getByTestId("camera-mode-badge")).toHaveTextContent("Active");
+  });
+
+  test("renders Open in File Explorer button for admin/write users and dispatches open-native API without card click propagation", async () => {
+    const openNativeSpy = vi.fn();
+    const cardClickSpy = vi.fn();
+    server.use(
+      http.post(
+        `${API_BASE_URL}/recording/directories/open-native`,
+        async ({ request }) => {
+          const body = await request.json();
+          openNativeSpy(body);
+          return HttpResponse.json(
+            {
+              supported: true,
+              opened: true,
+              path: "D:\\TNS-Recordings\\camera1",
+            },
+            { status: 200 },
+          );
+        },
+      ),
+    );
+
+    const { unmount } = renderWithContext(
+      <div onClick={cardClickSpy}>
+        <CameraCard camera_identifier="camera1" buttons />
+      </div>,
+      { user: adminUser },
+    );
+
+    const explorerBtn = await screen.findByTestId("open-file-explorer-button");
+    fireEvent.click(explorerBtn);
+
+    await waitFor(() => {
+      expect(openNativeSpy).toHaveBeenCalledWith({
+        camera_identifier: "camera1",
+      });
+    });
+    expect(cardClickSpy).not.toHaveBeenCalled();
+    unmount();
+
+    // Read-only users do not see the Open in File Explorer button
+    renderWithContext(<CameraCard camera_identifier="camera1" buttons />, {
+      user: readUser,
+    });
+    await screen.findByText("Camera 1");
+    expect(screen.queryByTestId("open-file-explorer-button")).toBeNull();
+  });
+
+  test("renders FailedCameraCard with unified compact TNS icon toolbar instead of legacy text buttons", () => {
+    const failedCamera: types.FailedCamera = {
+      name: "Car Parking 3",
+      identifier: "cp_vnr_3216_ch13",
+      width: 1280,
+      height: 720,
+      mainstream: { width: 1280, height: 720 },
+      live_stream_available: false,
+      failed: true,
+      retrying: false,
+      error: "FFprobe command timed out after 30s",
+      source_type: "nvr",
+    };
+
+    renderWithContext(<FailedCameraCard failedCamera={failedCamera} />, {
+      user: adminUser,
+      queryClient,
+    });
+
+    expect(screen.getByTestId("failed-camera-mode-badge")).toHaveTextContent(
+      "Failed Setup",
+    );
+    expect(screen.getByTestId("failed-camera-status-chip")).toHaveTextContent(
+      "Failed",
+    );
+    expect(screen.getByText("Car Parking 3")).toBeInTheDocument();
+    expect(
+      screen.getByLabelText("Recordings for Car Parking 3"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByLabelText("Edit Config for Car Parking 3"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("camera-retry-button")).toBeInTheDocument();
+    expect(screen.getByTestId("open-file-explorer-button")).toBeInTheDocument();
+    expect(screen.getByTestId("remove-camera-button")).toBeInTheDocument();
+    expect(screen.queryByText(/Edit Config/i)).not.toBeInTheDocument();
   });
 });

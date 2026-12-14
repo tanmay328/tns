@@ -291,3 +291,5 @@ CONFIG_RECORDER_VIDEO_FILTERS = "video_filters"
 CONFIG_RECORDER_AUDIO_FILTERS = "audio_filters"
 CONFIG_RECORDER_OUPTUT_ARGS = "output_args"
 CONFIG_FFMPEG_LOGLEVEL = "ffmpeg_loglevel"
+
+CHUNKS_DIR_NAME = ".chunks"

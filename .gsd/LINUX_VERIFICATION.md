@@ -1,6 +1,8 @@
 ---
 created: 2026-12-05T10:10:00+05:30
+updated: 2026-12-10T17:20:00+05:30
 baseline_commit: e03da07
+synced_through: Post-Phase 5 Item 43 (b90270b)
 baseline_windows_result: "47 failed, 2183 passed, 1196 warnings, 5 errors in 1086.70s (0:18:06)"
 ---
 
@@ -52,15 +54,32 @@ pytest tests/components/storage/test_migrations.py -v
 pytest tests/components/hailo/test_hailo_process.py -v
 ```
 
-### 2. Phase 5.6 + Core Linux Native Checks
+### 2. Phase 5.6–5.9 & Post-Phase 5 Item 33–43 Core Linux Native Checks
 
 ```bash
 cd viseron
 pytest \
   tests/helpers/test_recording_config.py \
+  tests/helpers/test_onvif_discovery.py \
+  tests/helpers/test_nvr_stagger.py \
+  tests/helpers/test_logs.py \
   tests/components/webserver/api/v1/test_recording_api.py \
+  tests/components/webserver/api/v1/test_recordings_continuous_and_delete.py \
+  tests/components/webserver/api/v1/test_remove_cameras.py \
   tests/components/webserver/api/v1/test_cameras_add.py \
   tests/components/webserver/api/v1/test_nvr_api.py \
+  tests/components/webserver/api/v1/test_onvif_api.py \
+  tests/components/webserver/api/v1/test_camera.py \
+  tests/components/webserver/api/v1/test_components.py \
+  tests/components/webserver/api/v1/test_system.py \
+  tests/components/onvif/test_init.py \
+  tests/components/storage/test_lazy_engine.py \
+  tests/components/storage/test_tier_handler.py \
+  tests/components/ffmpeg/test_camera.py \
+  tests/components/ffmpeg/test_stream.py \
+  tests/domains/camera/test_fragmenter.py \
+  tests/domains/camera/test_hourly_compactor.py \
+  tests/domains/camera/test_view_first_idle.py \
   tests/test_reload.py \
   tests/test_reload_nondisruptive.py \
   -v
@@ -131,7 +150,7 @@ Expect all of these to **PASS on Linux** (note Orin tests still mock Jetson hard
 - [ ] `tests/helpers/test_logs.py` (`2` failed on Windows: `mp.get_context("forkserver")`)
 - [ ] `tests/test_main.py` (`2` failed on Windows: patches `signal.pause`, which does not exist on Windows)
 - [ ] `tests/components/darknet/test_native_process.py::test_work_is_picklable` (`1` failed on Windows: `AttributeError: 'object' object has no attribute 'duplicate_for_child'`)
-- [ ] `tests/domains/camera/test_fragmenter.py::test_drain_waits_for_child_process` (`1` failed on Windows: `drain(timeout=10)` returned `False`)
+- [ ] `tests/domains/camera/test_fragmenter.py::test_drain_waits_for_worker` *(updated in Phase 5.9 from `test_drain_waits_for_child_process` after converting Fragmenter to in-process `FragmenterThreadPoolWorker`)*
 - [ ] `tests/test_cross_platform_native.py::test_force_exit_process_terminates_child_process` (`1` failed on Windows: `process.is_alive()` remained `True`)
 
 ### Group B — Windows `NamedTemporaryFile` File-Locking (`9 failed` on Windows)

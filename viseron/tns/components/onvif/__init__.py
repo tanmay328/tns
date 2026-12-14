@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
+import hashlib
 import logging
+import threading
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
@@ -12,10 +15,10 @@ import voluptuous as vol
 from tns.const import EVENT_DOMAIN_REGISTERED, TNS_SIGNAL_STOPPING
 from tns.domains.camera import AbstractCamera
 from tns.domains.camera.const import DOMAIN as CAMERA_DOMAIN
-from tns.exceptions import ComponentNotReady
+from tns.exceptions import ComponentNotReady, DomainNotRegisteredError
 from tns.helpers import escape_string
 from tns.helpers.logs import SensitiveInformationFilter
-from tns.helpers.validators import CameraIdentifier
+from tns.helpers.validators import CameraIdentifier, Maybe
 from tns.watchdog.thread_watchdog import RestartableThread
 
 from .const import (
@@ -186,6 +189,8 @@ from .const import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from onvif import ONVIFClient  # type: ignore[attr-defined]
 
     from tns import Event, TNS
@@ -479,9 +484,21 @@ PTZ_SCHEMA = vol.Schema(
 # Camera Schema with all service configurations
 CAMERA_SCHEMA = vol.Schema(
     {
-        vol.Required(CONFIG_ONVIF_PORT, description=DESC_ONVIF_PORT): int,
-        vol.Required(CONFIG_ONVIF_USERNAME, description=DESC_ONVIF_USERNAME): str,
-        vol.Required(CONFIG_ONVIF_PASSWORD, description=DESC_ONVIF_PASSWORD): str,
+        vol.Optional(
+            CONFIG_ONVIF_PORT,
+            description=DESC_ONVIF_PORT,
+            default=80,
+        ): vol.All(vol.Coerce(int), vol.Range(min=1, max=65535)),
+        vol.Optional(
+            CONFIG_ONVIF_USERNAME,
+            description=DESC_ONVIF_USERNAME,
+            default="",
+        ): Maybe(str),
+        vol.Optional(
+            CONFIG_ONVIF_PASSWORD,
+            description=DESC_ONVIF_PASSWORD,
+            default="",
+        ): Maybe(str),
         vol.Optional(
             CONFIG_ONVIF_TIMEOUT,
             description=DESC_ONVIF_TIMEOUT,
@@ -530,10 +547,14 @@ CONFIG_SCHEMA = vol.Schema(
 def setup(vis: TNS, config: dict) -> bool:
     """Set up the ONVIF component."""
     onvif = ONVIF(vis, config[COMPONENT])
-    RestartableThread(
+    onvif._run_thread = RestartableThread(  # noqa: SLF001
         target=onvif.run,
-        name=config[COMPONENT],
-    ).start()
+        stop_target=onvif.shutdown,
+        name="tns.onvif",
+        daemon=True,
+        register=True,
+    )
+    onvif._run_thread.start()  # noqa: SLF001
     return True
 
 
@@ -542,7 +563,7 @@ def unload(vis: TNS) -> None:
     onvif: ONVIF | None = vis.data.get(COMPONENT)
 
     if onvif is not None:
-        onvif.shutdown()
+        onvif.unload()
 
     vis.data.pop(COMPONENT, None)
 
@@ -560,9 +581,9 @@ class ONVIF:
 
         self._vis = vis
         self._config = config
-        for cam_name in self._config[CONFIG_CAMERAS]:
+        for cam_name in self._config.get(CONFIG_CAMERAS, {}):
             camera = self._config[CONFIG_CAMERAS][cam_name]
-            if camera.get(CONFIG_ONVIF_PASSWORD):
+            if isinstance(camera, dict) and camera.get(CONFIG_ONVIF_PASSWORD):
                 SensitiveInformationFilter.add_sensitive_string(
                     camera[CONFIG_ONVIF_PASSWORD]
                 )
@@ -571,44 +592,96 @@ class ONVIF:
                 )
         self._cameras: dict[str, AbstractCamera] = {}
         self._onvif_clients: dict[str, ONVIFClient] = {}
+        self._shared_clients: dict[tuple[str, int, str, str], ONVIFClient] = {}
+        self._shared_wsdls: dict[tuple[str, int, str, str], dict[str, Any]] = {}
+        self._shared_client_lock = threading.Lock()
+        self._shared_client_locks: dict[tuple[str, int, str, str], threading.Lock] = {}
+        self._cached_client_ids: set[int] = set()
+        self._run_thread: RestartableThread | None = None
         self._device_services: dict[str, Device] = {}
         self._imaging_services: dict[str, Imaging] = {}
         self._media_services: dict[str, Media] = {}
         self._ptz_services: dict[str, PTZ] = {}
+        self._event_listeners: list[Callable[[], None]] = []
+        self._camera_lock: threading.Lock = threading.Lock()
+        self._pending_cameras: set[str] = set()
         self._register_lock: asyncio.Lock = asyncio.Lock()
         self._stop_event: asyncio.Event = asyncio.Event()
         self._loop: asyncio.AbstractEventLoop | None = None
         vis.data[COMPONENT] = self
 
-    def initialize(self):
-        """Initialize ONVIF Controller."""
-        self._vis.register_signal_handler(TNS_SIGNAL_STOPPING, self.shutdown)
-        self._vis.listen_event(
-            EVENT_DOMAIN_REGISTERED.format(domain=CAMERA_DOMAIN),
-            self._camera_registered,
+    def initialize(self) -> None:
+        """Initialize ONVIF Controller and attach to registered cameras."""
+        self._event_listeners.append(
+            self._vis.register_signal_handler(TNS_SIGNAL_STOPPING, self.shutdown)
         )
+        self._event_listeners.append(
+            self._vis.listen_event(
+                EVENT_DOMAIN_REGISTERED.format(domain=CAMERA_DOMAIN),
+                self._camera_registered,
+            )
+        )
+
+        try:
+            existing_cameras = self._vis.domain_registry.get_all_instances(
+                CAMERA_DOMAIN
+            )
+        except DomainNotRegisteredError:
+            existing_cameras = {}
+
+        for camera in existing_cameras.values():
+            self._setup_camera(camera)
 
     def run(self):
         """Run ONVIF Controller."""
+        self.initialize()
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
+        self._loop = loop
         loop.run_until_complete(self._run())
         LOGGER.info("ONVIF Controller done")
 
     async def _run(self):
         """Async Run ONVIF Controller."""
         self._loop = asyncio.get_event_loop()
-        self.initialize()
         while not self._stop_event.is_set():
             await asyncio.sleep(0.1)
 
-    def shutdown(self):
+    def shutdown(self) -> None:
         """Shutdown ONVIF Controller."""
         # For now the implementation only to stop any patrol events
         LOGGER.info("Stopping ONVIF Controller")
-        for ptz_service in self._ptz_services.values():
+        for ptz_service in list(self._ptz_services.values()):
             ptz_service.stop_patrol()
-        self._stop_event.set()
+        if self._loop is not None and self._loop.is_running():
+            self._loop.call_soon_threadsafe(self._stop_event.set)
+        else:
+            self._stop_event.set()
+
+    def unload(self) -> None:
+        """Unload ONVIF Controller, unsubscribe listeners, and clear services."""
+        self.shutdown()
+        if self._run_thread is not None:
+            self._run_thread.stop()
+            self._run_thread.join(timeout=5)
+            self._run_thread = None
+        for unsub in self._event_listeners:
+            if callable(unsub):
+                unsub()
+        self._event_listeners.clear()
+        self._ptz_services.clear()
+        self._imaging_services.clear()
+        self._media_services.clear()
+        self._device_services.clear()
+        self._onvif_clients.clear()
+        with self._shared_client_lock:
+            self._shared_wsdls.clear()
+            self._shared_clients.clear()
+            self._shared_client_locks.clear()
+            self._cached_client_ids.clear()
+        for cam in self._cameras.values():
+            cam.ptz_support = None
+        self._cameras.clear()
 
     def _camera_registered(
         self, event: Event[EventDomainRegisteredData[AbstractCamera]]
@@ -616,21 +689,114 @@ class ONVIF:
         """Handle camera registration event."""
         camera = event.data.instance
         LOGGER.debug(f"Camera registered event received for {camera.identifier}")
+        self._setup_camera(camera)
 
-        if camera.identifier in self._config[CONFIG_CAMERAS]:
+    def _bind_cached_wsdl_proxies(
+        self, client_key: tuple[str, int, str, str], client: ONVIFClient
+    ) -> None:
+        """Cache WSDL service proxy creation per (host, port, username, password)."""
+        client_id = id(client)
+        with self._shared_client_lock:
+            if client_id in self._cached_client_ids:
+                return
+            self._cached_client_ids.add(client_id)
+            cache_bucket = self._shared_wsdls.setdefault(client_key, {})
+
+        for service_name in ("devicemgmt", "media", "ptz", "imaging"):
+            orig_factory = getattr(client, service_name, None)
+            if not callable(orig_factory):
+                continue
+
+            def _cached_factory(
+                _name: str = service_name,
+                _factory: Callable[[], Any] = orig_factory,
+                _bucket: dict[str, Any] = cache_bucket,
+            ) -> Any:
+                with self._shared_client_lock:
+                    if _name not in _bucket:
+                        _bucket[_name] = _factory()
+                    return _bucket[_name]
+
+            try:
+                setattr(client, service_name, _cached_factory)
+            except (AttributeError, TypeError):
+                pass
+
+    def _get_or_create_client(
+        self,
+        onvif_client_cls: Any,
+        onvif_host: str,
+        onvif_port: int,
+        username: str,
+        password: str,
+        config: dict[str, Any],
+    ) -> ONVIFClient:
+        """Return a shared ONVIFClient for (host, port, username, password)."""
+        password_digest = hashlib.sha256((password or "").encode("utf-8")).hexdigest()
+        client_key = (onvif_host, int(onvif_port), username, password_digest)
+        with self._shared_client_lock:
+            key_lock = self._shared_client_locks.setdefault(
+                client_key, threading.Lock()
+            )
+
+        with key_lock:
+            with self._shared_client_lock:
+                existing = self._shared_clients.get(client_key)
+            if existing is not None:
+                return existing
+
+            client = onvif_client_cls(
+                onvif_host,
+                onvif_port,
+                username,
+                password,
+                timeout=config.get(CONFIG_ONVIF_TIMEOUT, DEFAULT_ONVIF_TIMEOUT),
+                use_https=config.get(
+                    CONFIG_ONVIF_USE_HTTPS, DEFAULT_ONVIF_USE_HTTPS
+                ),
+                verify_ssl=config.get(
+                    CONFIG_ONVIF_VERIFY_SSL, DEFAULT_ONVIF_VERIFY_SSL
+                ),
+                wsdl_dir=config.get(CONFIG_ONVIF_WSDL_DIR),
+            )
+            self._bind_cached_wsdl_proxies(client_key, client)
+            with self._shared_client_lock:
+                self._shared_clients[client_key] = client
+            return client
+
+    def _setup_camera(self, camera: AbstractCamera) -> None:
+        """Initialize ONVIF client and services for a single camera safely."""
+        cameras_cfg = self._config.get(CONFIG_CAMERAS, {})
+        if camera.identifier not in cameras_cfg:
+            return
+
+        with self._camera_lock:
+            if (
+                camera.identifier in self._onvif_clients
+                or camera.identifier in self._pending_cameras
+            ):
+                LOGGER.debug(
+                    "ONVIF already initialized or pending for camera %s; skipping",
+                    camera.identifier,
+                )
+                return
+            self._pending_cameras.add(camera.identifier)
+
+        try:
             from onvif import ONVIFClient  # type: ignore[attr-defined]  # noqa: PLC0415
 
             from .utils import extract_rtsp_from_go2rtc  # noqa: PLC0415
 
             LOGGER.debug(f"Processing ONVIF setup for camera {camera.identifier}")
-            self._cameras[camera.identifier] = camera
-            config = self._config[CONFIG_CAMERAS][camera.identifier]
+            config = cameras_cfg[camera.identifier]
 
-            # Determine the host to use for ONVIF client
-            onvif_host = camera.config[CONFIG_HOST]
+            onvif_host = (
+                camera.config.get(CONFIG_HOST, "")
+                if isinstance(getattr(camera, "config", None), dict)
+                else ""
+            )
             LOGGER.debug(f"Initial ONVIF host for {camera.identifier}: {onvif_host}")
 
-            # Try to extract host from go2rtc RTSP URL if component available
             rtsp_url = extract_rtsp_from_go2rtc(camera)
             if rtsp_url:
                 try:
@@ -640,7 +806,7 @@ class ONVIF:
                 except (ValueError, AttributeError) as error:
                     LOGGER.warning(
                         f"Could not parse host from go2rtc RTSP URL: {error}. "
-                        f"Using camera config host instead."
+                        "Using camera config host instead."
                     )
             else:
                 LOGGER.debug(
@@ -648,21 +814,43 @@ class ONVIF:
                     f"using camera config host: {onvif_host}"
                 )
 
-            # Create ONVIF client
-            onvif_client = ONVIFClient(
-                onvif_host,
-                config.get(CONFIG_ONVIF_PORT),
-                config.get(CONFIG_ONVIF_USERNAME),
-                config.get(CONFIG_ONVIF_PASSWORD),
-                timeout=config.get(CONFIG_ONVIF_TIMEOUT),
-                use_https=config.get(CONFIG_ONVIF_USE_HTTPS),
-                verify_ssl=config.get(CONFIG_ONVIF_VERIFY_SSL),
-                wsdl_dir=config.get(CONFIG_ONVIF_WSDL_DIR),
-            )
-            self._onvif_clients[camera.identifier] = onvif_client
+            onvif_port = config.get(CONFIG_ONVIF_PORT) or 80
+            username = config.get(CONFIG_ONVIF_USERNAME) or ""
+            password = config.get(CONFIG_ONVIF_PASSWORD) or ""
 
-            # Then initialize all ONVIF services!
-            self._initialize_camera_services(camera, onvif_client, config)
+            if not onvif_host:
+                LOGGER.warning(
+                    "Skipping ONVIF setup for camera %s: missing host",
+                    camera.identifier,
+                )
+                return
+
+            try:
+                onvif_client = self._get_or_create_client(
+                    ONVIFClient,
+                    onvif_host,
+                    onvif_port,
+                    username,
+                    password,
+                    config,
+                )
+                self._cameras[camera.identifier] = camera
+                self._onvif_clients[camera.identifier] = onvif_client
+                self._initialize_camera_services(camera, onvif_client, config)
+            except Exception as err:  # pylint: disable=broad-exception-caught
+                self._cameras.pop(camera.identifier, None)
+                self._onvif_clients.pop(camera.identifier, None)
+                camera.ptz_support = None
+                LOGGER.warning(
+                    "Failed to initialize ONVIF for camera %s (%s:%s): %s",
+                    camera.identifier,
+                    onvif_host,
+                    onvif_port,
+                    err,
+                )
+        finally:
+            with self._camera_lock:
+                self._pending_cameras.discard(camera.identifier)
 
     def _initialize_camera_services(
         self, camera: AbstractCamera, client: ONVIFClient, config: dict[str, Any]
@@ -673,13 +861,15 @@ class ONVIF:
         All services share the same ONVIFClient instance to avoid redundant connections.
         And will use asyncio to initialize services concurrently.
         """
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
+        try:
+            prev_loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+        except RuntimeError:
+            prev_loop = None
 
         from .device import Device  # noqa: PLC0415
         from .imaging import Imaging  # noqa: PLC0415
         from .media import Media  # noqa: PLC0415
-        from .ptz import PTZ  # noqa: PLC0415
+        from .ptz import PTZ, PTZNotSupportedError  # noqa: PLC0415
 
         auto_config = config.get(CONFIG_ONVIF_AUTO_CONFIG, True)
 
@@ -755,7 +945,14 @@ class ONVIF:
                     COMPONENT + "+auto" if auto_config else COMPONENT + "+manual"
                 )
                 LOGGER.debug(f"Initialized PTZ service for {camera.identifier}")
+            except PTZNotSupportedError as error:
+                camera.ptz_support = None
+                LOGGER.debug(
+                    f"Skipping PTZ service for non-PTZ camera {camera.identifier}: "
+                    f"{error}"
+                )
             except Exception as error:  # pylint: disable=broad-exception-caught
+                camera.ptz_support = None
                 LOGGER.error(
                     f"Failed to initialize PTZ service for {camera.identifier}: {error}"
                 )
@@ -771,8 +968,24 @@ class ONVIF:
                 init_ptz(),
             )
 
-        loop.run_until_complete(initialize_services())
-        loop.close()
+        def _run_services_loop() -> None:
+            new_loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(new_loop)
+            try:
+                new_loop.run_until_complete(initialize_services())
+            finally:
+                new_loop.close()
+                asyncio.set_event_loop(None)
+
+        # If already inside a running event loop (e.g. during reload), execute on
+        # a worker thread so asyncio.new_event_loop().run_until_complete() never fails.
+        if prev_loop is not None:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+                executor.submit(_run_services_loop).result()
+            return
+
+        _run_services_loop()
+        asyncio.set_event_loop(prev_loop)
 
     # ONVIF Client accessor -> use this to access the ONVIF client in other components
 

@@ -17,6 +17,7 @@ API_V1_ENDPOINTS: tuple[str, ...] = (
     "logger",
     "nvr",
     "onboarding",
+    "onvif",
     "profile",
     "publicimage",
     "recording",

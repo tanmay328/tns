@@ -260,7 +260,8 @@ def test_segment_args_strftime_pattern_by_platform(
         str(tmp_path), expected_pattern
     )
     init_idx = args.index("-hls_fmp4_init_filename")
-    assert args[init_idx + 1] == os.path.join(str(tmp_path), "init.mp4")
+    expected_init = os.path.join(str(tmp_path), "init.mp4") if windows else "init.mp4"
+    assert args[init_idx + 1] == expected_init
 
 
 @pytest.mark.parametrize(

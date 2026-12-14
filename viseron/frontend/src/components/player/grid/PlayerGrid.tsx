@@ -4,6 +4,7 @@ import { useTheme } from "@mui/material/styles";
 import useMediaQuery from "@mui/material/useMediaQuery";
 import { type JSX, forwardRef, useImperativeHandle, useRef } from "react";
 
+import { type CustomGridPlayerSlotMeta } from "components/player/grid/CustomGridLayout";
 import {
   GridLayout,
   setPlayerSize,
@@ -13,17 +14,26 @@ import * as types from "lib/types";
 
 type PlayerItemProps = {
   camera: types.Camera | types.FailedCamera;
+  slotIndex: number;
   containerRef: React.RefObject<HTMLDivElement | null>;
   gridLayout: GridLayout;
   renderPlayer: (
     camera: types.Camera | types.FailedCamera,
     playerRef: React.RefObject<any>,
+    slotMeta?: CustomGridPlayerSlotMeta,
   ) => JSX.Element;
   forceBreakpoint?: boolean;
 };
 const PlayerItem = forwardRef<PlayerItemRef, PlayerItemProps>(
   (
-    { camera, containerRef, gridLayout, renderPlayer, forceBreakpoint },
+    {
+      camera,
+      slotIndex,
+      containerRef,
+      gridLayout,
+      renderPlayer,
+      forceBreakpoint,
+    },
     ref,
   ) => {
     const theme = useTheme();
@@ -62,7 +72,7 @@ const PlayerItem = forwardRef<PlayerItemRef, PlayerItemProps>(
             justifyContent: "center",
           }}
         >
-          {renderPlayer(camera, playerRef)}
+          {renderPlayer(camera, playerRef, { slotIndex })}
         </Box>
       </Grid>
     );
@@ -79,6 +89,7 @@ type PlayerGridProps = {
   renderPlayer: (
     camera: types.Camera | types.FailedCamera,
     playerRef: React.RefObject<any>,
+    slotMeta?: CustomGridPlayerSlotMeta,
   ) => JSX.Element;
   forceBreakpoint?: boolean;
   useDoubleColumnMobile?: boolean;
@@ -130,6 +141,7 @@ export function PlayerGrid({
           }}
           key={camera.identifier}
           camera={camera}
+          slotIndex={index}
           containerRef={containerRef}
           gridLayout={gridLayout}
           renderPlayer={renderPlayer}

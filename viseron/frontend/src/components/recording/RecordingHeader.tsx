@@ -1,5 +1,6 @@
-import { Demo, TrashCan } from "@carbon/icons-react";
+import { Demo, FolderOpen, TrashCan } from "@carbon/icons-react";
 import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
 import Chip from "@mui/material/Chip";
 import IconButton from "@mui/material/IconButton";
 import Stack from "@mui/material/Stack";
@@ -9,6 +10,8 @@ import { alpha, useTheme } from "@mui/material/styles";
 import { DatePicker } from "@mui/x-date-pickers/DatePicker";
 import { Dayjs } from "dayjs";
 
+import { useAuthContext } from "context/AuthContext";
+import { useOpenNativeDirectory } from "lib/api/recording";
 import { DATE_FORMAT, getDisplayDateFormat } from "lib/helpers/dates";
 import * as types from "lib/types";
 
@@ -21,6 +24,8 @@ interface RecordingHeaderProps {
   onStartDateChange: (date: Dayjs | null) => void;
   onEndDateChange: (date: Dayjs | null) => void;
   onClearDates: () => void;
+  onDeleteAll?: () => void;
+  deleteAllPending?: boolean;
 }
 
 export function RecordingHeader({
@@ -32,8 +37,14 @@ export function RecordingHeader({
   onStartDateChange,
   onEndDateChange,
   onClearDates,
+  onDeleteAll,
+  deleteAllPending = false,
 }: RecordingHeaderProps) {
   const theme = useTheme();
+  const { auth, user } = useAuthContext();
+  const openNativeDirectory = useOpenNativeDirectory();
+  const canOpenFileExplorer =
+    !auth.enabled || user?.role === "admin" || user?.role === "write";
 
   return (
     <Box
@@ -191,6 +202,39 @@ export function RecordingHeader({
               </IconButton>
             </Tooltip>
           )}
+          {canOpenFileExplorer ? (
+            <Tooltip title="Open recordings folder in File Explorer">
+              <span>
+                <IconButton
+                  size="small"
+                  data-testid="open-file-explorer-button"
+                  disabled={openNativeDirectory.isPending}
+                  aria-label={`Open recordings folder for ${camera.name} in File Explorer`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openNativeDirectory.mutate({
+                      camera_identifier: camera.identifier,
+                    });
+                  }}
+                >
+                  <FolderOpen size={20} />
+                </IconButton>
+              </span>
+            </Tooltip>
+          ) : null}
+          {onDeleteAll ? (
+            <Button
+              variant="outlined"
+              color="error"
+              size="small"
+              startIcon={<TrashCan size={16} />}
+              loading={deleteAllPending}
+              data-testid="delete-camera-recordings-button"
+              onClick={onDeleteAll}
+            >
+              Delete All
+            </Button>
+          ) : null}
         </Stack>
       </Stack>
     </Box>

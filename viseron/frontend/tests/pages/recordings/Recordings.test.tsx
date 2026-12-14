@@ -83,7 +83,7 @@ describe("Recordings page", () => {
     ).toBeInTheDocument();
     expect(screen.getByText("Motion Only")).toBeInTheDocument();
     expect(screen.getByText("Events: 7d")).toBeInTheDocument();
-    expect(screen.getByText("24/7: Off")).toBeInTheDocument();
+    expect(screen.queryByText("24/7: Off")).not.toBeInTheDocument();
     expect(screen.getByText("D:\\TNS-Recordings")).toBeInTheDocument();
 
     const eventsLink = screen.getByRole("link", {

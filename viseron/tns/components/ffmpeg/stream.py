@@ -6,10 +6,12 @@ import json
 import logging
 import os
 import subprocess as sp
+import threading
 from dataclasses import dataclass
 from functools import cache
 from typing import TYPE_CHECKING, Any
 
+from tns.components.go2rtc.const import COMPONENT as GO2RTC_COMPONENT
 from tns.const import (
     CAMERA_SEGMENT_DURATION,
     ENV_CUDA_SUPPORTED,
@@ -18,8 +20,10 @@ from tns.const import (
     ENV_RASPBERRYPI3,
     ENV_RASPBERRYPI4,
 )
+from tns.domains.camera.const import DEFAULT_OUTPUT_FPS
 from tns.exceptions import FFprobeError, FFprobeTimeout, StreamInformationError
 from tns.helpers import escape_string
+from tns.helpers.go2rtc_streams import make_substream_id
 from tns.helpers.logs import LogPipe, UnhelpfullLogFilter
 from tns.helpers.platform import (
     find_ffmpeg_binary,
@@ -27,6 +31,7 @@ from tns.helpers.platform import (
     is_container,
     is_windows,
 )
+from tns.helpers.rtsp_throttle import acquire_host_slot, extract_rtsp_host
 from tns.helpers.validators import UNDEFINED
 from tns.watchdog.subprocess_watchdog import RestartablePopen
 
@@ -82,6 +87,7 @@ from .const import (
 )
 
 if TYPE_CHECKING:
+    from tns import TNS
     from tns.components.ffmpeg.camera import Camera
 
 
@@ -144,6 +150,8 @@ class Stream:
         camera: Camera,
         camera_identifier: str,
         attempt: int = 1,
+        lazy_probe: bool = False,
+        vis: TNS | None = None,
     ) -> None:
         self._logger = logging.getLogger(__name__ + "." + camera_identifier)
         self._logger.addFilter(
@@ -158,6 +166,7 @@ class Stream:
         self._camera_identifier = camera_identifier
 
         self._camera: Camera = camera
+        self._vis: TNS | None = vis
 
         self._ffmpeg_pipe: FFmpegPipe | None = None
         self._ffmpeg_backend = os.getenv(ENV_FFMPEG_BACKEND)
@@ -169,25 +178,86 @@ class Stream:
         elif self._ffmpeg_backend:
             raise RuntimeError(f"Unsupported FFmpeg backend: {self._ffmpeg_backend}")
         self._ffprobe = FFprobe(config, camera_identifier, attempt)
+        self._probe_lock = threading.Lock()
+        self._probed = not lazy_probe
+        self._output_fps_overridden = False
 
-        self._mainstream = self.get_stream_information(config)
-        self._substream = None
-        if config.get(CONFIG_SUBSTREAM):
-            self._substream = self.get_stream_information(config[CONFIG_SUBSTREAM])
+        if lazy_probe:
+            self._mainstream = self._build_placeholder_stream_info(config)
+            self._substream = (
+                self._build_placeholder_stream_info(config[CONFIG_SUBSTREAM])
+                if config.get(CONFIG_SUBSTREAM)
+                else None
+            )
+        else:
+            self._mainstream = self.get_stream_information(config)
+            self._substream = None
+            if config.get(CONFIG_SUBSTREAM):
+                self._substream = self.get_stream_information(config[CONFIG_SUBSTREAM])
 
         self._output_fps = self.fps
-        self.pixel_format = (
-            self._substream.config[CONFIG_PIX_FMT]
-            if self._substream
-            else self._mainstream.config[CONFIG_PIX_FMT]
-        )
-        self.color_plane_width = self.width
-        self.color_plane_height = int(self.height * 1.5)
-        self.frame_bytes_size = int(self.width * self.height * 1.5)
+        self._update_stream_geometry()
 
         self._ffmpeg_binary = self.resolve_ffmpeg_executable()
         self.create_symlink(self.alias)
         self.create_symlink(self.segments_alias)
+
+    def _build_placeholder_stream_info(
+        self, stream_config: dict[str, Any]
+    ) -> StreamInformation:
+        """Build fallback StreamInformation from config without invoking FFprobe."""
+        width = int(stream_config.get(CONFIG_WIDTH) or 1920)
+        height = int(stream_config.get(CONFIG_HEIGHT) or 1080)
+        fps = int(stream_config.get(CONFIG_FPS) or DEFAULT_OUTPUT_FPS)
+        configured_codec = stream_config.get(CONFIG_CODEC)
+        codec = (
+            configured_codec
+            if configured_codec and configured_codec != DEFAULT_CODEC
+            else "h264"
+        )
+        configured_audio = stream_config.get(CONFIG_AUDIO_CODEC)
+        audio_codec = (
+            configured_audio if configured_audio != DEFAULT_AUDIO_CODEC else None
+        )
+        return StreamInformation(
+            width=width,
+            height=height,
+            fps=fps,
+            codec=codec,
+            audio_codec=audio_codec,
+            url=self.get_stream_url(stream_config),
+            config=stream_config,
+        )
+
+    def _update_stream_geometry(self) -> None:
+        """Update pixel format, color plane geometry, and frame buffer size."""
+        active_config = (
+            self._substream.config if self._substream else self._mainstream.config
+        )
+        self.pixel_format = active_config.get(CONFIG_PIX_FMT) or "yuv420p"
+        self.color_plane_width = self.width
+        self.color_plane_height = int(self.height * 1.5)
+        self.frame_bytes_size = int(self.width * self.height * 1.5)
+
+    def ensure_probed(self) -> None:
+        """Probe stream metadata with FFprobe if startup probing was deferred."""
+        if self._probed:
+            return
+        with self._probe_lock:
+            if self._probed:
+                return
+            self._mainstream = self.get_stream_information(self._config)
+            self._substream = None
+            if self._config.get(CONFIG_SUBSTREAM):
+                self._substream = self.get_stream_information(
+                    self._config[CONFIG_SUBSTREAM]
+                )
+            if not self._output_fps_overridden:
+                self._output_fps = self.fps
+            self._update_stream_geometry()
+            if hasattr(self._camera, "resolution"):
+                self._camera.resolution = (self.width, self.height)
+            self._probed = True
 
     @property
     def output_args(self) -> list:
@@ -282,6 +352,7 @@ class Stream:
     @output_fps.setter
     def output_fps(self, fps: int) -> None:
         self._output_fps = fps
+        self._output_fps_overridden = True
 
     def get_stream_url(self, stream_config: dict[str, Any]) -> str:
         """Return stream url."""
@@ -538,6 +609,11 @@ class Stream:
     def segment_args(self) -> list[str]:
         """Generate FFmpeg segment args."""
         segment_pattern = "%Y%m%d%H%M%S.m4s" if is_windows() else "%s.m4s"
+        init_filename = (
+            os.path.join(self._camera.temp_segments_folder, "init.mp4")
+            if is_windows()
+            else "init.mp4"
+        )
         return (
             [
                 "-f",
@@ -551,10 +627,7 @@ class Stream:
                 "-hls_flags",
                 "program_date_time+delete_segments",
                 "-hls_fmp4_init_filename",
-                os.path.join(
-                    self._camera.temp_segments_folder,
-                    "init.mp4",
-                ),
+                init_filename,
                 "-strftime",
                 "1",
                 "-hls_segment_filename",
@@ -591,6 +664,35 @@ class Stream:
             ]
         return []
 
+    def _resolve_go2rtc_restream_url(
+        self, stream_config: dict[str, Any], *, is_substream: bool = False
+    ) -> str | None:
+        """Return local go2rtc RTSP restream URL when available for this stream."""
+        if stream_config.get(CONFIG_STREAM_FORMAT) != "rtsp":
+            return None
+        vis = self._vis or getattr(self._camera, "_vis", None)
+        vis_data = getattr(vis, "data", None)
+        if not isinstance(vis_data, dict):
+            return None
+        go2rtc = vis_data.get(GO2RTC_COMPONENT)
+        getter = getattr(go2rtc, "get_restream_rtsp_url", None)
+        if not callable(getter):
+            return None
+        stream_name = (
+            make_substream_id(self._camera_identifier)
+            if is_substream
+            else self._camera_identifier
+        )
+        restream_url = getter(stream_name)
+        if isinstance(restream_url, str) and restream_url:
+            self._logger.debug(
+                "Using local go2rtc RTSP restream for %s: %s",
+                stream_name,
+                restream_url,
+            )
+            return restream_url
+        return None
+
     def build_segment_command(self) -> list[str]:
         """Return command for writing segments only from main stream.
 
@@ -599,8 +701,12 @@ class Stream:
         if self._config[CONFIG_RAW_COMMAND]:
             return self._config[CONFIG_RAW_COMMAND].split(" ")
 
+        main_url = (
+            self._resolve_go2rtc_restream_url(self._config, is_substream=False)
+            or self._mainstream.url
+        )
         stream_input_command = self.stream_command(
-            self._config, self._mainstream.codec, self._mainstream.url
+            self._config, self._mainstream.codec, main_url
         )
         return (
             [self.executable_for_command(self.segments_alias)]
@@ -620,10 +726,16 @@ class Stream:
                         "raw_command is unsupported with jetson_orin_r39"
                     )
                 return self._config[CONFIG_SUBSTREAM][CONFIG_RAW_COMMAND].split(" ")
+            sub_url = (
+                self._resolve_go2rtc_restream_url(
+                    self._substream.config, is_substream=True
+                )
+                or self._substream.url
+            )
             stream_input_command = self.stream_command(
                 self._substream.config,
                 self._substream.codec,
-                self._substream.url,
+                sub_url,
             )
             camera_segment_args = []
         else:
@@ -633,10 +745,16 @@ class Stream:
                         "raw_command is unsupported with jetson_orin_r39"
                     )
                 return self._config[CONFIG_RAW_COMMAND].split(" ")
+            main_url = (
+                self._resolve_go2rtc_restream_url(
+                    self._mainstream.config, is_substream=False
+                )
+                or self._mainstream.url
+            )
             stream_input_command = self.stream_command(
                 self._mainstream.config,
                 self._mainstream.codec,
-                self._mainstream.url,
+                main_url,
             )
             camera_segment_args = self.segment_args()
 
@@ -685,6 +803,21 @@ class FFprobe:
         self._camera_identifier = camera_identifier
         self._ffprobe_timeout = FFPROBE_TIMEOUT * attempt
 
+    @staticmethod
+    def _parse_frame_rate(raw_rate: Any) -> int:
+        """Parse an FFprobe 'num/den' frame rate string into an integer FPS."""
+        if not isinstance(raw_rate, str) or "/" not in raw_rate:
+            return 0
+        try:
+            numerator_str, denominator_str = raw_rate.split("/", 1)
+            numerator = int(numerator_str)
+            denominator = int(denominator_str)
+            if denominator <= 0:
+                return 0
+            return int(numerator / denominator)
+        except (ValueError, ZeroDivisionError):
+            return 0
+
     def stream_information(
         self, stream_url: str, stream_config: dict[str, Any]
     ) -> tuple[int, int, int, str | None, str | None]:
@@ -708,22 +841,27 @@ class FFprobe:
         if video_stream is None:
             return (width, height, fps, codec, audio_codec)
 
-        try:
-            numerator = int(video_stream["avg_frame_rate"].split("/")[0])
-            denominator = int(video_stream["avg_frame_rate"].split("/")[1])
-        except KeyError:
+        if "avg_frame_rate" not in video_stream and "r_frame_rate" not in video_stream:
             return (width, height, fps, codec, audio_codec)
 
-        try:
-            fps = int(numerator / denominator)
-        except ZeroDivisionError:
-            pass
+        fps = self._parse_frame_rate(video_stream.get("avg_frame_rate"))
+        if fps <= 0:
+            # Some IP cameras / NVRs report avg_frame_rate="0/1" on VFR RTSP streams
+            # while providing the real nominal rate in r_frame_rate (e.g. "25/1").
+            fps = self._parse_frame_rate(video_stream.get("r_frame_rate"))
 
         width = video_stream.get("width", 0)
         height = video_stream.get("height", 0)
         codec = video_stream.get("codec_name", None)
 
         return (width, height, fps, codec, audio_codec)
+
+    def _extract_probe_host(self, stream_url: str) -> str:
+        """Extract normalized host key from stream URL or camera config."""
+        host = extract_rtsp_host(stream_url)
+        if host != "default":
+            return host
+        return extract_rtsp_host(str(self._config.get(CONFIG_HOST) or ""))
 
     def run_ffprobe(
         self,
@@ -743,7 +881,7 @@ class FFprobe:
                 "json",
                 "-show_error",
                 "-show_entries",
-                "stream=codec_type,codec_name,width,height,avg_frame_rate",
+                "stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate",
             ]
             + (
                 ["-rtsp_transport", stream_config[CONFIG_RTSP_TRANSPORT]]
@@ -754,27 +892,28 @@ class FFprobe:
         )
         self._logger.debug(f"FFprobe command: {' '.join(ffprobe_command)}")
 
-        log_pipe = LogPipe(
-            self._logger,
-            FFPROBE_LOGLEVELS[self._config[CONFIG_FFPROBE_LOGLEVEL]],
-        )
-        pipe = RestartablePopen(
-            ffprobe_command,
-            name=f"tns.camera.{self._camera_identifier}.ffprobe",
-            register=False,
-            stdin=sp.DEVNULL,
-            stdout=sp.PIPE,
-            stderr=log_pipe,
-        )
-        try:
-            stdout, _ = pipe.communicate(timeout=self._ffprobe_timeout)
-            pipe.wait(timeout=FFPROBE_TIMEOUT)
-        except sp.TimeoutExpired as error:
-            pipe.terminate()
-            pipe.wait(timeout=FFPROBE_TIMEOUT)
-            raise FFprobeTimeout(self._ffprobe_timeout) from error
-        finally:
-            log_pipe.close()
+        with acquire_host_slot(self._extract_probe_host(stream_url)):
+            log_pipe = LogPipe(
+                self._logger,
+                FFPROBE_LOGLEVELS[self._config[CONFIG_FFPROBE_LOGLEVEL]],
+            )
+            pipe = RestartablePopen(
+                ffprobe_command,
+                name=f"tns.camera.{self._camera_identifier}.ffprobe",
+                register=False,
+                stdin=sp.DEVNULL,
+                stdout=sp.PIPE,
+                stderr=log_pipe,
+            )
+            try:
+                stdout, _ = pipe.communicate(timeout=self._ffprobe_timeout)
+                pipe.wait(timeout=FFPROBE_TIMEOUT)
+            except sp.TimeoutExpired as error:
+                pipe.terminate()
+                pipe.wait(timeout=FFPROBE_TIMEOUT)
+                raise FFprobeTimeout(self._ffprobe_timeout) from error
+            finally:
+                log_pipe.close()
 
         try:
             # Trim away any text before start of JSON object

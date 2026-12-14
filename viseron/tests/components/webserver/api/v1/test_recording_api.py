@@ -51,6 +51,14 @@ def mock_storage_for_recording_api() -> Iterator[None]:
         patch("tns.components.storage.config._check_path_exists"),
         patch("tns.components.storage.setup", side_effect=_fake_storage_setup),
         patch.object(TNS, "start_event_writer"),
+        patch(
+            "tns.components.webserver.api.v1.cameras.resolve_onvif_port",
+            return_value=80,
+        ),
+        patch(
+            "tns.components.webserver.api.v1.nvr.resolve_onvif_port",
+            return_value=80,
+        ),
     ):
         yield
 
@@ -112,13 +120,21 @@ class TestRecordingAPI(TestAppBaseAuth):
         with open(self.secrets_path, "w", encoding="utf-8") as secrets_file:
             secrets_file.write("cam_1_pass: secret_pw\n")
 
-    def _fetch_as_role(self, role: Role, path: str, **kwargs: Any) -> HTTPResponse:
+    def _fetch_as_role(
+        self,
+        role: Role,
+        path: str,
+        *,
+        assigned_cameras: list[str] | None = None,
+        **kwargs: Any,
+    ) -> HTTPResponse:
         """Issue an authenticated API request impersonating a specific Role."""
         user = User(
             name=f"User {role.value}",
             username=f"user_{role.value}",
             password="pw",
             role=role,
+            assigned_cameras=assigned_cameras,
         )
         with (
             patch(
@@ -548,6 +564,8 @@ class TestRecordingAPI(TestAppBaseAuth):
                         "host": "192.168.1.30",
                         "port": 554,
                         "path": "/live",
+                        "motion_detector": "background_subtractor",
+                        "trigger_motion_recording": True,
                         "enable_yolo": False,
                     }
                 ),
@@ -565,6 +583,7 @@ class TestRecordingAPI(TestAppBaseAuth):
                         "host": "192.168.1.31",
                         "port": 554,
                         "path": "/live",
+                        "motion_detector": "background_subtractor",
                         "enable_yolo": True,
                         "trigger_motion_recording": False,
                     }
@@ -584,6 +603,8 @@ class TestRecordingAPI(TestAppBaseAuth):
                         "port": 554,
                         "path_template": "/ch{ch}",
                         "channels": [{"channel": 1}],
+                        "motion_detector": "background_subtractor",
+                        "trigger_motion_recording": True,
                         "enable_yolo": False,
                         "lookback": 15,
                     }
@@ -621,3 +642,387 @@ class TestRecordingAPI(TestAppBaseAuth):
             loaded["ffmpeg"]["camera"]["lobby_nvr_ch1"]["recorder"]["idle_timeout"]
             == 18
         )
+
+    def test_browse_native_directory_endpoint_rbac_and_response(self) -> None:
+        """POST /recording/directories/browse-native is admin-only and returns probe."""
+        with patch(RECORDING_CONFIG_PATH_TARGET, self.config_path):
+            assert (
+                self._fetch_as_role(
+                    Role.READ,
+                    "/api/v1/recording/directories/browse-native",
+                    method="POST",
+                    body="",
+                ).code
+                == HTTPStatus.FORBIDDEN
+            )
+            assert (
+                self._fetch_as_role(
+                    Role.WRITE,
+                    "/api/v1/recording/directories/browse-native",
+                    method="POST",
+                    body="{}",
+                ).code
+                == HTTPStatus.FORBIDDEN
+            )
+
+            expected = {
+                "supported": True,
+                "cancelled": False,
+                "path": self.alt_storage_root,
+                "writable": True,
+                "disk": {
+                    "total_gb": 100.0,
+                    "used_gb": 20.0,
+                    "free_gb": 80.0,
+                    "percent": 20.0,
+                },
+            }
+            with patch(
+                "tns.components.webserver.api.v1.recording.open_native_directory_dialog",
+                return_value=expected,
+            ) as mock_dialog:
+                # Empty body falls back to current storage path cleanly.
+                resp_empty = self.fetch_with_auth(
+                    "/api/v1/recording/directories/browse-native",
+                    method="POST",
+                    body="",
+                )
+                assert resp_empty.code == HTTPStatus.OK
+                assert json.loads(resp_empty.body) == expected
+                mock_dialog.assert_called_once()
+
+                # Explicit initial_dir is forwarded to the dialog helper.
+                mock_dialog.reset_mock()
+                resp_body = self.fetch_with_auth(
+                    "/api/v1/recording/directories/browse-native",
+                    method="POST",
+                    body=json.dumps({"initial_dir": self.alt_storage_root}),
+                )
+                assert resp_body.code == HTTPStatus.OK
+                mock_dialog.assert_called_once_with(self.alt_storage_root)
+
+            # Invalid JSON returns 400.
+            bad_json = self.fetch_with_auth(
+                "/api/v1/recording/directories/browse-native",
+                method="POST",
+                body="{not-json",
+            )
+            assert bad_json.code == HTTPStatus.BAD_REQUEST
+
+            # Reserved path error returns 400.
+            with patch(
+                "tns.components.webserver.api.v1.recording.open_native_directory_dialog",
+                side_effect=ValueError("Path '/tmp' is a reserved temporary directory"),
+            ):
+                bad_path = self.fetch_with_auth(
+                    "/api/v1/recording/directories/browse-native",
+                    method="POST",
+                    body="{}",
+                )
+                assert bad_path.code == HTTPStatus.BAD_REQUEST
+
+    def test_open_native_directory_endpoint_rbac_and_resolution(self) -> None:
+        """POST /recording/directories/open-native enforces RBAC and resolves paths."""
+        cam1_segments = os.path.join(self.storage_root, "segments", "cam_1")
+        os.makedirs(cam1_segments, exist_ok=True)
+
+        with patch(RECORDING_CONFIG_PATH_TARGET, self.config_path):
+            # Role.READ is forbidden.
+            assert (
+                self._fetch_as_role(
+                    Role.READ,
+                    "/api/v1/recording/directories/open-native",
+                    method="POST",
+                    body="{}",
+                ).code
+                == HTTPStatus.FORBIDDEN
+            )
+
+            # Role.WRITE cannot open an unassigned camera or arbitrary path.
+            assert (
+                self._fetch_as_role(
+                    Role.WRITE,
+                    "/api/v1/recording/directories/open-native",
+                    assigned_cameras=["cam_1"],
+                    method="POST",
+                    body=json.dumps({"camera_identifier": "cam_2"}),
+                ).code
+                == HTTPStatus.FORBIDDEN
+            )
+            assert (
+                self._fetch_as_role(
+                    Role.WRITE,
+                    "/api/v1/recording/directories/open-native",
+                    assigned_cameras=["cam_1"],
+                    method="POST",
+                    body=json.dumps({"path": self.alt_storage_root}),
+                ).code
+                == HTTPStatus.FORBIDDEN
+            )
+
+            # Invalid JSON or traversal camera_identifier returns 400.
+            assert (
+                self.fetch_with_auth(
+                    "/api/v1/recording/directories/open-native",
+                    method="POST",
+                    body="{bad-json",
+                ).code
+                == HTTPStatus.BAD_REQUEST
+            )
+            assert (
+                self.fetch_with_auth(
+                    "/api/v1/recording/directories/open-native",
+                    method="POST",
+                    body=json.dumps({"camera_identifier": "../escape"}),
+                ).code
+                == HTTPStatus.BAD_REQUEST
+            )
+
+            with patch(
+                "tns.components.webserver.api.v1.recording.open_native_directory_in_explorer",
+                side_effect=lambda target: {
+                    "supported": True,
+                    "opened": True,
+                    "path": target,
+                },
+            ) as mock_open:
+                # WRITE user opening assigned camera hits segments/cam_1.
+                write_cam1 = self._fetch_as_role(
+                    Role.WRITE,
+                    "/api/v1/recording/directories/open-native",
+                    assigned_cameras=["cam_1"],
+                    method="POST",
+                    body=json.dumps({"camera_identifier": "cam_1"}),
+                )
+                assert write_cam1.code == HTTPStatus.OK
+                assert json.loads(write_cam1.body) == {
+                    "supported": True,
+                    "opened": True,
+                    "path": cam1_segments,
+                }
+                mock_open.assert_called_once_with(cam1_segments)
+
+                # Missing camera subfolder falls back to <recorder_path>.
+                mock_open.reset_mock()
+                admin_cam2 = self.fetch_with_auth(
+                    "/api/v1/recording/directories/open-native",
+                    method="POST",
+                    body=json.dumps({"camera_identifier": "cam_2"}),
+                )
+                assert admin_cam2.code == HTTPStatus.OK
+                assert json.loads(admin_cam2.body)["path"] == self.storage_root
+                mock_open.assert_called_once_with(self.storage_root)
+
+                # Admin opening explicit path uses that path.
+                mock_open.reset_mock()
+                admin_path = self.fetch_with_auth(
+                    "/api/v1/recording/directories/open-native",
+                    method="POST",
+                    body=json.dumps({"path": self.alt_storage_root}),
+                )
+                assert admin_path.code == HTTPStatus.OK
+                assert json.loads(admin_path.body)["path"] == self.alt_storage_root
+                mock_open.assert_called_once_with(self.alt_storage_root)
+
+                # Empty body opens configured <recorder_path>.
+                mock_open.reset_mock()
+                empty_resp = self.fetch_with_auth(
+                    "/api/v1/recording/directories/open-native",
+                    method="POST",
+                    body="",
+                )
+                assert empty_resp.code == HTTPStatus.OK
+                assert json.loads(empty_resp.body)["path"] == self.storage_root
+                mock_open.assert_called_once_with(self.storage_root)
+
+            # Reserved path error surfaces as 400.
+            with patch(
+                "tns.components.webserver.api.v1.recording"
+                ".open_native_directory_in_explorer",
+                side_effect=ValueError(
+                    "Path '/tmp/tns' is a reserved temporary directory"
+                ),
+            ):
+                reserved_resp = self.fetch_with_auth(
+                    "/api/v1/recording/directories/open-native",
+                    method="POST",
+                    body=json.dumps({"path": "/tmp/tns"}),
+                )
+                assert reserved_resp.code == HTTPStatus.BAD_REQUEST
+
+    def test_put_settings_recording_format_and_snapshots_sync(self) -> None:
+        """recording_format updates codec/output_args and propagates to new cameras."""
+        with (
+            patch(RECORDING_CONFIG_PATH_TARGET, self.config_path),
+            patch(CAMERAS_CONFIG_PATH_TARGET, self.config_path),
+            patch(
+                RECORDING_RELOAD_TARGET,
+                return_value=ReloadResult(success=True, restart_required=False),
+            ) as mock_reload,
+            patch(CAMERAS_RELOAD_TARGET),
+        ):
+            # Invalid format rejected with 400.
+            bad_fmt = self.fetch_with_auth(
+                "/api/v1/recording/settings",
+                method="PUT",
+                body=json.dumps({"recording_format": "mpeg2"}),
+            )
+            assert bad_fmt.code == HTTPStatus.BAD_REQUEST
+            mock_reload.assert_not_called()
+
+            # Set global recording_format to h265_plus (no restart needed).
+            resp_fmt = self.fetch_with_auth(
+                "/api/v1/recording/settings",
+                method="PUT",
+                body=json.dumps({"recording_format": "h265_plus"}),
+            )
+            assert resp_fmt.code == HTTPStatus.OK
+            fmt_body = json.loads(resp_fmt.body)
+            assert fmt_body["storage_changed"] is False
+            assert fmt_body["restart_required"] is False
+            assert fmt_body["settings"]["recording_format"] == "h265_plus"
+            assert fmt_body["settings"]["recorder"]["recording_format"] == "h265_plus"
+            assert (
+                fmt_body["settings"]["cameras"]["cam_1"]["recording_format"]
+                == "h265_plus"
+            )
+
+            # New camera added via POST /cameras inherits h265_plus automatically.
+            add_resp = self.fetch_with_auth(
+                "/api/v1/cameras",
+                method="POST",
+                body=json.dumps(
+                    {
+                        "identifier": "cam_h265_new",
+                        "name": "Warehouse",
+                        "host": "192.168.1.99",
+                        "port": 554,
+                        "path": "/stream1",
+                    }
+                ),
+            )
+            assert add_resp.code == HTTPStatus.CREATED
+
+            # Changing storage.recorder_path without snapshots_same_as_recorder syncs.
+            sync_resp = self.fetch_with_auth(
+                "/api/v1/recording/settings",
+                method="PUT",
+                body=json.dumps({"storage": {"recorder_path": self.alt_storage_root}}),
+            )
+            assert sync_resp.code == HTTPStatus.OK
+            sync_body = json.loads(sync_resp.body)
+            assert sync_body["storage_changed"] is True
+            assert sync_body["settings"]["storage"]["sync_snapshots_path"] is True
+            assert (
+                sync_body["settings"]["storage"]["snapshots_same_as_recorder"] is True
+            )
+
+        with open(self.config_path, encoding="utf-8") as cfg_file:
+            raw_text = cfg_file.read()
+        loaded = YAML(typ="safe").load(
+            raw_text.replace("!secret cam_1_pass", "secret_pw")
+        )
+        # All existing cameras received exact h265_plus codec/output_args without
+        # forcing create_event_clip=True.
+        for existing_id in ("cam_1", "cam_2"):
+            existing_rec = loaded["ffmpeg"]["camera"][existing_id]["recorder"]
+            assert existing_rec["codec"] == "libx265"
+            assert existing_rec["create_event_clip"] is False
+            assert "-x265-params" in existing_rec["output_args"]
+
+        new_rec = loaded["ffmpeg"]["camera"]["cam_h265_new"]["recorder"]
+        assert new_rec["codec"] == "libx265"
+        assert "create_event_clip" not in new_rec
+        assert "-x265-params" in new_rec["output_args"]
+
+    def test_post_cameras_and_nvr_bulk_everything_off_by_default(self) -> None:
+        """Omitted options keep motion/YOLO/continuous off on fresh installs."""
+        fresh_cfg = os.path.join(self.tmp_dir.name, "fresh_config.yaml")
+        with open(fresh_cfg, "w", encoding="utf-8") as cfg_file:
+            cfg_file.write("storage:\n  recorder:\n    tiers: []\n")
+
+        with (
+            patch(RECORDING_CONFIG_PATH_TARGET, fresh_cfg),
+            patch(CAMERAS_CONFIG_PATH_TARGET, fresh_cfg),
+            patch(NVR_CONFIG_PATH_TARGET, fresh_cfg),
+            patch(
+                RECORDING_RELOAD_TARGET,
+                return_value=ReloadResult(success=True, restart_required=False),
+            ),
+            patch(CAMERAS_RELOAD_TARGET),
+            patch(NVR_RELOAD_TARGET),
+        ):
+            fresh_resp = self.fetch_with_auth(
+                "/api/v1/recording/settings", method="GET"
+            )
+            assert fresh_resp.code == HTTPStatus.OK
+            fresh_data = json.loads(fresh_resp.body)
+            assert fresh_data["mode"] == "off"
+            assert fresh_data["recorder"]["continuous_recording"] is False
+            assert fresh_data["recorder"]["create_event_clip"] is False
+            assert fresh_data["motion_detector"]["engine"] == "none"
+            assert fresh_data["motion_detector"]["trigger_event_recording"] is False
+            assert fresh_data["yolo"]["enabled"] is False
+            assert fresh_data["yolo"]["scan_on_motion_only"] is False
+
+            cam_resp = self.fetch_with_auth(
+                "/api/v1/cameras",
+                method="POST",
+                body=json.dumps(
+                    {
+                        "identifier": "idle_single",
+                        "name": "Idle Single",
+                        "host": "192.168.1.51",
+                        "port": 554,
+                        "path": "/live",
+                    }
+                ),
+            )
+            assert cam_resp.code == HTTPStatus.CREATED
+
+            nvr_resp = self.fetch_with_auth(
+                "/api/v1/nvr/bulk",
+                method="POST",
+                body=json.dumps(
+                    {
+                        "nvr_name": "Idle NVR",
+                        "identifier_prefix": "idle_nvr",
+                        "host": "192.168.1.52",
+                        "port": 554,
+                        "path_template": "/ch{ch}",
+                        "channels": [{"channel": 1}, {"channel": 2}],
+                    }
+                ),
+            )
+            assert nvr_resp.code == HTTPStatus.CREATED
+
+            with open(fresh_cfg, encoding="utf-8") as cfg_file:
+                loaded = YAML(typ="safe").load(cfg_file.read())
+
+            for cam_id in ("idle_single", "idle_nvr_ch1", "idle_nvr_ch2"):
+                assert (
+                    loaded["ffmpeg"]["camera"][cam_id]["recorder"][
+                        "continuous_recording"
+                    ]
+                    is False
+                )
+            assert "background_subtractor" not in loaded
+            assert "mog2" not in loaded
+            assert "yolo" not in loaded
+
+            # Switching from motion_only to a non-motion preset clears motion engine.
+            self.fetch_with_auth(
+                "/api/v1/recording/settings",
+                method="PUT",
+                body=json.dumps({"mode": "motion_only"}),
+            )
+            off_resp = self.fetch_with_auth(
+                "/api/v1/recording/settings",
+                method="PUT",
+                body=json.dumps({"mode": "ai_yolo"}),
+            )
+            assert off_resp.code == HTTPStatus.OK
+            off_data = json.loads(off_resp.body)["settings"]
+            assert off_data["motion_detector"]["engine"] == "none"
+            assert off_data["yolo"]["enabled"] is True
+            assert off_data["yolo"]["scan_on_motion_only"] is False

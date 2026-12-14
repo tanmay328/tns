@@ -130,8 +130,10 @@ export default function AppHeader() {
       (c) => ("failed" in c && c.failed) || ("connected" in c && !c.connected),
     ).length;
   }, [combinedData]);
+  const onlineCount = Math.max(0, totalCameras - offlineCount);
+  const noneOnline = totalCameras > 0 && onlineCount === 0;
   const isAdmin = !auth.enabled || user?.role === "admin";
-  const offlineBadgeTarget = isAdmin ? "/settings/health" : "/";
+  const statusBadgeTarget = isAdmin ? "/settings/health" : "/";
 
   return (
     <>
@@ -239,15 +241,15 @@ export default function AppHeader() {
                 {connected ? "LIVE" : "SYNCING"}
               </Box>
             </Tooltip>
-            {offlineCount > 0 && (
+            {totalCameras > 0 && (
               <Tooltip
-                title={`${offlineCount} of ${totalCameras} cameras offline — click to inspect`}
+                title={`${onlineCount} of ${totalCameras} cameras online — click to inspect`}
               >
                 <Button
                   component={RouterLink}
-                  to={offlineBadgeTarget}
+                  to={statusBadgeTarget}
                   size="small"
-                  aria-label={`${offlineCount} of ${totalCameras} cameras offline`}
+                  aria-label={`${onlineCount} of ${totalCameras} cameras online`}
                   sx={{
                     display: "inline-flex",
                     alignItems: "center",
@@ -259,11 +261,17 @@ export default function AppHeader() {
                     fontSize: "0.72rem",
                     fontWeight: 700,
                     textTransform: "none",
-                    backgroundColor: "rgba(239, 68, 68, 0.12)",
-                    color: "#ef4444",
-                    border: "1px solid rgba(239, 68, 68, 0.3)",
+                    backgroundColor: noneOnline
+                      ? "rgba(245, 158, 11, 0.12)"
+                      : "rgba(16, 185, 129, 0.12)",
+                    color: noneOnline ? "#f59e0b" : "#10b981",
+                    border: noneOnline
+                      ? "1px solid rgba(245, 158, 11, 0.3)"
+                      : "1px solid rgba(16, 185, 129, 0.3)",
                     "&:hover": {
-                      backgroundColor: "rgba(239, 68, 68, 0.2)",
+                      backgroundColor: noneOnline
+                        ? "rgba(245, 158, 11, 0.2)"
+                        : "rgba(16, 185, 129, 0.2)",
                     },
                   }}
                 >
@@ -272,10 +280,10 @@ export default function AppHeader() {
                       width: 7,
                       height: 7,
                       borderRadius: "50%",
-                      backgroundColor: "#ef4444",
+                      backgroundColor: noneOnline ? "#f59e0b" : "#10b981",
                     }}
                   />
-                  {`${offlineCount} / ${totalCameras} Offline`}
+                  {`${onlineCount} / ${totalCameras} Online`}
                 </Button>
               </Tooltip>
             )}

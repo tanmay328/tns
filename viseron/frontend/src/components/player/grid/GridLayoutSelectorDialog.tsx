@@ -25,7 +25,7 @@ import * as types from "lib/types";
 interface GridLayoutSelectorDialogProps {
   open: boolean;
   onClose: () => void;
-  cameras: types.Cameras;
+  cameras: types.CamerasOrFailedCameras;
 }
 
 const ADAPTIVE_AND_CUSTOM_LAYOUTS: ReadonlyArray<GridLayoutType> = [

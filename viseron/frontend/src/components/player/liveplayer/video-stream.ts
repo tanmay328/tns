@@ -11,7 +11,7 @@ class VideoStream extends VideoRTC {
   }
 
   set localError(value: string) {
-    if (this.state !== STATUS_LOADING) return;
+    this.status = "Connection failed";
     this.dispatchEvent(new CustomEvent("error", { detail: { value } }));
   }
 

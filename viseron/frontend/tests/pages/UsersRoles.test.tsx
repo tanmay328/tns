@@ -398,7 +398,7 @@ describe("3-Tier Roles, Access Requests, and Playback RBAC Guards", () => {
       screen.getByRole("link", { name: "Recordings" }),
     ).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Events" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Timeline" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Timeline" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Components" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Settings" })).toBeNull();
     unmountWrite();
@@ -416,6 +416,7 @@ describe("3-Tier Roles, Access Requests, and Playback RBAC Guards", () => {
       screen.getByRole("link", { name: "Recordings" }),
     ).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Events" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Timeline" })).toBeNull();
     expect(
       screen.getByRole("link", { name: "Components" }),
     ).toBeInTheDocument();

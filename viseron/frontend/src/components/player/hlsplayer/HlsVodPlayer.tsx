@@ -19,12 +19,19 @@ import { BLANK_IMAGE } from "lib/helpers";
 import { useCanHover } from "lib/hooks/useCanHover";
 import * as types from "lib/types";
 
+export type PlayableRecording = {
+  id: string | number;
+  hls_url: string;
+  thumbnail_path: string;
+};
+
 const useLoadSourceOnPlay = (
   hlsRef: React.MutableRefObject<Hls | null>,
   hlsClientIdRef: React.MutableRefObject<string>,
   videoRef: React.RefObject<HTMLVideoElement | null>,
   camera: types.Camera | types.FailedCamera,
-  recording: types.Recording | null,
+  recording: PlayableRecording | null,
+  autoPlay: boolean,
 ) => {
   const [playPressed, setPlayPressed] = useState(false);
 
@@ -44,9 +51,15 @@ const useLoadSourceOnPlay = (
       setPlayPressed(true);
     };
 
+    if (autoPlay) {
+      handlePlay();
+      video.play().catch(() => {});
+      return () => {};
+    }
+
     video.addEventListener("play", handlePlay, { once: true });
     return () => video.removeEventListener("play", handlePlay);
-  }, [hlsRef, hlsClientIdRef, videoRef, camera, recording]);
+  }, [hlsRef, hlsClientIdRef, videoRef, camera, recording, autoPlay]);
 
   return { playPressed };
 };
@@ -167,9 +180,10 @@ const useInitializePlayer = (
 
 interface HlsVodPlayerProps {
   camera: types.Camera | types.FailedCamera;
-  recording?: types.Recording | null;
+  recording?: PlayableRecording | null;
   poster?: string;
   loop?: boolean;
+  autoPlay?: boolean;
 }
 
 export function HlsVodPlayer({
@@ -177,6 +191,7 @@ export function HlsVodPlayer({
   recording = null,
   poster = BLANK_IMAGE,
   loop = false,
+  autoPlay = false,
 }: HlsVodPlayerProps) {
   const theme = useTheme();
   const canHover = useCanHover();
@@ -216,6 +231,7 @@ export function HlsVodPlayer({
     videoRef,
     camera,
     recording,
+    autoPlay,
   );
 
   const aspectRatio = camera.mainstream.width / camera.mainstream.height;

@@ -4,16 +4,13 @@ import * as React from "react";
 
 import * as types from "lib/types";
 
-interface MutationIconButtonProps<T> extends IconButtonProps {
-  mutation: UseMutationResult<
-    types.APISuccessResponse,
-    types.APIErrorResponse,
-    T
-  >;
+interface MutationIconButtonProps<T, TData = types.APISuccessResponse>
+  extends IconButtonProps {
+  mutation: UseMutationResult<TData, types.APIErrorResponse, T>;
 }
 
-function MutationIconButtonInner<T>(
-  props: MutationIconButtonProps<T>,
+function MutationIconButtonInner<T, TData = types.APISuccessResponse>(
+  props: MutationIconButtonProps<T, TData>,
   ref: React.ForwardedRef<any>,
 ) {
   const { mutation, sx, disabled, color: colorProp, ...forwardedProps } = props;
@@ -63,8 +60,11 @@ function MutationIconButtonInner<T>(
   );
 }
 
-const MutationIconButton = React.forwardRef(MutationIconButtonInner) as <T>(
-  p: MutationIconButtonProps<T> & { ref?: React.Ref<HTMLDivElement> },
+const MutationIconButton = React.forwardRef(MutationIconButtonInner) as <
+  T,
+  TData = types.APISuccessResponse,
+>(
+  p: MutationIconButtonProps<T, TData> & { ref?: React.Ref<HTMLDivElement> },
 ) => React.ReactElement<any>;
 
 export default MutationIconButton;

@@ -209,16 +209,19 @@ def _check_default_component_changes(diff: ConfigDiff) -> set[str]:
 
 def _handle_removed_components(vis: TNS, diff: ConfigDiff, plan: SetupPlan) -> None:
     """Unload removed components and track affected components for reloading domains."""
+    removed_components = set(diff.get_removed_components())
     for component_name in diff.get_removed_components():
         affected_components = unload_component(vis, component_name)
         if affected_components:
-            # Ensure the removed component is never queued for re-setup.
-            affected_components.discard(component_name)
             plan.domain_components.update(affected_components)
             LOGGER.debug(
                 f"Components affected by unloading {component_name}: "
                 f"{affected_components}"
             )
+    # Never re-setup any component that was itself removed in the same reload
+    # (cascading domain unloads from an earlier removed dependency can add it).
+    plan.components.difference_update(removed_components)
+    plan.domain_components.difference_update(removed_components)
 
 
 def _handle_added_components(diff: ConfigDiff, plan: SetupPlan) -> None:
@@ -367,15 +370,21 @@ def _apply_setup_plan(vis: TNS, new_config: dict, plan: SetupPlan) -> None:
     # dependents so they can be re-setup with the new dependency.
     _unload_dependents_of_pending_domains(vis, plan)
 
-    LOGGER.debug(f"Components to setup domains for: {plan.domain_components}")
-    setup_components(
-        vis,
-        new_config,
-        reloading=True,
-        domains_only=True,
-        # Make sure a components setup_domains isn't called twice
-        components=plan.domain_components - plan.components,
-    )
+    domain_components = {
+        c
+        for c in (plan.domain_components - plan.components)
+        if c in new_config or c in DEFAULT_COMPONENTS
+    }
+    LOGGER.debug(f"Components to setup domains for: {domain_components}")
+    if domain_components:
+        setup_components(
+            vis,
+            new_config,
+            reloading=True,
+            domains_only=True,
+            # Make sure a components setup_domains isn't called twice
+            components=domain_components,
+        )
     setup_domains(vis)
 
 
@@ -506,9 +515,14 @@ def _reload_config(vis: TNS) -> ReloadResult:
     _handle_modified_identifiers(vis, changes, plan)
     _handle_cancelled_retries(vis, cancelled_retries, plan)
 
-    _apply_setup_plan(vis, new_config, plan)
+    removed_components = set(diff.get_removed_components())
+    plan.components.difference_update(removed_components)
+    plan.domain_components.difference_update(removed_components)
 
+    # Publish new_config before setting up domains so cameras evaluate Option C
+    # (camera_requires_ffmpeg_pipeline) against the incoming config, not stale state.
     vis.set_config(new_config)
+    _apply_setup_plan(vis, new_config, plan)
     return result
 
 
@@ -531,3 +545,124 @@ def reload_config(vis: TNS) -> ReloadResult:
         LOGGER.info("No configuration changes detected")
 
     return result
+
+
+def _configured_camera_ids(config: dict) -> set[str]:
+    """Return camera identifiers declared under ffmpeg/gstreamer/nvr."""
+    ids: set[str] = set()
+    for comp in ("ffmpeg", "gstreamer"):
+        cam_map = (config.get(comp) or {}).get("camera")
+        if isinstance(cam_map, dict):
+            ids.update(cam_map.keys())
+    nvr_map = config.get("nvr")
+    if isinstance(nvr_map, dict):
+        ids.update(nvr_map.keys())
+    return ids
+
+
+def retry_camera_domains(
+    vis: TNS, camera_identifiers: list[str] | None = None
+) -> dict[str, list[str]]:
+    """Retry connection for specific cameras or all offline/failed cameras.
+
+    Leaves already-healthy running cameras untouched.
+    """
+    with vis.reload_lock:
+        vis.initialized_event.wait()
+        new_config = load_config()
+
+        go2rtc = vis.data.get("go2rtc")
+        if (
+            go2rtc is not None
+            and hasattr(go2rtc, "sync_streams_live")
+            and isinstance(new_config.get("go2rtc"), dict)
+        ):
+            go2rtc.sync_streams_live(new_config["go2rtc"])
+
+        configured_ids = _configured_camera_ids(new_config)
+        loaded_cameras = vis.domain_registry.get_all_instances("camera")
+        loaded_nvrs = vis.domain_registry.get_all_instances("nvr")
+        all_known_ids = configured_ids | set(loaded_cameras.keys())
+
+        if camera_identifiers is not None:
+            targets = [cid for cid in camera_identifiers if cid in all_known_ids]
+            missing = [cid for cid in camera_identifiers if cid not in all_known_ids]
+        else:
+            missing = []
+            targets = []
+            for cid in sorted(all_known_ids):
+                cam = loaded_cameras.get(cid)
+                nvr = loaded_nvrs.get(cid)
+                cam_entry = vis.domain_registry.get_by_identifier("camera", cid)
+                nvr_entry = vis.domain_registry.get_by_identifier("nvr", cid)
+                needs_retry = (
+                    cam is None
+                    or nvr is None
+                    or (cam_entry is not None and cam_entry.state != DomainState.LOADED)
+                    or (nvr_entry is not None and nvr_entry.state != DomainState.LOADED)
+                    or not getattr(cam, "is_on", False)
+                    or not getattr(cam, "connected", False)
+                )
+                if needs_retry:
+                    targets.append(cid)
+
+        retried: list[str] = []
+        plan = SetupPlan()
+
+        for cid in targets:
+            cam = loaded_cameras.get(cid)
+            nvr = loaded_nvrs.get(cid)
+            cam_entry = vis.domain_registry.get_by_identifier("camera", cid)
+            nvr_entry = vis.domain_registry.get_by_identifier("nvr", cid)
+
+            domains_healthy = (
+                cam is not None
+                and nvr is not None
+                and cam_entry is not None
+                and cam_entry.state == DomainState.LOADED
+                and nvr_entry is not None
+                and nvr_entry.state == DomainState.LOADED
+            )
+
+            if domains_healthy:
+                try:
+                    if getattr(cam, "is_on", False):
+                        cam.stop_camera()
+                    cam.start_camera()
+                    retried.append(cid)
+                except Exception:  # pylint: disable=broad-except
+                    LOGGER.exception("Failed restarting camera stream for %s", cid)
+                continue
+
+            for dom in (
+                "camera",
+                "nvr",
+                "motion_detector",
+                "object_detector",
+                "face_recognition",
+                "image_classification",
+                "license_plate_recognition",
+            ):
+                vis.domain_registry.cancel_retry(dom, cid)
+
+            if cam_entry is not None:
+                plan.domain_components.add(cam_entry.component_name)
+                plan.domain_components.update(unload_domain_chain(vis, "camera", cid))
+            else:
+                for comp in ("ffmpeg", "gstreamer"):
+                    if cid in ((new_config.get(comp) or {}).get("camera") or {}):
+                        plan.domain_components.add(comp)
+
+            if nvr_entry is not None:
+                plan.domain_components.add(nvr_entry.component_name)
+                plan.domain_components.update(unload_domain_chain(vis, "nvr", cid))
+            elif cid in (new_config.get("nvr") or {}):
+                plan.domain_components.add("nvr")
+
+            retried.append(cid)
+
+        vis.set_config(new_config)
+        if plan.domain_components:
+            _apply_setup_plan(vis, new_config, plan)
+
+        return {"retried": retried, "missing": missing}

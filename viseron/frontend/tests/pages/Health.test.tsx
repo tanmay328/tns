@@ -345,9 +345,9 @@ describe("Health Monitoring Dashboard, Settings, and Header Offline Counter", ()
 
     const { unmount } = renderWithContext(<AppHeader />, { user: adminUser });
     const adminBadge = await screen.findByRole("link", {
-      name: "2 of 3 cameras offline",
+      name: "1 of 3 cameras online",
     });
-    expect(adminBadge).toHaveTextContent("2 / 3 Offline");
+    expect(adminBadge).toHaveTextContent("1 / 3 Online");
     expect(adminBadge).toHaveAttribute("href", "/settings/health");
     expect(screen.getByText("LIVE")).toBeInTheDocument();
     expect(
@@ -357,16 +357,45 @@ describe("Health Monitoring Dashboard, Settings, and Header Offline Counter", ()
 
     renderWithContext(<AppHeader />, { user: readUser });
     const readBadge = await screen.findByRole("link", {
-      name: "2 of 3 cameras offline",
+      name: "1 of 3 cameras online",
     });
     expect(readBadge).toHaveAttribute("href", "/");
   });
 
-  test("Header hides offline camera badge when all cameras are online", async () => {
-    renderWithContext(<AppHeader />, { user: adminUser });
+  test("Header shows green status badge when cameras are online and yellow when none are online", async () => {
+    const { unmount } = renderWithContext(<AppHeader />, { user: adminUser });
     expect(await screen.findByText("LIVE")).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.queryByText(/Offline/i)).toBeNull();
     });
+    unmount();
+
+    server.use(
+      http.get(`${API_BASE_URL}/cameras`, () => HttpResponse.json({}, { status: 200 })),
+      http.get(`${API_BASE_URL}/cameras/failed`, () =>
+        HttpResponse.json(
+          {
+            cam1: {
+              identifier: "cam1",
+              name: "Cam 1",
+              width: 1920,
+              height: 1080,
+              mainstream: { width: 1920, height: 1080 },
+              live_stream_available: false,
+              error: "Stream timeout",
+              retrying: true,
+              failed: true,
+            },
+          } satisfies types.FailedCameras,
+          { status: 200 },
+        ),
+      ),
+    );
+
+    renderWithContext(<AppHeader />, { user: adminUser });
+    const yellowBadge = await screen.findByRole("link", {
+      name: "0 of 1 cameras online",
+    });
+    expect(yellowBadge).toHaveTextContent("0 / 1 Online");
   });
 });

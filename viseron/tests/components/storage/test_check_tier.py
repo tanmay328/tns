@@ -10,6 +10,7 @@ from sqlalchemy import update
 
 from tns.components.storage.check_tier import (
     FILES_DTYPE,
+    RECORDINGS_DTYPE,
     Worker,
     get_continuous_files_to_move,
     get_files_to_move,
@@ -1359,3 +1360,62 @@ class TestCheckTierIntegration(BaseTestWithRecordings):
         assert item.data is not None
         assert len(item.data) == len(expected)
         assert list(item.data["id"]) == list(expected["id"])
+
+    def test_get_recordings_to_move_matches_mp4_and_m4s_excluding_init_and_clips(
+        self,
+    ) -> None:
+        """Segment filter keeps .mp4 and legacy .m4s, skips init.mp4/clips/thumbs."""
+        base_ts = int(self._now.timestamp())
+        recordings_data = np.array(
+            [(1, base_ts, base_ts, base_ts + 30, base_ts)],
+            dtype=RECORDINGS_DTYPE,
+        )
+        files_data = np.array(
+            [
+                (1, 50, base_ts + 5, "/store/segments/cam1/1001.mp4", "/store"),
+                (2, 50, base_ts + 10, "/store/segments/cam1/1002.m4s", "/store"),
+                (
+                    3,
+                    50,
+                    base_ts + 15,
+                    r"C:\TNS\data\segments\cam1\1003.mp4",
+                    r"C:\TNS\data",
+                ),
+                (4, 10, base_ts + 1, "/store/segments/cam1/init.mp4", "/store"),
+                (
+                    5,
+                    10,
+                    base_ts + 2,
+                    r"C:\TNS\data\segments\cam1\init.mp4",
+                    r"C:\TNS\data",
+                ),
+                (
+                    6,
+                    100,
+                    base_ts + 20,
+                    "/store/event_clips/cam1/2026-12-07/event.mp4",
+                    "/store",
+                ),
+                (7, 20, base_ts + 22, "/store/thumbnails/cam1/1.jpg", "/store"),
+            ],
+            dtype=FILES_DTYPE,
+        )
+
+        result = get_recordings_to_move(
+            recordings_data=recordings_data,
+            files_data=files_data,
+            segment_length=5,
+            max_bytes=1,
+            min_age_timestamp=base_ts + 100,
+            min_bytes=0,
+            max_age_timestamp=0,
+            file_min_age_timestamp=base_ts + 100,
+            drain=False,
+        )
+
+        assert list(result["id"]) == [1, 2, 3]
+        assert list(result["path"]) == [
+            "/store/segments/cam1/1001.mp4",
+            "/store/segments/cam1/1002.m4s",
+            r"C:\TNS\data\segments\cam1\1003.mp4",
+        ]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from http import HTTPStatus
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from tns.components.go2rtc import Go2RTC
@@ -121,3 +122,132 @@ def test_go2rtc_sync_streams_live_only_puts_new_and_deletes_removed() -> None:
     assert ("src", "rtsp://new") in mock_put.call_args.kwargs["params"]
     mock_del.assert_called_once()
     assert mock_del.call_args.kwargs["params"] == {"src": "cam_drop"}
+
+
+def test_reload_config_commits_new_config_before_apply_setup_plan() -> None:
+    """_reload_config updates vis.config before _apply_setup_plan runs."""
+    from tns.reload import ReloadChanges, _reload_config  # noqa: PLC0415
+
+    vis = MagicMock()
+    vis.data = {"loaded": {}, "loading": {}, "failed": {}}
+    vis.config = {
+        "ffmpeg": {"camera": {"cam1": {}}},
+        "background_subtractor": {"motion_detector": {"cameras": {"cam1": {}}}},
+    }
+
+    new_config = {
+        "ffmpeg": {"camera": {"cam1": {"recorder": {"continuous_recording": False}}}}
+    }
+    observed_configs: list[dict] = []
+
+    def _set_config(cfg: dict) -> None:
+        vis.config = cfg
+
+    vis.set_config.side_effect = _set_config
+
+    def _capture_plan_config(_vis, _new_cfg, _plan) -> None:
+        observed_configs.append(_vis.config)
+
+    diff = MagicMock()
+    diff.has_changes = True
+    changes = ReloadChanges()
+
+    with (
+        patch(
+            "tns.reload._load_and_diff_config",
+            return_value=(new_config, diff, changes),
+        ),
+        patch("tns.reload._check_default_component_changes", return_value=[]),
+        patch("tns.reload._validate_config", return_value=[]),
+        patch("tns.reload._handle_removed_components"),
+        patch("tns.reload._handle_added_components"),
+        patch("tns.reload._handle_modified_components"),
+        patch("tns.reload._handle_modified_domains"),
+        patch("tns.reload._handle_modified_identifiers"),
+        patch("tns.reload._handle_cancelled_retries"),
+        patch("tns.reload._apply_setup_plan", side_effect=_capture_plan_config),
+    ):
+        res = _reload_config(vis)
+
+    assert res.success is True
+    assert observed_configs == [new_config]
+    assert "background_subtractor" not in observed_configs[0]
+
+
+def test_unload_component_dispatches_setup_status_unloaded_event() -> None:
+    """unload_component emits component/setup/unloaded/<name> after removal."""
+    from tns.components import Component, unload_component  # noqa: PLC0415
+    from tns.const import (  # noqa: PLC0415
+        EVENT_COMPONENT_SETUP_STATUS,
+        FAILED,
+        LOADED,
+    )
+
+    vis = MagicMock()
+    comp = Component(vis, "tns.components.ffmpeg", "ffmpeg", {})
+    vis.data = {LOADED: {"ffmpeg": comp}, FAILED: {}}
+    vis.states.entity_owner = {}
+    vis.states.get_entities.return_value = {}
+
+    dispatch_calls: list[tuple[str, str]] = []
+
+    def _capture_dispatch(event_name, data, **_kwargs) -> None:
+        assert "ffmpeg" not in vis.data[LOADED]
+        dispatch_calls.append((event_name, data.state))
+
+    vis.dispatch_event.side_effect = _capture_dispatch
+
+    with patch.object(comp, "get_component", return_value=MagicMock(spec=[])):
+        unload_component(vis, "ffmpeg")
+
+    expected_event = EVENT_COMPONENT_SETUP_STATUS.format(
+        status="unloaded",
+        component="ffmpeg",
+    )
+    assert dispatch_calls == [(expected_event, "unloaded")]
+
+
+def test_reload_does_not_requeue_cascaded_removed_components() -> None:
+    """Removing ffmpeg+nvr+background_subtractor together skips domains_only setup."""
+    from tns.reload import ReloadResult, _reload_config  # noqa: PLC0415
+
+    old_config = {
+        "storage": {},
+        "ffmpeg": {"camera": {"cam_1": {"host": "1.2.3.4"}}},
+        "background_subtractor": {"motion_detector": {"cameras": {"cam_1": {}}}},
+        "nvr": {"cam_1": {}},
+    }
+    new_config = {"storage": {}}
+
+    vis = MagicMock()
+    vis.config = old_config
+    vis.data = {"loaded": {}, "loading": {}, "failed": {}}
+    vis.domain_registry.cancel_all_retries.return_value = [
+        SimpleNamespace(domain="camera", identifier="cam_1", component_name="ffmpeg")
+    ]
+    vis.domain_registry.get_pending.return_value = []
+
+    def _fake_unload(_vis_arg, name):
+        if name == "ffmpeg":
+            # Cascading camera unload also unloads nvr & background_subtractor.
+            return {"background_subtractor", "nvr"}
+        return set()
+
+    setup_calls: list[tuple[set[str] | None, bool]] = []
+
+    def _capture_setup(_vis, _cfg, *, domains_only=False, components=None, **_kwargs):
+        if components:
+            setup_calls.append((set(components), domains_only))
+
+    with (
+        patch("tns.reload.load_config", return_value=new_config),
+        patch("tns.reload._validate_config", return_value=[]),
+        patch("tns.reload.unload_component", side_effect=_fake_unload),
+        patch("tns.reload.unload_domain_chain", return_value={"nvr"}),
+        patch("tns.reload.setup_components", side_effect=_capture_setup),
+        patch("tns.reload.setup_domains"),
+    ):
+        res: ReloadResult = _reload_config(vis)
+
+    assert res.success is True
+    assert setup_calls == []

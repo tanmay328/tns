@@ -22,6 +22,7 @@ import {
   useCameraCredentials,
   useUpdateCameraCredentials,
 } from "lib/api/cameras";
+import { inferSubstreamPath } from "lib/streamUtils";
 
 interface EditCredentialsDialogProps {
   open: boolean;
@@ -40,9 +41,19 @@ function EditCredentialsForm({
   const update = useUpdateCameraCredentials(cameraIdentifier);
   const [host, setHost] = useState(details.host);
   const [port, setPort] = useState(String(details.port));
-  const [streamFormat, setStreamFormat] =
-    useState<UpdateCredentialsPayload["stream_format"]>(details.stream_format);
+  const [streamFormat, setStreamFormat] = useState<
+    UpdateCredentialsPayload["stream_format"]
+  >(details.stream_format);
   const [path, setPath] = useState(details.path);
+  const [substreamPath, setSubstreamPath] = useState(
+    details.substream_path ||
+      (details.stream_format !== "mjpeg"
+        ? inferSubstreamPath(details.path)
+        : ""),
+  );
+  const [substreamEditedManually, setSubstreamEditedManually] = useState(
+    Boolean(details.substream_path),
+  );
   const [username, setUsername] = useState(details.username);
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -64,6 +75,7 @@ function EditCredentialsForm({
         host: host.trim(),
         port: parsedPort,
         path: path.trim(),
+        substream_path: substreamPath.trim(),
         stream_format: streamFormat,
         username: username.trim(),
         password,
@@ -113,7 +125,8 @@ function EditCredentialsForm({
                   value={streamFormat}
                   onChange={(e) =>
                     setStreamFormat(
-                      e.target.value as UpdateCredentialsPayload["stream_format"],
+                      e.target
+                        .value as UpdateCredentialsPayload["stream_format"],
                     )
                   }
                   fullWidth
@@ -128,11 +141,31 @@ function EditCredentialsForm({
                 <TextField
                   label="Stream Path"
                   value={path}
-                  onChange={(e) => setPath(e.target.value)}
+                  onChange={(e) => {
+                    const nextPath = e.target.value;
+                    setPath(nextPath);
+                    if (!substreamEditedManually && streamFormat !== "mjpeg") {
+                      setSubstreamPath(inferSubstreamPath(nextPath));
+                    }
+                  }}
                   fullWidth
                   required
                   size="small"
                   helperText="Change channel=2, channel=3, etc. for NVR channels"
+                />
+              </Grid>
+              <Grid size={{ xs: 12 }}>
+                <TextField
+                  label="Substream Path (Optional)"
+                  value={substreamPath}
+                  onChange={(e) => {
+                    setSubstreamEditedManually(true);
+                    setSubstreamPath(e.target.value);
+                  }}
+                  fullWidth
+                  size="small"
+                  placeholder="/Streaming/Channels/102"
+                  helperText="Auto-filled for Auto SD/HD Live Grid & low-CPU AI/motion detection"
                 />
               </Grid>
               <Grid size={{ xs: 12, sm: 6 }}>
@@ -199,7 +232,7 @@ function EditCredentialsForm({
 }
 
 function EditCredentialsDialog(props: EditCredentialsDialogProps) {
-  const { open, onClose, cameraIdentifier } = props;
+  const { open, onClose, cameraIdentifier, cameraName } = props;
   const query = useCameraCredentials(cameraIdentifier, open);
   useEffect(() => {
     // Close if details could not be loaded (e.g. camera not in config.yaml)
@@ -216,7 +249,15 @@ function EditCredentialsDialog(props: EditCredentialsDialogProps) {
       </Dialog>
     );
   }
-  return <EditCredentialsForm {...props} details={query.data} />;
+  return (
+    <EditCredentialsForm
+      open={open}
+      onClose={onClose}
+      cameraIdentifier={cameraIdentifier}
+      cameraName={cameraName}
+      details={query.data}
+    />
+  );
 }
 
 export function EditCredentialsButton({

@@ -17,6 +17,9 @@ vi.mock("components/events/PlayerCard", () => ({ PlayerCard: () => null }));
 vi.mock("components/events/events/EventTable", () => ({
   EventTable: () => null,
 }));
+vi.mock("components/events/timeline/TimelineCameraSelect", () => ({
+  TimelineCameraSelect: () => null,
+}));
 vi.mock("components/events/timeline/TimelineTable", () => ({
   TimelineTable: function TimelineTable({
     parentRef,

@@ -1,10 +1,23 @@
+import { DataBase, Video } from "@carbon/icons-react";
+import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
 import Container from "@mui/material/Container";
+import Paper from "@mui/material/Paper";
+import Stack from "@mui/material/Stack";
+import Typography from "@mui/material/Typography";
 import { Dayjs } from "dayjs";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
+import {
+  countCamerasBySource,
+  filterCamerasBySource,
+  getCameraSourceType,
+  useSourceFilterStore,
+} from "stores/SourceFilterStore";
 import ServerDown from "svg/undraw/server_down.svg?react";
 import { useShallow } from "zustand/react/shallow";
 
+import { SourceFilterToggle } from "components/camera/SourceFilterToggle";
 import { useCameraStore } from "components/camera/useCameraStore";
 import { ErrorMessage } from "components/error/ErrorMessage";
 import { Layout } from "components/events/Layouts";
@@ -62,6 +75,22 @@ function Events() {
     })),
   );
   const camerasAll = useCamerasAll();
+  const sourceFilter = useSourceFilterStore((state) => state.sourceFilter);
+  const setSourceFilter = useSourceFilterStore(
+    (state) => state.setSourceFilter,
+  );
+  const sourceCounts = useMemo(
+    () =>
+      countCamerasBySource(
+        camerasAll.cameras.data,
+        camerasAll.failedCameras.data,
+      ),
+    [camerasAll.cameras.data, camerasAll.failedCameras.data],
+  );
+  const sourceMatchedCameras = useMemo(
+    () => filterCamerasBySource(camerasAll.combinedData, sourceFilter),
+    [camerasAll.combinedData, sourceFilter],
+  );
 
   const [date, setDate] = useState<Dayjs>(
     searchParams.has("date")
@@ -199,15 +228,22 @@ function Events() {
 
   useEffect(() => {
     if (objHasValues(camerasAll.combinedData) && searchParams.has("camera")) {
-      selectSingleCamera(
-        camerasAll.combinedData[searchParams.get("camera") as string]
-          .identifier,
-      );
+      const targetCamera =
+        camerasAll.combinedData[searchParams.get("camera") as string];
+      if (targetCamera) {
+        setSourceFilter(getCameraSourceType(targetCamera));
+        selectSingleCamera(targetCamera.identifier);
+      }
       searchParams.delete("camera");
       const newUrl = removeURLParameter(window.location.href, "camera");
       window.history.pushState({ path: newUrl }, "", newUrl);
     }
-  }, [camerasAll.combinedData, searchParams, selectSingleCamera]);
+  }, [
+    camerasAll.combinedData,
+    searchParams,
+    selectSingleCamera,
+    setSourceFilter,
+  ]);
 
   useEffect(() => {
     if (date) {
@@ -255,24 +291,82 @@ function Events() {
   const summary = playbackQuery.data?.summary;
   const showModeBanner =
     Boolean(summary) && Boolean(playbackQuery.data?.playback.show_mode_banner);
+  const hasVisibleCameras = !objIsEmpty(sourceMatchedCameras);
 
   return (
     <>
-      {showModeBanner && summary ? (
-        <Container sx={{ paddingX: { xs: 1, md: 2 } }}>
-          <RecordingModeBanner
-            summary={summary}
-            isAdmin={isAdmin}
-            variant="compact"
+      <Container sx={{ paddingX: { xs: 1, md: 2 }, pb: 0.75 }}>
+        <Box
+          sx={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: 1,
+          }}
+        >
+          <SourceFilterToggle
+            cameraCount={sourceCounts.camera}
+            nvrCount={sourceCounts.nvr}
           />
+        </Box>
+        {showModeBanner && summary ? (
+          <Box sx={{ mt: 0.75 }}>
+            <RecordingModeBanner
+              summary={summary}
+              isAdmin={isAdmin}
+              variant="compact"
+            />
+          </Box>
+        ) : null}
+      </Container>
+      {hasVisibleCameras ? (
+        <Layout
+          date={date}
+          setDate={setDate}
+          selectedTab={selectedTab}
+          setSelectedTab={handleSelectTab}
+        />
+      ) : (
+        <Container sx={{ paddingX: { xs: 1, md: 2 }, pt: 1 }}>
+          <Paper
+            variant="outlined"
+            data-testid="source-filter-empty-state"
+            sx={{
+              p: 4,
+              textAlign: "center",
+              borderRadius: 2,
+            }}
+          >
+            <Stack spacing={1.5} alignItems="center">
+              {sourceFilter === "nvr" ? (
+                <DataBase size={32} />
+              ) : (
+                <Video size={32} />
+              )}
+              <Typography variant="h6" sx={{ fontWeight: 600 }}>
+                {sourceFilter === "nvr"
+                  ? "No NVR / DVR channels configured"
+                  : "No standalone cameras configured"}
+              </Typography>
+              <Typography variant="body2" color="text.secondary">
+                {sourceFilter === "nvr"
+                  ? "Switch back to Show Cameras to browse standalone camera events and timeline."
+                  : "Switch to Show NVR / DVR to browse NVR / DVR channel events and timeline."}
+              </Typography>
+              <Button
+                variant="outlined"
+                size="small"
+                onClick={() =>
+                  setSourceFilter(sourceFilter === "nvr" ? "camera" : "nvr")
+                }
+              >
+                {sourceFilter === "nvr" ? "Show Cameras" : "Show NVR / DVR"}
+              </Button>
+            </Stack>
+          </Paper>
         </Container>
-      ) : null}
-      <Layout
-        date={date}
-        setDate={setDate}
-        selectedTab={selectedTab}
-        setSelectedTab={handleSelectTab}
-      />
+      )}
     </>
   );
 }

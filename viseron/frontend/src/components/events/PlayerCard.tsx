@@ -4,6 +4,10 @@ import Paper from "@mui/material/Paper";
 import { useTheme } from "@mui/material/styles";
 import { Suspense, lazy, useCallback, useEffect, useRef } from "react";
 import screenfull from "screenfull";
+import {
+  getCameraSourceType,
+  useSourceFilterStore,
+} from "stores/SourceFilterStore";
 import { useShallow } from "zustand/react/shallow";
 
 import { CameraNameOverlay } from "components/camera/CameraNameOverlay";
@@ -17,7 +21,6 @@ import {
   useReferencePlayerStore,
 } from "components/events/utils";
 import { CustomControls } from "components/player/CustomControls";
-import { PlayerGrid } from "components/player/grid/PlayerGrid";
 import { useVideoControls } from "components/player/hooks/useVideoControls";
 import VideoPlayerPlaceholder from "components/player/videoplayer/VideoPlayerPlaceholder";
 import { useCamerasAll } from "lib/api/cameras";
@@ -25,6 +28,27 @@ import { useCanHover } from "lib/hooks/useCanHover";
 import * as types from "lib/types";
 
 const HlsPlayer = lazy(() => import("components/player/hlsplayer/HlsPlayer"));
+
+function getAutoGridDimensions(count: number): { cols: number; rows: number } {
+  if (count <= 1) {
+    return { cols: 1, rows: 1 };
+  }
+  if (count === 2) {
+    return { cols: 2, rows: 1 };
+  }
+  if (count <= 4) {
+    return { cols: 2, rows: 2 };
+  }
+  if (count <= 6) {
+    return { cols: 3, rows: 2 };
+  }
+  if (count <= 9) {
+    return { cols: 3, rows: 3 };
+  }
+  const cols = Math.ceil(Math.sqrt(count));
+  const rows = Math.ceil(count / cols);
+  return { cols, rows };
+}
 
 const usePlayerCardCallbacks = (
   paperRef: React.RefObject<HTMLDivElement | null>,
@@ -251,6 +275,7 @@ export function PlayerCard() {
   const paperRef: React.MutableRefObject<HTMLDivElement | null> = useRef(null);
 
   const camerasAll = useCamerasAll();
+  const sourceFilter = useSourceFilterStore((state) => state.sourceFilter);
   const { selectedEvent } = useEventStore();
 
   const {
@@ -276,6 +301,8 @@ export function PlayerCard() {
   } = usePlayerCardCallbacks(paperRef);
 
   const filteredCameras = useFilteredCameras();
+  const cameraList = Object.values(filteredCameras);
+  const { cols, rows } = getAutoGridDimensions(cameraList.length);
 
   const { requestedTimestamp } = useReferencePlayerStore(
     useShallow((state) => ({
@@ -285,24 +312,76 @@ export function PlayerCard() {
 
   const renderPlayer = useCallback(
     (camera: types.Camera | types.FailedCamera) => (
-      <Suspense
-        fallback={
-          <VideoPlayerPlaceholder
-            aspectRatio={camera.mainstream.width / camera.mainstream.height}
-          />
-        }
+      <Box
+        sx={{
+          position: "relative",
+          width: "100%",
+          height: "100%",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+        }}
       >
-        <HlsPlayer key={camera.identifier} camera={camera} />
-        <CameraNameOverlay camera_identifier={camera.identifier} />
-      </Suspense>
+        <Suspense
+          fallback={
+            <VideoPlayerPlaceholder
+              aspectRatio={camera.mainstream.width / camera.mainstream.height}
+            />
+          }
+        >
+          <HlsPlayer key={camera.identifier} camera={camera} />
+          <CameraNameOverlay camera_identifier={camera.identifier} />
+        </Suspense>
+      </Box>
     ),
     [],
   );
 
-  const camera = selectedEvent
+  const rawCamera = selectedEvent
     ? camerasAll.combinedData[selectedEvent.camera_identifier]
     : null;
+  const camera =
+    rawCamera && getCameraSourceType(rawCamera) === sourceFilter
+      ? rawCamera
+      : null;
   const src = camera && selectedEvent ? getSrc(selectedEvent) : undefined;
+
+  const renderTimelineGrid = () => (
+    <Box
+      data-testid="events-auto-grid"
+      data-camera-count={cameraList.length}
+      data-columns={cols}
+      sx={{
+        display: "grid",
+        gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
+        gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))`,
+        width: "100%",
+        height: "100%",
+        gap: 0.5,
+        p: 0.5,
+        boxSizing: "border-box",
+      }}
+    >
+      {cameraList.map((cam) => (
+        <Box
+          key={cam.identifier}
+          data-testid={`events-grid-camera-${cam.identifier}`}
+          sx={{
+            position: "relative",
+            width: "100%",
+            height: "100%",
+            minWidth: 0,
+            minHeight: 0,
+            overflow: "hidden",
+            borderRadius: 0.5,
+            backgroundColor: theme.palette.background.default,
+          }}
+        >
+          {renderPlayer(cam)}
+        </Box>
+      ))}
+    </Box>
+  );
 
   return (
     <SyncManager>
@@ -323,31 +402,31 @@ export function PlayerCard() {
           overflow: "hidden",
         }}
       >
-        <Box sx={{ flexGrow: 1, position: "relative" }}>
-          {requestedTimestamp > 0 ? (
-            <PlayerGrid
-              cameras={filteredCameras}
-              containerRef={paperRef}
-              renderPlayer={renderPlayer}
-              useDoubleColumnMobile
-            />
-          ) : (
-            src &&
-            camera && (
-              <>
-                <Image
-                  src={src}
-                  aspectRatio={camera.width / camera.height}
-                  color={theme.palette.background.default}
-                  animationDuration={1000}
-                  imageStyle={{
-                    objectFit: "contain",
-                  }}
-                />
-                <CameraNameOverlay camera_identifier={camera.identifier} />
-              </>
-            )
-          )}
+        <Box
+          sx={{
+            flexGrow: 1,
+            minHeight: 0,
+            position: "relative",
+            overflow: "hidden",
+          }}
+        >
+          {requestedTimestamp > 0
+            ? renderTimelineGrid()
+            : src &&
+              camera && (
+                <>
+                  <Image
+                    src={src}
+                    aspectRatio={camera.width / camera.height}
+                    color={theme.palette.background.default}
+                    animationDuration={1000}
+                    imageStyle={{
+                      objectFit: "contain",
+                    }}
+                  />
+                  <CameraNameOverlay camera_identifier={camera.identifier} />
+                </>
+              )}
         </Box>
         <CustomControls
           isPlaying={isPlaying}

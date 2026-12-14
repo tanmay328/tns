@@ -13,11 +13,13 @@ import numpy as np
 from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.orm import scoped_session, sessionmaker
 
-from tns.components.storage.const import ENGINE
+from tns.components.storage.const import TIER_SUBCATEGORY_EVENT_CLIPS, get_worker_engine
 from tns.components.storage.models import Files, Recordings
 from tns.const import CAMERA_SEGMENT_DURATION
+from tns.domains.camera.const import CHUNKS_DIR_NAME
 from tns.domains.camera.schedule import schedule_state_changes
 from tns.helpers import utcnow
+from tns.helpers.platform import hide_path
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -76,7 +78,7 @@ class Worker:
         self,
     ) -> None:
         self._get_session: Callable[[], Session] = scoped_session(
-            sessionmaker(bind=ENGINE)
+            sessionmaker(bind=get_worker_engine())
         )
         self._last_call: dict[str, float] = {}
         self._check_locks: dict[str, threading.Lock] = {}
@@ -868,9 +870,19 @@ def get_recordings_to_move(
         ["recording_id", "id", "path", "tier_path"]
     ]
 
-    # Remove any files that are not m4s
+    # Keep only segment files (.m4s and .mp4, excluding init.mp4 and event clips)
+    normalized_paths = np.char.replace(stripped_files_to_move["path"], "\\", "/")
+    is_segment_ext = np.char.endswith(normalized_paths, ".m4s") | np.char.endswith(
+        normalized_paths, ".mp4"
+    )
+    is_init_segment = (normalized_paths == "init.mp4") | np.char.endswith(
+        normalized_paths, "/init.mp4"
+    )
+    is_event_clip = (
+        np.char.find(normalized_paths, f"/{TIER_SUBCATEGORY_EVENT_CLIPS}/") >= 0
+    )
     stripped_files_to_move = stripped_files_to_move[
-        np.char.endswith(stripped_files_to_move["path"], ".m4s")
+        is_segment_ext & ~is_init_segment & ~is_event_clip
     ]
     return stripped_files_to_move
 
@@ -908,7 +920,10 @@ def move_file(
     """
     logger.debug("Moving file from %s to %s", src, dst)
     try:
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        dst_dir = os.path.dirname(dst)
+        os.makedirs(dst_dir, exist_ok=True)
+        if os.path.basename(dst_dir) == CHUNKS_DIR_NAME:
+            hide_path(dst_dir)
         shutil.copy(src, dst)
         os.remove(src)
     except FileNotFoundError as error:

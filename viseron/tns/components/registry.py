@@ -95,7 +95,7 @@ _REGISTRY_ITEMS: tuple[ComponentMetadata, ...] = (
             "  host: 127.0.0.1\n"
             "  port: 8000\n"
             "  face_recognition:\n"
-            "    recognition_api_key: !secret compreface_api_key\n"
+            "    recognition_api_key: YOUR_COMPREFACE_API_KEY\n"
             "    cameras:\n"
             "      camera_1: {}\n"
         ),
@@ -166,7 +166,7 @@ _REGISTRY_ITEMS: tuple[ComponentMetadata, ...] = (
         domains=(),
         yaml_template=(
             "discord:\n"
-            "  webhook_url: !secret discord_webhook_url\n"
+            "  webhook_url: https://discord.com/api/webhooks/YOUR_ID/YOUR_TOKEN\n"
             "  cameras:\n"
             "    camera_1: {}\n"
         ),
@@ -269,7 +269,7 @@ _REGISTRY_ITEMS: tuple[ComponentMetadata, ...] = (
         yaml_template=(
             "gotify:\n"
             "  url: http://127.0.0.1:8080\n"
-            "  token: !secret gotify_token\n"
+            "  token: YOUR_GOTIFY_TOKEN\n"
             "  cameras:\n"
             "    camera_1: {}\n"
         ),
@@ -355,8 +355,8 @@ _REGISTRY_ITEMS: tuple[ComponentMetadata, ...] = (
             "mqtt:\n"
             "  broker: 127.0.0.1\n"
             "  port: 1883\n"
-            "  username: !secret mqtt_user\n"
-            "  password: !secret mqtt_pass\n"
+            '  username: ""\n'
+            '  password: ""\n'
         ),
     ),
     ComponentMetadata(
@@ -384,8 +384,8 @@ _REGISTRY_ITEMS: tuple[ComponentMetadata, ...] = (
             "  cameras:\n"
             "    camera_1:\n"
             "      port: 80\n"
-            "      username: !secret onvif_user\n"
-            "      password: !secret onvif_pass\n"
+            '      username: ""\n'
+            '      password: ""\n'
         ),
     ),
     ComponentMetadata(
@@ -412,7 +412,7 @@ _REGISTRY_ITEMS: tuple[ComponentMetadata, ...] = (
         required_packages=("telegram",),
         yaml_template=(
             "telegram:\n"
-            "  telegram_bot_token: !secret telegram_bot_token\n"
+            "  telegram_bot_token: YOUR_TELEGRAM_BOT_TOKEN\n"
             "  telegram_chat_ids:\n"
             "    - 123456789\n"
         ),

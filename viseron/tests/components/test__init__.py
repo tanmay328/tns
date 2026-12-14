@@ -599,6 +599,35 @@ class TestActivateSafeMode:
         expected = LOGGING_COMPONENTS | CORE_COMPONENTS | DEFAULT_COMPONENTS
         for comp in expected:
             assert comp in setup_calls
+        assert setup_calls.index("storage") < setup_calls.index("webserver")
+
+    def test_setup_components_initializes_storage_before_webserver(
+        self, vis: MockTNS
+    ) -> None:
+        """Normal startup initializes storage before webserver."""
+        setup_calls: list[str] = []
+
+        def track_setup(
+            vis_arg,
+            component,
+            tries=1,  # pylint: disable=unused-argument  # noqa: ARG001
+            domains_only=False,  # pylint: disable=unused-argument  # noqa: ARG001
+        ) -> None:
+            setup_calls.append(component.name)
+            vis_arg.data[LOADED][component.name] = component
+
+        def make_mock_component(_vis, name: str, _cfg):
+            mock_comp = Mock()
+            mock_comp.name = name
+            return mock_comp
+
+        with (
+            patch("tns.components.setup_component", side_effect=track_setup),
+            patch("tns.components.get_component", side_effect=make_mock_component),
+        ):
+            setup_components(vis, {})
+
+        assert setup_calls.index("storage") < setup_calls.index("webserver")
 
 
 class TestSetupComponentsSafeMode:

@@ -1,5 +1,6 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { createHandlers } from "tests/mocks/handlers";
+import { HttpResponse, http } from "msw";
+import { API_BASE_URL, createHandlers } from "tests/mocks/handlers";
 import { nodeSnapshotLoader } from "tests/mocks/nodeSnapshotLoader";
 import { nodeVideoLoader } from "tests/mocks/nodeVideoLoader";
 import { server } from "tests/mocks/server";
@@ -42,6 +43,9 @@ describe("RecordingSettings page", () => {
     expect(
       await screen.findByRole("heading", { name: /Recording & Storage/i }),
     ).toBeInTheDocument();
+    expect(screen.getByTestId("view-first-idle-tip")).toHaveTextContent(
+      /View-First Idle/i,
+    );
 
     const continuousSwitch = screen.getByLabelText(
       "24/7 Continuous Recording",
@@ -93,15 +97,81 @@ describe("RecordingSettings page", () => {
           apply_to_all_cameras: true,
           recorder: expect.objectContaining({ continuous_recording: true }),
           motion_detector: expect.objectContaining({
+            engine: "none",
             trigger_event_recording: false,
           }),
-          yolo: expect.objectContaining({ enabled: true }),
+          yolo: expect.objectContaining({
+            enabled: true,
+            scan_on_motion_only: false,
+          }),
         }),
       );
     });
 
     // Enabling 24/7 continuous automatically enables the continuous storage tier -> restart required
     expect(await screen.findByText("Restart Required")).toBeInTheDocument();
+  });
+
+  test("deactivates motion_detector.engine and yolo.scan_on_motion_only when switching to non-motion presets and reactivates on Motion Only", async () => {
+    const putSpy = vi.spyOn(viseronAPI, "put");
+
+    renderWithContext(<RecordingSettings />, {
+      user: adminUser,
+      queryClient,
+    });
+
+    expect(
+      await screen.findByRole("heading", { name: /Recording & Storage/i }),
+    ).toBeInTheDocument();
+
+    // 1. Switch from Motion Only -> Off (Live View Only)
+    fireEvent.click(
+      screen.getByRole("button", { name: /Off \(Live View Only\)/i }),
+    );
+    expect(
+      screen.getByText("Active Mode: Off (Live View Only)"),
+    ).toBeInTheDocument();
+    const scanMotionSwitch = screen.getByLabelText(
+      /Scan on Motion Only/i,
+    ) as HTMLInputElement;
+    expect(scanMotionSwitch.checked).toBe(false);
+
+    // 2. Switch to 24/7 Continuous Only
+    fireEvent.click(
+      screen.getByRole("button", { name: /24\/7 Continuous Only/i }),
+    );
+    expect(scanMotionSwitch.checked).toBe(false);
+
+    // 3. Switch to AI Object Detection (YOLO) and save -> verify engine="none" and scan_on_motion_only=false
+    fireEvent.click(
+      screen.getByRole("button", { name: /AI Object Detection \(YOLO\)/i }),
+    );
+    expect(scanMotionSwitch.checked).toBe(false);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Save Recording Settings" }),
+    );
+    await waitFor(() => {
+      expect(putSpy).toHaveBeenCalledWith(
+        "/recording/settings",
+        expect.objectContaining({
+          mode: "ai_yolo",
+          motion_detector: expect.objectContaining({
+            engine: "none",
+            trigger_event_recording: false,
+          }),
+          yolo: expect.objectContaining({
+            enabled: true,
+            scan_on_motion_only: false,
+          }),
+        }),
+      );
+    });
+
+    // 4. Switching back to Motion Only reactivates background_subtractor
+    fireEvent.click(screen.getByRole("button", { name: /Motion Only/i }));
+    expect(screen.getByText("Active Mode: Motion Only")).toBeInTheDocument();
+    expect(screen.getByText("background_subtractor")).toBeInTheDocument();
   });
 
   test("browses D:\\ in DirectoryPickerDialog, creates a folder, saves storage settings, and shows Restart Required + Restart TNS Now", async () => {
@@ -119,6 +189,9 @@ describe("RecordingSettings page", () => {
     expect(
       await screen.findByRole("heading", { name: /Recording & Storage/i }),
     ).toBeInTheDocument();
+    expect(screen.getByTestId("view-first-idle-tip")).toHaveTextContent(
+      /View-First Idle/i,
+    );
 
     // Switch to Storage Directory & Retention tab
     fireEvent.click(
@@ -188,9 +261,20 @@ describe("RecordingSettings page", () => {
     expect(screen.getByLabelText("Active Recording Directory")).toHaveValue(
       "D:\\CCTV-2026",
     );
+    // Removed snapshots toggle, snapshots input, and storage subfolders preview
     expect(
-      screen.getByText("D:\\CCTV-2026\\recorder\\segments"),
-    ).toBeInTheDocument();
+      screen.queryByText(
+        /Also store AI\/motion snapshots & thumbnails in this folder/i,
+      ),
+    ).toBeNull();
+    expect(screen.queryByText("Storage Subfolders Preview")).toBeNull();
+    expect(screen.queryByText("D:\\CCTV-2026\\recorder\\segments")).toBeNull();
+
+    // Select Recording Format -> H.265 (HEVC)
+    fireEvent.mouseDown(screen.getByLabelText("Recording Format"));
+    fireEvent.click(
+      within(screen.getByRole("listbox")).getByText("H.265 (HEVC)"),
+    );
 
     // Adjust Event Recordings Retention (second Max Age (Days) input)
     const maxAgeDaysInputs = screen.getAllByLabelText("Max Age (Days)");
@@ -205,10 +289,12 @@ describe("RecordingSettings page", () => {
       expect(putSpy).toHaveBeenCalledWith(
         "/recording/settings",
         expect.objectContaining({
+          recording_format: "h265",
           storage: expect.objectContaining({
             recorder_path: "D:\\CCTV-2026",
             snapshots_path: "D:\\CCTV-2026",
             sync_snapshots_path: true,
+            snapshots_same_as_recorder: true,
             events: expect.objectContaining({ max_age_days: 14 }),
           }),
         }),
@@ -231,6 +317,80 @@ describe("RecordingSettings page", () => {
     });
   });
 
+  test("supports native OS Browse button on RecordingSettings and inside DirectoryPickerDialog, including headless unsupported alert", async () => {
+    server.use(
+      http.post(`${API_BASE_URL}/recording/directories/browse-native`, () =>
+        HttpResponse.json(
+          {
+            supported: true,
+            cancelled: false,
+            path: "D:\\Archives",
+            writable: true,
+            disk: { total_gb: 1000, used_gb: 200, free_gb: 800, percent: 20 },
+          },
+          { status: 200 },
+        ),
+      ),
+    );
+
+    renderWithContext(<RecordingSettings />, {
+      user: adminUser,
+      queryClient,
+    });
+
+    expect(
+      await screen.findByRole("heading", { name: /Recording & Storage/i }),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("view-first-idle-tip")).toHaveTextContent(
+      /View-First Idle/i,
+    );
+
+    // Switch to Storage Directory & Retention tab
+    fireEvent.click(
+      screen.getByRole("tab", { name: /Storage Directory & Retention/i }),
+    );
+
+    expect(
+      await screen.findByDisplayValue("D:\\TNS-Recordings"),
+    ).toBeInTheDocument();
+
+    // Click direct native OS Browse button
+    fireEvent.click(screen.getByTestId("recording-browse-native-button"));
+
+    await waitFor(() => {
+      expect(screen.getByLabelText("Active Recording Directory")).toHaveValue(
+        "D:\\Archives",
+      );
+    });
+
+    // Simulate headless server returning supported: false inside DirectoryPickerDialog
+    server.use(
+      http.post(`${API_BASE_URL}/recording/directories/browse-native`, () =>
+        HttpResponse.json(
+          {
+            supported: false,
+            cancelled: false,
+            path: null,
+            error: "No graphical display available on this headless host",
+          },
+          { status: 200 },
+        ),
+      ),
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /Browse Server Folders/i }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByTestId("dialog-browse-native-button"));
+
+    expect(
+      await within(dialog).findByTestId("dialog-native-browse-error"),
+    ).toHaveTextContent(
+      /No graphical display available on this headless host/i,
+    );
+  });
+
   test("saves and resets a Per-Camera Override via PUT /api/v1/recording/cameras/camera1", async () => {
     const putSpy = vi.spyOn(viseronAPI, "put");
 
@@ -242,6 +402,9 @@ describe("RecordingSettings page", () => {
     expect(
       await screen.findByRole("heading", { name: /Recording & Storage/i }),
     ).toBeInTheDocument();
+    expect(screen.getByTestId("view-first-idle-tip")).toHaveTextContent(
+      /View-First Idle/i,
+    );
 
     // Switch to Per-Camera Overrides tab
     fireEvent.click(screen.getByRole("tab", { name: /Per-Camera Overrides/i }));
@@ -302,6 +465,9 @@ describe("RecordingSettings page", () => {
     expect(
       await screen.findByRole("heading", { name: /Recording & Storage/i }),
     ).toBeInTheDocument();
+    expect(screen.getByTestId("view-first-idle-tip")).toHaveTextContent(
+      /View-First Idle/i,
+    );
 
     // Switch to Playback Window Settings tab
     fireEvent.click(
