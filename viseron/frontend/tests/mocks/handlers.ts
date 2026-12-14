@@ -1547,13 +1547,18 @@ export const createHandlers = (
         settings.recorder.continuous_recording = preset.continuous_recording;
         settings.motion_detector.trigger_event_recording =
           preset.motion_trigger;
-        if (
-          preset.motion_trigger &&
-          settings.motion_detector.engine === "none"
-        ) {
-          settings.motion_detector.engine = "onvif";
+        if (preset.motion_trigger) {
+          if (settings.motion_detector.engine === "none") {
+            settings.motion_detector.engine = "onvif";
+          }
+        } else {
+          settings.motion_detector.engine = "none";
+          settings.yolo.scan_on_motion_only = false;
         }
         settings.yolo.enabled = preset.yolo_enabled;
+        if (body.mode === "motion_ai_hybrid") {
+          settings.yolo.scan_on_motion_only = true;
+        }
       }
 
       if (body.recorder) {
@@ -2086,7 +2091,7 @@ export const createHandlers = (
             },
           },
           hardware: {
-            hwaccel_backend: "cpu",
+            hwaccel_backend: "d3d11va",
             global_hwaccel_fallback: false,
             global_hwaccel_fallback_reason: null,
             ai_accelerator: "cpu",

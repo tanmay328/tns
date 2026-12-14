@@ -606,5 +606,113 @@ describe("RecordingSettings page", () => {
       (screen.getByLabelText(/Scan on Motion Only/i) as HTMLInputElement)
         .checked,
     ).toBe(true);
+
+    // Selecting ONVIF in Motion Engine and saving Motion + AI Hybrid submits engine="onvif" & scan_on_motion_only=true
+    const putSpy = vi.spyOn(viseronAPI, "put");
+    fireEvent.mouseDown(screen.getByLabelText("Motion Engine"));
+    fireEvent.click(
+      within(screen.getByRole("listbox")).getByText(
+        /ONVIF Camera \/ NVR Hardware Events/i,
+      ),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Save Recording Settings" }),
+    );
+    await waitFor(() => {
+      expect(putSpy).toHaveBeenCalledWith(
+        "/recording/settings",
+        expect.objectContaining({
+          mode: "motion_ai_hybrid",
+          motion_detector: expect.objectContaining({ engine: "onvif" }),
+          yolo: expect.objectContaining({
+            enabled: true,
+            scan_on_motion_only: true,
+          }),
+        }),
+      );
+    });
+  });
+
+  test("does not show CPU capacity guardrail when cuda_available is true even with >4 cameras", async () => {
+    const baseResponse = await (
+      await fetch(`${API_BASE_URL}/recording/settings`)
+    ).json();
+    const fiveCameras: Record<string, unknown> = {};
+    for (let i = 1; i <= 5; i += 1) {
+      fiveCameras[`cam_${i}`] = {
+        ...baseResponse.cameras.camera1,
+        identifier: `cam_${i}`,
+        name: `Camera ${i}`,
+      };
+    }
+
+    server.use(
+      http.get(`${API_BASE_URL}/recording/settings`, () =>
+        HttpResponse.json(
+          {
+            ...baseResponse,
+            cameras: fiveCameras,
+          },
+          { status: 200 },
+        ),
+      ),
+      http.get(`${API_BASE_URL}/system/health`, () =>
+        HttpResponse.json(
+          {
+            status: "healthy",
+            host: {
+              cpu_percent: 18,
+              cpu_count: 16,
+              memory: {
+                total_gb: 32,
+                used_gb: 10,
+                free_gb: 22,
+                percent: 31.2,
+              },
+              uptime_seconds: 1200,
+            },
+            storage: {
+              path: "D:\\TNS-Recordings",
+              drive: "D:",
+              total_gb: 1000,
+              used_gb: 250,
+              free_gb: 750,
+              percent: 25,
+              status: "healthy",
+            },
+            services: {},
+            hardware: {
+              hwaccel_backend: "cuda",
+              global_hwaccel_fallback: false,
+              ai_accelerator: "cuda",
+              cuda_available: true,
+              openvino_available: false,
+              active_frame_readers: 0,
+            },
+            cameras: [],
+            camera_summary: { total: 5, online: 5, offline: 0 },
+            timestamp: 1733200000,
+          },
+          { status: 200 },
+        ),
+      ),
+    );
+
+    renderWithContext(<RecordingSettings />, {
+      user: adminUser,
+      queryClient,
+    });
+
+    expect(
+      await screen.findByRole("heading", { name: /Recording & Storage/i }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /AI Object Detection \(YOLO\)/i }),
+    );
+    expect(
+      screen.getByText("Active Mode: AI Object Detection (YOLO)"),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("cpu-yolo-capacity-guardrail")).toBeNull();
   });
 });

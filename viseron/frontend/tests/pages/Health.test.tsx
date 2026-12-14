@@ -471,4 +471,75 @@ describe("Health Monitoring Dashboard, Settings, and Header Offline Counter", ()
     expect(screen.getByText("Idle")).toBeInTheDocument();
     expect(screen.getByText("Motion: MOG2 Fallback")).toBeInTheDocument();
   });
+
+  test("renders Video Decode CPU Fallback, Bounded CPU AI Runtime, and Recording Only badges when global fallback is active", async () => {
+    server.use(
+      http.get(`${API_BASE_URL}/system/health`, () =>
+        HttpResponse.json(
+          buildHealthPayload({
+            hardware: {
+              hwaccel_backend: "cpu",
+              global_hwaccel_fallback: true,
+              global_hwaccel_fallback_reason: "DXVA init failed",
+              ai_accelerator: "cpu",
+              cuda_available: false,
+              openvino_available: false,
+              active_frame_readers: 1,
+            },
+            cameras: [
+              {
+                identifier: "cam_fb",
+                name: "Side Door",
+                status: "online",
+                active_producers: 1,
+                consumers: 1,
+                active_consumers: 1,
+                source_type: "rtsp",
+                decode_mode: "cpu_fallback",
+                motion_backend: "mog2",
+                codec: "H264",
+                width: 1920,
+                height: 1080,
+                fps: 25,
+              },
+              {
+                identifier: "cam_rec",
+                name: "Warehouse",
+                status: "online",
+                active_producers: 1,
+                consumers: 0,
+                active_consumers: 0,
+                source_type: "rtsp",
+                decode_mode: "recording_only",
+                motion_backend: "onvif",
+                codec: "H264",
+                width: 1920,
+                height: 1080,
+                fps: 25,
+              },
+            ],
+            camera_summary: {
+              total: 2,
+              online: 2,
+              offline: 0,
+              degraded: 0,
+            },
+          }),
+          { status: 200 },
+        ),
+      ),
+    );
+
+    renderWithContext(<Health />, { user: adminUser });
+
+    const hwChips = await screen.findByTestId("hardware-telemetry-chips");
+    expect(hwChips).toHaveTextContent("Video Decode: CPU Fallback");
+    expect(hwChips).toHaveTextContent("AI Runtime: CPU (Bounded)");
+    expect(hwChips).toHaveTextContent("Active Frame Decoders: 1 / 2");
+
+    expect(screen.getByText("CPU Fallback")).toBeInTheDocument();
+    expect(screen.getByText("Motion: MOG2")).toBeInTheDocument();
+    expect(screen.getByText("Recording Only")).toBeInTheDocument();
+    expect(screen.getByText("Motion: ONVIF")).toBeInTheDocument();
+  });
 });
