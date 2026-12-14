@@ -647,3 +647,60 @@ class TestNvrAPI(TestAppBaseAuth):
                 cam_cfg = loaded["ffmpeg"]["camera"][ch_id]
                 assert cam_cfg["recorder"] == {"continuous_recording": False}
                 assert ch_id in loaded["go2rtc"]["streams"]
+
+    def test_nvr_bulk_accepts_onvif_motion_detector(self) -> None:
+        """POST /api/v1/nvr/bulk accepts motion_detector='onvif' and falls back."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            cfg_file = f"{tmp_dir}/config.yaml"
+            with (
+                patch("tns.components.webserver.api.v1.nvr.CONFIG_PATH", cfg_file),
+                patch("tns.components.webserver.api.v1.nvr.reload_config"),
+                patch(
+                    "tns.components.webserver.api.v1.nvr.resolve_onvif_port",
+                    return_value=80,
+                ),
+            ):
+                resp_onvif = self.fetch_with_auth(
+                    "/api/v1/nvr/bulk",
+                    method="POST",
+                    body=json.dumps(
+                        {
+                            "nvr_name": "ONVIF Motion NVR",
+                            "identifier_prefix": "onvif_nvr",
+                            "host": "192.168.11.91",
+                            "port": 554,
+                            "path_template": "/Streaming/Channels/{ch}01",
+                            "channels": [{"channel": 1}, {"channel": 2}],
+                            "enable_onvif": True,
+                            "motion_detector": "onvif",
+                            "trigger_motion_recording": True,
+                        }
+                    ),
+                )
+                assert resp_onvif.code == HTTPStatus.CREATED
+
+                resp_fallback = self.fetch_with_auth(
+                    "/api/v1/nvr/bulk",
+                    method="POST",
+                    body=json.dumps(
+                        {
+                            "nvr_name": "Manual RTSP NVR",
+                            "identifier_prefix": "rtsp_nvr",
+                            "host": "192.168.11.92",
+                            "port": 554,
+                            "path_template": "/Streaming/Channels/{ch}01",
+                            "channels": [{"channel": 1}],
+                            "enable_onvif": False,
+                            "motion_detector": "onvif",
+                            "trigger_motion_recording": True,
+                        }
+                    ),
+                )
+                assert resp_fallback.code == HTTPStatus.CREATED
+
+            with open(cfg_file, encoding="utf-8") as cfg_handle:
+                loaded = YAML(typ="safe").load(cfg_handle.read())
+
+            assert "onvif_nvr_ch1" in loaded["onvif"]["motion_detector"]["cameras"]
+            assert "onvif_nvr_ch2" in loaded["onvif"]["motion_detector"]["cameras"]
+            assert "rtsp_nvr_ch1" in loaded["mog2"]["motion_detector"]["cameras"]

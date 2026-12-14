@@ -59,6 +59,7 @@ import { RecordingScheduleSection } from "components/recording/RecordingSchedule
 import { ViseronContext } from "context/ViseronContext";
 import { useTitle } from "hooks/UseTitle";
 import { useToast } from "hooks/UseToast";
+import { useSystemHealth } from "lib/api/health";
 import {
   CameraRecordingConfig,
   MotionDetectorConfig,
@@ -170,8 +171,19 @@ const MOTION_ENGINE_OPTIONS: Array<{
   value: MotionDetectorEngine;
   label: string;
 }> = [
-  { value: "background_subtractor", label: "Background Subtractor" },
-  { value: "mog2", label: "MOG2" },
+  {
+    value: "onvif",
+    label:
+      "ONVIF Camera / NVR Hardware Events (Ultra-Low CPU, Auto-Fallback to MOG2)",
+  },
+  {
+    value: "mog2",
+    label: "MOG2 (Local Hardware-Accelerated Video Analysis)",
+  },
+  {
+    value: "background_subtractor",
+    label: "Background Subtractor (Local Video Analysis)",
+  },
   { value: "none", label: "None (Disabled)" },
 ];
 
@@ -359,16 +371,19 @@ function applyPresetToProfile(
       trigger_event_recording: preset.motion_trigger,
       engine: preset.motion_trigger
         ? current.motion_detector.engine === "none"
-          ? "background_subtractor"
+          ? "onvif"
           : current.motion_detector.engine
         : "none",
     },
     yolo: {
       ...current.yolo,
       enabled: preset.yolo_enabled,
-      scan_on_motion_only: preset.motion_trigger
-        ? current.yolo.scan_on_motion_only
-        : false,
+      scan_on_motion_only:
+        preset.id === "motion_ai_hybrid"
+          ? true
+          : preset.motion_trigger
+            ? current.yolo.scan_on_motion_only
+            : false,
       labels: nextLabels,
     },
   };
@@ -1246,6 +1261,7 @@ export default function RecordingSettings() {
   const viseron = useContext(ViseronContext);
 
   const settingsQuery = useRecordingSettings();
+  const healthQuery = useSystemHealth(false);
   const updateRecordingSettings = useUpdateRecordingSettings();
   const updatePlaybackSettings = useUpdatePlaybackSettings();
   const browseNativeDirectory = useBrowseNativeDirectory();
@@ -1345,6 +1361,26 @@ export default function RecordingSettings() {
   const liveCameraMode = activeCameraProfile
     ? inferProfileMode(activeCameraProfile, modes)
     : null;
+  const health = healthQuery.data;
+  const isNonCudaHost =
+    health !== undefined && !health.hardware?.cuda_available;
+  const isGlobalNonstopAi =
+    liveGlobalMode.id === "ai_yolo" ||
+    liveGlobalMode.id === "continuous_ai" ||
+    (activeProfile.yolo.enabled && !activeProfile.yolo.scan_on_motion_only);
+  const showGlobalCpuYoloGuardrail =
+    isNonCudaHost && cameraList.length > 4 && isGlobalNonstopAi;
+  const isCameraNonstopAi = activeCameraProfile
+    ? liveCameraMode?.id === "ai_yolo" ||
+      liveCameraMode?.id === "continuous_ai" ||
+      (activeCameraProfile.yolo.enabled &&
+        !activeCameraProfile.yolo.scan_on_motion_only)
+    : false;
+  const showCameraCpuYoloGuardrail =
+    isNonCudaHost && cameraList.length > 4 && isCameraNonstopAi;
+  const motionAiHybridPreset = modes.find(
+    (preset) => preset.id === "motion_ai_hybrid",
+  );
 
   const handleRestartNow = async () => {
     if (!viseron.connection) {
@@ -1841,6 +1877,43 @@ export default function RecordingSettings() {
                 })}
               </Grid>
             </Box>
+
+            {showGlobalCpuYoloGuardrail && (
+              <Alert
+                severity="warning"
+                data-testid="cpu-yolo-capacity-guardrail"
+                action={
+                  motionAiHybridPreset ? (
+                    <Button
+                      color="warning"
+                      variant="outlined"
+                      size="small"
+                      onClick={() =>
+                        setProfileDraft(
+                          applyPresetToProfile(
+                            activeProfile,
+                            motionAiHybridPreset,
+                          ),
+                        )
+                      }
+                      sx={{ whiteSpace: "nowrap", fontWeight: 700 }}
+                    >
+                      Use Motion + AI Hybrid
+                    </Button>
+                  ) : undefined
+                }
+              >
+                <AlertTitle sx={{ fontWeight: 700 }}>
+                  CPU / iGPU AI Capacity Guardrail ({cameraList.length} Cameras)
+                </AlertTitle>
+                No NVIDIA CUDA GPU was detected on this host. Running nonstop
+                un-gated YOLO across more than 4 cameras can saturate CPU cores
+                and degrade Live View. Select{" "}
+                <strong>Motion + AI Hybrid</strong> (
+                <code>scan_on_motion_only: true</code>) with ONVIF hardware
+                motion events for smooth 24/7 Live View on CPU/iGPU systems.
+              </Alert>
+            )}
 
             {/* Motion Detector & Recorder Timing Cards */}
             <Grid container spacing={3}>
@@ -2703,6 +2776,45 @@ export default function RecordingSettings() {
                             restart TNS) for 24/7 segments to persist on disk.
                           </Alert>
                         )}
+                      {showCameraCpuYoloGuardrail && (
+                        <Alert
+                          severity="warning"
+                          data-testid="camera-cpu-yolo-capacity-guardrail"
+                          action={
+                            motionAiHybridPreset ? (
+                              <Button
+                                color="warning"
+                                variant="outlined"
+                                size="small"
+                                onClick={() =>
+                                  setCameraDrafts((prev) => ({
+                                    ...prev,
+                                    [selectedServerCamera.identifier]:
+                                      applyPresetToProfile(
+                                        activeCameraProfile,
+                                        motionAiHybridPreset,
+                                      ),
+                                  }))
+                                }
+                                sx={{ whiteSpace: "nowrap", fontWeight: 700 }}
+                              >
+                                Use Motion + AI Hybrid
+                              </Button>
+                            ) : undefined
+                          }
+                        >
+                          <AlertTitle sx={{ fontWeight: 700 }}>
+                            CPU / iGPU AI Capacity Guardrail (
+                            {cameraList.length} Cameras)
+                          </AlertTitle>
+                          No NVIDIA CUDA GPU was detected on this host. Running
+                          nonstop un-gated YOLO across more than 4 cameras can
+                          saturate CPU cores. Switch to{" "}
+                          <strong>Motion + AI Hybrid</strong> (
+                          <code>scan_on_motion_only: true</code>) for smooth
+                          24/7 Live View on CPU/iGPU systems.
+                        </Alert>
+                      )}
                     </Stack>
                   </CardContent>
                 </Card>

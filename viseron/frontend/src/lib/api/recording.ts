@@ -140,7 +140,8 @@ export interface StorageRetentionConfig {
   disk: DiskMetrics;
 }
 
-export type MotionDetectorEngine = "background_subtractor" | "mog2" | "none";
+export type MotionDetectorEngine =
+  "onvif" | "mog2" | "background_subtractor" | "none";
 
 export interface MotionDetectorConfig {
   engine: MotionDetectorEngine;
@@ -149,6 +150,7 @@ export interface MotionDetectorConfig {
   trigger_event_recording: boolean;
   recorder_keepalive: boolean;
   max_recorder_keepalive: number;
+  fallback_to_mog2?: boolean;
 }
 
 export interface YoloLabelConfig {

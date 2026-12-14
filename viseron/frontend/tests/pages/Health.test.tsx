@@ -179,7 +179,9 @@ describe("Health Monitoring Dashboard, Settings, and Header Offline Counter", ()
     expect(screen.getByText("1 Degraded")).toBeInTheDocument();
 
     // Toggle Live Refresh switch and trigger manual Refresh
-    const liveSwitch = screen.getByLabelText("Live Refresh") as HTMLInputElement;
+    const liveSwitch = screen.getByLabelText(
+      "Live Refresh",
+    ) as HTMLInputElement;
     expect(liveSwitch.checked).toBe(true);
     fireEvent.click(liveSwitch);
     expect(liveSwitch.checked).toBe(false);
@@ -257,9 +259,7 @@ describe("Health Monitoring Dashboard, Settings, and Header Offline Counter", ()
   test("Settings page lists System & Camera Health alongside Components", () => {
     renderWithContext(<Settings />, { user: adminUser });
 
-    const healthLink = screen
-      .getByText("System & Camera Health")
-      .closest("a");
+    const healthLink = screen.getByText("System & Camera Health").closest("a");
     expect(healthLink).toHaveAttribute("href", "/settings/health");
 
     const componentsLink = screen.getByText("Components").closest("a");
@@ -371,7 +371,9 @@ describe("Health Monitoring Dashboard, Settings, and Header Offline Counter", ()
     unmount();
 
     server.use(
-      http.get(`${API_BASE_URL}/cameras`, () => HttpResponse.json({}, { status: 200 })),
+      http.get(`${API_BASE_URL}/cameras`, () =>
+        HttpResponse.json({}, { status: 200 }),
+      ),
       http.get(`${API_BASE_URL}/cameras/failed`, () =>
         HttpResponse.json(
           {
@@ -397,5 +399,76 @@ describe("Health Monitoring Dashboard, Settings, and Header Offline Counter", ()
       name: "0 of 1 cameras online",
     });
     expect(yellowBadge).toHaveTextContent("0 / 1 Online");
+  });
+
+  test("renders Video Decode, AI Runtime, Active Frame Decoders chips and camera decode/motion badges", async () => {
+    server.use(
+      http.get(`${API_BASE_URL}/system/health`, () =>
+        HttpResponse.json(
+          buildHealthPayload({
+            hardware: {
+              hwaccel_backend: "d3d11va",
+              global_hwaccel_fallback: false,
+              global_hwaccel_fallback_reason: null,
+              ai_accelerator: "cuda",
+              cuda_available: true,
+              openvino_available: false,
+              active_frame_readers: 1,
+            },
+            cameras: [
+              {
+                identifier: "cam_live",
+                name: "Front Gate",
+                status: "online",
+                active_producers: 1,
+                consumers: 2,
+                active_consumers: 2,
+                source_type: "rtsp",
+                decode_mode: "hw:d3d11va",
+                motion_backend: "onvif",
+                codec: "H264",
+                width: 1920,
+                height: 1080,
+                fps: 25,
+              },
+              {
+                identifier: "cam_down",
+                name: "Backyard",
+                status: "online",
+                active_producers: 0,
+                consumers: 0,
+                active_consumers: 0,
+                source_type: "rtsp",
+                decode_mode: "idle",
+                motion_backend: "mog2_fallback",
+                codec: "H264",
+                width: 1280,
+                height: 720,
+                fps: 15,
+              },
+            ],
+            camera_summary: {
+              total: 2,
+              online: 2,
+              offline: 0,
+              degraded: 0,
+            },
+          }),
+          { status: 200 },
+        ),
+      ),
+    );
+
+    renderWithContext(<Health />, { user: adminUser });
+
+    const hwChips = await screen.findByTestId("hardware-telemetry-chips");
+    expect(hwChips).toHaveTextContent("Video Decode: HW: D3D11VA");
+    expect(hwChips).toHaveTextContent("AI Runtime: CUDA GPU");
+    expect(hwChips).toHaveTextContent("Active Frame Decoders: 1 / 2");
+
+    expect(screen.getByText("HW: D3D11VA")).toBeInTheDocument();
+    expect(screen.getByText("Motion: ONVIF")).toBeInTheDocument();
+    expect(screen.getByText("Idle")).toBeInTheDocument();
+    expect(screen.getByText("Motion: MOG2 Fallback")).toBeInTheDocument();
   });
 });

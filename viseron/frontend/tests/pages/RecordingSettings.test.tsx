@@ -168,10 +168,19 @@ describe("RecordingSettings page", () => {
       );
     });
 
-    // 4. Switching back to Motion Only reactivates background_subtractor
+    // 4. Switching back to Motion Only reactivates onvif by default
     fireEvent.click(screen.getByRole("button", { name: /Motion Only/i }));
     expect(screen.getByText("Active Mode: Motion Only")).toBeInTheDocument();
-    expect(screen.getByText("background_subtractor")).toBeInTheDocument();
+    expect(screen.getByText("onvif")).toBeInTheDocument();
+
+    // 5. Switching to Motion + AI Hybrid defaults scan_on_motion_only=true
+    fireEvent.click(
+      screen.getByRole("button", { name: /Motion \+ AI Hybrid/i }),
+    );
+    expect(
+      screen.getByText("Active Mode: Motion + AI Hybrid"),
+    ).toBeInTheDocument();
+    expect(scanMotionSwitch.checked).toBe(true);
   });
 
   test("browses D:\\ in DirectoryPickerDialog, creates a folder, saves storage settings, and shows Restart Required + Restart TNS Now", async () => {
@@ -500,5 +509,102 @@ describe("RecordingSettings page", () => {
         show_mode_banner: true,
       });
     });
+  });
+
+  test("shows CPU-only >4-camera nonstop-YOLO capacity guardrail and resolves on Motion + AI Hybrid", async () => {
+    const baseResponse = await (
+      await fetch(`${API_BASE_URL}/recording/settings`)
+    ).json();
+    const fiveCameras: Record<string, unknown> = {};
+    for (let i = 1; i <= 5; i += 1) {
+      fiveCameras[`cam_${i}`] = {
+        ...baseResponse.cameras.camera1,
+        identifier: `cam_${i}`,
+        name: `Camera ${i}`,
+      };
+    }
+
+    server.use(
+      http.get(`${API_BASE_URL}/recording/settings`, () =>
+        HttpResponse.json(
+          {
+            ...baseResponse,
+            cameras: fiveCameras,
+          },
+          { status: 200 },
+        ),
+      ),
+      http.get(`${API_BASE_URL}/system/health`, () =>
+        HttpResponse.json(
+          {
+            status: "healthy",
+            host: {
+              cpu_percent: 25,
+              cpu_count: 8,
+              memory: {
+                total_gb: 16,
+                used_gb: 6,
+                free_gb: 10,
+                percent: 37.5,
+              },
+              uptime_seconds: 1200,
+            },
+            storage: {
+              path: "D:\\TNS-Recordings",
+              drive: "D:",
+              total_gb: 1000,
+              used_gb: 250,
+              free_gb: 750,
+              percent: 25,
+              status: "healthy",
+            },
+            services: {},
+            hardware: {
+              hwaccel_backend: "d3d11va",
+              global_hwaccel_fallback: false,
+              ai_accelerator: "cpu",
+              cuda_available: false,
+              openvino_available: false,
+              active_frame_readers: 0,
+            },
+            cameras: [],
+            camera_summary: { total: 5, online: 5, offline: 0 },
+            timestamp: 1733200000,
+          },
+          { status: 200 },
+        ),
+      ),
+    );
+
+    renderWithContext(<RecordingSettings />, {
+      user: adminUser,
+      queryClient,
+    });
+
+    expect(
+      await screen.findByRole("heading", { name: /Recording & Storage/i }),
+    ).toBeInTheDocument();
+
+    // Selecting nonstop AI (YOLO) on >4 cameras without CUDA shows the warning
+    fireEvent.click(
+      screen.getByRole("button", { name: /AI Object Detection \(YOLO\)/i }),
+    );
+    const guardrail = await screen.findByTestId("cpu-yolo-capacity-guardrail");
+    expect(guardrail).toHaveTextContent(/5 Cameras/i);
+    expect(guardrail).toHaveTextContent(/Motion \+ AI Hybrid/i);
+
+    // Switching to Motion + AI Hybrid clears the warning and keeps scan_on_motion_only=true
+    fireEvent.click(
+      within(guardrail).getByRole("button", {
+        name: /Use Motion \+ AI Hybrid/i,
+      }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByTestId("cpu-yolo-capacity-guardrail")).toBeNull();
+    });
+    expect(
+      (screen.getByLabelText(/Scan on Motion Only/i) as HTMLInputElement)
+        .checked,
+    ).toBe(true);
   });
 });

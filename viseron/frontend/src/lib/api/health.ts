@@ -64,6 +64,8 @@ export interface CameraHealth {
   is_on?: boolean;
   is_recording?: boolean;
   live_stream_available?: boolean;
+  decode_mode?: string;
+  motion_backend?: string;
   codec?: string | null;
   codecs?: string[];
   width?: number | null;
@@ -83,11 +85,22 @@ export interface CameraSummary {
   go2rtc_error?: string | null;
 }
 
+export interface HardwareTelemetry {
+  hwaccel_backend: string;
+  global_hwaccel_fallback: boolean;
+  global_hwaccel_fallback_reason?: string | null;
+  ai_accelerator: "cuda" | "openvino" | "cpu" | string;
+  cuda_available: boolean;
+  openvino_available?: boolean;
+  active_frame_readers: number;
+}
+
 export interface SystemHealthResponse {
   status: "healthy" | "degraded" | "critical" | "unknown";
   host: HostMetrics;
   storage: StorageMetrics;
   services: ServicesMap;
+  hardware?: HardwareTelemetry;
   cameras: CameraHealth[];
   camera_summary: CameraSummary;
   timestamp: number;

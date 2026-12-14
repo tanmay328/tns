@@ -32,7 +32,12 @@ import { alpha, useTheme } from "@mui/material/styles";
 import { useState } from "react";
 
 import { useTitle } from "hooks/UseTitle";
-import { CameraHealth, ServiceStatus, useSystemHealth } from "lib/api/health";
+import {
+  CameraHealth,
+  HardwareTelemetry,
+  ServiceStatus,
+  useSystemHealth,
+} from "lib/api/health";
 
 function formatUptime(seconds: number): string {
   const d = Math.floor(seconds / 86400);
@@ -188,6 +193,70 @@ function ServiceCard({
       </CardContent>
     </Card>
   );
+}
+
+function formatVideoDecodeStatus(hardware: HardwareTelemetry): {
+  label: string;
+  color: "success" | "warning" | "default";
+  tooltip: string;
+} {
+  if (hardware.global_hwaccel_fallback) {
+    return {
+      label: "Video Decode: CPU Fallback",
+      color: "warning",
+      tooltip: hardware.global_hwaccel_fallback_reason
+        ? `Global CPU fallback active: ${hardware.global_hwaccel_fallback_reason}`
+        : "Hardware decode failed; running CPU software decode across all cameras",
+    };
+  }
+  const backend = (hardware.hwaccel_backend || "cpu").trim().toLowerCase();
+  if (backend && backend !== "cpu") {
+    return {
+      label: `Video Decode: HW: ${backend.toUpperCase()}`,
+      color: "success",
+      tooltip: `Hardware-accelerated FFmpeg decode (${backend.toUpperCase()})`,
+    };
+  }
+  return {
+    label: "Video Decode: CPU",
+    color: "default",
+    tooltip: "Software CPU decode (no active hardware decode backend)",
+  };
+}
+
+function formatAiRuntimeStatus(hardware: HardwareTelemetry): {
+  label: string;
+  color: "success" | "info" | "default";
+} {
+  const ai = (hardware.ai_accelerator || "cpu").trim().toLowerCase();
+  if (ai === "cuda") {
+    return { label: "AI Runtime: CUDA GPU", color: "success" };
+  }
+  if (ai === "openvino") {
+    return { label: "AI Runtime: Intel OpenVINO", color: "info" };
+  }
+  return { label: "AI Runtime: CPU (Bounded)", color: "default" };
+}
+
+function formatDecodeModeBadge(mode?: string): string {
+  if (!mode) return "—";
+  if (mode === "idle") return "Idle";
+  if (mode === "recording_only") return "Recording Only";
+  if (mode === "cpu_fallback") return "CPU Fallback";
+  if (mode === "cpu") return "CPU";
+  if (mode.startsWith("hw:")) return `HW: ${mode.slice(3).toUpperCase()}`;
+  return mode;
+}
+
+function formatMotionBackendBadge(backend?: string): string {
+  if (!backend) return "—";
+  if (backend === "onvif") return "ONVIF";
+  if (backend === "mog2_fallback") return "MOG2 Fallback";
+  if (backend === "mog2") return "MOG2";
+  if (backend === "background_subtractor") return "BG Subtractor";
+  if (backend === "mqtt") return "MQTT";
+  if (backend === "none") return "None";
+  return backend;
 }
 
 function CameraStatusChip({ camera }: { camera: CameraHealth }) {
@@ -463,6 +532,72 @@ export default function Health() {
                     </Typography>
                   </Box>
                 </Stack>
+
+                {data.hardware && (
+                  <>
+                    <Divider sx={{ my: 1.5 }} />
+                    <Stack
+                      direction="row"
+                      spacing={1}
+                      flexWrap="wrap"
+                      useFlexGap
+                      data-testid="hardware-telemetry-chips"
+                    >
+                      {(() => {
+                        const decodeMeta = formatVideoDecodeStatus(
+                          data.hardware,
+                        );
+                        const aiMeta = formatAiRuntimeStatus(data.hardware);
+                        return (
+                          <>
+                            <Tooltip title={decodeMeta.tooltip}>
+                              <Chip
+                                size="small"
+                                color={decodeMeta.color}
+                                variant={
+                                  decodeMeta.color === "default"
+                                    ? "outlined"
+                                    : "filled"
+                                }
+                                label={decodeMeta.label}
+                                sx={{ fontWeight: 600 }}
+                              />
+                            </Tooltip>
+                            <Chip
+                              size="small"
+                              color={aiMeta.color}
+                              variant={
+                                aiMeta.color === "default"
+                                  ? "outlined"
+                                  : "filled"
+                              }
+                              label={aiMeta.label}
+                              sx={{ fontWeight: 600 }}
+                            />
+                            <Chip
+                              size="small"
+                              color="primary"
+                              variant="outlined"
+                              label={`Active Frame Decoders: ${data.hardware.active_frame_readers} / ${data.camera_summary.total}`}
+                              sx={{ fontWeight: 600 }}
+                            />
+                          </>
+                        );
+                      })()}
+                    </Stack>
+                    {data.hardware.global_hwaccel_fallback &&
+                      data.hardware.global_hwaccel_fallback_reason && (
+                        <Typography
+                          variant="caption"
+                          color="warning.main"
+                          sx={{ display: "block", mt: 0.75 }}
+                        >
+                          Fallback reason:{" "}
+                          {data.hardware.global_hwaccel_fallback_reason}
+                        </Typography>
+                      )}
+                  </>
+                )}
               </CardContent>
             </Card>
           </Grid>
@@ -566,6 +701,9 @@ export default function Health() {
                         <TableRow>
                           <TableCell sx={{ fontWeight: 700 }}>Camera</TableCell>
                           <TableCell sx={{ fontWeight: 700 }}>Status</TableCell>
+                          <TableCell sx={{ fontWeight: 700 }}>
+                            Decode / Motion
+                          </TableCell>
                           <TableCell sx={{ fontWeight: 700 }} align="center">
                             Producers
                           </TableCell>
@@ -633,6 +771,56 @@ export default function Health() {
                               </TableCell>
                               <TableCell>
                                 <CameraStatusChip camera={cam} />
+                              </TableCell>
+                              <TableCell>
+                                {cam.decode_mode || cam.motion_backend ? (
+                                  <Stack
+                                    direction="row"
+                                    spacing={0.5}
+                                    flexWrap="wrap"
+                                    useFlexGap
+                                  >
+                                    {cam.decode_mode && (
+                                      <Chip
+                                        size="small"
+                                        variant="outlined"
+                                        color={
+                                          cam.decode_mode === "cpu_fallback"
+                                            ? "warning"
+                                            : cam.decode_mode.startsWith("hw:")
+                                              ? "success"
+                                              : "default"
+                                        }
+                                        label={formatDecodeModeBadge(
+                                          cam.decode_mode,
+                                        )}
+                                        sx={{ fontSize: "0.7rem", height: 22 }}
+                                      />
+                                    )}
+                                    {cam.motion_backend && (
+                                      <Chip
+                                        size="small"
+                                        variant="outlined"
+                                        color={
+                                          cam.motion_backend === "mog2_fallback"
+                                            ? "warning"
+                                            : cam.motion_backend === "onvif"
+                                              ? "info"
+                                              : "default"
+                                        }
+                                        label={`Motion: ${formatMotionBackendBadge(cam.motion_backend)}`}
+                                        sx={{ fontSize: "0.7rem", height: 22 }}
+                                      />
+                                    )}
+                                  </Stack>
+                                ) : (
+                                  <Typography
+                                    variant="body2"
+                                    color="text.secondary"
+                                  >
+                                    —
+                                  </Typography>
+                                )}
                               </TableCell>
                               <TableCell align="center">
                                 <Typography variant="body2">

@@ -156,7 +156,9 @@ function createMockRecordingState() {
     yoloEnabled: boolean,
   ): { mode: RecordingModeId; mode_label: string } => {
     const effMotion =
-      (motionEngine === "background_subtractor" || motionEngine === "mog2") &&
+      (motionEngine === "onvif" ||
+        motionEngine === "background_subtractor" ||
+        motionEngine === "mog2") &&
       motionTrigger;
     const matched = MOCK_RECORDING_MODES.find(
       (preset) =>
@@ -1549,7 +1551,7 @@ export const createHandlers = (
           preset.motion_trigger &&
           settings.motion_detector.engine === "none"
         ) {
-          settings.motion_detector.engine = "background_subtractor";
+          settings.motion_detector.engine = "onvif";
         }
         settings.yolo.enabled = preset.yolo_enabled;
       }
@@ -1752,7 +1754,7 @@ export const createHandlers = (
               preset.motion_trigger &&
               cam.motion_detector.engine === "none"
             ) {
-              cam.motion_detector.engine = "background_subtractor";
+              cam.motion_detector.engine = "onvif";
             }
             cam.yolo.enabled = preset.yolo_enabled;
           }
@@ -2045,5 +2047,64 @@ export const createHandlers = (
         { status: 200 },
       );
     }),
+
+    http.get(`${API_BASE_URL}/system/health`, () =>
+      HttpResponse.json(
+        {
+          status: "healthy",
+          host: {
+            cpu_percent: 12.0,
+            cpu_count: 8,
+            memory: {
+              total_gb: 16.0,
+              used_gb: 6.0,
+              available_gb: 10.0,
+              free_gb: 10.0,
+              percent: 37.5,
+            },
+            uptime_seconds: 3600,
+            process_uptime_seconds: 300,
+          },
+          storage: {
+            path: "D:\\TNS-Recordings",
+            drive: "D:",
+            total_gb: 1000,
+            used_gb: 250,
+            free_gb: 750,
+            percent: 25,
+            status: "healthy",
+          },
+          services: {
+            webserver: {
+              name: "TNS Web Server",
+              host: "127.0.0.1",
+              port: 8888,
+              status: "online",
+              online: true,
+              configured: true,
+              latency_ms: 1.0,
+            },
+          },
+          hardware: {
+            hwaccel_backend: "cpu",
+            global_hwaccel_fallback: false,
+            global_hwaccel_fallback_reason: null,
+            ai_accelerator: "cpu",
+            cuda_available: false,
+            openvino_available: false,
+            active_frame_readers: 0,
+          },
+          cameras: [],
+          camera_summary: {
+            total: 0,
+            online: 0,
+            offline: 0,
+            degraded: 0,
+          },
+          timestamp: 1733200000,
+        },
+        { status: 200 },
+      ),
+    ),
   ];
 };

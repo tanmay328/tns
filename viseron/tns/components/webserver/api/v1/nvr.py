@@ -112,7 +112,7 @@ BULK_NVR_SCHEMA = vol.Schema(
         ),
         vol.Optional("enable_go2rtc", default=True): bool,
         vol.Optional("motion_detector", default="none"): vol.In(
-            ["none", "background_subtractor", "mog2"]
+            ["none", "background_subtractor", "mog2", "onvif"]
         ),
         vol.Optional("enable_yolo", default=False): bool,
         vol.Optional("trigger_motion_recording", default=False): vol.Maybe(bool),
@@ -221,12 +221,17 @@ def _add_nvr_channels_to_config(
         else password
     )
     motion_detector = payload.get("motion_detector", "none")
+    effective_motion = (
+        "mog2"
+        if (motion_detector == "onvif" and not enable_onvif)
+        else motion_detector
+    )
     enable_yolo = bool(payload.get("enable_yolo", False))
     enable_go2rtc = bool(payload.get("enable_go2rtc", True))
 
     md_cams = None
-    if motion_detector in ("background_subtractor", "mog2"):
-        md_root = _ensure_map(data, motion_detector)
+    if effective_motion in ("background_subtractor", "mog2", "onvif"):
+        md_root = _ensure_map(data, effective_motion)
         md_domain = _ensure_map(md_root, "motion_detector")
         md_cams = _ensure_map(md_domain, "cameras")
 
@@ -323,7 +328,7 @@ def _add_nvr_channels_to_config(
             vis=vis,
             payload=payload,
             cam_entry=cam_entry,
-            motion_detector=motion_detector,
+            motion_detector=effective_motion,
             enable_yolo=enable_yolo,
             md_cam=md_cam,
             yolo_domain=yolo_domain,
