@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 import voluptuous as vol
 
 from tns.const import EVENT_DOMAIN_REGISTERED, TNS_SIGNAL_STOPPING
+from tns.domains import RequireDomain, setup_domain
 from tns.domains.camera import AbstractCamera
 from tns.domains.camera.const import DOMAIN as CAMERA_DOMAIN
 from tns.exceptions import ComponentNotReady, DomainNotRegisteredError
@@ -59,6 +60,7 @@ from .const import (
     CONFIG_IMAGING_WHITE_BALANCE,
     CONFIG_IMAGING_WIDE_DYNAMIC_RANGE,
     CONFIG_MEDIA,
+    CONFIG_MOTION_DETECTOR,
     CONFIG_ONVIF_AUTO_CONFIG,
     CONFIG_ONVIF_PASSWORD,
     CONFIG_ONVIF_PORT,
@@ -142,6 +144,7 @@ from .const import (
     DESC_IMAGING_WHITE_BALANCE,
     DESC_IMAGING_WIDE_DYNAMIC_RANGE,
     DESC_MEDIA,
+    DESC_MOTION_DETECTOR,
     DESC_ONVIF_AUTO_CONFIG,
     DESC_ONVIF_PASSWORD,
     DESC_ONVIF_PORT,
@@ -187,6 +190,12 @@ from .const import (
     VIDEO_H264_MAP,
     VIDEO_MPEG4_MAP,
 )
+from .events import (
+    HostPullPointSubscriber,
+    extract_channel_index_from_rtsp_path,
+    extract_channel_index_from_token,
+)
+from .motion_detector import MOTION_DETECTOR_SCHEMA
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -535,6 +544,10 @@ COMPONENT_SCHEMA = vol.Schema(
         vol.Required(CONFIG_CAMERAS, description=DESC_CAMERAS): {
             CameraIdentifier(): CAMERA_SCHEMA
         },
+        vol.Optional(
+            CONFIG_MOTION_DETECTOR,
+            description=DESC_MOTION_DETECTOR,
+        ): MOTION_DETECTOR_SCHEMA,
     }
 )
 
@@ -556,6 +569,24 @@ def setup(vis: TNS, config: dict) -> bool:
     )
     onvif._run_thread.start()  # noqa: SLF001
     return True
+
+
+def setup_domains(vis: TNS, config: dict[str, Any]) -> None:
+    """Set up ONVIF domains (motion_detector)."""
+    onvif_config = config[COMPONENT]
+    motion_detector_config = onvif_config.get(CONFIG_MOTION_DETECTOR)
+    if motion_detector_config:
+        for camera_identifier in motion_detector_config.get(CONFIG_CAMERAS, {}):
+            setup_domain(
+                vis,
+                COMPONENT,
+                CONFIG_MOTION_DETECTOR,
+                onvif_config,
+                identifier=camera_identifier,
+                require_domains=[
+                    RequireDomain(domain="camera", identifier=camera_identifier)
+                ],
+            )
 
 
 def unload(vis: TNS) -> None:
@@ -597,6 +628,10 @@ class ONVIF:
         self._shared_client_lock = threading.Lock()
         self._shared_client_locks: dict[tuple[str, int, str, str], threading.Lock] = {}
         self._cached_client_ids: set[int] = set()
+        self._event_subscribers: dict[
+            tuple[str, int, str, str], HostPullPointSubscriber
+        ] = {}
+        self._event_subscribers_lock = threading.Lock()
         self._run_thread: RestartableThread | None = None
         self._device_services: dict[str, Device] = {}
         self._imaging_services: dict[str, Imaging] = {}
@@ -647,12 +682,21 @@ class ONVIF:
         while not self._stop_event.is_set():
             await asyncio.sleep(0.1)
 
+    def _stop_event_subscribers(self) -> None:
+        """Stop and clear all shared ONVIF PullPoint event subscribers."""
+        with self._event_subscribers_lock:
+            subscribers = list(self._event_subscribers.values())
+            self._event_subscribers.clear()
+        for subscriber in subscribers:
+            subscriber.stop()
+
     def shutdown(self) -> None:
         """Shutdown ONVIF Controller."""
         # For now the implementation only to stop any patrol events
         LOGGER.info("Stopping ONVIF Controller")
         for ptz_service in list(self._ptz_services.values()):
             ptz_service.stop_patrol()
+        self._stop_event_subscribers()
         if self._loop is not None and self._loop.is_running():
             self._loop.call_soon_threadsafe(self._stop_event.set)
         else:
@@ -661,6 +705,7 @@ class ONVIF:
     def unload(self) -> None:
         """Unload ONVIF Controller, unsubscribe listeners, and clear services."""
         self.shutdown()
+        self._stop_event_subscribers()
         if self._run_thread is not None:
             self._run_thread.stop()
             self._run_thread.join(timeout=5)
@@ -764,6 +809,159 @@ class ONVIF:
                 self._shared_clients[client_key] = client
             return client
 
+    def _resolve_camera_connection(
+        self, camera_identifier: str, camera: AbstractCamera | None
+    ) -> tuple[str, int, str, str, dict[str, Any], str | None]:
+        """Resolve ONVIF connection tuple and RTSP URL for a camera."""
+        from .utils import extract_rtsp_from_go2rtc  # noqa: PLC0415
+
+        cameras_cfg = self._config.get(CONFIG_CAMERAS, {})
+        raw_cfg = cameras_cfg.get(camera_identifier)
+        cam_onvif_cfg: dict[str, Any] = raw_cfg if isinstance(raw_cfg, dict) else {}
+
+        cam_cfg = getattr(camera, "config", None) if camera is not None else None
+        onvif_host = (
+            str(cam_cfg.get(CONFIG_HOST) or "")
+            if isinstance(cam_cfg, dict)
+            else ""
+        )
+        rtsp_url = extract_rtsp_from_go2rtc(camera) if camera is not None else None
+        if rtsp_url:
+            try:
+                parsed_url = urlparse(rtsp_url)
+                if parsed_url.hostname:
+                    onvif_host = parsed_url.hostname
+            except (ValueError, AttributeError) as error:
+                LOGGER.warning(
+                    "Could not parse host from go2rtc RTSP URL: %s. "
+                    "Using camera config host instead.",
+                    error,
+                )
+
+        onvif_port = int(cam_onvif_cfg.get(CONFIG_ONVIF_PORT) or 80)
+        username = str(cam_onvif_cfg.get(CONFIG_ONVIF_USERNAME) or "")
+        password = str(cam_onvif_cfg.get(CONFIG_ONVIF_PASSWORD) or "")
+        return onvif_host, onvif_port, username, password, cam_onvif_cfg, rtsp_url
+
+    @staticmethod
+    def _collect_media_source_tokens(media_service: Media | None) -> list[str]:
+        """Extract VideoSource/Profile tokens from an initialized Media service."""
+        if media_service is None:
+            return []
+        tokens: list[str] = []
+        getter = getattr(media_service, "get_selected_profile", None)
+        profile = getter() if callable(getter) else None
+        if profile is None:
+            return tokens
+        prof_token = getattr(profile, "token", None)
+        if isinstance(prof_token, str) and prof_token.strip():
+            tokens.append(prof_token.strip())
+        vsc = getattr(profile, "VideoSourceConfiguration", None)
+        if vsc is not None:
+            for attr in ("SourceToken", "token"):
+                tok = getattr(vsc, attr, None)
+                if isinstance(tok, str) and tok.strip() and tok.strip() not in tokens:
+                    tokens.append(tok.strip())
+        return tokens
+
+    def _update_subscriber_tokens_for_camera(
+        self, camera_identifier: str, media_service: Media | None
+    ) -> None:
+        """Push discovered Media VideoSource tokens into any active subscriber."""
+        tokens = self._collect_media_source_tokens(media_service)
+        if not tokens:
+            return
+        with self._event_subscribers_lock:
+            subscribers = list(self._event_subscribers.values())
+        for subscriber in subscribers:
+            subscriber.update_camera_tokens(camera_identifier, source_tokens=tokens)
+
+    def subscribe_motion_detector(
+        self,
+        *,
+        camera_identifier: str,
+        camera: AbstractCamera,
+        callback: Callable[[bool], None],
+        on_unsupported: Callable[[str], None],
+        channel_token: str | None = None,
+    ) -> HostPullPointSubscriber | None:
+        """Attach a camera motion detector to its shared per-host PullPoint loop."""
+        onvif_host, onvif_port, username, password, cam_cfg, rtsp_url = (
+            self._resolve_camera_connection(camera_identifier, camera)
+        )
+        if not onvif_host:
+            on_unsupported("missing ONVIF host")
+            return None
+
+        password_digest = hashlib.sha256((password or "").encode("utf-8")).hexdigest()
+        client_key = (onvif_host, int(onvif_port), username, password_digest)
+
+        cam_cfg_dict = getattr(camera, "config", None)
+        rtsp_path = (
+            str(cam_cfg_dict.get("path") or "")
+            if isinstance(cam_cfg_dict, dict)
+            else ""
+        )
+        if not rtsp_path and rtsp_url:
+            parsed = urlparse(rtsp_url)
+            rtsp_path = parsed.path or ""
+            if parsed.query:
+                rtsp_path = f"{rtsp_path}?{parsed.query}"
+
+        channel_index = extract_channel_index_from_rtsp_path(rtsp_path)
+        if channel_index is None and channel_token:
+            channel_index = extract_channel_index_from_token(channel_token)
+
+        source_tokens = self._collect_media_source_tokens(
+            self._media_services.get(camera_identifier)
+        )
+
+        def _client_factory() -> ONVIFClient:
+            from onvif import ONVIFClient  # type: ignore[attr-defined]  # noqa: PLC0415
+
+            return self._get_or_create_client(
+                ONVIFClient,
+                onvif_host,
+                onvif_port,
+                username,
+                password,
+                cam_cfg,
+            )
+
+        with self._event_subscribers_lock:
+            subscriber = self._event_subscribers.get(client_key)
+            if subscriber is None:
+                subscriber = HostPullPointSubscriber(
+                    host=onvif_host,
+                    port=onvif_port,
+                    username=username,
+                    password_digest=password_digest,
+                    client_factory=_client_factory,
+                )
+                self._event_subscribers[client_key] = subscriber
+
+        subscriber.register_camera(
+            camera_identifier,
+            callback,
+            on_unsupported,
+            channel_token=channel_token,
+            source_tokens=source_tokens,
+            channel_index=channel_index,
+        )
+        subscriber.start()
+        return subscriber
+
+    def unsubscribe_motion_detector(self, camera_identifier: str) -> None:
+        """Detach a camera from its shared PullPoint subscriber and stop if unused."""
+        to_stop: list[HostPullPointSubscriber] = []
+        with self._event_subscribers_lock:
+            for key in list(self._event_subscribers):
+                subscriber = self._event_subscribers[key]
+                if subscriber.unregister_camera(camera_identifier):
+                    to_stop.append(self._event_subscribers.pop(key))
+        for subscriber in to_stop:
+            subscriber.stop()
+
     def _setup_camera(self, camera: AbstractCamera) -> None:
         """Initialize ONVIF client and services for a single camera safely."""
         cameras_cfg = self._config.get(CONFIG_CAMERAS, {})
@@ -785,38 +983,11 @@ class ONVIF:
         try:
             from onvif import ONVIFClient  # type: ignore[attr-defined]  # noqa: PLC0415
 
-            from .utils import extract_rtsp_from_go2rtc  # noqa: PLC0415
-
             LOGGER.debug(f"Processing ONVIF setup for camera {camera.identifier}")
-            config = cameras_cfg[camera.identifier]
-
-            onvif_host = (
-                camera.config.get(CONFIG_HOST, "")
-                if isinstance(getattr(camera, "config", None), dict)
-                else ""
+            onvif_host, onvif_port, username, password, config, _ = (
+                self._resolve_camera_connection(camera.identifier, camera)
             )
             LOGGER.debug(f"Initial ONVIF host for {camera.identifier}: {onvif_host}")
-
-            rtsp_url = extract_rtsp_from_go2rtc(camera)
-            if rtsp_url:
-                try:
-                    parsed_url = urlparse(rtsp_url)
-                    if parsed_url.hostname:
-                        onvif_host = parsed_url.hostname
-                except (ValueError, AttributeError) as error:
-                    LOGGER.warning(
-                        f"Could not parse host from go2rtc RTSP URL: {error}. "
-                        "Using camera config host instead."
-                    )
-            else:
-                LOGGER.debug(
-                    f"No RTSP URL found from go2rtc for {camera.identifier}, "
-                    f"using camera config host: {onvif_host}"
-                )
-
-            onvif_port = config.get(CONFIG_ONVIF_PORT) or 80
-            username = config.get(CONFIG_ONVIF_USERNAME) or ""
-            password = config.get(CONFIG_ONVIF_PASSWORD) or ""
 
             if not onvif_host:
                 LOGGER.warning(
@@ -902,6 +1073,9 @@ class ONVIF:
                 )
                 await media_service.initialize()
                 self._media_services[camera.identifier] = media_service
+                self._update_subscriber_tokens_for_camera(
+                    camera.identifier, media_service
+                )
                 LOGGER.debug(f"Initialized Media service for {camera.identifier}")
             except Exception as error:  # pylint: disable=broad-exception-caught
                 LOGGER.error(

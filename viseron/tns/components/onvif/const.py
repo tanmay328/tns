@@ -10,6 +10,9 @@ CONFIG_CLIENT = "client"
 
 # ONVIF CONFIG
 CONFIG_CAMERAS = "cameras"
+CONFIG_MOTION_DETECTOR: Final = "motion_detector"
+CONFIG_FALLBACK_TO_MOG2 = "fallback_to_mog2"
+CONFIG_CHANNEL_TOKEN = "channel_token"
 CONFIG_HOST = "host"
 CONFIG_ONVIF_PORT = "port"
 CONFIG_ONVIF_USERNAME = "username"
@@ -25,8 +28,18 @@ DEFAULT_ONVIF_TIMEOUT = 10
 DEFAULT_ONVIF_USE_HTTPS = False
 DEFAULT_ONVIF_VERIFY_SSL = False
 DEFAULT_ONVIF_AUTO_CONFIG = True
+DEFAULT_FALLBACK_TO_MOG2 = True
 
 DESC_CAMERAS = "List of ONVIF cameras to make available to the component."
+DESC_MOTION_DETECTOR = "ONVIF PullPoint motion detector configuration."
+DESC_FALLBACK_TO_MOG2 = (
+    "Automatically fall back to local MOG2 motion detection if the device "
+    "does not support ONVIF PullPoint motion events."
+)
+DESC_CHANNEL_TOKEN = (
+    "Optional ONVIF VideoSourceToken or VideoSourceConfigurationToken for "
+    "multi-channel NVR motion event routing."
+)
 DESC_ONVIF_PORT = "ONVIF port of the camera."
 DESC_ONVIF_USERNAME = "ONVIF username for the camera."
 DESC_ONVIF_PASSWORD = "ONVIF password for the camera."

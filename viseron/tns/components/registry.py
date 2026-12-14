@@ -375,9 +375,9 @@ _REGISTRY_ITEMS: tuple[ComponentMetadata, ...] = (
         name="onvif",
         title="ONVIF",
         description="Control and configure ONVIF compatible cameras directly from TNS.",
-        tags=("protocol",),
+        tags=("protocol", "motion_detector"),
         category="new",
-        domains=(),
+        domains=("motion_detector",),
         required_packages=("onvif", "zeep"),
         yaml_template=(
             "onvif:\n"
