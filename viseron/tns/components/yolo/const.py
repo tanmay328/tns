@@ -3,6 +3,8 @@
 from typing import Final
 
 COMPONENT = "yolo"
+ENV_MODELS_DIR: Final = "TNS_MODELS_DIR"
+DEFAULT_BUNDLED_MODEL_NAME: Final = "yolov8n.pt"
 
 # CONFIG_SCHEMA constants
 CONFIG_OBJECT_DETECTOR: Final = "object_detector"
