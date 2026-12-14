@@ -108,6 +108,7 @@ CONFIG_RTSP_TRANSPORT = "rtsp_transport"
 CONFIG_VIDEO_FILTERS = "video_filters"
 CONFIG_PIX_FMT = "pix_fmt"
 CONFIG_FRAME_TIMEOUT = "frame_timeout"
+CONFIG_SKIP_NON_KEYFRAMES = "skip_non_keyframes"
 
 DEFAULT_STREAM_FORMAT = "rtsp"
 DEFAULT_PROTOCOL: Final = None
@@ -122,6 +123,7 @@ DEFAULT_RTSP_TRANSPORT = "tcp"
 DEFAULT_VIDEO_FILTERS: list[str] = []
 DEFAULT_PIX_FMT = "nv12"
 DEFAULT_FRAME_TIMEOUT = 60
+DEFAULT_SKIP_NON_KEYFRAMES = "auto"
 
 DESC_STREAM_FORMAT = "FFmpeg stream format."
 DESC_PROTOCOL = "Stream protocol."
@@ -168,6 +170,13 @@ DESC_PIX_FMT = (
 DESC_FRAME_TIMEOUT = (
     "A timeout in seconds. If a frame has not been received in this "
     "time period FFmpeg will be restarted."
+)
+DESC_SKIP_NON_KEYFRAMES = (
+    "Skip decoding non-keyframe P/B frames for pure analysis streams. "
+    "<code>auto</code> enables <code>-skip_frame nokey</code> when "
+    "<code>output_fps &lt;= 1.5</code> on H.264/HEVC streams without attached "
+    "recording segments (with automatic long-GOP fallback); set to "
+    "<code>true</code> or <code>false</code> to override."
 )
 
 # RECORDER_SCHEMA constants
