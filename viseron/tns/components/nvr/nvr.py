@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime
 import logging
+import threading
 import time
 from dataclasses import dataclass
 from enum import Enum
@@ -20,7 +21,7 @@ from tns.components.nvr.const import COMPONENT
 from tns.components.nvr.sensor import OperationStateSensor
 from tns.components.nvr.toggle import ManualRecordingToggle
 from tns.components.storage.models import TriggerTypes
-from tns.const import TNS_SIGNAL_SHUTDOWN
+from tns.const import EVENT_STATE_CHANGED, TNS_SIGNAL_SHUTDOWN
 from tns.domains.camera.const import (
     CONFIG_CONTINUOUS_RECORDING,
     CONFIG_CREATE_EVENT_CLIP,
@@ -33,6 +34,7 @@ from tns.domains.camera.const import (
 from tns.domains.camera.schedule import resolve_timezone, schedule_active
 from tns.domains.motion_detector import AbstractMotionDetectorScanner
 from tns.domains.motion_detector.const import (
+    EVENT_MOTION_DETECTED,
     EVENT_MOTION_DETECTOR_RESULT,
     EVENT_MOTION_DETECTOR_SCAN,
 )
@@ -75,6 +77,26 @@ if TYPE_CHECKING:
 LOGGER = logging.getLogger(__name__)
 CONTINUOUS_EVENT_IDLE_FLOOR_SECONDS = 20
 CONTINUOUS_EVENT_REOPEN_WINDOW_SECONDS = 15
+_MOTION_OBJECT_SCAN_LEASE = "nvr_motion_object_scan"
+_FRAME_READER_COOLDOWN_SECONDS = 15.0
+_EMPTY_QUEUE_WAIT_SECONDS = 0.5
+
+
+class _WakeableFrameQueue(Queue["Event[EventFrameBytesData]"]):
+    """Bounded frame queue that wakes NVR._run immediately on put."""
+
+    def __init__(self, maxsize: int, wake_event: threading.Event) -> None:
+        super().__init__(maxsize=maxsize)
+        self._wake_event = wake_event
+
+    def put(
+        self,
+        item: Event[EventFrameBytesData],
+        block: bool = True,
+        timeout: float | None = None,
+    ) -> None:
+        super().put(item, block=block, timeout=timeout)
+        self._wake_event.set()
 
 
 def _ensure_utc(value: datetime.datetime) -> datetime.datetime:
@@ -292,6 +314,7 @@ class NVR(AbstractNVR):
         self._manual_recording: ManualRecording | None = None
         self._start_manual_recording = False
         self._woke_for_manual_recording = False
+        self._woke_for_event_recording = False
         self._kill_received = False
         self._operation_state: OperationState | None = None
         self._last_closed_recording: Recording | None = None
@@ -394,11 +417,41 @@ class NVR(AbstractNVR):
         self._post_processors: dict[Domain, AbstractPostProcessor] = {}
         self.set_post_processors()
 
-        self._frame_queue: Queue[Event[EventFrameBytesData]] = Queue(maxsize=100)
+        self._wake_event = threading.Event()
+        self._external_event_pending = threading.Event()
+        self._frame_queue: Queue[Event[EventFrameBytesData]] = _WakeableFrameQueue(
+            maxsize=100,
+            wake_event=self._wake_event,
+        )
         self._listeners: list[Callable] = []
         self._listeners.append(
             self._vis.listen_event(self._camera.frame_bytes_topic, self._frame_queue)
         )
+        if self._motion_detector:
+            self._listeners.append(
+                self._vis.listen_event(
+                    EVENT_MOTION_DETECTED.format(
+                        camera_identifier=self._camera.identifier
+                    ),
+                    self._on_external_motion_event,
+                )
+            )
+            self._listeners.append(
+                self._vis.listen_event(
+                    EVENT_STATE_CHANGED,
+                    self._on_state_changed_event,
+                )
+            )
+            if isinstance(
+                getattr(self._motion_detector, "_motion_callbacks", None), list
+            ) and callable(
+                getattr(self._motion_detector, "register_state_listener", None)
+            ):
+                self._listeners.append(
+                    self._motion_detector.register_state_listener(
+                        self._on_direct_motion_state
+                    )
+                )
         self._first_frame_log = True
         self._nvr_thread = RestartableThread(
             name=str(self),
@@ -422,8 +475,16 @@ class NVR(AbstractNVR):
             vis.register_signal_handler(TNS_SIGNAL_SHUTDOWN, self.stop)
         )
 
-        if bool(self._frame_scanners) or camera_requires_ffmpeg_pipeline(
-            vis, self._camera.identifier, self._camera.config
+        has_active_scanner = any(
+            scanner.scan for scanner in self._frame_scanners.values()
+        )
+        has_active_lease = self._camera_has_active_frame_reader_lease()
+        if (
+            has_active_scanner
+            or has_active_lease
+            or camera_requires_ffmpeg_pipeline(
+                vis, self._camera.identifier, self._camera.config
+            )
         ):
             self._camera.start_camera()
         elif hasattr(self._camera, "enter_view_first_idle"):
@@ -538,13 +599,45 @@ class NVR(AbstractNVR):
             schedule[CONFIG_SCHEDULE_EVENTS], resolve_timezone(schedule)
         )
 
+    def _camera_has_active_frame_reader_lease(self) -> bool:
+        """Return True if the camera currently holds any frame_reader lease."""
+        leases = getattr(self._camera, "_frame_reader_leases", None)
+        return isinstance(leases, set) and len(leases) > 0
+
+    def _wake_external_event(self) -> None:
+        """Wake NVR._run immediately for external motion or manual recording."""
+        self._external_event_pending.set()
+        self._wake_event.set()
+
+    def _on_external_motion_event(self, _event: Event[Any]) -> None:
+        """Handle EVENT_MOTION_DETECTED for this camera."""
+        self._wake_external_event()
+
+    def _on_direct_motion_state(self, _detected: bool) -> None:
+        """Handle direct motion detector state listener callback."""
+        self._wake_external_event()
+
+    def _on_state_changed_event(self, event: Event[Any]) -> None:
+        """Handle EVENT_STATE_CHANGED when it concerns this camera's motion sensor."""
+        entity_id = getattr(getattr(event, "data", None), "entity_id", None)
+        if not isinstance(entity_id, str):
+            return
+        expected_prefix = f"binary_sensor.{self._camera.identifier}"
+        if entity_id.startswith(expected_prefix) and "motion" in entity_id:
+            self._wake_external_event()
+
     def _return_to_view_first_idle(self) -> None:
         """Stop FFmpeg pipeline and return camera to View-First Smart Idle."""
-        if not self._woke_for_manual_recording:
+        if not self._woke_for_manual_recording and not self._woke_for_event_recording:
             return
         self._woke_for_manual_recording = False
+        self._woke_for_event_recording = False
+        has_active_scanner = any(
+            scanner.scan for scanner in self._frame_scanners.values()
+        )
         if (
-            not self._frame_scanners
+            not has_active_scanner
+            and not self._camera_has_active_frame_reader_lease()
             and not camera_requires_ffmpeg_pipeline(
                 self._vis, self._camera.identifier, self._camera.config
             )
@@ -576,6 +669,7 @@ class NVR(AbstractNVR):
                 if hasattr(self._camera, "enter_view_first_idle"):
                     self._camera.enter_view_first_idle()
                 raise
+        self._wake_external_event()
 
     def stop_manual_recording(self) -> None:
         """Stop manual recording."""
@@ -584,6 +678,7 @@ class NVR(AbstractNVR):
         if self._woke_for_manual_recording and not self._camera.is_recording:
             self._start_manual_recording = False
             self._return_to_view_first_idle()
+        self._wake_external_event()
 
     def process_manual_recording(self) -> None:
         """Process manual recording."""
@@ -812,13 +907,24 @@ class NVR(AbstractNVR):
             return
 
         if self._motion_detector and self._motion_detector.motion_detected:
-            if (
-                self._object_detector
-                and self._object_detector.scan_on_motion_only
-                and not self._frame_scanners[OBJECT_DETECTOR].scan
+            if self._object_detector and self._object_detector.scan_on_motion_only:
+                if not self._frame_scanners[OBJECT_DETECTOR].scan:
+                    self._frame_scanners[OBJECT_DETECTOR].scan = True
+                    self._logger.debug("Starting object detector")
+                if not self._motion_is_scanner:
+                    acquire = getattr(self._camera, "acquire_frame_reader", None)
+                    if callable(acquire):
+                        acquire(_MOTION_OBJECT_SCAN_LEASE)
+            elif (
+                not self._motion_is_scanner
+                and self._motion_detector.trigger_event_recording
+                and getattr(self._camera, "view_first_idle", False) is True
+                and self._event_recording_scheduled()
             ):
-                self._frame_scanners[OBJECT_DETECTOR].scan = True
-                self._logger.debug("Starting object detector")
+                wake_ev = getattr(self._camera, "wake_for_event_recording", None)
+                if callable(wake_ev):
+                    self._woke_for_event_recording = True
+                    wake_ev()
 
             if (
                 self._motion_detector.trigger_event_recording
@@ -830,15 +936,29 @@ class NVR(AbstractNVR):
                 self._motion_only_frames = 0
                 self._motion_recorder_keepalive_reached = False
 
-        elif (
-            self._object_detector
-            and self._frame_scanners[OBJECT_DETECTOR].scan
-            and not self._start_recorder
-            and not self._camera.is_recording
-            and self._object_detector.scan_on_motion_only
-        ):
-            self._logger.debug("Not recording, pausing object detector")
-            self._frame_scanners[OBJECT_DETECTOR].scan = False
+        else:
+            if (
+                self._object_detector
+                and self._frame_scanners[OBJECT_DETECTOR].scan
+                and not self._start_recorder
+                and not self._camera.is_recording
+                and self._object_detector.scan_on_motion_only
+            ):
+                self._logger.debug("Not recording, pausing object detector")
+                self._frame_scanners[OBJECT_DETECTOR].scan = False
+            if (
+                not self._motion_is_scanner
+                and not self._start_recorder
+                and not self._camera.is_recording
+            ):
+                release = getattr(self._camera, "release_frame_reader", None)
+                if callable(release):
+                    release(
+                        _MOTION_OBJECT_SCAN_LEASE,
+                        cooldown_sec=_FRAME_READER_COOLDOWN_SECONDS,
+                    )
+                if self._woke_for_event_recording:
+                    self._return_to_view_first_idle()
 
     def _continuous_event_coalescing_enabled(self) -> bool:
         """Return True when continuous recording uses virtual event timeline tags."""
@@ -853,7 +973,7 @@ class NVR(AbstractNVR):
         )
 
     def start_recorder(
-        self, shared_frame: SharedFrame, trigger_type: TriggerTypes
+        self, shared_frame: SharedFrame | None, trigger_type: TriggerTypes
     ) -> None:
         """Start recorder."""
         now = utcnow()
@@ -936,8 +1056,31 @@ class NVR(AbstractNVR):
             else:
                 self._last_closed_recording = None
                 self._last_closed_at = None
-            if self._woke_for_manual_recording and not self._start_manual_recording:
-                self._manual_recording = None
+            if (
+                not self._motion_is_scanner
+                and (
+                    not self._motion_detector
+                    or not self._motion_detector.motion_detected
+                )
+            ):
+                if (
+                    self._object_detector
+                    and self._object_detector.scan_on_motion_only
+                    and self._frame_scanners[OBJECT_DETECTOR].scan
+                ):
+                    self._frame_scanners[OBJECT_DETECTOR].scan = False
+                release = getattr(self._camera, "release_frame_reader", None)
+                if callable(release):
+                    release(
+                        _MOTION_OBJECT_SCAN_LEASE,
+                        cooldown_sec=_FRAME_READER_COOLDOWN_SECONDS,
+                    )
+
+            if (
+                self._woke_for_manual_recording and not self._start_manual_recording
+            ) or self._woke_for_event_recording:
+                if self._woke_for_manual_recording and not self._start_manual_recording:
+                    self._manual_recording = None
                 self._return_to_view_first_idle()
 
         if force:
@@ -981,7 +1124,7 @@ class NVR(AbstractNVR):
         self.process_motion_event()
         self.process_manual_recording()
 
-    def process_recorder(self, shared_frame: SharedFrame) -> None:
+    def process_recorder(self, shared_frame: SharedFrame | None) -> None:
         """Check if we should start or stop the recorder."""
         if self._start_recorder and self._trigger_type:
             self.start_recorder(shared_frame, self._trigger_type)
@@ -1022,11 +1165,46 @@ class NVR(AbstractNVR):
         self._logger.debug("NVR thread stopped")
 
     def _run(self) -> None:
-        """Process frames from camera."""
+        """Process frames or external motion/manual-recording events."""
         self.update_operation_state()
+        self._wake_event.clear()
+        frame: Event[EventFrameBytesData] | None
         try:
-            frame = self._frame_queue.get(timeout=1)
+            frame = self._frame_queue.get_nowait()
         except Empty:
+            if not self._external_event_pending.is_set():
+                self._wake_event.wait(timeout=_EMPTY_QUEUE_WAIT_SECONDS)
+                self._wake_event.clear()
+            try:
+                frame = self._frame_queue.get_nowait()
+            except Empty:
+                frame = None
+
+        if frame is None:
+            if (
+                self._external_event_pending.is_set()
+                or self._camera.is_recording
+                or self._start_manual_recording
+                or self._manual_recording is not None
+                or self._start_recorder
+                or self._woke_for_event_recording
+                or (
+                    self._motion_detector
+                    and not self._motion_is_scanner
+                    and (
+                        self._motion_detector.motion_detected
+                        or (
+                            self._object_detector
+                            and self._object_detector.scan_on_motion_only
+                            and self._frame_scanners[OBJECT_DETECTOR].scan
+                        )
+                    )
+                )
+            ):
+                self._external_event_pending.clear()
+                self.process_motion_event()
+                self.process_manual_recording()
+                self.process_recorder(shared_frame=None)
             return
 
         if self._first_frame_log:
@@ -1068,6 +1246,7 @@ class NVR(AbstractNVR):
         """Stop processing of events."""
         self._logger.info("Stopping NVR thread")
         self._kill_received = True
+        self._wake_event.set()
 
         # Stop frame grabber
         self._camera.stop_camera()
