@@ -1,5 +1,5 @@
 ---
-updated: 2026-12-14T20:10:00+05:30
+updated: 2026-12-15T10:40:00+05:30
 ---
 
 # Project State
@@ -22,7 +22,7 @@ updated: 2026-12-14T20:10:00+05:30
 
 ## Next Steps
 
-1. **Verify Phase 5.10 (`/verify 5.10`) & Plan Phase 5.11 (`/plan 5.11`) — Granular Per-User RBAC:** Keep the 3 base roles (`admin`/`write`/`read`) as presets and add customizable per-user permission checkboxes scoped to `assigned_cameras` across API, WebSockets, and UI.
+1. **Plan Phase 5.11 (`/plan 5.11`) — Granular Per-User RBAC** (Phase 5.10 verified `PASS` `18/18` must-haves in `.gsd/phases/5.10/VERIFICATION.md`): Keep the 3 base roles (`admin`/`write`/`read`) as presets and add customizable per-user permission checkboxes scoped to `assigned_cameras` across API, WebSockets, and UI.
 2. **Linux Workstation Sync & Verification Gate:** Pull onto Ubuntu Linux, rebuild `viseron/frontend/dist/`, run `.gsd/LINUX_VERIFICATION.md` (including VA-API `/dev/dri/renderD128` and Phase 5.10 suites), and verify recording + RBAC live.
 3. **Phase 6 — Electron Offline Installers:** Build 100% offline Windows (`.exe`) and Ubuntu (`.deb`/`.AppImage`) Electron packages bundling portable Python 3.12, CUDA PyTorch wheels, `yolov8n.pt`, PostgreSQL 16, FFmpeg, `go2rtc`, and `frontend/dist/`.
 

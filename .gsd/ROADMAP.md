@@ -1,12 +1,12 @@
 ---
 milestone: v1.0-native
 version: 1.0.0
-updated: 2026-12-14T21:15:00+05:30
+updated: 2026-12-15T10:40:00+05:30
 ---
 
 # Roadmap
 
-> **Current Position:** Phase 5.9 Complete -> **Phase 5.10 Planned** (KVMS-Grade Performance + ONVIF Edge Motion + Recording Pipeline Audit) -> **Phase 5.11** (Granular RBAC) -> **Linux Gate** -> **Phase 6** (Electron Offline Installers)
+> **Current Position:** Phase 5.10 Complete -> **Phase 5.11 Ready for Planning** (Granular RBAC) -> **Linux Gate** -> **Phase 6** (Electron Offline Installers)
 
 ## Must-Haves (from SPEC)
 
@@ -16,7 +16,7 @@ updated: 2026-12-14T21:15:00+05:30
 - [x] All 25 backend components (24 user-facing + `data_stream`) and 8 domains remain functional natively and appear in the **TNS Surveillance** Web UI (`Components` page)
 - [x] Native Tornado webserver serves built React UI and authenticated `/live` WebSocket proxy to `go2rtc` on port `8888`
 - [x] Native PostgreSQL (`55432`) & `go2rtc` (`1984`) lifecycle management works cleanly on Windows and Ubuntu
-- [ ] KVMS-grade multi-channel hardware/keyframe decode, ONVIF edge motion (`PullMessages`), tiered YOLO runtime, and all 7 recording modes, hourly compaction, retention cleanup, and playback/timeline verified end-to-end (`Phase 5.10`)
+- [x] KVMS-grade multi-channel hardware/keyframe decode, ONVIF edge motion (`PullMessages`), tiered YOLO runtime, and all 7 recording modes, hourly compaction, retention cleanup, and playback/timeline verified end-to-end (`Phase 5.10`)
 - [ ] Granular per-user RBAC permissions enforced across API, WebSockets, and UI (`Phase 5.11`)
 - [ ] Turnkey 100% offline Electron installers built for Windows (`.exe`) and Ubuntu Linux (`.deb`/`.AppImage`) (`Phase 6`)
 
@@ -165,7 +165,7 @@ updated: 2026-12-14T21:15:00+05:30
 ---
 
 ### Phase 5.10: KVMS-Grade Multi-Channel Performance, ONVIF Edge Motion & End-to-End Recording Pipeline Audit
-**Status:** 📋 Planned
+**Status:** ✅ Complete
 **Objective:** Achieve KVMS Pro–grade smooth 16–32+ channel Live View + Motion + AI + 24/7 Recording across Windows and Ubuntu Linux while auditing and hardening the end-to-end recording pipeline across all 7 recording modes (`off`, `motion_only`, `continuous_only`, `continuous_motion`, `ai_yolo`, `continuous_ai`, `motion_ai_hybrid`) and all 4 formats (`copy`, `mp4`, `h265`, `h265_plus`), preserving all 25 native TNS components and **Option C View-First Smart Idle (`Off` by default)**:
 1. **Auto Hardware Decode + Global All-Camera CPU Fallback + `-skip_frame nokey` (`5.10-1`, Wave 1):** Single global startup FFmpeg hardware decode probe (`cuda` -> `d3d11va` on Windows / `vaapi` on Ubuntu -> `cpu`) with a **process-wide global circuit-breaker fallback** (if *any single camera* hits consecutive initial hardware-decode failures, fall back to software CPU decode across *all* auto-hwaccel cameras immediately without checking each camera individually), pre-input `-skip_frame nokey` (`output_fps <= 1.5`) with automatic long-GOP (`>2.8s`) hot-swap guard, and `-vf scale=640:-2` detection cap when no face/plate post-processor (`dlib`/`compreface`/`fastalpr`) is attached (`build_segment_command()` untouched `-c:v copy`).
 2. **Recording Retention, Event Concatenation & Continuous Sub-Range Download Audit (`5.10-2`, Wave 1):** Fix `check_tier.py` interval-aware `[orig_ctime, orig_ctime + duration]` matching so compacted hourly `YYYY-MM-DD_HH-00.mp4` files are never prematurely evicted while overlapping events or active continuous schedules remain inside retention; harden `Fragmenter.concatenate_fragments()` with `-f concat` fallback and compacted-hour sub-clip trimming for `create_event_clip: True`; fix `prepare_continuous_download()` (`hourly_compactor.py`) overlap queries & `-ss`/`-t` sub-range trimming across all 4 formats; remove duplicate download route in `api/v1/recordings.py`.
@@ -177,12 +177,12 @@ updated: 2026-12-14T21:15:00+05:30
 **Requirements:** REQ-10, REQ-18, REQ-19, DECISION-007, DECISION-009
 
 **Plans:**
-- [ ] Plan 5.10-1: Auto Hardware Decode Probe, Global All-Camera CPU Fallback, `-skip_frame nokey` & Dynamic GOP/Scale Guard (Wave 1)
-- [ ] Plan 5.10-2: Recording Retention, Event Concatenation & Continuous Sub-Range Download Audit Fixes (Wave 1)
-- [ ] Plan 5.10-3: Async Off-Transaction Thumbnails, Continuous Event Coalescing & Throttled WS State Hygiene (Wave 2)
-- [ ] Plan 5.10-4: Shared Per-Host ONVIF Edge Motion (`PullMessages`), Auto-Fallback to `mog2` & Demand-Gated `frame_reader` (Wave 3)
-- [ ] Plan 5.10-5: Multi-System YOLO Runtime Tiering, Offline Model Lookup & Health/Settings UI Guardrails (Wave 4)
-- [ ] Plan 5.10-6: 7-Mode Recording Pipeline Verification, Vitest/Production Build & Mandatory Dual-OS GSD Sync (Wave 5)
+- [x] Plan 5.10-1: Auto Hardware Decode Probe, Global All-Camera CPU Fallback, `-skip_frame nokey` & Dynamic GOP/Scale Guard (Wave 1) (`2722512`, `e1cf8ab`, `d728fb9`, `4e15e48`)
+- [x] Plan 5.10-2: Recording Retention, Event Concatenation & Continuous Sub-Range Download Audit Fixes (Wave 1) (`68f2eed`, `1b9f5f9`, `450fbe8`, `6630a95`)
+- [x] Plan 5.10-3: Async Off-Transaction Thumbnails, Continuous Event Coalescing & Throttled WS State Hygiene (Wave 2) (`80109d0`, `2289595`, `1aaab1a`)
+- [x] Plan 5.10-4: Shared Per-Host ONVIF Edge Motion (`PullMessages`), Auto-Fallback to `mog2` & Demand-Gated `frame_reader` (Wave 3) (`86f27f6`, `2d89067`, `00d6e3e`, `7501bb4`)
+- [x] Plan 5.10-5: Multi-System YOLO Runtime Tiering, Offline Model Lookup & Health/Settings UI Guardrails (Wave 4) (`25779c9`, `86c1fbe`, `8ece69b`, `cdbbcd9`)
+- [x] Plan 5.10-6: 7-Mode Recording Pipeline Verification, Vitest/Production Build & Mandatory Dual-OS GSD Sync (Wave 5) (`dcbcbb8`, `185f7cd`, `62de792`, `9ac4a37`)
 
 ---
 
@@ -221,7 +221,7 @@ updated: 2026-12-14T21:15:00+05:30
 | 5.7 | ✅ | 4/4 | 100% |
 | 5.8 | ✅ | 3/3 | 100% |
 | 5.9 | ✅ | 4/4 | 100% |
-| 5.10 | 📋 | 0/6 | 0% |
+| 5.10 | ✅ | 6/6 | 100% |
 | 5.11 | ⬜ | 0/TBD | 0% |
 | 6 | ⬜ | 0/3 | 0% |
 
@@ -241,6 +241,6 @@ updated: 2026-12-14T21:15:00+05:30
 | 5.7 | 2026-12-08 | 2026-12-08 | — |
 | 5.8 | 2026-12-09 | 2026-12-09 | — |
 | 5.9 | 2026-12-09 | 2026-12-10 | — |
-| 5.10 | — | — | — |
+| 5.10 | 2026-12-14 | 2026-12-15 | — |
 | 5.11 | — | — | — |
 | 6 | — | — | — |
