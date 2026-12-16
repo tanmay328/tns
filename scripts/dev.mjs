@@ -88,12 +88,24 @@ const child = spawn(pythonBin, ["-m", "tns", ...extraArgs], {
 });
 
 let sigintCount = 0;
+/** @type {ReturnType<typeof setTimeout> | null} */
+let forceKillTimer = null;
+const FORCE_KILL_GRACE_MS = 5000;
+
+const clearForceKillTimer = () => {
+  if (forceKillTimer !== null) {
+    clearTimeout(forceKillTimer);
+    forceKillTimer = null;
+  }
+};
 
 const terminateTree = (signal) => {
   if (child.killed || child.exitCode !== null) {
     return;
   }
   if (isWin && child.pid) {
+    // /T kills the whole tree (python workers, go2rtc, ffmpeg) so nothing is
+    // left orphaned after the terminal or IDE goes away.
     spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
       stdio: "ignore",
     });
@@ -105,26 +117,48 @@ const terminateTree = (signal) => {
 process.on("SIGINT", () => {
   sigintCount += 1;
   if (isWin) {
-    // On Windows, Ctrl+C is already delivered to all processes in the console
-    // group (including python -m tns). Calling child.kill("SIGINT") on Windows
-    // invokes TerminateProcess and leaves multiprocessing/ffmpeg children
-    // orphaned holding tns.log. Let the first Ctrl+C trigger graceful shutdown;
-    // force-kill the entire tree on a second Ctrl+C.
+    // On Windows, child.kill("SIGINT") is TerminateProcess (orphans children).
+    // Console CTRL_C_EVENT should reach python for a graceful tns.shutdown();
+    // always schedule taskkill /T so a single Ctrl+C still fully stops TNS
+    // if shutdown hangs or the signal never reached python.
     if (sigintCount === 1) {
       console.log(
-        "\n[tns] Stopping TNS Surveillance gracefully (press Ctrl+C again to force stop)...",
+        "\n[tns] Stopping TNS Surveillance (force-kill in 5s if needed; Ctrl+C again to force now)...",
       );
+      clearForceKillTimer();
+      forceKillTimer = setTimeout(() => {
+        forceKillTimer = null;
+        if (child.exitCode === null && !child.killed) {
+          console.log(
+            "[tns] Grace period elapsed — force-stopping process tree...",
+          );
+          terminateTree("SIGKILL");
+        }
+      }, FORCE_KILL_GRACE_MS);
       return;
     }
+    clearForceKillTimer();
+    console.log("\n[tns] Force-stopping process tree...");
     terminateTree("SIGKILL");
     return;
   }
   terminateTree("SIGINT");
 });
 
-process.on("SIGTERM", () => terminateTree("SIGTERM"));
+process.on("SIGTERM", () => {
+  clearForceKillTimer();
+  terminateTree("SIGTERM");
+});
+
+// Last-chance cleanup if the Node supervisor exits while python is still up
+// (e.g. terminal closed without a clean child exit).
+process.on("exit", () => {
+  clearForceKillTimer();
+  terminateTree("SIGKILL");
+});
 
 child.on("exit", (code, signal) => {
+  clearForceKillTimer();
   if (signal) {
     process.kill(process.pid, signal);
     return;

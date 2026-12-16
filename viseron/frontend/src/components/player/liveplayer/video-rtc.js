@@ -35,8 +35,8 @@ export const MSE_LIVE_CATCHUP_TARGET_SEC = 0.6;
 export const MSE_MAX_QUEUE_BYTES = 8 * 1024 * 1024;
 export const MSE_COALESCE_LIMIT_BYTES = 1024 * 1024;
 export const LIVE_WATCHDOG_INTERVAL_MS = 3000;
-export const LIVE_STALL_RECOVERY_MS = 12000;
-export const LIVE_FEED_TIMEOUT_MS = 15000;
+export const LIVE_STALL_RECOVERY_MS = 4000;
+export const LIVE_FEED_TIMEOUT_MS = 8000;
 export const RECONNECT_MIN_DELAY_MS = 2000;
 export const RECONNECT_MAX_DELAY_MS = 15000;
 
@@ -151,13 +151,16 @@ export function computeMseTrimRange(
   const keepSec = force ? 1.0 : MSE_KEEP_BUFFER_SEC;
   const minEvictSec = force ? 0.25 : 1.0;
   const playheadMargin = force ? 0.2 : 1.0;
-  const safeEnd = Math.min(end - keepSec, currentTime - playheadMargin);
+  // Force/quota path may trim past a lagged playhead so recovery can proceed.
+  const safeEnd = force
+    ? end - keepSec
+    : Math.min(end - keepSec, currentTime - playheadMargin);
 
   if (safeEnd > start0 + minEvictSec) {
     return {
       removeStart: start0,
       removeEnd: safeEnd,
-      seekRangeStart: safeEnd,
+      seekRangeStart: Math.min(safeEnd, Math.max(currentTime - playheadMargin, start0)),
     };
   }
   return null;
@@ -322,6 +325,8 @@ export class VideoRTC extends HTMLElement {
     this._lastVideoTime = -1;
     this._recovering = false;
     this._reconnectAttempts = 0;
+    /** Consecutive no-frame recoveries; after threshold force MJPEG (no H.264 HW). */
+    this._noFrameRecoveries = 0;
 
     /**
      * [internal] Handler for receiving Binary from WebSocket.
@@ -505,20 +510,22 @@ export class VideoRTC extends HTMLElement {
     this._lastVideoTime = this.video ? this.video.currentTime : -1;
 
     this._watchdogTID = setInterval(() => {
-      if (
-        !this.isConnected ||
-        !this.video ||
-        this._recovering ||
-        (typeof document !== "undefined" && document.hidden) ||
-        this.video.paused
-      ) {
+      if (!this.isConnected || !this.video || this._recovering) {
+        return;
+      }
+      if (typeof document !== "undefined" && document.hidden) {
         this._lastVideoProgressTS = Date.now();
         return;
       }
 
+      // Paused-but-should-play tiles used to skip stall recovery forever.
+      if (this.video.paused) {
+        this.play();
+      }
+
       const currentNow = Date.now();
 
-      // If WebSocket is open in MSE/MP4/MJPEG mode and no packets arrived for 15s
+      // If WebSocket is open and no media packets arrived recently
       if (
         this.wsState === WebSocket.OPEN &&
         this._lastMediaTS > 0 &&
@@ -542,8 +549,37 @@ export class VideoRTC extends HTMLElement {
 
       const streamActive =
         this.wsState === WebSocket.OPEN || this.pcState === WebSocket.OPEN;
-      if (!streamActive || this.video.readyState < 2) {
+
+      // Packets can keep arriving while the decoder never reaches HAVE_CURRENT_DATA
+      // (HW decoder ceiling / missing keyframe). Old logic reset the stall clock and
+      // never recovered, leaving tiles on Loading forever.
+      if (streamActive && this.video.readyState < 2) {
+        if (
+          this.connectTS > 0 &&
+          currentNow - this.connectTS > LIVE_FEED_TIMEOUT_MS
+        ) {
+          this._noFrameRecoveries = (this._noFrameRecoveries || 0) + 1;
+          this._recoverStream("no-frame");
+        }
+        return;
+      }
+
+      // First decoded frame — reset the no-frame streak
+      if (this._noFrameRecoveries) {
+        this._noFrameRecoveries = 0;
+      }
+
+      if (!streamActive) {
         this._lastVideoProgressTS = currentNow;
+        return;
+      }
+
+      // Still paused after play() attempt — treat as stall candidate
+      if (this.video.paused) {
+        const pausedForMs = currentNow - this._lastVideoProgressTS;
+        if (pausedForMs > LIVE_STALL_RECOVERY_MS) {
+          this._recoverStream("paused-stall");
+        }
         return;
       }
 
@@ -579,6 +615,9 @@ export class VideoRTC extends HTMLElement {
     }
     this._recovering = true;
     console.debug("VideoRTC: recovering stream due to", reason);
+    this.dispatchEvent(
+      new CustomEvent("recovering", { detail: { reason: String(reason || "") } }),
+    );
     if (this.reconnectTID) {
       clearTimeout(this.reconnectTID);
       this.reconnectTID = 0;
@@ -959,14 +998,52 @@ export class VideoRTC extends HTMLElement {
     const queue = [];
     let queuedBytes = 0;
     let lastTrimTs = Date.now();
+    /** @type {SourceBuffer | null} */
+    let sb = null;
 
     this._mseCleanup = () => {
       mseActive = false;
       queue.length = 0;
       queuedBytes = 0;
+      this._mseJumpToLive = null;
+      try {
+        if (sb && ms && ms.readyState === "open") {
+          try {
+            if (sb.updating) {
+              sb.abort();
+            }
+          } catch (err) {
+            // ignore abort races during teardown
+          }
+          try {
+            ms.removeSourceBuffer(sb);
+          } catch (err) {
+            // ignore already-removed SourceBuffer
+          }
+          try {
+            if (ms.readyState === "open") {
+              ms.endOfStream();
+            }
+          } catch (err) {
+            // ignore endOfStream races
+          }
+        }
+      } catch (err) {
+        // ignore MediaSource teardown errors
+      }
+      sb = null;
       if (objectUrl) {
         URL.revokeObjectURL(objectUrl);
         objectUrl = "";
+      }
+      if (this.video) {
+        try {
+          this.video.removeAttribute("src");
+          this.video.srcObject = null;
+          this.video.load();
+        } catch (err) {
+          // ignore video element reset errors
+        }
       }
     };
 
@@ -975,7 +1052,6 @@ export class VideoRTC extends HTMLElement {
 
       this.mseCodecs = msg.value;
 
-      let sb;
       try {
         sb = ms.addSourceBuffer(msg.value);
         sb.mode = "segments"; // segments or sequence

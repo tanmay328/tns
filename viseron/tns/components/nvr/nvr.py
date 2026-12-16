@@ -961,16 +961,19 @@ class NVR(AbstractNVR):
                     self._return_to_view_first_idle()
 
     def _continuous_event_coalescing_enabled(self) -> bool:
-        """Return True when continuous recording uses virtual event timeline tags."""
+        """Return True when continuous recording merges nearby event windows.
+
+        Coalescing still applies when ``create_event_clip`` is on so each
+        concatenated MP4 under ``event_clips/`` covers a longer motion window
+        instead of one tiny file per flicker.
+        """
         camera_config = getattr(self._camera, "config", None)
         if not isinstance(camera_config, dict):
             return False
         recorder_cfg = camera_config.get(CONFIG_RECORDER, {})
         if not isinstance(recorder_cfg, dict):
             return False
-        return bool(recorder_cfg.get(CONFIG_CONTINUOUS_RECORDING)) and not bool(
-            recorder_cfg.get(CONFIG_CREATE_EVENT_CLIP)
-        )
+        return bool(recorder_cfg.get(CONFIG_CONTINUOUS_RECORDING))
 
     def start_recorder(
         self, shared_frame: SharedFrame | None, trigger_type: TriggerTypes

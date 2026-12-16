@@ -9,6 +9,7 @@ import subprocess as sp
 import threading
 from dataclasses import dataclass
 from functools import cache
+from time import sleep
 from typing import TYPE_CHECKING, Any
 
 from tns.components.go2rtc.const import COMPONENT as GO2RTC_COMPONENT
@@ -888,7 +889,11 @@ class Stream:
     def _resolve_go2rtc_restream_url(
         self, stream_config: dict[str, Any], *, is_substream: bool = False
     ) -> str | None:
-        """Return local go2rtc RTSP restream URL when available for this stream."""
+        """Return local go2rtc RTSP restream URL when available for this stream.
+
+        Retries briefly so FFmpeg started during go2rtc boot does not fall back
+        to a direct NVR URL (which doubles RTSP sessions alongside Live).
+        """
         if stream_config.get(CONFIG_STREAM_FORMAT) != "rtsp":
             return None
         vis = self._vis or getattr(self._camera, "_vis", None)
@@ -904,32 +909,57 @@ class Stream:
             if is_substream
             else self._camera_identifier
         )
-        restream_url = getter(stream_name)
-        if isinstance(restream_url, str) and restream_url:
-            self._logger.debug(
+        restream_url: str | None = None
+        # Only poll while go2rtc is still starting; avoid delaying when the
+        # stream key is simply missing from config.
+        go2rtc_ready = bool(getattr(go2rtc, "is_running", False))
+        attempts = 1 if go2rtc_ready else 6
+        for attempt in range(attempts):
+            candidate = getter(stream_name)
+            if isinstance(candidate, str) and candidate:
+                restream_url = candidate
+                break
+            if attempt + 1 < attempts:
+                sleep(0.25)
+        if restream_url:
+            self._logger.info(
                 "Using local go2rtc RTSP restream for %s: %s",
                 stream_name,
                 restream_url,
             )
             return restream_url
+        self._logger.warning(
+            "go2rtc restream unavailable for %s; falling back to direct camera URL "
+            "(may open an extra NVR RTSP session)",
+            stream_name,
+        )
         return None
 
     def build_segment_command(self) -> list[str]:
-        """Return command for writing segments only from main stream.
+        """Return command for writing continuous segments.
 
-        Only used when a substream is configured.
+        Segments always record from the **mainstream** (via go2rtc restream when
+        available), matching stock Viseron and keeping HD Stream Copy recordings.
+        Substream remains for Live SD grids and motion/frame analysis only.
         """
         if self._config[CONFIG_RAW_COMMAND]:
             return self._config[CONFIG_RAW_COMMAND].split(" ")
 
-        main_url = (
-            self._resolve_go2rtc_restream_url(self._config, is_substream=False)
+        seg_config = self._config
+        seg_codec = self._mainstream.codec
+        seg_url = (
+            self._resolve_go2rtc_restream_url(seg_config, is_substream=False)
             or self._mainstream.url
         )
+        self._logger.info(
+            "Continuous segments for %s use mainstream: %s",
+            self._camera_identifier,
+            seg_url,
+        )
         stream_input_command = self.stream_command(
-            self._config,
-            self._mainstream.codec,
-            main_url,
+            seg_config,
+            seg_codec,
+            seg_url,
             for_frame_reader=False,
             allow_skip_keyframes=False,
         )

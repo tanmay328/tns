@@ -1,0 +1,276 @@
+import { Add, Camera, ChevronLeft, ChevronRight } from "@carbon/icons-react";
+import {
+  Box,
+  IconButton,
+  Stack,
+  Tooltip,
+  Typography,
+} from "@mui/material";
+import { useTheme } from "@mui/material/styles";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+
+import * as types from "lib/types";
+
+interface SurveillanceGridMatrixProps {
+  slotCount: number; // 4, 8, 16, 32, 48, 64
+  cameras: types.CamerasOrFailedCameras;
+  renderPlayer: (
+    camera: types.Camera | types.FailedCamera,
+    playerRef: React.RefObject<any>
+  ) => React.ReactElement;
+  onAddCamera: () => void;
+}
+
+const MATRIX_LAYOUT_SPECS: Record<
+  number,
+  { cols: number; rows: number; minHeight: number }
+> = {
+  4: { cols: 2, rows: 2, minHeight: 180 },
+  8: { cols: 4, rows: 2, minHeight: 150 },
+  16: { cols: 4, rows: 4, minHeight: 130 },
+  32: { cols: 8, rows: 4, minHeight: 110 },
+  48: { cols: 8, rows: 6, minHeight: 95 },
+  64: { cols: 8, rows: 8, minHeight: 85 },
+};
+
+const MatrixSlotItem = memo(function MatrixSlotItem({
+  slotIndex,
+  camera,
+  renderPlayer,
+  onAddCamera,
+}: {
+  slotIndex: number;
+  camera?: types.Camera | types.FailedCamera;
+  renderPlayer: (
+    camera: types.Camera | types.FailedCamera,
+    playerRef: React.RefObject<any>
+  ) => React.ReactElement;
+  onAddCamera: () => void;
+}) {
+  const theme = useTheme();
+  const playerRef = useRef<any>(null);
+  const isDark = theme.palette.mode === "dark";
+
+  if (camera) {
+    return (
+      <Box
+        sx={{
+          position: "relative",
+          width: "100%",
+          height: "100%",
+          minHeight: 0,
+          minWidth: 0,
+          overflow: "hidden",
+          backgroundColor: "#000000",
+          border: `1px solid ${isDark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.1)"}`,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          "& > *": {
+            width: "100%",
+            height: "100%",
+            objectFit: "contain",
+          },
+        }}
+      >
+        {renderPlayer(camera, playerRef)}
+      </Box>
+    );
+  }
+
+  return (
+    <Box
+      onClick={onAddCamera}
+      sx={{
+        position: "relative",
+        width: "100%",
+        height: "100%",
+        minHeight: 80,
+        backgroundColor: isDark ? "rgba(15, 23, 42, 0.45)" : "rgba(241, 245, 249, 0.6)",
+        border: `1px dashed ${isDark ? "rgba(255,255,255,0.12)" : "rgba(0,0,0,0.15)"}`,
+        display: "flex",
+        flexDirection: "column",
+        alignItems: "center",
+        justifyContent: "center",
+        p: 1,
+        cursor: "pointer",
+        transition: "all 0.15s ease",
+        "&:hover": {
+          borderColor: theme.palette.primary.main,
+          backgroundColor: isDark ? "rgba(2, 132, 199, 0.08)" : "rgba(2, 132, 199, 0.04)",
+        },
+      }}
+    >
+      {/* Corner slot label */}
+      <Typography
+        variant="caption"
+        sx={{
+          position: "absolute",
+          top: 4,
+          left: 6,
+          fontSize: 10,
+          fontWeight: 700,
+          color: "text.secondary",
+          opacity: 0.7,
+          letterSpacing: 0.5,
+          userSelect: "none",
+        }}
+      >
+        CAM {String(slotIndex + 1).padStart(2, "0")}
+      </Typography>
+
+      {/* Small corner add camera button */}
+      <Tooltip title="Add Camera to this Slot">
+        <IconButton
+          size="small"
+          onClick={(e) => {
+            e.stopPropagation();
+            onAddCamera();
+          }}
+          sx={{
+            position: "absolute",
+            top: 2,
+            right: 2,
+            p: 0.5,
+            color: "primary.main",
+            "&:hover": {
+              backgroundColor: "action.hover",
+            },
+          }}
+        >
+          <Add size={16} />
+        </IconButton>
+      </Tooltip>
+
+      <Camera size={22} style={{ opacity: 0.35, marginBottom: 4 }} />
+      <Typography
+        variant="caption"
+        sx={{
+          color: "text.secondary",
+          fontSize: 11,
+          fontWeight: 500,
+          userSelect: "none",
+        }}
+      >
+        Empty Slot
+      </Typography>
+    </Box>
+  );
+});
+
+export const SurveillanceGridMatrix = memo(({
+  slotCount,
+  cameras,
+  renderPlayer,
+  onAddCamera,
+}: SurveillanceGridMatrixProps) => {
+  const spec = MATRIX_LAYOUT_SPECS[slotCount] || MATRIX_LAYOUT_SPECS[4];
+  const [page, setPage] = useState(0);
+
+  // Map existing cameras to slots with pagination for 500+ camera scale
+  const cameraList = useMemo(() => Object.values(cameras), [cameras]);
+  const totalPages = Math.max(1, Math.ceil(cameraList.length / slotCount));
+
+  useEffect(() => {
+    if (page >= totalPages) {
+      setPage(Math.max(0, totalPages - 1));
+    }
+  }, [page, totalPages]);
+
+  const safePage = Math.min(page, totalPages - 1);
+  const startIndex = safePage * slotCount;
+
+  const slots = useMemo(() => {
+    const items = [];
+    for (let i = 0; i < slotCount; i++) {
+      const globalIndex = startIndex + i;
+      items.push({
+        slotIndex: globalIndex,
+        camera: cameraList[globalIndex] || undefined,
+      });
+    }
+    return items;
+  }, [slotCount, startIndex, cameraList]);
+
+  return (
+    <Box
+      sx={{
+        width: "100%",
+        height: "100%",
+        display: "flex",
+        flexDirection: "column",
+        overflow: "hidden",
+      }}
+    >
+      <Box
+        sx={{
+          width: "100%",
+          flex: 1,
+          minHeight: 0,
+          display: "grid",
+          gridTemplateColumns: {
+            xs: "repeat(1, 1fr)",
+            sm: slotCount > 4 ? `repeat(${Math.min(2, spec.cols)}, 1fr)` : `repeat(${spec.cols}, 1fr)`,
+            md: `repeat(${spec.cols}, 1fr)`,
+          },
+          gridTemplateRows: {
+            xs: `repeat(${slotCount}, minmax(160px, 1fr))`,
+            md: `repeat(${spec.rows}, 1fr)`,
+          },
+          gap: 0.5,
+          p: 0.5,
+          boxSizing: "border-box",
+          overflowY: slotCount > 16 ? "auto" : "hidden",
+          maxHeight: "100%",
+        }}
+      >
+        {slots.map((item) => (
+          <MatrixSlotItem
+            key={`slot-${item.slotIndex}`}
+            slotIndex={item.slotIndex}
+            camera={item.camera}
+            renderPlayer={renderPlayer}
+            onAddCamera={onAddCamera}
+          />
+        ))}
+      </Box>
+
+      {totalPages > 1 && (
+        <Stack
+          direction="row"
+          alignItems="center"
+          justifyContent="center"
+          spacing={1.5}
+          sx={{
+            py: 0.5,
+            px: 2,
+            borderTop: "1px solid",
+            borderColor: "divider",
+            bgcolor: "background.paper",
+            flexShrink: 0,
+          }}
+        >
+          <IconButton
+            size="small"
+            disabled={safePage === 0}
+            onClick={() => setPage((p) => Math.max(0, p - 1))}
+            aria-label="Previous camera page"
+          >
+            <ChevronLeft size={16} />
+          </IconButton>
+          <Typography variant="caption" sx={{ fontWeight: 700 }}>
+            Page {safePage + 1} of {totalPages} ({cameraList.length} cameras)
+          </Typography>
+          <IconButton
+            size="small"
+            disabled={safePage >= totalPages - 1}
+            onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+            aria-label="Next camera page"
+          >
+            <ChevronRight size={16} />
+          </IconButton>
+        </Stack>
+      )}
+    </Box>
+  );
+});

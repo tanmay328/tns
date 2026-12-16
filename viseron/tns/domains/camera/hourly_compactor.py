@@ -14,6 +14,7 @@ import logging
 import os
 import re
 import subprocess as sp
+import threading
 from typing import TYPE_CHECKING
 import uuid
 
@@ -41,6 +42,9 @@ LOGGER = logging.getLogger(__name__)
 HOURLY_FILENAME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}_\d{2}-00\.mp4$")
 INIT_SEGMENT_FILENAME = "init.mp4"
 FFMPEG_COMPACT_TIMEOUT = 600
+# Serialize hourly FFmpeg merges with continuous-segment deletes so Windows
+# does not hit WinError 32 on .chunks files held open by concat/HLS demuxers.
+SEGMENT_FILE_LOCK = threading.Lock()
 
 
 def _resolve_utc_offset(utc_offset: datetime.timedelta | None) -> datetime.timedelta:
@@ -491,70 +495,75 @@ def compact_completed_hours(
         tmp_path = os.path.join(target_dir, f".{target_filename}.tmp")
 
         os.makedirs(target_dir, exist_ok=True)
-        if not _merge_bucket_to_tmp(
-            existing_rows, target_dir, segments_folder, target_filename, tmp_path
-        ):
-            LOGGER.warning(
-                "Skipping hourly compaction for %s %s %02d:00; originals preserved",
+        with SEGMENT_FILE_LOCK:
+            if not _merge_bucket_to_tmp(
+                existing_rows, target_dir, segments_folder, target_filename, tmp_path
+            ):
+                LOGGER.warning(
+                    "Skipping hourly compaction for %s %s %02d:00; originals preserved",
+                    camera_identifier,
+                    date_str,
+                    hour,
+                )
+                continue
+
+            earliest_orig_ctime, total_duration = _bucket_start_and_duration(
+                existing_rows
+            )
+            if temporary_files_meta is not None:
+                temporary_files_meta[target_path] = FilesMeta(
+                    orig_ctime=earliest_orig_ctime,
+                    duration=total_duration,
+                )
+
+            try:
+                os.replace(tmp_path, target_path)
+                file_size = os.path.getsize(target_path)
+            except OSError as err:
+                LOGGER.error(
+                    "Failed staging compacted hourly recording %s: %s",
+                    target_path,
+                    err,
+                )
+                _safe_unlink(tmp_path)
+                if temporary_files_meta is not None:
+                    temporary_files_meta.pop(target_path, None)
+                continue
+
+            _commit_compacted_row(
+                get_session,
+                bucket_rows=bucket_rows,
+                first_row=first_row,
+                camera_identifier=camera_identifier,
+                target_dir=target_dir,
+                target_filename=target_filename,
+                target_path=target_path,
+                file_size=file_size,
+                earliest_orig_ctime=earliest_orig_ctime,
+                total_duration=total_duration,
+            )
+
+            norm_target = os.path.normcase(os.path.normpath(target_path))
+            removed_paths: set[str] = set()
+            for row in bucket_rows:
+                norm_path = os.path.normcase(os.path.normpath(row.path))
+                if norm_path == norm_target or norm_path in removed_paths:
+                    continue
+                removed_paths.add(norm_path)
+                if _safe_unlink(row.path):
+                    files_removed += 1
+
+            hours_compacted += 1
+            segments_merged += len(existing_rows)
+            LOGGER.info(
+                "Compacted %s %s %02d:00: merged %d segments into %s (%d bytes)",
                 camera_identifier,
                 date_str,
                 hour,
+                len(existing_rows),
+                target_filename,
+                file_size,
             )
-            continue
-
-        earliest_orig_ctime, total_duration = _bucket_start_and_duration(existing_rows)
-        if temporary_files_meta is not None:
-            temporary_files_meta[target_path] = FilesMeta(
-                orig_ctime=earliest_orig_ctime,
-                duration=total_duration,
-            )
-
-        try:
-            os.replace(tmp_path, target_path)
-            file_size = os.path.getsize(target_path)
-        except OSError as err:
-            LOGGER.error(
-                "Failed staging compacted hourly recording %s: %s", target_path, err
-            )
-            _safe_unlink(tmp_path)
-            if temporary_files_meta is not None:
-                temporary_files_meta.pop(target_path, None)
-            continue
-
-        _commit_compacted_row(
-            get_session,
-            bucket_rows=bucket_rows,
-            first_row=first_row,
-            camera_identifier=camera_identifier,
-            target_dir=target_dir,
-            target_filename=target_filename,
-            target_path=target_path,
-            file_size=file_size,
-            earliest_orig_ctime=earliest_orig_ctime,
-            total_duration=total_duration,
-        )
-
-        norm_target = os.path.normcase(os.path.normpath(target_path))
-        removed_paths: set[str] = set()
-        for row in bucket_rows:
-            norm_path = os.path.normcase(os.path.normpath(row.path))
-            if norm_path == norm_target or norm_path in removed_paths:
-                continue
-            removed_paths.add(norm_path)
-            if _safe_unlink(row.path):
-                files_removed += 1
-
-        hours_compacted += 1
-        segments_merged += len(existing_rows)
-        LOGGER.info(
-            "Compacted %s %s %02d:00: merged %d segments into %s (%d bytes)",
-            camera_identifier,
-            date_str,
-            hour,
-            len(existing_rows),
-            target_filename,
-            file_size,
-        )
 
     return {
         "hours_compacted": hours_compacted,

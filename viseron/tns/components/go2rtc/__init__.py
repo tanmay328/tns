@@ -280,12 +280,23 @@ class Go2RTC:
         self._wait_for_ready(proc)
 
     def configured_cameras(self) -> list[str]:
-        """Return a list of configured cameras."""
+        """Return a list of configured cameras.
+
+        During shutdown (or when go2rtc is already dead) skip the HTTP call so
+        Ctrl+C does not spam ConnectionRefused ERROR tracebacks while the UI
+        still polls ``/api/v1/camera/...``.
+        """
+        with self._lock:
+            stopping = self._stopping
+            proc = self._process
+        if stopping or proc is None or proc.poll() is not None:
+            return []
+
         try:
-            response = requests.get(f"{GO2RTC_API_URL}/api/streams", timeout=5)
+            response = requests.get(f"{GO2RTC_API_URL}/api/streams", timeout=2)
             response.raise_for_status()
-        except requests.RequestException:
-            LOGGER.exception("Failed to fetch cameras from go2rtc")
+        except requests.RequestException as err:
+            LOGGER.warning("Failed to fetch cameras from go2rtc: %s", err)
             return []
 
         cameras = response.json()

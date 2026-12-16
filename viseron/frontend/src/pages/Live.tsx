@@ -702,12 +702,14 @@ const CameraPlayer = memo(
     camera,
     playerRef,
     preferredTier = "main",
+    totalTiles = 1,
     connectDelayMs = 0,
     streamMode,
   }: {
     camera: types.Camera | types.FailedCamera;
     playerRef: React.RefObject<VideoRTC | null>;
     preferredTier?: LiveStreamTier;
+    totalTiles?: number;
     connectDelayMs?: number;
     streamMode?: string;
   }) => {
@@ -884,6 +886,7 @@ const CameraPlayer = memo(
           subSrc={subStreamSrc}
           preferredTier={preferredTier}
           streamQualityMode={streamQualityMode}
+          totalTiles={totalTiles}
           showTierBadge
           connectDelayMs={connectDelayMs}
           streamMode={streamMode}
@@ -946,12 +949,14 @@ export function PlayerCard({
       const streamMode = resolveLiveStreamMode({
         totalTiles,
         isFullscreen: false,
+        slotIndex,
       });
       return (
         <CameraPlayer
           camera={camera}
           playerRef={playerRef}
           preferredTier={preferredTier}
+          totalTiles={totalTiles}
           connectDelayMs={connectDelayMs}
           streamMode={streamMode}
         />
@@ -1084,7 +1089,8 @@ const STREAM_QUALITY_PRESETS: ReadonlyArray<{
   {
     value: "main",
     label: "HD",
-    tooltip: "Main Stream (HD): Full resolution on all tiles",
+    tooltip:
+      "Main Stream (HD): Full resolution on all tiles — available in 1–4 view or fullscreen",
   },
   {
     value: "sub",
@@ -1121,6 +1127,22 @@ function Live() {
     () => filterCamerasBySource(cameras.data, sourceFilter),
     [cameras.data, sourceFilter],
   );
+  const toolbarSlotCount = getNumericGridSlotCount(currentLayout);
+  const toolbarVisibleCount = useMemo(
+    () => Object.keys(sourceFilteredCameras).length,
+    [sourceFilteredCameras],
+  );
+  const multiGridActive =
+    (toolbarSlotCount !== null
+      ? Math.min(toolbarSlotCount, toolbarVisibleCount)
+      : toolbarVisibleCount) > 4;
+
+  // HD is not usable on 8–64 grids; snap back to AUTO so tiles stay on SD.
+  useEffect(() => {
+    if (multiGridActive && globalStreamQuality === "main") {
+      setGlobalStreamQuality("auto");
+    }
+  }, [multiGridActive, globalStreamQuality, setGlobalStreamQuality]);
   const containerRef = useRef<HTMLDivElement>(null);
   const [cameraDialogOpen, setCameraDialogOpen] = useState(false);
   const [gridLayoutDialogOpen, setGridLayoutDialogOpen] = useState(false);
@@ -1277,16 +1299,25 @@ function Live() {
                 }}
                 aria-label="Live stream quality mode"
               >
-                {STREAM_QUALITY_PRESETS.map((preset) => (
-                  <ToggleButton
-                    key={preset.value}
-                    value={preset.value}
-                    title={preset.tooltip}
-                    sx={{ px: 1, py: 0.25, fontSize: "0.75rem" }}
-                  >
-                    {preset.label}
-                  </ToggleButton>
-                ))}
+                {STREAM_QUALITY_PRESETS.map((preset) => {
+                  const hdDisabled =
+                    preset.value === "main" && multiGridActive;
+                  return (
+                    <ToggleButton
+                      key={preset.value}
+                      value={preset.value}
+                      disabled={hdDisabled}
+                      title={
+                        hdDisabled
+                          ? "HD available in 1–4 view or fullscreen"
+                          : preset.tooltip
+                      }
+                      sx={{ px: 1, py: 0.25, fontSize: "0.75rem" }}
+                    >
+                      {preset.label}
+                    </ToggleButton>
+                  );
+                })}
               </ToggleButtonGroup>
             </Stack>
 

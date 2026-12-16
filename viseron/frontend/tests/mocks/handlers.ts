@@ -119,27 +119,28 @@ const MOCK_RECORDING_FORMATS: RecordingFormatOption[] = [
     id: "copy",
     label: "Stream Copy (Original)",
     description:
-      "Save the camera stream directly with zero re-encoding CPU overhead.",
+      "Recommended: remux the main (HD) camera stream with zero re-encoding. Does not change resolution. Live multi-grid stays on the SD substream.",
     codec: null,
   },
   {
     id: "mp4",
     label: "MP4 (H.264)",
     description:
-      "Re-encode recordings to H.264 MP4 for maximum browser compatibility.",
+      "Re-encode the main stream to H.264 MP4 for browser compatibility. Same resolution as the main stream; higher CPU than Stream Copy.",
     codec: "libx264",
   },
   {
     id: "h265",
     label: "H.265 (HEVC)",
-    description: "Re-encode recordings to H.265/HEVC for smaller file sizes.",
+    description:
+      "Re-encode the main stream to H.265/HEVC for smaller files. Same resolution as the main stream; higher CPU than Stream Copy.",
     codec: "libx265",
   },
   {
     id: "h265_plus",
     label: "H.265+ (High Compression)",
     description:
-      "Long-GOP H.265/HEVC compression tuned for maximum storage savings.",
+      "Long-GOP H.265 re-encode of the main stream for maximum storage savings. Same resolution as the main stream; highest CPU cost.",
     codec: "libx265",
   },
 ];

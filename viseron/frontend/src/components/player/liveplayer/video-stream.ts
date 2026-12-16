@@ -23,6 +23,8 @@ class VideoStream extends VideoRTC {
 
   oninit(): void {
     console.debug("stream.oninit");
+    // Must run before super.oninit() registers the visibilitychange handler.
+    this.visibilityCheck = false;
     super.oninit();
     this.dispatchEvent(new CustomEvent("init"));
   }
@@ -39,6 +41,11 @@ class VideoStream extends VideoRTC {
     console.debug("stream.ondisconnect");
     super.ondisconnect();
     this.dispatchEvent(new CustomEvent("disconnect"));
+  }
+
+  _recoverStream(reason: string): void {
+    this.status = "Reconnecting";
+    super._recoverStream(reason);
   }
 
   onopen(): any {

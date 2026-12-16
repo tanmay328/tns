@@ -1,0 +1,402 @@
+"""Discord webhook notifications."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+from threading import Lock
+from typing import TYPE_CHECKING
+
+import aiofiles.os
+import requests
+
+from tns.const import TNS_SIGNAL_SHUTDOWN
+from tns.domains.camera.const import EVENT_RECORDER_COMPLETE, EVENT_RECORDER_START
+from tns.helpers.notifications import (
+    notifications_paused,
+    register_notification_cameras,
+    unregister_notification_cameras,
+)
+from tns.watchdog.thread_watchdog import RestartableThread
+
+from .config import DiscordCameraConfig, DiscordConfig, DiscordRoot
+from .const import COMPONENT, DEFAULT_DETECTION_LABELS
+
+if TYPE_CHECKING:
+    from pydantic import SecretStr
+
+    from tns import Event, TNS
+    from tns.domains.camera import AbstractCamera
+    from tns.domains.camera.recorder import EventRecorderData, Recording
+    from tns.domains.object_detector.detected_object import DetectedObject
+
+LOGGER = logging.getLogger(__name__)
+
+CONFIG_SCHEMA = DiscordRoot
+
+
+def setup(vis: TNS, config: DiscordRoot) -> bool:
+    """Set up the Discord component."""
+    vis.data[COMPONENT] = DiscordNotifier(vis, config.discord)
+    register_notification_cameras(vis, COMPONENT, config.discord.cameras)
+
+    return True
+
+
+def unload(vis: TNS) -> None:
+    """Unload the Discord component."""
+    notifier = vis.data.get(COMPONENT)
+    if notifier:
+        notifier.stop()
+        del vis.data[COMPONENT]
+    unregister_notification_cameras(vis, COMPONENT)
+
+
+class DiscordNotifier:
+    """Discord webhook notifier class.
+
+    This class sends notifications to a Discord webhook when an event occurs.
+    """
+
+    def __init__(self, vis: TNS, config: DiscordConfig) -> None:
+        self._vis = vis
+        self._config = config
+        self._webhook_url = config.webhook_url
+        self._loop = asyncio.new_event_loop()
+        self._stop_event = asyncio.Event()
+        self._active_recordings: dict[int, Recording] = {}
+        self._sent_recordings: set[int] = set()
+        self._lock = Lock()
+
+        # Register for recorder events for all configured cameras
+        self._event_listeners = []
+        for camera_identifier in config.cameras:
+            self._event_listeners.append(
+                self._vis.listen_event(
+                    EVENT_RECORDER_START.format(camera_identifier=camera_identifier),
+                    self._recorder_start_event,
+                )
+            )
+            self._event_listeners.append(
+                self._vis.listen_event(
+                    EVENT_RECORDER_COMPLETE.format(camera_identifier=camera_identifier),
+                    self._recorder_complete_event,
+                )
+            )
+
+        self._thread = RestartableThread(
+            name="DiscordNotifierThread", daemon=True, target=self.run_async
+        )
+        self._thread.start()
+        self._event_listeners.append(
+            vis.register_signal_handler(TNS_SIGNAL_SHUTDOWN, self.stop)
+        )
+
+    def _get_camera_config(self, camera_identifier: str) -> DiscordCameraConfig:
+        """Get camera-specific config, empty for a camera that is not configured."""
+        return self._config.cameras.get(camera_identifier, DiscordCameraConfig())
+
+    def _get_webhook_url(self, camera_identifier: str) -> SecretStr:
+        """Get webhook URL for a specific camera or global default."""
+        camera_config = self._get_camera_config(camera_identifier)
+        if camera_config.webhook_url is not None:
+            return camera_config.webhook_url
+        return self._webhook_url
+
+    def _get_effective_detection_labels(self, camera_identifier: str) -> list[str]:
+        """Return the list of allowed detection labels for a camera."""
+        camera_config = self._get_camera_config(camera_identifier)
+        # The deprecated keys are read from __dict__, as reading the attribute of a
+        # deprecated field emits a DeprecationWarning
+
+        # Camera-level deprecated key (comma-separated string)
+        camera_label_str: str | None = camera_config.__dict__["detection_label"]
+        if camera_label_str is not None:
+            return [lbl.strip() for lbl in camera_label_str.split(",") if lbl.strip()]
+
+        # Camera-level new key
+        if camera_config.detection_labels:
+            return camera_config.detection_labels
+
+        # Global deprecated key (comma-separated string)
+        global_label_str: str | None = self._config.__dict__["detection_label"]
+        if global_label_str:
+            return [lbl.strip() for lbl in global_label_str.split(",") if lbl.strip()]
+
+        # Global new key
+        if self._config.detection_labels:
+            return self._config.detection_labels
+
+        return DEFAULT_DETECTION_LABELS
+
+    def _matches_detection_label(
+        self, camera_identifier: str, objects: list[DetectedObject]
+    ) -> tuple[bool, str | None]:
+        """Return True if any detected object matches the configured labels."""
+        if not objects:
+            return True, None
+        allowed = self._get_effective_detection_labels(camera_identifier)
+        for obj in objects:
+            if obj.label in allowed:
+                return True, obj.label
+        return False, None
+
+    def _recorder_start_event(self, event_data: Event[EventRecorderData]) -> None:
+        """Handle recorder start event."""
+        camera = event_data.data.camera
+        recording = event_data.data.recording
+        if notifications_paused(self._vis, camera.identifier):
+            return
+
+        matches, label = self._matches_detection_label(
+            camera.identifier, recording.objects
+        )
+        if not matches:
+            return
+
+        # Always send a start notification with message
+        message = f"Recording started on {camera.identifier}"
+        if label:
+            message += f" - Detected {label}"
+
+        # Check if thumbnail should be included
+        camera_config = self._get_camera_config(camera.identifier)
+        send_thumbnail = (
+            camera_config.send_detection_thumbnail
+            if camera_config.send_detection_thumbnail is not None
+            else self._config.send_detection_thumbnail
+        )
+        thumbnail_path = recording.thumbnail_path
+
+        if (
+            send_thumbnail
+            and thumbnail_path is not None
+            and os.path.exists(thumbnail_path)
+        ):
+            # Send message with thumbnail
+            self._send_discord_file(
+                thumbnail_path, message, "thumbnail.jpg", camera.identifier
+            )
+        else:
+            # Send message only
+            self._send_discord_message(message, camera.identifier)
+
+    def _recorder_complete_event(self, event_data: Event[EventRecorderData]) -> None:
+        """Handle recorder complete event."""
+        if notifications_paused(self._vis, event_data.data.camera.identifier):
+            return
+        asyncio.run_coroutine_threadsafe(
+            self._async_recorder_complete_event(event_data), self._loop
+        )
+
+    async def _async_recorder_complete_event(
+        self, event_data: Event[EventRecorderData]
+    ) -> None:
+        """Send notifications to Discord webhook."""
+        camera: AbstractCamera = event_data.data.camera
+        recording = event_data.data.recording
+
+        matches, label = self._matches_detection_label(
+            camera.identifier, recording.objects
+        )
+        if not matches:
+            return
+
+        # Check if this recording has already been sent
+        with self._lock:
+            already_sent = recording.id in self._sent_recordings
+
+        camera_config = self._get_camera_config(camera.identifier)
+
+        # Check if video sending is enabled for this camera
+        send_video = (
+            camera_config.send_detection_video
+            if camera_config.send_detection_video is not None
+            else self._config.send_detection_video
+        )
+
+        # Get max video size for this camera
+        max_size_mb = (
+            camera_config.max_video_size_mb
+            if camera_config.max_video_size_mb is not None
+            else self._config.max_video_size_mb
+        )
+        max_size_bytes = max_size_mb * 1024 * 1024
+
+        # Prepare message
+        message = f"Recording completed for {camera.identifier}"
+        if label:
+            message += f" - Detected {label}"
+
+        # Check if we can send video
+        clip_path = recording.clip_path
+        can_send_video = (
+            not already_sent
+            and send_video
+            and clip_path is not None
+            and await aiofiles.os.path.exists(clip_path)
+        )
+
+        # If we can't send video, send a message with thumbnail
+        if not can_send_video:
+            # Send message
+            self._send_discord_message(message, camera.identifier)
+
+            # Send thumbnail if configured and available
+            send_thumbnail = (
+                camera_config.send_detection_thumbnail
+                if camera_config.send_detection_thumbnail is not None
+                else self._config.send_detection_thumbnail
+            )
+            thumbnail_path = recording.thumbnail_path
+            if (
+                send_thumbnail
+                and thumbnail_path is not None
+                and await aiofiles.os.path.exists(thumbnail_path)
+            ):
+                self._send_discord_file(
+                    thumbnail_path,
+                    f"Thumbnail for {camera.identifier}",
+                    "thumbnail.jpg",
+                    camera.identifier,
+                )
+        else:
+            # We can send video, check file size
+            assert clip_path is not None  # For type checking  # noqa: S101
+            file_size = await aiofiles.os.path.getsize(clip_path)
+
+            # Prepare caption for video
+            caption = f"Complete video from {camera.identifier}"
+            if label:
+                caption += f" - Detected {label}"
+
+            # If file is smaller than the limit, send the complete video
+            if file_size <= max_size_bytes:
+                LOGGER.info(
+                    f"Sending complete video file ({file_size / 1024 / 1024:.1f}MB)."
+                )
+                success = self._send_discord_file(
+                    clip_path,
+                    caption,
+                    f"{camera.identifier}_event_complete.mp4",
+                    camera.identifier,
+                )
+                if success:
+                    with self._lock:
+                        self._sent_recordings.add(recording.id)
+            else:
+                # Video is too large, send the first max_size_bytes
+                LOGGER.info(
+                    f"Video too large ({file_size / 1024 / 1024:.1f}MB), "
+                    f"sending first {max_size_mb}MB."
+                )
+                # Calculate approximate percentage of the video that is being sent
+                percentage = min(100, int((max_size_bytes / file_size) * 100))
+                success = self._send_discord_file_partial(
+                    clip_path,
+                    f"{caption} \r\n"
+                    f"Truncated to {max_size_mb}MB / {percentage}% of the original "
+                    f"video due to Discord file size limit.\r\n"
+                    f"Note: The video player may show the full duration, "
+                    f"but playback will stop early due to truncation.",
+                    f"{camera.identifier}_event_partial.mp4",
+                    max_size_bytes,
+                    camera.identifier,
+                )
+                if success:
+                    with self._lock:
+                        self._sent_recordings.add(recording.id)
+
+    def _send_discord_message(self, content: str, camera_identifier: str) -> bool:
+        """Send a text message to Discord webhook."""
+        webhook_url = (
+            self._get_webhook_url(camera_identifier)
+            if camera_identifier
+            else self._webhook_url
+        )
+        try:
+            response = requests.post(
+                webhook_url.get_secret_value(), json={"content": content}, timeout=30
+            )
+            response.raise_for_status()
+        except requests.RequestException as e:
+            LOGGER.error(f"Failed to send Discord message: {e}")
+            return False
+        return True
+
+    def _send_discord_file(
+        self, file_path: str, content: str, filename: str, camera_identifier: str
+    ) -> bool:
+        """Send a file to Discord webhook."""
+        webhook_url = (
+            self._get_webhook_url(camera_identifier)
+            if camera_identifier
+            else self._webhook_url
+        )
+        try:
+            with open(file_path, "rb") as file:
+                response = requests.post(
+                    webhook_url.get_secret_value(),
+                    files={"file": (filename, file)},
+                    data={"content": content},
+                    timeout=60,
+                )
+            response.raise_for_status()
+        except requests.RequestException as e:
+            LOGGER.error(f"Failed to send Discord file {file_path}: {e}")
+            return False
+        return True
+
+    def _send_discord_file_partial(
+        self,
+        file_path: str,
+        content: str,
+        filename: str,
+        max_bytes: int,
+        camera_identifier: str,
+    ) -> bool:
+        """Send a partial file to Discord webhook (first max_bytes only)."""
+        webhook_url = (
+            self._get_webhook_url(camera_identifier)
+            if camera_identifier
+            else self._webhook_url
+        )
+        try:
+            with open(file_path, "rb") as file:
+                file_data = file.read(max_bytes)
+
+            response = requests.post(
+                webhook_url.get_secret_value(),
+                files={"file": (filename, file_data)},
+                data={"content": content},
+                timeout=60,
+            )
+            response.raise_for_status()
+        except requests.RequestException as e:
+            LOGGER.error(f"Failed to send partial Discord file {file_path}: {e}")
+            return False
+        return True
+
+    async def _run_until_stopped(self) -> None:
+        """Run until stopped."""
+        while not self._stop_event.is_set():
+            await asyncio.sleep(1)
+
+    def run_async(self) -> None:
+        """Run DiscordNotifier in a new event loop."""
+        asyncio.set_event_loop(self._loop)
+        self._loop.run_until_complete(self._run_until_stopped())
+        self._loop.close()
+        LOGGER.debug("DiscordNotifier done")
+
+    def stop(self) -> None:
+        """Stop DiscordNotifier component."""
+        LOGGER.debug("Stopping DiscordNotifier")
+        for unsubscribe in self._event_listeners:
+            unsubscribe()
+        self._event_listeners.clear()
+        self._stop_event.set()
+        self._thread.stop()
+        self._thread.join()
+        LOGGER.debug("DiscordNotifier stopped")

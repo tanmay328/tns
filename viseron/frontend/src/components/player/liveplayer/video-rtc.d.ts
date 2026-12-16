@@ -55,7 +55,15 @@ export class VideoRTC extends HTMLElement {
 
   mode: string;
 
+  media: string;
+
   src: string;
+
+  /** When true (default), tear down the stream after the tab is hidden. */
+  visibilityCheck: boolean;
+
+  /** When true, never disconnect for visibility or DOM detach (avoid for Live). */
+  background: boolean;
 
   private _controls: boolean;
 
@@ -82,4 +90,6 @@ export class VideoRTC extends HTMLElement {
   onpcvideo(ev: Event): void;
 
   reconnect(): void;
+
+  _recoverStream(reason: string): void;
 }

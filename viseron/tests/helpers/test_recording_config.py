@@ -921,7 +921,8 @@ def test_recording_format_presets_detection_and_preservation(
     with open(cfg_path, "w", encoding="utf-8") as cfg_file:
         yaml_rt.dump(raw_cfg, cfg_file)
 
-    # 1. Switch to mp4 (must NOT force create_event_clip=True as a side effect).
+    # 1. Switch to mp4. Sample config has motion trigger on, so create_event_clip
+    # is forced True (event modes always write event_clips/).
     res_mp4 = update_recording_settings(
         fake_vis, cfg_path, {"recording_format": "mp4"}
     )
@@ -932,7 +933,7 @@ def test_recording_format_presets_detection_and_preservation(
     parsed_mp4 = YAML(typ="safe").load((tmp_path / "config.yaml").read_text())
     rec_mp4 = parsed_mp4["ffmpeg"]["camera"]["cam_1"]["recorder"]
     assert rec_mp4["codec"] == "libx264"
-    assert rec_mp4["create_event_clip"] is False
+    assert rec_mp4["create_event_clip"] is True
     assert rec_mp4["output_args"] == [
         "-movflags",
         "+faststart",
@@ -945,7 +946,7 @@ def test_recording_format_presets_detection_and_preservation(
     ]
 
     # 2. Switch to h265_plus -> old mp4 preset args stripped, user args preserved,
-    # and create_event_clip still remains False.
+    # and create_event_clip stays True under the active motion-trigger mode.
     res_h265p = update_recording_settings(
         fake_vis, cfg_path, {"recording_format": "h265_plus"}
     )
@@ -954,13 +955,13 @@ def test_recording_format_presets_detection_and_preservation(
     parsed_h265p = YAML(typ="safe").load((tmp_path / "config.yaml").read_text())
     rec_h265p = parsed_h265p["ffmpeg"]["camera"]["cam_1"]["recorder"]
     assert rec_h265p["codec"] == "libx265"
-    assert rec_h265p["create_event_clip"] is False
+    assert rec_h265p["create_event_clip"] is True
     assert "-pix_fmt" not in rec_h265p["output_args"]
     assert rec_h265p["output_args"][:2] == ["-movflags", "+faststart"]
     assert "-x265-params" in rec_h265p["output_args"]
 
-    # 3. Newly added camera inherits saved h265_plus codec/output_args without
-    # forcing create_event_clip=True.
+    # 3. Newly added camera inherits saved h265_plus codec/output_args and
+    # create_event_clip=True from the active motion-trigger defaults.
     new_cam_entry: dict = {}
     apply_recording_defaults_to_camera(
         vis=fake_vis,
@@ -970,7 +971,7 @@ def test_recording_format_presets_detection_and_preservation(
         enable_yolo=False,
     )
     assert new_cam_entry["recorder"]["codec"] == "libx265"
-    assert "create_event_clip" not in new_cam_entry["recorder"]
+    assert new_cam_entry["recorder"]["create_event_clip"] is True
     assert "-x265-params" in new_cam_entry["recorder"]["output_args"]
 
     # 3b. In continuous_only and off modes, choosing h265/mp4 must keep
@@ -1008,7 +1009,8 @@ def test_recording_format_presets_detection_and_preservation(
     assert res_off_mp4["settings"]["mode"] == "off"
     assert res_off_mp4["settings"]["recorder"]["create_event_clip"] is False
 
-    # Explicit create_event_clip=False is always respected with non-copy formats.
+    # Event-trigger modes always force create_event_clip=True even if payload
+    # sends False (disk event_clips must match UI recording count).
     res_no_clip = update_recording_settings(
         fake_vis,
         cfg_path,
@@ -1018,7 +1020,7 @@ def test_recording_format_presets_detection_and_preservation(
             "create_event_clip": False,
         },
     )
-    assert res_no_clip["settings"]["recorder"]["create_event_clip"] is False
+    assert res_no_clip["settings"]["recorder"]["create_event_clip"] is True
     assert (
         res_no_clip["settings"]["cameras"]["cam_1"]["recording_format"] == "h265_plus"
     )

@@ -437,19 +437,26 @@ describe("LivePlayer fullscreen and View-First snapshot upload", () => {
   it("computes grid stagger delays, multi-cam MSE mode, and local LAN host detection", () => {
     expect(computeGridConnectDelayMs(0, 4)).toBe(0);
     expect(computeGridConnectDelayMs(3, 16)).toBe(0);
-    expect(computeGridConnectDelayMs(4, 16)).toBe(200);
-    expect(computeGridConnectDelayMs(8, 16)).toBe(400);
-    expect(computeGridConnectDelayMs(15, 16)).toBe(600);
-    expect(computeGridConnectDelayMs(60, 64)).toBe(2000);
+    expect(computeGridConnectDelayMs(4, 16)).toBe(400);
+    expect(computeGridConnectDelayMs(8, 16)).toBe(800);
+    expect(computeGridConnectDelayMs(15, 16)).toBe(1200);
+    expect(computeGridConnectDelayMs(60, 64)).toBe(4000);
 
     expect(resolveLiveStreamMode({ totalTiles: 4, isFullscreen: false })).toBe(
-      "webrtc,mse,hls,mjpeg",
+      "webrtc,mse,hls",
     );
     expect(resolveLiveStreamMode({ totalTiles: 16, isFullscreen: false })).toBe(
-      "mse,hls,mjpeg",
+      "mse,hls",
     );
+    expect(
+      resolveLiveStreamMode({
+        totalTiles: 16,
+        isFullscreen: false,
+        slotIndex: 8,
+      }),
+    ).toBe("mse,hls");
     expect(resolveLiveStreamMode({ totalTiles: 16, isFullscreen: true })).toBe(
-      "webrtc,mse,hls,mjpeg",
+      "webrtc,mse,hls",
     );
 
     expect(isLocalOrPrivateHost("localhost")).toBe(true);
@@ -576,6 +583,13 @@ describe("LivePlayer fullscreen and View-First snapshot upload", () => {
       removeStart: 0,
       removeEnd: 5.0,
       seekRangeStart: 5.0,
+    });
+
+    // Force trim may proceed even when playhead lag blocked normal trim
+    expect(computeMseTrimRange(0, 20.0, 0.5, 0, now, true)).toEqual({
+      removeStart: 0,
+      removeEnd: 19.0,
+      seekRangeStart: 0.3,
     });
   });
 

@@ -76,7 +76,8 @@ RECORDING_FORMAT_PRESETS: dict[str, dict[str, Any]] = {
         "id": "copy",
         "label": "Stream Copy (Original)",
         "description": (
-            "Save the camera stream directly with zero re-encoding CPU overhead."
+            "Recommended: remux the main (HD) camera stream with zero re-encoding. "
+            "Does not change resolution. Live multi-grid stays on the SD substream."
         ),
         "codec": None,
         "output_args": [],
@@ -85,7 +86,8 @@ RECORDING_FORMAT_PRESETS: dict[str, dict[str, Any]] = {
         "id": "mp4",
         "label": "MP4 (H.264)",
         "description": (
-            "Re-encode recordings to H.264 MP4 for maximum browser compatibility."
+            "Re-encode the main stream to H.264 MP4 for browser compatibility. "
+            "Same resolution as the main stream; higher CPU than Stream Copy."
         ),
         "codec": "libx264",
         "output_args": ["-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p"],
@@ -93,7 +95,10 @@ RECORDING_FORMAT_PRESETS: dict[str, dict[str, Any]] = {
     "h265": {
         "id": "h265",
         "label": "H.265 (HEVC)",
-        "description": "Re-encode recordings to H.265/HEVC for smaller file sizes.",
+        "description": (
+            "Re-encode the main stream to H.265/HEVC for smaller files. "
+            "Same resolution as the main stream; higher CPU than Stream Copy."
+        ),
         "codec": "libx265",
         "output_args": ["-preset", "veryfast", "-crf", "26", "-tag:v", "hvc1"],
     },
@@ -101,7 +106,8 @@ RECORDING_FORMAT_PRESETS: dict[str, dict[str, Any]] = {
         "id": "h265_plus",
         "label": "H.265+ (High Compression)",
         "description": (
-            "Long-GOP H.265/HEVC compression tuned for maximum storage savings."
+            "Long-GOP H.265 re-encode of the main stream for maximum storage savings. "
+            "Same resolution as the main stream; highest CPU cost."
         ),
         "codec": "libx265",
         "output_args": [
@@ -141,7 +147,9 @@ RECORDING_MODES: tuple[dict[str, Any], ...] = (
     {
         "id": "motion_only",
         "label": "Motion Only",
-        "description": "Record video clips when pixel motion is detected.",
+        "description": (
+            "Record motion event MP4s under event_clips/ when pixel motion is detected."
+        ),
         "continuous_recording": False,
         "motion_trigger": True,
         "yolo_enabled": False,
@@ -159,7 +167,10 @@ RECORDING_MODES: tuple[dict[str, Any], ...] = (
     {
         "id": "continuous_motion",
         "label": "24/7 Continuous + Motion Events",
-        "description": "Record 24/7 footage and mark event clips on motion.",
+        "description": (
+            "Record 24/7 footage in segments/ and write motion event MP4s under "
+            "event_clips/ (stream-copy from the main camera stream)."
+        ),
         "continuous_recording": True,
         "motion_trigger": True,
         "yolo_enabled": False,
@@ -899,6 +910,9 @@ def _apply_mode_preset_to_profile(profile: dict[str, Any], mode_arg: Any) -> Non
         profile["yolo"]["labels"] = copy.deepcopy(DEFAULT_YOLO_LABELS)
     if not preset["motion_trigger"] and not preset["yolo_enabled"]:
         profile["create_event_clip"] = False
+    else:
+        # Event-trigger modes write concatenated MP4s under event_clips/.
+        profile["create_event_clip"] = True
 
 
 def _normalize_recorder_fields(
@@ -1160,6 +1174,17 @@ def _normalize_profile_fields(
     )
     profile["mode"] = inferred
     profile["mode_label"] = MODE_LABELS.get(inferred, "Custom")
+
+    # Event-trigger modes always write concatenated MP4s under event_clips/.
+    # Re-assert after payload normalize so create_event_clip:false cannot stick
+    # when motion/AI recording is on (UI presets do not flip the switch).
+    if bool(profile["motion_detector"]["trigger_event_recording"]) or bool(
+        profile["yolo"]["enabled"]
+    ):
+        profile["create_event_clip"] = True
+    else:
+        profile["create_event_clip"] = False
+
     return profile
 
 

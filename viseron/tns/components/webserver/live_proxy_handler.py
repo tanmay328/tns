@@ -178,7 +178,20 @@ class LiveStreamProxyHandler(TNSRequestHandler, tornado.websocket.WebSocketHandl
                     close_reason = upstream_ws.close_reason
                     break
                 try:
-                    await self.write_message(msg, binary=isinstance(msg, bytes))
+                    # Bound slow clients without asyncio.wait_for cancel — cancelling
+                    # write_message mid-flight makes Tornado log CancelledError from
+                    # iostream done callbacks (seen as asyncio ERROR in tns.log).
+                    write_task = asyncio.ensure_future(
+                        self.write_message(msg, binary=isinstance(msg, bytes))
+                    )
+                    done, _pending = await asyncio.wait({write_task}, timeout=2.0)
+                    if write_task not in done:
+                        LOGGER.warning(
+                            "Live proxy client write timed out; closing slow connection"
+                        )
+                        self._closed = True
+                        break
+                    await write_task
                 except (
                     tornado.websocket.WebSocketClosedError,
                     tornado.iostream.StreamClosedError,
@@ -188,7 +201,9 @@ class LiveStreamProxyHandler(TNSRequestHandler, tornado.websocket.WebSocketHandl
                     )
                     break
         except asyncio.CancelledError:
-            raise
+            # Expected when on_close cancels the relay; do not re-raise (avoids
+            # noisy asyncio ERROR spam for intentional teardown).
+            return
         except (
             tornado.websocket.WebSocketError,
             tornado.iostream.StreamClosedError,

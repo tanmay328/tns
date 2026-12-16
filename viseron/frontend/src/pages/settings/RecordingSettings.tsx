@@ -198,29 +198,30 @@ const PLAYBACK_SPEED_OPTIONS: Array<{ value: PlaybackSpeed; label: string }> = [
 const FALLBACK_RECORDING_FORMATS: RecordingFormatOption[] = [
   {
     id: "copy",
-    label: "Original / Camera Native (Copy)",
+    label: "Stream Copy (Original)",
     description:
-      "Save the camera stream directly with zero re-encoding CPU overhead.",
+      "Recommended: remux the main (HD) camera stream with zero re-encoding. Does not change resolution. Live multi-grid stays on the SD substream.",
     codec: null,
   },
   {
     id: "mp4",
     label: "MP4 (H.264)",
     description:
-      "Re-encode recordings to H.264 MP4 for maximum browser compatibility.",
+      "Re-encode the main stream to H.264 MP4 for browser compatibility. Same resolution as the main stream; higher CPU than Stream Copy.",
     codec: "libx264",
   },
   {
     id: "h265",
     label: "H.265 (HEVC)",
-    description: "Re-encode recordings to H.265/HEVC for smaller file sizes.",
+    description:
+      "Re-encode the main stream to H.265/HEVC for smaller files. Same resolution as the main stream; higher CPU than Stream Copy.",
     codec: "libx265",
   },
   {
     id: "h265_plus",
-    label: "H.265+ (High-Compression HEVC)",
+    label: "H.265+ (High Compression)",
     description:
-      "Long-GOP H.265/HEVC compression tuned for maximum storage savings.",
+      "Long-GOP H.265 re-encode of the main stream for maximum storage savings. Same resolution as the main stream; highest CPU cost.",
     codec: "libx265",
   },
 ];
@@ -1010,6 +1011,12 @@ function RecorderTimingCard({ recorder, onChange }: RecorderTimingCardProps) {
             }
             label="Create Concatenated Event MP4 Clip"
           />
+          <Typography variant="caption" color="text.secondary" sx={{ pl: 6, mt: -1 }}>
+            When on, each motion/AI event also writes a playable MP4 under{" "}
+            <code>event_clips/&#123;camera&#125;/&#123;date&#125;/</code> (stream-copy from
+            continuous segments). Continuous 24/7 video still lives in{" "}
+            <code>segments/</code>. Keep this on for on-disk event files that match the UI.
+          </Typography>
 
           <FormControlLabel
             control={
@@ -2234,7 +2241,7 @@ export default function RecordingSettings() {
                           event.target.value as RecordingFormat,
                         )
                       }
-                      helperText={`${selectedFormatOption?.description ?? ""} Completed hours are automatically merged into a single 1-hour playable .mp4 file in the selected codec (only the current live hour keeps temporary rolling segments).`}
+                      helperText={`${selectedFormatOption?.description ?? ""} Format picks codec only (not Live quality). Keep Stream Copy for HD disk recordings and smooth Live. Completed hours merge into one 1-hour .mp4 (the current hour keeps rolling segments).`}
                     >
                       {recordingFormats.map((option) => (
                         <MenuItem key={option.id} value={option.id}>

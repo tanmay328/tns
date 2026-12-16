@@ -203,6 +203,47 @@ class TestBuildSnapshotFrame:
         assert result.shape == (300, 300, 3)
 
 
+class TestGrabMainstreamStill:
+    """Tests for AbstractCamera.grab_mainstream_still HD snapshot source."""
+
+    def test_prefers_segment_frame_over_go2rtc(self) -> None:
+        """Newest mainstream segment is used before go2rtc JPEG."""
+        hd = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        stub = SimpleNamespace(
+            identifier="cam_1",
+            _logger=MagicMock(),
+            _newest_mainstream_segment_path=lambda: "/segments/cam_1/chunk.mp4",
+            _ffmpeg_still_from_source=MagicMock(return_value=hd),
+            _still_from_go2rtc_jpeg=MagicMock(return_value=None),
+            _still_from_go2rtc_restream=MagicMock(return_value=None),
+        )
+
+        result = AbstractCamera.grab_mainstream_still(stub)  # type: ignore[arg-type]
+
+        assert result is hd
+        stub._ffmpeg_still_from_source.assert_called_once_with(
+            "/segments/cam_1/chunk.mp4", from_file=True
+        )
+        stub._still_from_go2rtc_jpeg.assert_not_called()
+
+    def test_falls_back_to_go2rtc_when_no_segment(self) -> None:
+        """go2rtc JPEG is used when no segment file is available."""
+        hd = np.zeros((720, 1280, 3), dtype=np.uint8)
+        stub = SimpleNamespace(
+            identifier="cam_1",
+            _logger=MagicMock(),
+            _newest_mainstream_segment_path=lambda: None,
+            _ffmpeg_still_from_source=MagicMock(return_value=None),
+            _still_from_go2rtc_jpeg=MagicMock(return_value=hd),
+            _still_from_go2rtc_restream=MagicMock(return_value=None),
+        )
+
+        result = AbstractCamera.grab_mainstream_still(stub)  # type: ignore[arg-type]
+
+        assert result is hd
+        stub._still_from_go2rtc_jpeg.assert_called_once()
+
+
 class TestWriteSnapshot:
     """Tests for AbstractCamera.write_snapshot."""
 

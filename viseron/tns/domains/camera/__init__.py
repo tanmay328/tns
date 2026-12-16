@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import secrets
+import subprocess
 import threading
 from abc import abstractmethod
 from collections import deque
@@ -18,11 +19,15 @@ from uuid import uuid4
 import cv2
 import imutils
 import numpy as np
+import requests
 from apscheduler.jobstores.base import JobLookupError
 from sqlalchemy import or_, select
 from typing_extensions import assert_never
 
-from tns.components.go2rtc.const import COMPONENT as GO2RTC_COMPONENT
+from tns.components.go2rtc.const import (
+    COMPONENT as GO2RTC_COMPONENT,
+    GO2RTC_API_URL,
+)
 from tns.helpers.go2rtc_streams import make_substream_id
 from tns.components.storage.config import validate_tiers
 from tns.components.storage.const import (
@@ -38,7 +43,7 @@ from tns.components.webserver.const import COMPONENT as WEBSERVER_COMPONENT
 from tns.const import TEMP_DIR
 from tns.domain_registry import DomainEntry, DomainState
 from tns.domains import AbstractDomain
-from tns.domains.camera.const import DOMAIN
+from tns.domains.camera.const import CHUNKS_DIR_NAME, DOMAIN
 from tns.domains.camera.entity.sensor import (
     CameraAccessTokenSensor,
     CameraNotificationsPausedSensor,
@@ -57,6 +62,7 @@ from tns.helpers import (
 )
 from tns.helpers.logs import SensitiveInformationFilterTracker
 from tns.helpers.notifications import notifications_configured
+from tns.helpers.platform import find_ffmpeg_binary
 from tns.tns_types import SnapshotDomain
 
 from .const import (
@@ -779,6 +785,145 @@ class AbstractCamera(AbstractDomain):
             )
 
         return snapshot_frame
+
+    @staticmethod
+    def _decode_jpeg_bytes(data: bytes) -> np.ndarray | None:
+        """Decode JPEG bytes into a BGR frame for cv2.imwrite."""
+        if not data:
+            return None
+        frame = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
+        if frame is None or getattr(frame, "size", 0) == 0:
+            return None
+        return frame
+
+    def _newest_mainstream_segment_path(self) -> str | None:
+        """Return newest standalone mainstream MP4 used for HD still extraction."""
+        folders: list[str] = []
+        temp_folder = getattr(self, "temp_segments_folder", None)
+        segments_folder = getattr(self, "segments_folder", None)
+        if isinstance(temp_folder, str) and temp_folder:
+            folders.append(temp_folder)
+        if isinstance(segments_folder, str) and segments_folder:
+            folders.append(os.path.join(segments_folder, CHUNKS_DIR_NAME))
+            folders.append(segments_folder)
+
+        newest_path: str | None = None
+        newest_mtime = -1.0
+        for folder in folders:
+            if not os.path.isdir(folder):
+                continue
+            try:
+                names = os.listdir(folder)
+            except OSError:
+                continue
+            for name in names:
+                lower = name.lower()
+                if not lower.endswith(".mp4") or lower == "init.mp4":
+                    continue
+                path = os.path.join(folder, name)
+                try:
+                    mtime = os.path.getmtime(path)
+                except OSError:
+                    continue
+                if mtime > newest_mtime:
+                    newest_mtime = mtime
+                    newest_path = path
+        return newest_path
+
+    def _ffmpeg_still_from_source(
+        self, source: str, *, from_file: bool
+    ) -> np.ndarray | None:
+        """Grab one JPEG frame from a video file or RTSP URL via FFmpeg."""
+        ffmpeg_bin = find_ffmpeg_binary() or "ffmpeg"
+        cmd = [
+            ffmpeg_bin,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+        ]
+        if from_file:
+            cmd.extend(["-sseof", "-1"])
+        else:
+            cmd.extend(["-rtsp_transport", "tcp", "-probesize", "32", "-analyzeduration", "0"])
+        cmd.extend(
+            [
+                "-i",
+                source,
+                "-frames:v",
+                "1",
+                "-f",
+                "image2pipe",
+                "-vcodec",
+                "mjpeg",
+                "-",
+            ]
+        )
+        try:
+            completed = subprocess.run(  # noqa: S603
+                cmd,
+                check=False,
+                capture_output=True,
+                timeout=8,
+            )
+        except (OSError, subprocess.TimeoutExpired) as err:
+            self._logger.debug(
+                "HD still FFmpeg failed for %s: %s", source, err
+            )
+            return None
+        if completed.returncode != 0 or not completed.stdout:
+            return None
+        return self._decode_jpeg_bytes(completed.stdout)
+
+    def _still_from_go2rtc_jpeg(self) -> np.ndarray | None:
+        """Try go2rtc /api/frame.jpeg from the mainstream stream (needs MJPEG)."""
+        url = f"{GO2RTC_API_URL}/api/frame.jpeg"
+        try:
+            response = requests.get(
+                url,
+                params={"src": self.identifier},
+                timeout=2,
+            )
+            if response.status_code != 200 or not response.content:
+                return None
+            return self._decode_jpeg_bytes(response.content)
+        except requests.RequestException as err:
+            self._logger.debug(
+                "go2rtc frame.jpeg unavailable for %s: %s", self.identifier, err
+            )
+            return None
+
+    def _still_from_go2rtc_restream(self) -> np.ndarray | None:
+        """Grab one HD frame from the local go2rtc mainstream RTSP restream."""
+        vis_data = getattr(getattr(self, "_vis", None), "data", None)
+        if not isinstance(vis_data, dict):
+            return None
+        go2rtc = vis_data.get(GO2RTC_COMPONENT)
+        getter = getattr(go2rtc, "get_restream_rtsp_url", None)
+        if not callable(getter):
+            return None
+        restream_url = getter(self.identifier)
+        if not isinstance(restream_url, str) or not restream_url:
+            return None
+        return self._ffmpeg_still_from_source(restream_url, from_file=False)
+
+    def grab_mainstream_still(self) -> np.ndarray | None:
+        """Return one HD mainstream still (BGR), or None if unavailable.
+
+        Motion analysis uses the SD substream / scaled frame. Snapshots should
+        use mainstream HD instead. Prefer an already-written segment, then
+        go2rtc JPEG, then a one-frame grab from the local go2rtc restream.
+        """
+        segment_path = self._newest_mainstream_segment_path()
+        if segment_path:
+            frame = self._ffmpeg_still_from_source(segment_path, from_file=True)
+            if frame is not None:
+                return frame
+
+        frame = self._still_from_go2rtc_jpeg()
+        if frame is not None:
+            return frame
+
+        return self._still_from_go2rtc_restream()
 
     def write_snapshot(
         self,

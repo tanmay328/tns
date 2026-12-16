@@ -31,6 +31,7 @@ yarn-error.log*
 viseron/config/
 viseron/client/
 viseron/server/
+viseron/_archive_server/
 viseron/bin/
 viseron/tns/bin/
 native/bin/

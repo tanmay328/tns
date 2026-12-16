@@ -31,7 +31,7 @@ from tns.components.storage.models import Files, Recordings
 from tns.components.storage.queries import get_recording_fragments
 from tns.const import CAMERA_SEGMENT_DURATION, TNS_SIGNAL_SHUTDOWN
 from tns.domains.camera.fragmenter import Fragment
-from tns.domains.camera.hourly_compactor import HOURLY_FILENAME_RE
+from tns.domains.camera.hourly_compactor import HOURLY_FILENAME_RE, SEGMENT_FILE_LOCK
 from tns.domains.camera.schedule import resolve_timezone
 from tns.events import EventData
 from tns.helpers import (
@@ -46,7 +46,6 @@ from tns.helpers.validators import UNDEFINED
 from tns.watchdog.thread_watchdog import RestartableThread
 
 from .const import (
-    CONFIG_CREATE_EVENT_CLIP,
     CONFIG_FILENAME_PATTERN,
     CONFIG_IDLE_TIMEOUT,
     CONFIG_LOOKBACK,
@@ -813,27 +812,33 @@ class AbstractRecorder(ABC, RecorderBase):
         )
         self.is_recording = False
 
-        if self._config[CONFIG_RECORDER][CONFIG_CREATE_EVENT_CLIP]:
-            if self._vis.shutdown_event.is_set():
-                self._logger.warning(
-                    "Skipping event clip creation since TNS is shutting down"
-                )
-                return
-            concat_thread = RestartableThread(
-                name=f"tns.camera.{self._camera.identifier}.concatenate_fragments",
-                target=self._concatenate_fragments,
-                args=(recording,),
-                daemon=True,
-                register=False,
+        # Always write one combined MP4 per UI event recording so disk count
+        # matches the Recordings list (create_event_clip is still set by modes).
+        if self._vis.shutdown_event.is_set():
+            self._logger.warning(
+                "Skipping event clip creation since TNS is shutting down"
             )
-            concat_thread.start()
+            return
+        concat_thread = RestartableThread(
+            name=f"tns.camera.{self._camera.identifier}.concatenate_fragments",
+            target=self._concatenate_fragments,
+            args=(recording,),
+            daemon=True,
+            register=False,
+        )
+        concat_thread.start()
 
-    def video_name(self, start_time: datetime.datetime) -> str:
-        """Return video name."""
+    def video_name(
+        self, start_time: datetime.datetime, recording_id: int | None = None
+    ) -> str:
+        """Return video name; include recording id to avoid same-second collisions."""
         filename_pattern = (start_time + get_utc_offset()).strftime(
             self._config[CONFIG_RECORDER][CONFIG_FILENAME_PATTERN]
         )
-        return f"{sanitize_filename(filename_pattern)}.{self._camera.extension}"
+        base = sanitize_filename(filename_pattern)
+        if recording_id is not None:
+            return f"{recording_id}_{base}.{self._camera.extension}"
+        return f"{base}.{self._camera.extension}"
 
     def _concatenate_fragments(self, recording: Recording) -> int | None:
         sleep(CAMERA_SEGMENT_DURATION * 2)  # include segments still being written to
@@ -853,8 +858,8 @@ class AbstractRecorder(ABC, RecorderBase):
         if not event_clip:
             return None
 
-        # Create filename
-        video_name = self.video_name(recording.start_time)
+        # Create filename — {id}_{HH-MM-SS}.mp4 for 1 UI card = 1 disk file
+        video_name = self.video_name(recording.start_time, recording.id)
 
         # Create foldername using server-local date (consistent with filename)
         full_path = os.path.join(
@@ -1010,14 +1015,23 @@ def _safe_remove_file(path: str | None) -> bool:
         return False
     if os.path.basename(path) == INIT_SEGMENT_FILENAME:
         return False
-    try:
-        os.remove(path)
-    except FileNotFoundError:
-        return False
-    except OSError as err:
-        LOGGER.warning(f"Failed to remove file {path}: {err}")
-        return False
-    return True
+    last_err: OSError | None = None
+    for attempt in range(3):
+        try:
+            os.remove(path)
+            return True
+        except FileNotFoundError:
+            return False
+        except OSError as err:
+            last_err = err
+            # WinError 32 / errno 13-ish sharing violation: brief retry.
+            if getattr(err, "winerror", None) == 32 and attempt < 2:
+                sleep(0.15 * (attempt + 1))
+                continue
+            break
+    if last_err is not None:
+        LOGGER.warning(f"Failed to remove file {path}: {last_err}")
+    return False
 
 
 def get_continuous_recordings(
@@ -1241,19 +1255,39 @@ def delete_continuous_segments(
             matching_ids.append(row.id)
             paths_to_remove.append(row.path)
 
-        if not matching_ids:
-            return {"deleted_segments": 0, "deleted_files_on_disk": 0}
+    if not matching_ids:
+        return {"deleted_segments": 0, "deleted_files_on_disk": 0}
 
-        disk_count = 0
-        for path in paths_to_remove:
+    deleted_ids: list[int] = []
+    disk_count = 0
+    failed_paths: list[str] = []
+    with SEGMENT_FILE_LOCK:
+        for file_id, path in zip(matching_ids, paths_to_remove):
             if _safe_remove_file(path):
+                deleted_ids.append(file_id)
                 disk_count += 1
+            elif not path or not os.path.exists(path):
+                # Already gone on disk — clear the DB row.
+                deleted_ids.append(file_id)
+            else:
+                # Still locked (e.g. active recorder). Keep DB row for retry.
+                failed_paths.append(path)
 
-        session.execute(delete(Files).where(Files.id.in_(matching_ids)))
-        session.commit()
+        if deleted_ids:
+            with get_session() as session:
+                session.execute(delete(Files).where(Files.id.in_(deleted_ids)))
+                session.commit()
+
+    if failed_paths:
+        LOGGER.warning(
+            "Kept %d continuous segment DB row(s) because files were still locked "
+            "on disk (sample: %s)",
+            len(failed_paths),
+            failed_paths[:3],
+        )
 
     return {
-        "deleted_segments": len(matching_ids),
+        "deleted_segments": len(deleted_ids),
         "deleted_files_on_disk": disk_count,
     }
 

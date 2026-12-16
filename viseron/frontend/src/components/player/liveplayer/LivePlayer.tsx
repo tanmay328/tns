@@ -194,10 +194,18 @@ const usePlayerStatus = (
       const statusValue = customEvent.detail?.value || "";
       const statusLower = statusValue.toLowerCase();
 
-      // Clear prior error while reconnecting and show spinner until frames arrive
+      // Clear prior error while reconnecting. Keep the last decoded frame visible
+      // on Reconnecting so tiles do not flash a full-screen Loading spinner on
+      // every stall recovery. Only the initial Loading state clears loadedSrc.
+      if (statusLower === "reconnecting") {
+        setErrorSrc((prev) => (prev === effectiveSrc ? null : prev));
+        setStatusEntry({ src: effectiveSrc, value: statusValue });
+        return;
+      }
       if (statusLower === "loading") {
         setErrorSrc((prev) => (prev === effectiveSrc ? null : prev));
         setLoadedSrc((prev) => (prev === effectiveSrc ? null : prev));
+        setStatusEntry({ src: effectiveSrc, value: statusValue });
         return;
       }
 
@@ -207,7 +215,8 @@ const usePlayerStatus = (
       const isError =
         statusLower.includes("error") ||
         statusLower.includes("failed") ||
-        statusLower.includes("disconnect");
+        (statusLower.includes("disconnect") &&
+          !statusLower.includes("reconnecting"));
       if (isError) {
         setErrorSrc(effectiveSrc);
         setLoadedSrc(effectiveSrc);
@@ -296,6 +305,8 @@ interface LivePlayerProps extends React.HTMLAttributes<HTMLElement> {
   subSrc?: string;
   preferredTier?: LiveStreamTier;
   streamQualityMode?: LiveStreamQualityMode;
+  /** Visible tile count for multi-grid SD hard-guard (>4 forces sub). */
+  totalTiles?: number;
   showTierBadge?: boolean;
   connectDelayMs?: number;
   streamMode?: string;
@@ -310,7 +321,14 @@ interface LivePlayerProps extends React.HTMLAttributes<HTMLElement> {
   retrying?: boolean;
 }
 
-const TRANSPORT_STATUS_BADGES = new Set(["rtc", "mse", "hls", "mp4", "mjpeg"]);
+const TRANSPORT_STATUS_BADGES = new Set([
+  "rtc",
+  "mse",
+  "hls",
+  "mp4",
+  "mjpeg",
+  "reconnecting",
+]);
 
 function reconnectStreamTarget(target: VideoRTC | null): boolean {
   const reconnectable = target as
@@ -328,6 +346,7 @@ export function LivePlayer({
   subSrc,
   preferredTier = "main",
   streamQualityMode = "auto",
+  totalTiles = 1,
   showTierBadge = false,
   connectDelayMs = 0,
   streamMode,
@@ -379,9 +398,16 @@ export function LivePlayer({
     currentSubKey && failedSubKey === currentSubKey,
   );
 
+  // Multi-grid (>4) always uses sub even if HD is selected — Chrome HW decoder
+  // + NVR dual-tier load freezes external browsers when recording is on.
+  const forceMultiGridSub =
+    totalTiles > 4 && !isFullscreen && !zoomUpgraded && Boolean(subSrc);
+
   let activeTier: LiveStreamTier = "main";
   if (subSrc && !substreamFailed) {
-    if (streamQualityMode === "main") {
+    if (forceMultiGridSub) {
+      activeTier = "sub";
+    } else if (streamQualityMode === "main") {
       activeTier = "main";
     } else if (streamQualityMode === "sub") {
       activeTier = "sub";
@@ -538,9 +564,18 @@ export function LivePlayer({
       if (!target) {
         return;
       }
+      // Keep WS/MSE alive when the browser tab is minimized or switched away.
+      // Do not set background=true — that also skips disconnect on unmount.
+      target.visibilityCheck = false;
       if (resolvedStreamMode) {
         target.mode = resolvedStreamMode;
       }
+      // Multi-grid MSE path: video-only cuts AAC SourceBuffer / decoder cost.
+      const mseOnlyGrid =
+        typeof resolvedStreamMode === "string" &&
+        resolvedStreamMode.includes("mse") &&
+        !resolvedStreamMode.includes("webrtc");
+      target.media = mseOnlyGrid ? "video" : "video,audio";
       target.src = effectiveSrc;
       target.controls = false; // Always hide native controls
       hasConnectedOnceRef.current = true;
@@ -787,6 +822,7 @@ export function LivePlayer({
       </div>
       <CameraNameOverlay
         camera_identifier={camera.identifier}
+        hideRecordingStatus
         extraStatusText={
           isPictureInPicture
             ? "Picture-in-Picture Mode"

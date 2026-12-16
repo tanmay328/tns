@@ -118,8 +118,9 @@ export function resolveAutoLiveStreamTier({
 }
 
 export const GRID_CONNECT_BATCH_SIZE = 4;
-export const GRID_CONNECT_BATCH_STEP_MS = 200;
-export const GRID_CONNECT_MAX_DELAY_MS = 2000;
+/** Wider stagger under 16-grid MSE to avoid browser HW-decoder / WS stampedes. */
+export const GRID_CONNECT_BATCH_STEP_MS = 400;
+export const GRID_CONNECT_MAX_DELAY_MS = 4000;
 
 /**
  * Compute staggered startup delay (ms) for a tile in a multi-camera grid so
@@ -141,10 +142,14 @@ export function computeGridConnectDelayMs(
 
 /**
  * Choose go2rtc transport mode:
- * - Multi-camera grids (>4 tiles, non-fullscreen): `"mse,hls,mjpeg"` avoids the
- *   parallel MSE+WebRTC double-consumer race and ICE overhead while supporting
- *   both H.264 and H.265/HEVC uniformly.
- * - 1-4 views or fullscreen: `"webrtc,mse,hls,mjpeg"` for ultra-low latency.
+ * - Multi-camera grids (>4 tiles, non-fullscreen): `"mse,hls"` avoids the
+ *   parallel MSE+WebRTC double-consumer race and ICE overhead. Plain `mjpeg`
+ *   is omitted — go2rtc cannot match H264/H265 producers to JPEG without an
+ *   ffmpeg `#video=mjpeg` transcoder (tiles show "codecs not matched").
+ * - 1-4 views or fullscreen: `"webrtc,mse,hls"` for ultra-low latency.
+ *
+ * Chrome HW decoder headroom for 16-grid comes from keeping FFmpeg analysis on
+ * software decode (≤2 fps), not from MJPEG overflow tiles.
  */
 export function resolveLiveStreamMode({
   totalTiles,
@@ -152,9 +157,11 @@ export function resolveLiveStreamMode({
 }: {
   totalTiles: number;
   isFullscreen?: boolean;
+  /** Kept for call-site compatibility; unused (MJPEG overflow removed). */
+  slotIndex?: number;
 }): string {
   if (totalTiles > 4 && !isFullscreen) {
-    return "mse,hls,mjpeg";
+    return "mse,hls";
   }
-  return "webrtc,mse,hls,mjpeg";
+  return "webrtc,mse,hls";
 }

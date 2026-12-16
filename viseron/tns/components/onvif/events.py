@@ -38,6 +38,11 @@ _DEFAULT_RENEW_INTERVAL_SECONDS = 45.0
 _DEFAULT_UNSUBSCRIBE_TIMEOUT_SECONDS = 2.0
 _THREAD_JOIN_TIMEOUT_SECONDS = 2.5
 _MIN_CHANNEL_TOKEN_DIGITS_HUNDREDS = 3
+# After force-kill / NVR subscription stalls, PullMessages can succeed forever
+# with zero NotificationMessages. Re-create the PullPoint if we go this long
+# without any notification while cameras are registered.
+_STALE_SUBSCRIPTION_SECONDS = 90.0
+_UNMATCHED_LOG_COOLDOWN_SECONDS = 30.0
 
 _SUPPORTED_MOTION_TOPICS: tuple[str, ...] = (
     "ruleengine/cellmotiondetector/motion",
@@ -694,11 +699,75 @@ class HostPullPointSubscriber:
             self._events_supported = True
             self._pullpoint = pullpoint
             self._subscription = subscription
+            target_count = len(self._targets)
         last_renew_at = time.monotonic()
+        last_message_at = time.monotonic()
+        stale_resubscribes = 0
+        LOGGER.info(
+            "ONVIF PullPoint subscribed on %s:%s (%d camera(s))",
+            self.host,
+            self.port,
+            target_count,
+        )
 
         timeout_iso = f"PT{self._poll_timeout_seconds}S"
         while not self._stop_event.is_set():
             now = time.monotonic()
+            with self._lock:
+                has_targets = bool(self._targets)
+            if (
+                has_targets
+                and now - last_message_at >= _STALE_SUBSCRIPTION_SECONDS
+            ):
+                stale_resubscribes += 1
+                # After repeated silent PullPoints, fall back to MOG2 (config
+                # fallback_to_mog2) — NVR is not delivering NotificationMessages.
+                if stale_resubscribes >= 2:
+                    reason = (
+                        f"PullPoint silent for {int(now - last_message_at)}s "
+                        f"after {stale_resubscribes} re-subscribes"
+                    )
+                    LOGGER.warning(
+                        "ONVIF PullPoint on %s:%s still silent (%s); "
+                        "marking unsupported so cameras can use MOG2 fallback",
+                        self.host,
+                        self.port,
+                        reason,
+                    )
+                    self._unsubscribe_best_effort(pullpoint, subscription)
+                    if not self._stop_event.is_set():
+                        self._mark_unsupported(reason)
+                    break
+
+                LOGGER.warning(
+                    "ONVIF PullPoint on %s:%s received no notifications for %.0fs; "
+                    "re-subscribing (stale/orphaned subscription after restart is "
+                    "a common cause)",
+                    self.host,
+                    self.port,
+                    now - last_message_at,
+                )
+                self._unsubscribe_best_effort(pullpoint, subscription)
+                try:
+                    with _suppress_onvif_probe_logs():
+                        _, pullpoint, subscription = self._create_subscription(client)
+                    with self._lock:
+                        self._pullpoint = pullpoint
+                        self._subscription = subscription
+                    last_renew_at = time.monotonic()
+                    last_message_at = time.monotonic()
+                    renew_supported = True
+                    LOGGER.info(
+                        "ONVIF PullPoint re-subscribed on %s:%s",
+                        self.host,
+                        self.port,
+                    )
+                    continue
+                except Exception as resub_err:  # pylint: disable=broad-exception-caught
+                    if not self._stop_event.is_set():
+                        self._mark_unsupported(_format_error_reason(resub_err))
+                    break
+
             if (
                 renew_supported
                 and subscription is not None
@@ -729,7 +798,7 @@ class HostPullPointSubscriber:
                 if self._stop_event.is_set():
                     break
                 # Attempt one clean re-subscribe in case the PullPoint expired.
-                LOGGER.debug(
+                LOGGER.warning(
                     "ONVIF PullMessages error for %s:%s (%s); attempting re-subscribe",
                     self.host,
                     self.port,
@@ -742,6 +811,7 @@ class HostPullPointSubscriber:
                         self._pullpoint = pullpoint
                         self._subscription = subscription
                     last_renew_at = time.monotonic()
+                    last_message_at = time.monotonic()
                     continue
                 except Exception as resub_err:  # pylint: disable=broad-exception-caught
                     if not self._stop_event.is_set():
@@ -755,7 +825,9 @@ class HostPullPointSubscriber:
             if raw_messages:
                 if not isinstance(raw_messages, (list, tuple)):
                     raw_messages = [raw_messages]
-                self.process_messages(raw_messages)
+                dispatched = self.process_messages(raw_messages)
+                if dispatched > 0 or raw_messages:
+                    last_message_at = time.monotonic()
 
     def _resolve_targets(self, source_tokens: list[str]) -> list[_CameraEventTarget]:
         """Resolve which registered cameras match an event's Source tokens."""
@@ -821,13 +893,20 @@ class HostPullPointSubscriber:
 
             targets = self._resolve_targets(source_tokens)
             if not targets:
-                LOGGER.debug(
-                    "Unmatched ONVIF motion event on %s:%s (topic=%s, source=%s)",
-                    self.host,
-                    self.port,
-                    topic,
-                    source_tokens,
-                )
+                # Rate-limit: silent drops with 16 NVR channels look like
+                # "motion stopped working" in the UI.
+                now = time.monotonic()
+                last = getattr(self, "_last_unmatched_log_at", 0.0)
+                if now - last >= _UNMATCHED_LOG_COOLDOWN_SECONDS:
+                    self._last_unmatched_log_at = now
+                    LOGGER.warning(
+                        "Unmatched ONVIF motion event on %s:%s (topic=%s, source=%s) "
+                        "— no camera channel matched; check RTSP path / channel tokens",
+                        self.host,
+                        self.port,
+                        topic,
+                        source_tokens,
+                    )
                 continue
 
             for target in targets:

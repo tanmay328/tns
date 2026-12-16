@@ -279,7 +279,25 @@ class AbstractMotionDetector(AbstractDomain):
 
         if self._motion_id is None:
             snapshot_path = None
-            if shared_frame:
+            # Prefer HD mainstream still; analysis SharedFrame is often SD/substream.
+            hd_frame = None
+            grab_hd = getattr(self._camera, "grab_mainstream_still", None)
+            if callable(grab_hd):
+                try:
+                    hd_frame = grab_hd()
+                except Exception:  # pylint: disable=broad-exception-caught
+                    self._logger.debug(
+                        "HD mainstream still failed for %s; falling back to analysis frame",
+                        self._camera.identifier,
+                        exc_info=True,
+                    )
+                    hd_frame = None
+            if hd_frame is not None:
+                snapshot_path = self._camera.write_snapshot(
+                    hd_frame,
+                    SnapshotDomain.MOTION_DETECTOR,
+                )
+            elif shared_frame:
                 snapshot_path = self._camera.save_snapshot(
                     shared_frame,
                     SnapshotDomain.MOTION_DETECTOR,

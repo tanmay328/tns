@@ -704,13 +704,26 @@ class Camera(AbstractCamera):
             ):
                 self.resolution = self.stream.width, self.stream.height
 
-        decoder_command = self.stream.build_command()
         is_raw_command = bool(
             self._config.get(CONFIG_RAW_COMMAND)
             or (
                 isinstance(self._config.get(CONFIG_SUBSTREAM), dict)
                 and self._config[CONFIG_SUBSTREAM].get(CONFIG_RAW_COMMAND)
             )
+        )
+        raw_fps = getattr(self.stream, "output_fps", 1.0)
+        target_fps = float(raw_fps) if isinstance(raw_fps, (int, float)) else 1.0
+        # Low-fps analysis does not need d3d11va; leaving those GPU decoder
+        # sessions free prevents Chrome Live MSE from freezing under 16-grid.
+        prefer_software_analysis = (
+            not is_raw_command
+            and isinstance(self.stream, Stream)
+            and target_fps <= 2.0
+            and not self.stream.has_explicit_hwaccel()
+        )
+
+        decoder_command = self.stream.build_command(
+            force_software=prefer_software_analysis
         )
         if is_raw_command or not isinstance(self.stream, Stream):
             fallback_decoder_command = None
@@ -719,6 +732,21 @@ class Camera(AbstractCamera):
             hwaccel_backend = "cpu"
             auto_hwaccel = False
             nokey_enabled = False
+        elif prefer_software_analysis:
+            hwaccel_backend = "cpu"
+            auto_hwaccel = False
+            nokey_enabled = self.stream.uses_skip_non_keyframes()
+            fallback_decoder_command = decoder_command
+            non_nokey_decoder_command = self.stream.build_command(
+                force_software=True, allow_skip_keyframes=False
+            )
+            software_non_nokey_decoder_command = non_nokey_decoder_command
+            self._logger.info(
+                "Analysis decode for %s uses software (%.1f fps) so Live can "
+                "keep GPU H.264 decoder sessions",
+                self.identifier,
+                target_fps,
+            )
         else:
             hw_res = self.stream.resolve_analysis_hwaccel()
             hwaccel_backend = hw_res.backend
@@ -734,9 +762,6 @@ class Camera(AbstractCamera):
             software_non_nokey_decoder_command = self.stream.build_command(
                 force_software=True, allow_skip_keyframes=False
             )
-
-        raw_fps = getattr(self.stream, "output_fps", 1.0)
-        target_fps = float(raw_fps) if isinstance(raw_fps, (int, float)) else 1.0
 
         frame_reader_config = FrameReaderConfig(
             camera_identifier=self.identifier,

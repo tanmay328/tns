@@ -922,17 +922,17 @@ class TestRecordingAPI(TestAppBaseAuth):
         loaded = YAML(typ="safe").load(
             raw_text.replace("!secret cam_1_pass", "secret_pw")
         )
-        # All existing cameras received exact h265_plus codec/output_args without
-        # forcing create_event_clip=True.
+        # Existing cameras are motion-triggered, so format update also forces
+        # create_event_clip=True for disk/UI event clip parity.
         for existing_id in ("cam_1", "cam_2"):
             existing_rec = loaded["ffmpeg"]["camera"][existing_id]["recorder"]
             assert existing_rec["codec"] == "libx265"
-            assert existing_rec["create_event_clip"] is False
+            assert existing_rec["create_event_clip"] is True
             assert "-x265-params" in existing_rec["output_args"]
 
         new_rec = loaded["ffmpeg"]["camera"]["cam_h265_new"]["recorder"]
         assert new_rec["codec"] == "libx265"
-        assert "create_event_clip" not in new_rec
+        assert new_rec.get("create_event_clip") is True
         assert "-x265-params" in new_rec["output_args"]
 
     def test_post_cameras_and_nvr_bulk_everything_off_by_default(self) -> None:

@@ -182,7 +182,7 @@ def test_continuous_mode_enforces_20s_idle_floor_and_reopens_within_15s(
     tmp_path,
     monkeypatch,
 ) -> None:
-    """Continuous mode without event clips uses 20s floor and reopens within 15s."""
+    """Continuous mode uses 20s floor and reopens within 15s (clips on or off)."""
     clock = _FakeClock()
     monkeypatch.setattr("tns.components.nvr.nvr.utcnow", lambda: clock.now)
     monkeypatch.setattr("tns.domains.camera.recorder.utcnow", lambda: clock.now)
@@ -195,7 +195,7 @@ def test_continuous_mode_enforces_20s_idle_floor_and_reopens_within_15s(
         get_db_session,
         str(tmp_path),
         continuous_recording=True,
-        create_event_clip=False,
+        create_event_clip=True,
         idle_timeout=10,
         motion_detector=motion,
     )
@@ -348,7 +348,7 @@ def test_continuous_reopen_respects_trigger_type_and_max_recording_time(
     ("continuous_recording", "create_event_clip"),
     [
         (False, False),
-        (True, True),
+        (False, True),
     ],
 )
 def test_event_only_and_event_clip_modes_keep_exact_idle_timeout(
@@ -360,7 +360,7 @@ def test_event_only_and_event_clip_modes_keep_exact_idle_timeout(
     continuous_recording: bool,
     create_event_clip: bool,
 ) -> None:
-    """Non-continuous or event-clip mode uses exact idle_timeout and DEBUG logs."""
+    """Non-continuous modes use exact idle_timeout (continuous still coalesces)."""
     clock = _FakeClock()
     monkeypatch.setattr("tns.components.nvr.nvr.utcnow", lambda: clock.now)
     monkeypatch.setattr("tns.domains.camera.recorder.utcnow", lambda: clock.now)

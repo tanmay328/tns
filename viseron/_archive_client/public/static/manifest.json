@@ -1,0 +1,55 @@
+{
+  "short_name": "TNS",
+  "name": "TNS - Surveillance system",
+  "description": "AI-Powered Video Monitoring and Smart NVR.",
+  "icons": [
+    {
+      "src": "viseron-logo.svg",
+      "type": "image/svg+xml",
+      "sizes": "any"
+    },
+    {
+      "src": "android-chrome-192x192.png",
+      "type": "image/png",
+      "sizes": "192x192",
+      "purpose": "maskable"
+    },
+    {
+      "src": "android-chrome-512x512.png",
+      "type": "image/png",
+      "sizes": "512x512",
+      "purpose": "maskable"
+    }
+  ],
+  "screenshots": [
+    {
+      "src": "login-screen-desktop.png",
+      "type": "image/png",
+      "sizes": "900x720",
+      "form_factor": "wide"
+    },
+    {
+      "src": "settings-screen-desktop.png",
+      "type": "image/png",
+      "sizes": "900x720",
+      "form_factor": "wide"
+    },
+    {
+      "src": "login-screen-mobile.png",
+      "type": "image/png",
+      "sizes": "540x720",
+      "form_factor": "narrow"
+    },
+    {
+      "src": "settings-screen-mobile.png",
+      "type": "image/png",
+      "sizes": "540x720",
+      "form_factor": "narrow"
+    }
+  ],
+  "id": "/",
+  "start_url": "/",
+  "background_color": "#0b111e",
+  "theme_color": "#0b111e",
+  "display": "standalone"
+}

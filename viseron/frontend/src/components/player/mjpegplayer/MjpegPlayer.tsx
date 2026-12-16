@@ -342,6 +342,7 @@ export function MjpegPlayer({
       </div>
       <CameraNameOverlay
         camera_identifier={camera.identifier}
+        hideRecordingStatus
         extraStatusText={
           isPictureInPicture
             ? "Picture-in-Picture Mode"
