@@ -32,6 +32,7 @@ viseron/config/
 viseron/client/
 viseron/server/
 viseron/_archive_server/
+viseron/_archive_client/
 viseron/bin/
 viseron/tns/bin/
 native/bin/
@@ -42,6 +43,10 @@ pgdata/
 go2rtc.yaml
 viseron/docker/jetson-orin/input/
 viseron_old/
+
+# Accidental duplicate roots (junctions / copies of viseron/{tns,frontend,tests})
+/server/
+/client/
 init.mp4
 *.log
 *.db
