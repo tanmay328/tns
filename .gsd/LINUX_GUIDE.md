@@ -68,10 +68,27 @@ curl -L https://github.com/AlexxIT/go2rtc/releases/latest/download/go2rtc_linux_
 chmod +x ~/.config/tns/bin/go2rtc
 ```
 
+### 1.3b Bare-metal paths (no Docker) — important
+
+Native Linux must use XDG dirs (`~/.config/tns`, `~/.local/share/tns`), **not** Docker mounts.
+
+`/config` and `/segments` are used **only** when `is_container()` is true (host folders with those names no longer force Docker layout).
+
+**Fresh Linux after `git pull origin win`:** do not copy Windows `config.yaml`. Re-add cameras in the UI and choose a Linux recording directory.
+
+```bash
+bash scripts/setup-linux.sh
+npm run dev
+```
+
 ### 1.4 Python Virtualenv & All Component Dependencies
 From the unified repo root (`tns/`):
 
 ```bash
+# Preferred one-shot bootstrap:
+bash scripts/setup-linux.sh
+
+# Or manually:
 python3.12 -m venv .venv
 source .venv/bin/activate
 pip install --upgrade pip wheel
@@ -79,8 +96,8 @@ pip install --upgrade pip wheel
 # Core + AI/protocol dependencies
 pip install -r viseron/requirements.txt
 
-# Required extras NOT listed in upstream requirements.txt (OpenCV, ONVIF zeep fallback, CompreFace SDK):
-pip install opencv-python opencv-contrib-python zeep compreface-sdk
+# Native extras (OpenCV, ONVIF zeep, CompreFace SDK):
+pip install -r viseron/requirements_native.txt
 
 # Optional test dependencies (enables test_migrations.py and full pytest suite):
 pip install -r viseron/requirements_test.txt pytest-alembic
@@ -145,7 +162,7 @@ Open `http://localhost:8888` (or `http://<linux-ip>:8888`) and hard-refresh the 
 | Disable built-in self-restart supervisor | *(unset — supervisor enabled)* | `TNS_NO_SUPERVISOR=1` (use with `systemd`) |
 
 > **Linux Path Gotchas:**
-> 1. **Avoid `/config` and `/segments` on `/`:** `platform.py` treats existing `/config` or `/segments` directories on POSIX as container-mode paths. Keep them absent or set `TNS_CONFIG_DIR` and `TNS_DATA_DIR` explicitly.
+> 1. **Bare-metal paths:** `/config` and `/segments` apply only inside containers (`is_container()`). Native installs use XDG dirs (override with `TNS_CONFIG_DIR` / `TNS_DATA_DIR` if needed).
 > 2. **Never copy Windows `C:\...` storage paths** into Linux `config.yaml`. Use POSIX paths (e.g. `/mnt/surveillance/tns/` or `~/.local/share/tns/`).
 > 3. **Custom storage mounts:** Ensure the Linux user running TNS (e.g., your user or future `tns` service user) has `rwx` ownership/permissions on any external drive/mount selected in **Settings → Recording & Storage** (`filesystem_browser.py` probes writability before saving).
 

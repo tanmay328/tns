@@ -131,7 +131,7 @@ def test_default_config_and_temp_dirs_resolve_and_honor_overrides(
     if is_windows():
         expected_base = os.getenv("LOCALAPPDATA") or os.path.expanduser("~")
         assert default_config_dir == os.path.join(expected_base, "TNS", "config")
-    elif os.path.exists("/.dockerenv") or os.path.isdir("/config"):
+    elif is_container():
         assert default_config_dir == "/config"
     else:
         xdg_config = os.getenv("XDG_CONFIG_HOME") or os.path.join(
@@ -157,8 +157,7 @@ def test_default_config_and_temp_dirs_resolve_and_honor_overrides(
 def test_ffmpeg_segments_folder_resolution_and_override(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """DEFAULT_SEGMENTS_FOLDER honors TNS_SEGMENTS_DIR and /segments fallback."""
-    real_isdir = os.path.isdir
+    """DEFAULT_SEGMENTS_FOLDER honors TNS_SEGMENTS_DIR; /segments only in container."""
     try:
         custom_segments = os.path.join(tempfile.gettempdir(), "tns_segments_override")
         monkeypatch.setenv("TNS_SEGMENTS_DIR", custom_segments)
@@ -166,18 +165,16 @@ def test_ffmpeg_segments_folder_resolution_and_override(
         assert custom_segments == ffmpeg_const.DEFAULT_SEGMENTS_FOLDER
 
         monkeypatch.delenv("TNS_SEGMENTS_DIR", raising=False)
-        with patch.object(
-            ffmpeg_const.os.path,
-            "isdir",
-            side_effect=lambda path: True if path == "/segments" else real_isdir(path),
+        with patch(
+            "tns.helpers.platform.is_container",
+            return_value=True,
         ):
             importlib.reload(ffmpeg_const)
             assert ffmpeg_const.DEFAULT_SEGMENTS_FOLDER == "/segments"
 
-        with patch.object(
-            ffmpeg_const.os.path,
-            "isdir",
-            side_effect=lambda path: False if path == "/segments" else real_isdir(path),
+        with patch(
+            "tns.helpers.platform.is_container",
+            return_value=False,
         ):
             importlib.reload(ffmpeg_const)
             assert (

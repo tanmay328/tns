@@ -4,7 +4,7 @@ Future work: turn TNS into a downloadable installer for Windows and Linux.
 Target: different machines, different cameras, different recording presets, different storage paths.  
 Assumption: **no Docker** — everything runs bare metal on the host.
 
-Last updated: 2026-12-15
+Last updated: 2026-12-16
 
 ---
 
@@ -16,6 +16,28 @@ Ship a clean product where:
 - Config and recordings live under **per-user OS defaults** (or user-chosen paths)
 - FFmpeg / go2rtc / models are found via install layout or PATH
 - Linux does not accidentally pick up leftover Docker path heuristics
+
+---
+
+## Active plan: GitHub → Linux fresh setup (2026-12-16)
+
+**Branch to pull on Linux:** `win` (`origin/win`).  
+**Config on Linux:** **fresh setup** — do not copy Windows `%LOCALAPPDATA%\TNS\config`; re-add cameras and pick a Linux storage path in the UI.
+
+### Already done (other chat)
+
+- Removed duplicate tracked `client/` / `server/` / `viseron/_archive_client/`
+- Ignored `viseron/_archive_server/` (GitHub 100MB limit on bundled ffmpeg/ffprobe)
+- `.gitignore` updated; `win` pushed to GitHub
+
+### Fresh-startup plan (Win + Linux) — implemented in tree
+
+1. Root `README.md` + `scripts/setup-linux.sh` + `scripts/setup-windows.ps1`
+2. **Docker path heuristics fixed** — `/config` and `/segments` only when `is_container()`
+3. `viseron/requirements_native.txt` shared by both setup scripts + guides
+4. Pull `win` → run OS setup script → `npm run dev` → add cameras + storage in UI
+
+Canonical runtime tree: **`viseron/` only** (`npm run dev` → `python -m tns` cwd `viseron/`, UI from built `viseron/frontend/dist/`).
 
 ---
 
@@ -53,40 +75,26 @@ Code: `viseron/tns/helpers/platform.py`
 
 ---
 
-## Must-fix before production (Docker leftovers on bare metal)
+## Docker leftovers on bare metal — fixed
 
-These still treat “folder exists” as Docker and can break **native Linux**:
+**Status:** Fixed in the Win+Linux fresh-startup work. Host folders `/config` / `/segments` no longer force container layout.
 
 ### 1. Config dir fallback
 
-`get_default_config_dir()` returns `/config` when:
-
-- `is_container()`, **or**
-- not Windows **and** `os.path.isdir("/config")`
-
-**Risk:** If someone creates `/config` on a bare-metal Linux host, TNS uses Docker paths instead of `~/.config/tns`.
-
-**Fix (future):** Only use `/config` when `is_container()` is true. Remove the “directory exists” heuristic for native installs.
+`get_default_config_dir()` returns `/config` **only** when `is_container()`.  
+Native Linux → `~/.config/tns`.  
+**File:** `viseron/tns/helpers/platform.py`
 
 ### 2. Storage tier root fallback
 
-`get_default_tier_path()` returns `/` when:
-
-- `is_container()`, **or**
-- not Windows **and** `os.path.isdir("/segments")`
-
-**Risk:** Bare-metal Linux with a `/segments` folder → default storage root becomes filesystem root.
-
-**Fix (future):** Only use `/` (or container layout) when `is_container()`. Native → always `get_default_data_dir()`.
+`get_default_tier_path()` returns `/` **only** when `is_container()`.  
+Native → `get_default_data_dir()`.  
+**File:** `viseron/tns/helpers/platform.py`
 
 ### 3. Segments folder default
 
-`DEFAULT_SEGMENTS_FOLDER` in `ffmpeg/const.py`:
-
-- Uses `/segments` if that directory exists
-- Else `CONFIG_DIR/segments`
-
-**Fix (future):** Prefer data-dir / config-dir on native; `/segments` only in container.
+`DEFAULT_SEGMENTS_FOLDER` uses `/segments` **only** when `is_container()`; else `CONFIG_DIR/segments`.  
+**File:** `viseron/tns/components/ffmpeg/const.py`
 
 ### 4. Dead container-only paths (safe but clean up)
 
@@ -151,8 +159,8 @@ Already decided in product (keep for production docs):
 - [ ] Never copy a developer `%LOCALAPPDATA%\TNS\config` into the installer
 - [ ] First-run wizard: storage path + optional “use default data dir”
 - [ ] Bundle FFmpeg + go2rtc for Win and Linux (or documented install deps)
-- [ ] Remove or gate Docker path heuristics (`/config`, `/segments`, tier `/`)
-- [ ] Replace “mount to container” user-facing errors
+- [x] Remove or gate Docker path heuristics (`/config`, `/segments`, tier `/`)
+- [x] Replace “mount to container” user-facing errors
 - [ ] Document ports 8888 / 1984 / 8554 and firewall needs
 - [ ] Windows: Job Object / process tree cleanup already present — verify installer service vs desktop app
 - [ ] Linux: XDG dirs; no root-owned `/config` by default
@@ -182,7 +190,7 @@ Optional follow-up (not required for packaging, UX polish):
 
 Work items can be split as:
 
-1. Sanitize defaults + remove Docker path heuristics  
+1. Sanitize defaults + remove Docker path heuristics — **done (fresh-startup plan)**  
 2. First-run empty config + storage picker  
 3. Binary bundling (Win MSI/NSIS + Linux AppImage/deb)  
 4. Port conflict docs / settings  

@@ -403,7 +403,8 @@ def _check_path_exists(path: str, category: str) -> None:
         if not os.path.exists(folder):
             raise _tier_error(
                 folder,
-                "The {path} folder does not exist. Please mount it to the container.",
+                "The {path} folder does not exist. Create it or choose an existing "
+                "storage path in Settings → Recording & Storage.",
             )
 
 

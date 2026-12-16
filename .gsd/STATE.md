@@ -22,9 +22,10 @@ updated: 2026-12-15T10:40:00+05:30
 
 ## Next Steps
 
-1. **Plan Phase 5.11 (`/plan 5.11`) — Granular Per-User RBAC** (Phase 5.10 verified `PASS` `18/18` must-haves in `.gsd/phases/5.10/VERIFICATION.md`): Keep the 3 base roles (`admin`/`write`/`read`) as presets and add customizable per-user permission checkboxes scoped to `assigned_cameras` across API, WebSockets, and UI.
-2. **Linux Workstation Sync & Verification Gate:** Pull onto Ubuntu Linux, rebuild `viseron/frontend/dist/`, run `.gsd/LINUX_VERIFICATION.md` (including VA-API `/dev/dri/renderD128` and Phase 5.10 suites), and verify recording + RBAC live.
-3. **Phase 6 — Electron Offline Installers:** Build 100% offline Windows (`.exe`) and Ubuntu (`.deb`/`.AppImage`) Electron packages bundling portable Python 3.12, CUDA PyTorch wheels, `yolov8n.pt`, PostgreSQL 16, FFmpeg, `go2rtc`, and `frontend/dist/`.
+1. **Fresh clone → fresh startup (Win + Linux):** Bootstrap via `README.md` / `scripts/setup-windows.ps1` / `scripts/setup-linux.sh`; Docker path heuristics gated to `is_container()` only. On each OS: empty config dir → `npm run dev` → add cameras + custom storage → restart smoke.
+2. **Plan Phase 5.11 (`/plan 5.11`) — Granular Per-User RBAC** (Phase 5.10 verified `PASS` `18/18` must-haves in `.gsd/phases/5.10/VERIFICATION.md`): Keep the 3 base roles (`admin`/`write`/`read`) as presets and add customizable per-user permission checkboxes scoped to `assigned_cameras` across API, WebSockets, and UI.
+3. **Linux Verification Gate:** Run `.gsd/LINUX_VERIFICATION.md` (including VA-API `/dev/dri/renderD128` and Phase 5.10 suites).
+4. **Phase 6 — Electron Offline Installers:** Build 100% offline Windows (`.exe`) and Ubuntu (`.deb`/`.AppImage`) Electron packages bundling portable Python 3.12, CUDA PyTorch wheels, `yolov8n.pt`, PostgreSQL 16, FFmpeg, `go2rtc`, and `frontend/dist/`.
 
 ## Active Decisions
 

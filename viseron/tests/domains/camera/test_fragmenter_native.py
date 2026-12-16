@@ -145,12 +145,13 @@ def test_get_default_data_dir_windows_and_posix(
 
 
 def test_get_default_tier_path(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Tier path defaults to '/' in containers/mount setups and data dir natively."""
+    """Tier path defaults to '/' in containers and data dir on bare metal."""
     monkeypatch.setenv("TNS_DATA_DIR", "/native/tns/data")
 
     monkeypatch.setattr(platform_helpers, "is_container", lambda: True)
     assert get_default_tier_path() == "/"
 
+    # Host folders like /segments must NOT force container layout on bare metal.
     monkeypatch.setattr(platform_helpers, "is_container", lambda: False)
     monkeypatch.setattr(platform_helpers, "is_windows", lambda: False)
     real_isdir = os.path.isdir
@@ -158,13 +159,6 @@ def test_get_default_tier_path(monkeypatch: pytest.MonkeyPatch) -> None:
         os.path,
         "isdir",
         lambda path: True if path == "/segments" else real_isdir(path),
-    )
-    assert get_default_tier_path() == "/"
-
-    monkeypatch.setattr(
-        os.path,
-        "isdir",
-        lambda path: False if path == "/segments" else real_isdir(path),
     )
     assert get_default_tier_path() == "/native/tns/data"
 

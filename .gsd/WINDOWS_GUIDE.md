@@ -29,13 +29,17 @@ synced_through: Phase 5.10
   4. **Node.js 20 LTS / 22 LTS / 24** for building `viseron\frontend\dist\` (`dist/` is gitignored).
 
 ### 1.2 Python Virtualenv & Dependencies
-From repo root `c:\Users\ACER\Desktop\tns`:
+From the repository root (`<repo-root>`):
 
 ```powershell
+# Preferred one-shot bootstrap:
+powershell -ExecutionPolicy Bypass -File .\scripts\setup-windows.ps1
+
+# Or manually:
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --upgrade pip wheel
 .\.venv\Scripts\pip.exe install -r viseron\requirements.txt
-.\.venv\Scripts\pip.exe install opencv-python opencv-contrib-python zeep compreface-sdk
+.\.venv\Scripts\pip.exe install -r viseron\requirements_native.txt
 .\.venv\Scripts\pip.exe install -r viseron\requirements_test.txt
 ```
 > **Windows wheel notes:** `dlib` may require Visual Studio C++ Build Tools + `cmake` unless a prebuilt wheel is installed; `PyGObject` (`gstreamer`) is optional on Windows; `hailo` is Linux-only.
@@ -44,17 +48,20 @@ py -3.12 -m venv .venv
 Tornado serves `viseron\frontend\dist\` directly on port `8888`. Rebuild after every frontend edit or `git pull`:
 
 ```powershell
-Set-Location c:\Users\ACER\Desktop\tns\viseron\frontend
+Set-Location .\viseron\frontend
 npm ci
 npm run build
 ```
 
 ### 1.4 Launch TNS Surveillance
 ```powershell
-Set-Location c:\Users\ACER\Desktop\tns\viseron
-c:\Users\ACER\Desktop\tns\.venv\Scripts\python.exe -m tns
+# From <repo-root>:
+npm run dev
+# Or:
+Set-Location .\viseron
+..\.venv\Scripts\python.exe -m tns
 ```
-Open `http://localhost:8888`.
+Open `http://localhost:8888`. First run creates empty config under `%LOCALAPPDATA%\TNS\config` — add cameras and choose a storage path in the UI (do not copy another machine’s `config.yaml`).
 
 ---
 
@@ -168,20 +175,20 @@ All of the following were empirically hit and fixed on Windows — **never regre
 ## 6. Windows Testing & Verification Commands
 
 ```powershell
-# Backend lint + Phase 5.9 / 5.10 core Windows suite (run from viseron\)
-Set-Location c:\Users\ACER\Desktop\tns\viseron
-c:\Users\ACER\Desktop\tns\.venv\Scripts\ruff.exe check tns tests
-c:\Users\ACER\Desktop\tns\.venv\Scripts\pytest.exe tests/components/ffmpeg/test_hwaccel_and_nokey.py tests/components/storage/test_check_tier.py tests/components/storage/test_check_tier_compacted.py tests/domains/camera/test_compactor_and_concat_audit.py tests/domains/camera/test_hourly_compactor.py tests/domains/camera/test_async_recorder_thumbnails.py tests/components/nvr/test_continuous_event_coalescing.py tests/components/onvif/test_onvif_motion.py tests/components/yolo/test_runtime_tiering.py tests/helpers/test_recording_7modes_e2e.py tests/components/webserver/api/v1/test_system.py tests/domains/camera/test_view_first_idle.py tests/components/webserver/api/v1/test_recording_api.py tests/helpers/test_recording_config.py tests/components/nvr/test_nvr.py -q
-c:\Users\ACER\Desktop\tns\.venv\Scripts\pytest.exe tests/components/storage/test_lazy_engine.py tests/domains/camera/test_fragmenter.py tests/components/ffmpeg/test_camera.py tests/components/ffmpeg/test_stream_native.py tests/helpers/test_nvr_stagger.py tests/components/onvif/test_init.py tests/components/webserver/api/v1/test_camera.py tests/components/webserver/api/v1/test_cameras_add.py tests/components/webserver/api/v1/test_cameras_credentials.py tests/components/webserver/api/v1/test_nvr_api.py tests/test_reload.py tests/test_reload_nondisruptive.py tests/test_main_supervisor.py -q
+# Backend lint + Phase 5.9 / 5.10 core Windows suite (from <repo-root>)
+Set-Location .\viseron
+..\.venv\Scripts\ruff.exe check tns tests
+..\.venv\Scripts\pytest.exe tests/components/ffmpeg/test_hwaccel_and_nokey.py tests/components/storage/test_check_tier.py tests/components/storage/test_check_tier_compacted.py tests/domains/camera/test_compactor_and_concat_audit.py tests/domains/camera/test_hourly_compactor.py tests/domains/camera/test_async_recorder_thumbnails.py tests/components/nvr/test_continuous_event_coalescing.py tests/components/onvif/test_onvif_motion.py tests/components/yolo/test_runtime_tiering.py tests/helpers/test_recording_7modes_e2e.py tests/components/webserver/api/v1/test_system.py tests/domains/camera/test_view_first_idle.py tests/components/webserver/api/v1/test_recording_api.py tests/helpers/test_recording_config.py tests/components/nvr/test_nvr.py -q
+..\.venv\Scripts\pytest.exe tests/components/storage/test_lazy_engine.py tests/domains/camera/test_fragmenter.py tests/components/ffmpeg/test_camera.py tests/components/ffmpeg/test_stream_native.py tests/helpers/test_nvr_stagger.py tests/components/onvif/test_init.py tests/components/webserver/api/v1/test_camera.py tests/components/webserver/api/v1/test_cameras_add.py tests/components/webserver/api/v1/test_cameras_credentials.py tests/components/webserver/api/v1/test_nvr_api.py tests/test_reload.py tests/test_reload_nondisruptive.py tests/test_main_supervisor.py -q
 
 # Full backend suite on Windows (stop any live TNS/PostgreSQL on 55432 first):
-c:\Users\ACER\Desktop\tns\.venv\Scripts\pytest.exe tests --ignore=tests\components\storage\test_migrations.py --ignore=tests\components\hailo\test_hailo_process.py -q
+..\.venv\Scripts\pytest.exe tests --ignore=tests\components\storage\test_migrations.py --ignore=tests\components\hailo\test_hailo_process.py -q
 ```
 > **Known Windows-deferred test exclusions:** `47 failed, 5 errors` on Windows come from upstream Linux-only `forkserver`/`SIGHUP`/Orin tests, Windows `NamedTemporaryFile` lock semantics, POSIX `/` path tests, and 7 isolated host items — all tracked in `.gsd/LINUX_VERIFICATION.md` for Ubuntu verification.
 
 ```powershell
-# Frontend lint + typecheck + full Vitest suite + production build
-Set-Location c:\Users\ACER\Desktop\tns\viseron\frontend
+# Frontend lint + typecheck + full Vitest suite + production build (from <repo-root>)
+Set-Location .\viseron\frontend
 npm run lint:eslint
 npx tsc --noEmit
 npm run test -- --run
