@@ -1,6 +1,6 @@
 # CLAUDE.md — TNS Surveillance
 
-> **Canonical Sources (read, don't duplicate):** [`AGENTS.md`](AGENTS.md) · [`PROJECT_RULES.md`](PROJECT_RULES.md) · [`.agents/rules/viseron-native.md`](.agents/rules/viseron-native.md) · [`.gsd/STATE.md`](.gsd/STATE.md) · [`.gsd/ARCHITECTURE.md`](.gsd/ARCHITECTURE.md)
+> **This file is the single canonical source for TNS engineering rules.** The only other docs you read are in `.gsd/`: [`.gsd/ARCHITECTURE.md`](.gsd/ARCHITECTURE.md) (system map + "where to change X"), [`.gsd/STATE.md`](.gsd/STATE.md) (active phase/blockers), and the host OS guide. The former per-IDE rule mirrors (`AGENTS.md`, `PROJECT_RULES.md`, `.agents/rules/viseron-native.md`, `.github/`, `.cursor/`) were removed to stop rule drift; the Gemini entry files (`GEMINI.md`, `.gemini/`) now point here too.
 >
 > **Before planning or editing:** read `.gsd/STATE.md` and the host OS guide — `.gsd/WINDOWS_GUIDE.md` (Windows) or `.gsd/LINUX_GUIDE.md` + `.gsd/LINUX_VERIFICATION.md` (Linux); read both for cross-platform work.
 
@@ -8,21 +8,36 @@
 
 **TNS Surveillance** is commercial, production-grade VMS/NVR software (the bar is CP Plus, Hikvision, Dahua, Axis) — a native **Windows 10/11 + Ubuntu** fork of Viseron with **zero Docker, s6-overlay, or Nginx**. One Tornado process on `:8888` serves the built React UI, REST APIs, WebSocket, and an authenticated live proxy, and supervises managed **PostgreSQL 16** (`:55432`) and **go2rtc** (`:1984`). The goal is a drop-in replacement for commercial VMS where the operator never has to leave the app — including camera-side configuration.
 
-## Non-Negotiable Rules (full spec: `.agents/rules/viseron-native.md` §6)
+## Non-Negotiable Rules (Commercial VMS / Zero-Hardcoding & Component Isolation — MANDATORY)
 
-1. **Zero Hardcoding** — never hardcode camera IDs/names/channel numbers/counts, IPs, subnets, URLs, credentials, vendor quirks as global logic, or developer paths. Use dynamic config/discovery + explicit vendor adapters with generic fallbacks.
-2. **Dynamic `0`/`1`/`N` Lifecycle** — handle 0, 1, or arbitrary N cameras everywhere; runtime hot-add / edit / disable / retry / remove must work with no restarts, leaks, or disturbing other cameras.
-3. **Fault Isolation** — one offline/misconfigured/slow camera must never crash the server, stall healthy cameras, or block startup/shutdown.
-4. **Strict Component Isolation** — never conflict with, break, overwrite, or assume state of any of the 25 backend components, 8 domains, optional accelerators, or future user-enabled components. Opt-in defaults, capability/registry checks, namespaced keys/paths, graceful degradation.
-5. **Clean-Install Portability** — fresh installs on any customer machine boot cleanly with zero pre-populated cameras, clear empty states, validated inputs, safe migrations.
+TNS is **commercial, production-grade VMS/NVR software** (the bar is CP Plus, Hikvision, Dahua, Axis). Every task, feature, bug fix, API, config schema, migration, UI screen, test, and installer change follows these without exception:
+
+1. **Zero Hardcoding** — never hardcode camera IDs/display names/channel numbers/fixed counts (e.g. assuming 1/4/16/32), IPs, subnets, RTSP/HTTP URLs, credentials, vendor quirks as global logic, or developer-machine paths — in runtime code, defaults, migrations, UI, or installers. Drive behavior from user config, runtime discovery, and capability/domain registries; put vendor-specific handling (CP Plus, Hikvision, Dahua, Uniview, Axis, generic ONVIF/RTSP) in explicit preset/adapter modules with generic fallbacks. Tests use synthetic/mock fixtures — never a real camera being online.
+2. **Dynamic `0`/`1`/`N` Lifecycle** — every backend loop, worker, API, storage path, `go2rtc` stream, file watcher, cache, DB query, and UI view handles 0, 1, or arbitrary N cameras cleanly. Runtime hot-add / edit / disable / retry / remove must work with no restart, no orphaned processes/threads/watchers/sockets/DB rows/temp files, and no disruption to other cameras.
+3. **Fault Isolation** — one offline/misconfigured/slow/unsupported camera fails gracefully on its own and never crashes the server, stalls healthy cameras, or blocks startup/shutdown.
+4. **Strict Component Isolation & Forward Compatibility** — never conflict with, overwrite, break, or assume the enabled/disabled state of any of the 25 backend components, 8 domains, optional accelerators, or future user-enabled components. Gate optional features behind opt-in defaults, capability/registry checks, and namespaced keys/paths; degrade gracefully when optional packages/binaries/accelerators (CUDA/OpenVINO/VA-API/EdgeTPU/Hailo) are absent.
+5. **Clean-Install Portability** — fresh installs on any customer Windows/Ubuntu machine boot cleanly with zero pre-populated cameras, clear empty states, validated inputs, and backward-compatible migrations.
+
+**Pre-completion self-check (every task):** before reporting done, confirm (1) no hardcoded camera/vendor/IP/path/count assumptions, (2) works for 0/1/N cameras and hot add/remove, (3) one failing camera can't affect others, (4) no conflict with existing or future user-enabled components, (5) degrades cleanly on fresh installs / missing optional hardware.
 
 ## Hard conventions
 
 - **PowerShell 5.1 shell** — never chain commands with `&&` or `||`; use separate commands or `;`. Git Bash is also available for POSIX scripts.
 - **Branding** — "TNS" / "TNS Surveillance" everywhere user-facing. The upstream name is Viseron; do not surface it.
-- **OS-guide sync is mandatory** — every code/component/dependency/API/UI/runtime change updates **both** `.gsd/WINDOWS_GUIDE.md` (§7 change history) **and** `.gsd/LINUX_GUIDE.md` (§8), in the same change. Bug fixes also touch `.gsd/DEBUG.md`.
+- **OS-guide sync is mandatory** — every code/component/dependency/API/UI/runtime change updates **both** `.gsd/WINDOWS_GUIDE.md` (§7 change history) **and** `.gsd/LINUX_GUIDE.md` (§8), in the same change. Bug fixes also touch `.gsd/DEBUG.md`. Add each new entry at the **top** of the change-history section.
+- **Change-history cap (12)** — the two OS guides keep only the newest **12** change-history Items so the session-loaded guides stay lean. After adding an entry, run `npm run changelog:rotate` (`scripts/rotate-changelog.mjs`) to push older Items into `.gsd/CHANGELOG_ARCHIVE.md`. It's deterministic and idempotent (a no-op at ≤12); never hand-trim or hand-move entries.
 - **Rebuild the frontend** — after any `viseron/frontend/src` change, rebuild `viseron/frontend/dist/` (Tornado serves the built bundle, not a dev server, in production).
 - **No comments unless the "why" is non-obvious.** No new `.md` planning/analysis files unless asked.
+
+## Cross-platform native invariants (Windows + Ubuntu)
+
+- **No Docker / s6 / Nginx assumptions** — never assume `/config`, `/tmp/viseron`, `/segments`, `s6-setuidgid`, or an external Nginx container.
+- **Guard POSIX APIs** with `sys.platform == "win32"`: `signal.SIGHUP/SIGKILL/pause`, `os.setsid/getpgid/killpg`, `resource`, `pwd`, `grp`, `fcntl`. Multiprocessing uses `"spawn"` on Windows / `"forkserver"` on POSIX via `tns.helpers.child_process_context`; worker payloads stay picklable. Ruff `PTH` ignore — prefer `os.path` over `pathlib`.
+- **Managed PostgreSQL** defaults to port `55432` (`DEFAULT_PG_PORT`, `storage/const.py`) so it never collides with a host `5432`.
+- **Bundled `go2rtc`** must be auto-discoverable (`<venv>/Scripts`, `tns/bin`, `<CONFIG_DIR>/bin`, `PATH`) or set `TNS_GO2RTC_BIN`; stale `go2rtc` on `:1984` is terminated on start.
+- **Windows path escaping in Tornado routes** — convert `\`→`/` and `re.escape(...)` any filesystem path in a URL regex/redirect; build `/files` URLs with `to_files_url()` (`helpers/platform.py`).
+- **FFmpeg** — pass full `<segments>/init.mp4` to `-hls_fmp4_init_filename` on Windows, relative `"init.mp4"` on POSIX; never pass the removed `-vsync` flag (breaks FFmpeg 8/9+). Avoid `psutil.Process.open_files()` on Windows FFmpeg pipes.
+- **Default object detector** is `yolo` (Ultralytics, auto-downloading), not `darknet`. Percent-encode reserved chars in `go2rtc` RTSP creds (`@`→`%40`).
 
 ## Layout
 
@@ -39,7 +54,7 @@ viseron/frontend/src/            React 19 + TS + Vite + MUI v7 + Zustand + TanSt
   pages/ components/ stores/ lib/api/ hooks/
 viseron/tests/                   Backend pytest (~170 test files)
 .gsd/                            GSD methodology: STATE, ARCHITECTURE, OS guides, DEBUG, phases/, templates/
-.agents/ .agent/                 GSD skills, agents, workflows, rules (the dev methodology toolkit — in use)
+.agents/ .agent/                 GSD skills, agents, workflows (the dev methodology toolkit — in use)
 scripts/dev.mjs                  Dev launcher          .claude/launch.json   preview_start config (name: tns-dev, port 8888)
 ```
 

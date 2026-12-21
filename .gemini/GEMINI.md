@@ -1,7 +1,9 @@
 # Gemini Entry Point (Pointer)
 
-> **Single Source of Truth:** Avoid editing rules here — all canonical rules live in:
-> - [`AGENTS.md`](../AGENTS.md) — universal cross-IDE entry point & Commercial VMS mandate
-> - [`GEMINI.md`](../GEMINI.md) — Antigravity workspace entry point
-> - [`PROJECT_RULES.md`](../PROJECT_RULES.md) — model-agnostic workflow rules
-> - [`.agents/rules/viseron-native.md`](../.agents/rules/viseron-native.md) — TNS technical, cross-platform, and Section 6 Commercial VMS / Zero-Hardcoding & Component-Isolation rules
+> **Single canonical source of truth — all rules live here:**
+> - [`CLAUDE.md`](../CLAUDE.md) — TNS engineering rules (Commercial VMS / Zero-Hardcoding & Component Isolation, hard conventions, native cross-platform invariants)
+> - [`GEMINI.md`](../GEMINI.md) — GSD session-start + methodology entry point
+> - [`.gsd/ARCHITECTURE.md`](../.gsd/ARCHITECTURE.md) — system map & "where to change X"
+> - [`.gsd/STATE.md`](../.gsd/STATE.md) — active phase, decisions, blockers
+>
+> Do not add rules here — edit `CLAUDE.md`.

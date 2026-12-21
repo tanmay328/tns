@@ -1,7 +1,8 @@
 # Pointer — Single Source of Truth
 
-This file previously duplicated `.agents/rules/viseron-native.md`. To prevent rule drift, maintain all TNS Surveillance engineering rules only in:
+All TNS Surveillance engineering rules live in one place to prevent rule drift:
 
-- [`.agents/rules/viseron-native.md`](../../.agents/rules/viseron-native.md) (including Section 6: Commercial VMS / Zero-Hardcoding & Component Isolation)
-- [`PROJECT_RULES.md`](../../PROJECT_RULES.md)
-- [`AGENTS.md`](../../AGENTS.md)
+- [`CLAUDE.md`](../../CLAUDE.md) — Commercial VMS / Zero-Hardcoding & Component Isolation, hard conventions, native cross-platform invariants
+- [`.gsd/ARCHITECTURE.md`](../../.gsd/ARCHITECTURE.md) — architecture & "where to change X"
+
+Do not add or duplicate rules here — edit `CLAUDE.md`.

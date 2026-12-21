@@ -310,4 +310,26 @@ A single canonical rule file prevents long-term drift and cuts token bloat, whil
 
 ---
 
-*Last updated: 2026-12-19*
+## [DECISION-017] Collapse Rule Mirrors into a Single Canonical `CLAUDE.md` (+ `.gsd/ARCHITECTURE.md`)
+**Date**: 2026-12-21
+**Status**: Accepted (Supersedes the multi-file layout of [DECISION-016] parts 1–3; the mandate itself is unchanged)
+
+### Context
+The cross-IDE adapter strategy from [DECISION-016] spread the same Commercial VMS / Zero-Hardcoding mandate across five full-or-partial copies (`CLAUDE.md`, `AGENTS.md`, `PROJECT_RULES.md`, `.agents/rules/viseron-native.md`, `.github/copilot-instructions.md`) plus two Gemini pointer stubs. In practice this caused rule drift and measurable token/hallucination cost, and the workflow is now Claude-primary with Gemini/Antigravity secondary.
+
+### Decision
+1. **`CLAUDE.md` is the single canonical source** for all TNS engineering rules (full VMS mandate + pre-completion self-check, hard conventions, native cross-platform invariants). `.gsd/ARCHITECTURE.md` remains the architecture / "where to change X" reference; `.gsd/STATE.md` the live phase state.
+2. **Deleted** the duplicate rule files: `AGENTS.md`, `PROJECT_RULES.md`, `.agents/rules/viseron-native.md`, `.github/copilot-instructions.md`, and `.cursor/rules/` (now empty).
+3. **Kept** the Gemini entry files (`GEMINI.md`, `.gemini/GEMINI.md`, `.gemini/rules/viseron-native.md`) as thin pointers that now target `CLAUDE.md` + `.gsd/ARCHITECTURE.md` (removed the `@[viseron-native]` auto-include of the deleted file).
+4. **Left the GSD methodology toolkit untouched** (`GSD-STYLE.md`, `.agents/skills/`, `.agent/workflows/`, `.agents/agents/`); only repointed their dead rule-links from `PROJECT_RULES.md` / `viseron-native.md` → `CLAUDE.md`.
+
+### Rationale
+One rules file eliminates drift and token bloat outright. Other IDEs can still be onboarded later by adding a thin pointer file; the mandate content lives in exactly one place.
+
+### Consequences
+- Agents read `CLAUDE.md` (+ `.gsd/`) only — no mirror set to keep in sync.
+- **Known residual:** the GSD framework `install`/`update` workflows/skills still copy a template `PROJECT_RULES.md` from their download temp dir; a future `/update` run could re-create it. Re-delete if it reappears, or trim those framework templates separately.
+
+---
+
+*Last updated: 2026-12-21*
