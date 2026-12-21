@@ -2,7 +2,7 @@
 
 > **This file is the single canonical source for TNS engineering rules.** The only other docs you read are in `.gsd/`: [`.gsd/ARCHITECTURE.md`](.gsd/ARCHITECTURE.md) (system map + "where to change X"), [`.gsd/STATE.md`](.gsd/STATE.md) (active phase/blockers), and the host OS guide. The former per-IDE rule mirrors (`AGENTS.md`, `PROJECT_RULES.md`, `.agents/rules/viseron-native.md`, `.github/`, `.cursor/`) were removed to stop rule drift; the Gemini entry files (`GEMINI.md`, `.gemini/`) now point here too.
 >
-> **Before planning or editing:** read `.gsd/STATE.md` and the host OS guide — `.gsd/WINDOWS_GUIDE.md` (Windows) or `.gsd/LINUX_GUIDE.md` + `.gsd/LINUX_VERIFICATION.md` (Linux); read both for cross-platform work.
+> **Before planning or editing:** always read `.gsd/STATE.md` (active phase/blockers) — it's short. **Read the host OS guide only when the task needs it** — setup/bootstrap, packaging, dependencies, OS-specific behavior, ports/paths, or debugging: `.gsd/WINDOWS_GUIDE.md` (Windows) or `.gsd/LINUX_GUIDE.md` + `.gsd/LINUX_VERIFICATION.md` (Linux); read both for cross-platform work. The must-know-every-session essentials (shell discipline, zero-hardcoding, native invariants) are in this file, so a routine code edit does **not** require reading the full guide. You must still **append a change-history entry** to both guides for every runtime/code change (see Hard conventions) — appending at the top needs no full read.
 
 ## What this is
 
