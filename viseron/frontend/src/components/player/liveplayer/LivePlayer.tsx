@@ -20,7 +20,11 @@ import { VideoRTC } from "components/player/liveplayer/video-rtc.js";
 import "components/player/liveplayer/video-stream.js";
 import { BASE_PATH } from "lib/api/client";
 import { useCanHover } from "lib/hooks/useCanHover";
-import type { LiveStreamQualityMode, LiveStreamTier } from "lib/streamUtils";
+import {
+  type LiveStreamQualityMode,
+  type LiveStreamTier,
+  isHighDensityGrid,
+} from "lib/streamUtils";
 import * as types from "lib/types";
 
 export function findLiveVideoElement(
@@ -407,16 +411,30 @@ export function LivePlayer({
     !zoomUpgraded &&
     Boolean(subSrc);
 
+  // High-density grids (128+ tiles) cannot sustain HD across that many
+  // decoders at all, so SD is forced even when the operator explicitly chose
+  // HD. A single enlarged tile (fullscreen / digital-zoom) is still exempt.
+  const forceHighDensitySub =
+    isHighDensityGrid(totalTiles) &&
+    !isFullscreen &&
+    !zoomUpgraded &&
+    Boolean(subSrc);
+
   let activeTier: LiveStreamTier = "main";
   if (subSrc && !substreamFailed) {
-    if (forceMultiGridSub) {
+    // Fullscreen (and digital-zoom) always show HD main, regardless of the
+    // selected quality mode — a single large view has the decoder headroom and
+    // the operator wants full resolution. This overrides explicit SD too.
+    if (isFullscreen || zoomUpgraded) {
+      activeTier = "main";
+    } else if (forceHighDensitySub || forceMultiGridSub) {
       activeTier = "sub";
     } else if (streamQualityMode === "main") {
       activeTier = "main";
     } else if (streamQualityMode === "sub") {
       activeTier = "sub";
     } else {
-      activeTier = isFullscreen || zoomUpgraded ? "main" : preferredTier;
+      activeTier = preferredTier;
     }
   }
 

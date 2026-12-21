@@ -91,11 +91,25 @@ export interface AutoStreamTierContext {
 }
 
 /**
+ * Per-page tile count above which HD main stream is physically unsustainable
+ * (128+ simultaneous decoders): tiles are forced to the SD substream even when
+ * the operator explicitly selected HD. Fullscreen / digital-zoom single views
+ * are exempt — one enlarged tile has the decoder headroom. Tiers at or below
+ * this count (…4, 8, 16, 32, 48, 64) keep the existing AUTO behaviour where
+ * explicit HD is honoured (with a heavy-load warning).
+ */
+export const HIGH_DENSITY_FORCE_SUB_TILES = 64;
+
+export function isHighDensityGrid(totalTiles: number): boolean {
+  return totalTiles > HIGH_DENSITY_FORCE_SUB_TILES;
+}
+
+/**
  * CP Plus / SmartPSS / iVMS adaptive dual-stream tier selection:
  * - Fullscreen, zoomed (>1.25x), or asymmetric hero main slot -> `"main"` (HD)
  * - Asymmetric small side slots -> `"sub"` (SD)
  * - 1-4 matrix/visible cameras -> `"main"` (HD)
- * - >4 matrix slots (8, 16, 32, 48, 64) or >4 visible cameras -> `"sub"` (SD)
+ * - >4 matrix slots or >4 visible cameras -> `"sub"` (SD)
  */
 export function resolveAutoLiveStreamTier({
   slotCount,

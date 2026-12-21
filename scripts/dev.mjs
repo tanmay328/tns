@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -34,6 +35,30 @@ function canRunTns(bin) {
     stdio: "ignore",
   });
   return probe.status === 0;
+}
+
+/**
+ * Resolve to true if something is already accepting TCP connections on
+ * host:port. Used to refuse a second launch: two TNS instances collide on the
+ * internal multiprocessing-manager socket, which crash-loops with WinError
+ * 10048 and leaves the UI half-broken (web server up, storage/cameras dead).
+ */
+function checkPortInUse(host, port, timeoutMs = 800) {
+  return new Promise((resolve) => {
+    const socket = new net.Socket();
+    let settled = false;
+    const done = (inUse) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve(inUse);
+    };
+    socket.setTimeout(timeoutMs);
+    socket.once("connect", () => done(true));
+    socket.once("timeout", () => done(false));
+    socket.once("error", () => done(false));
+    socket.connect(port, host);
+  });
 }
 
 function getLanIp() {
@@ -76,6 +101,25 @@ if (extraArgs.includes("--check")) {
   console.log(`[tns] Working directory: ${viseronDir}`);
   printUrls();
   process.exit(0);
+}
+
+// Double-launch guard: refuse to start if TNS already owns the port. A second
+// `npm run dev` on top of a running instance makes the two fight over the
+// internal multiprocessing-manager socket (WinError 10048 crash loop). The
+// in-process supervisor restart path relaunches `python -m tns` directly, not
+// via this script, so this never blocks a UI-triggered restart.
+if (!extraArgs.includes("--force")) {
+  const portInUse = await checkPortInUse("127.0.0.1", Number(port));
+  if (portInUse) {
+    console.error(
+      `[tns] Port ${port} is already in use — TNS appears to be running already.\n` +
+        `      Starting a second instance collides on the multiprocessing-manager\n` +
+        `      socket (WinError 10048 crash loop) and half-breaks the running one.\n` +
+        `      Stop the existing instance first (Ctrl+C in its terminal), or pass\n` +
+        `      --force to override (e.g. npm run dev -- --force).`,
+    );
+    process.exit(1);
+  }
 }
 
 console.log(`[tns] Starting TNS Surveillance via ${pythonBin} -m tns ...`);

@@ -451,6 +451,98 @@ def draw_objects(
     _annotate_frame(frame, bounding_boxes, class_id, labels)
 
 
+# Colors (RGB, since analytics frames are decoded RGB) for tripwire snapshots.
+_TRIPWIRE_LINE_COLOR = (255, 215, 0)  # amber line
+_FADED_OBJECT_COLOR = (130, 140, 150)  # faint gray context boxes
+_CROSS_IN_COLOR = (0, 200, 0)  # green = stepping IN
+_CROSS_OUT_COLOR = (255, 120, 0)  # orange = stepping OUT
+
+
+def draw_tripwire_line(
+    frame: np.ndarray,
+    line: tuple[tuple[float, float], tuple[float, float]],
+    resolution: tuple[int, int] | None = None,
+) -> None:
+    """Draw the tripwire line from normalized 0-1 endpoints onto the frame."""
+    if resolution is not None:
+        width, height = resolution
+    else:
+        height, width = frame.shape[:2]
+    (ax, ay), (bx, by) = line
+    pt1 = (int(round(ax * width)), int(round(ay * height)))
+    pt2 = (int(round(bx * width)), int(round(by * height)))
+    thickness = max(2, round(width / 400))
+    cv2.line(
+        frame, pt1, pt2, _TRIPWIRE_LINE_COLOR, thickness, lineType=cv2.LINE_AA
+    )
+
+
+def draw_faded_objects(
+    frame: np.ndarray,
+    detected_objects: list[DetectedObject],
+    resolution: tuple[int, int] | None = None,
+) -> None:
+    """Draw non-crossing objects as faint, unlabeled context boxes."""
+    frame_res = resolution if resolution else (frame.shape[1], frame.shape[0])
+    for obj in detected_objects:
+        draw_bounding_box_relative(
+            frame,
+            (obj.rel_x1, obj.rel_y1, obj.rel_x2, obj.rel_y2),
+            frame_res,
+            color=_FADED_OBJECT_COLOR,
+            thickness=1,
+        )
+
+
+def draw_crossing_highlight(
+    frame: np.ndarray,
+    bbox: tuple[float, float, float, float],
+    direction: str | None,
+    resolution: tuple[int, int] | None = None,
+) -> None:
+    """Highlight the crossing person with a bold box + IN/OUT label.
+
+    ``bbox`` is normalized (x1, y1, x2, y2). Used by trespass snapshots so the
+    saved still unambiguously shows who crossed and in which direction.
+    """
+    if resolution is not None:
+        width, height = resolution
+    else:
+        height, width = frame.shape[:2]
+    norm_dir = (direction or "").lower()
+    color = _CROSS_IN_COLOR if norm_dir == "in" else _CROSS_OUT_COLOR
+    x1, y1, x2, y2 = bbox
+    topleft = (int(round(x1 * width)), int(round(y1 * height)))
+    bottomright = (int(round(x2 * width)), int(round(y2 * height)))
+    thickness = max(2, round(width / 250))
+    cv2.rectangle(frame, topleft, bottomright, color, thickness)
+
+    label = norm_dir.upper() if norm_dir in ("in", "out") else "CROSS"
+    (text_width, text_height) = cv2.getTextSize(
+        text=label,
+        fontFace=tns.const.FONT,
+        fontScale=tns.const.FONT_SIZE,
+        thickness=tns.const.FONT_THICKNESS,
+    )[0]
+    label_org = (topleft[0], max(text_height + 6, topleft[1] - 6))
+    cv2.rectangle(
+        frame,
+        (label_org[0], label_org[1] - text_height - 6),
+        (label_org[0] + text_width + 8, label_org[1]),
+        color,
+        cv2.FILLED,
+    )
+    cv2.putText(
+        img=frame,
+        text=label,
+        org=(label_org[0] + 4, label_org[1] - 4),
+        fontFace=tns.const.FONT,
+        fontScale=tns.const.FONT_SIZE,
+        color=(255, 255, 255),
+        thickness=tns.const.FONT_THICKNESS,
+    )
+
+
 def draw_zones(frame, zones) -> None:
     """Draw zones on supplied frame."""
     for zone in zones:

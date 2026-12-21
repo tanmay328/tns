@@ -6,7 +6,7 @@ updated: 2026-12-17T14:50:00+05:30
 
 # Roadmap
 
-> **Current Position:** Phase 5.10 Complete → **Phase 5.15 Planned** (Camera Lifecycle & Extensible Event Registry, 4 plans / 3 waves) → **Phase 5.11 Ready for Planning** (Granular RBAC) → **Linux Gate** → **Phase 6** (Electron Offline Installers)
+> **Current Position:** Phase 5.10 Complete → **Phase 5.15 Planned** (Camera Lifecycle, Event Registry & Backpressure Contract, 5 plans / 4 waves) → **Phases 5.16–5.19 Planned** (Camera Control Plane: discovery/encoder/image/OSD → masks/zones/PTZ/audio/alarm → firmware/self-heal → edge-analytics offload) → **Phase 5.11 Ready for Planning** (Granular RBAC) → **Linux Gate** → **Phase 6** (Electron Offline Installers)
 
 ## Must-Haves (from SPEC)
 
@@ -186,14 +186,43 @@ updated: 2026-12-17T14:50:00+05:30
 
 ---
 
-### Phase 5.15: Camera Lifecycle & Extensible Event Registry
-**Status:** 📋 Planned (4 plans across 3 waves — ready for `/execute 5.15`)
-**Objective:** Introduce a component-agnostic per-camera lifecycle state machine (`CameraLifecycleManager` + ordered `10 -> 60` `CameraAttachment` contract + reusable refcounted `SharedResourcePool`) and replace the closed PostgreSQL `triggertypes` enum constraint with an extensible `EventTypeRegistry` + backward-compatible `VARCHAR(64)` migration chained off `f3b8d5c2a1e4` (`tripwire_events`), preserving `trigger_direction`, `TripwireEvents`, `yolo/_model_pool`, and all existing analytics/people-counter flows.
+### Phase 5.15: Camera Lifecycle, Extensible Event Registry & Backpressure Contract
+**Status:** 📋 Planned (5 plans across 4 waves — ready for `/execute 5.15`)
+**Objective:** Introduce a component-agnostic per-camera lifecycle state machine (`CameraLifecycleManager` + ordered `10 -> 60` `CameraAttachment` contract carrying `ResourceBudget` + `capabilities()` + reusable refcounted `SharedResourcePool`), replace the closed PostgreSQL `triggertypes` enum with an extensible `EventTypeRegistry` + backward-compatible `VARCHAR(64)` migration chained off `f3b8d5c2a1e4` (`tripwire_events`), surface per-camera/per-attachment health to the operator, and add a **backpressure & concurrency contract** (bounded drop-aware frame queues + request-class Tornado executors) that fixes the multi-camera live-view freeze and all-camera `motion_detector` timeouts — all preserving `trigger_direction`, `TripwireEvents`, `yolo/_model_pool`, and existing analytics/people-counter flows.
 **Depends on:** Phase 5.10 (and coordinated with uncommitted `f3b8d5c2a1e4` / `e2a7c4b9d1f3` working tree changes)
-**Plans:** `.gsd/phases/5.15/` (`01-PLAN.md` – `04-PLAN.md`)
-- [ ] Wave 1 (`01`, `02`): `CameraAttachment` contract + `SharedResourcePool`; `EventTypeRegistry` + `GET /api/v1/events/types` + `VARCHAR(64)` migration (`LOWER(col::text)`) chained off `f3b8d5c2a1e4`
-- [ ] Wave 2 (`03`): `CameraState`, `CameraLifecycleController`, `CameraLifecycleManager` wired into `TNS`, `AbstractCamera`, `NVR.stop()`, and `remove_cameras_endpoint()`
+**Plans:** `.gsd/phases/5.15/` (`01-PLAN.md` – `05-PLAN.md`)
+- [ ] Wave 1 (`01`, `02`): `CameraAttachment` contract (+ `ResourceBudget`, `capabilities()`, `AttachmentHealth` telemetry) + `SharedResourcePool`; `EventTypeRegistry` + `GET /api/v1/events/types` + `VARCHAR(64)` migration (`LOWER(col::text)`) chained off `f3b8d5c2a1e4`
+- [ ] Wave 2 (`03`): `CameraState`, `CameraLifecycleController`, `CameraLifecycleManager` wired into `TNS`, `AbstractCamera`, `NVR.stop()`, `remove_cameras_endpoint()` + read-only per-camera/attachment health on `/api/v1/system/health`
 - [ ] Wave 3 (`04`): Registry-driven recorder clip paths + dynamic `RecordingTypeFilter` + synthetic `0`/`1`/`N` fault-isolation & refcount-swap test suite
+- [ ] Wave 4 (`05`): Backpressure contract — bounded drop-aware per-subscriber delivery driven by `ResourceBudget`, backpressure telemetry into health, and request-class Tornado executors (`hls_live` / `media_api` / `config_api` / purge) with a shared fire-and-forget helper
+
+---
+
+> **Camera Control Plane roadmap (5.16–5.19).** To be a true drop-in replacement for Milestone / Genetec / Hikvision iVMS / Dahua DSS, the operator must never leave TNS — including camera-side configuration. These phases build a single **Camera Control Plane** that owns every outbound write to the camera (generic ONVIF first, vendor adapters as overrides, capability-gated UI, desired-state reconciliation). They depend on the 5.15 `CameraAttachment.capabilities()` contract.
+
+### Phase 5.16: Camera Control Plane v1 (Discovery, Encoder, Time, Image, OSD)
+**Status:** ⬜ Not Started
+**Objective:** New `tns/components/camera_control/` component owning outbound camera writes via generic ONVIF `Media`/`Imaging`/`Device` services (vendor adapters stubbed): network discovery (ONVIF WS-Discovery + vendor search), **encoder config (substream GOP/FPS/bitrate/codec/resolution)** — directly fixing the long-GOP live-view "freeze on open" — time/NTP push on add + drift re-sync, image basics (brightness/contrast/WDR/day-night), OSD overlays, and a TNS-managed per-camera service user. Every write is read-back-and-verified; config is stored desired-state and re-applied on reconnect/factory-reset. Capability-probed UI (`control.encoder`, `control.image`, …) gated on `CameraAttachment.capabilities()`. Closes ~60% of reasons to open the camera web UI.
+**Depends on:** Phase 5.15 (`capabilities()`, lifecycle, health surface)
+- [ ] ~3 waves: control-plane component + ONVIF-generic adapters; encoder/time/image/OSD + read-back-verify + desired-state reconcile; settings UI panels (capability-gated) + Camera Health panel consuming 5.15 health data
+
+### Phase 5.17: Camera Control Plane v2 (Privacy Masks, Motion Zones, PTZ Presets, Audio, Alarm I/O)
+**Status:** ⬜ Not Started
+**Objective:** Extend the control plane with privacy masks, camera-side motion zones (offloading motion off the VMS CPU), PTZ presets/tours/home/idle-return, audio config + two-way talk, and alarm I/O (dry-contact inputs → relay outputs, event-to-output wiring). Vendor adapters fleshed out where generic ONVIF falls short (Hikvision ISAPI, Dahua CGI, CP Plus), always with a generic ONVIF fallback.
+**Depends on:** Phase 5.16
+- [ ] ~2 waves
+
+### Phase 5.18: Firmware & Health Auto-Remediation
+**Status:** ⬜ Not Started
+**Objective:** Firmware inventory + vendor-approved update (config backed up first), per-camera config backup/restore (RMA replacement), drift self-heal loop (re-apply desired config when a camera drops it), and fully capability-driven UI gating so only supported controls show per model.
+**Depends on:** Phase 5.16
+- [ ] ~2 waves
+
+### Phase 5.19: Edge Analytics Offload
+**Status:** ⬜ Not Started
+**Objective:** When a camera exposes NPU-side analytics (line-cross/intrusion/loitering/people-count/face-capture), prefer the camera's native events over on-VMS YOLO via the `EventTypeRegistry` + `edge.*` capabilities, falling back to VMS analytics when absent — large CPU savings on 16+ channel installs (directly relieves the load behind the 5.15.05 backpressure problem).
+**Depends on:** Phase 5.15 (event registry + capabilities), Phase 5.16
+- [ ] ~1–2 waves
 
 ---
 
@@ -233,7 +262,11 @@ updated: 2026-12-17T14:50:00+05:30
 | 5.8 | ✅ | 3/3 | 100% |
 | 5.9 | ✅ | 4/4 | 100% |
 | 5.10 | ✅ | 6/6 | 100% |
-| 5.15 | 📋 planned | 0/4 | 0% |
+| 5.15 | 📋 planned | 0/5 | 0% |
+| 5.16 | ⬜ | 0/~3 | 0% |
+| 5.17 | ⬜ | 0/~2 | 0% |
+| 5.18 | ⬜ | 0/~2 | 0% |
+| 5.19 | ⬜ | 0/~2 | 0% |
 | 5.11 | ⬜ | 0/TBD | 0% |
 | 6 | ⬜ | 0/3 | 0% |
 

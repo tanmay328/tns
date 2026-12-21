@@ -335,6 +335,12 @@ class NVR(AbstractNVR):
         self._tripwire_od_warm_until: float = 0.0
         self._analytics_snapshot_kinds: list[str] = []
         self._analytics_trigger_direction: str | None = None
+        self._analytics_trigger_line: (
+            tuple[tuple[float, float], tuple[float, float]] | None
+        ) = None
+        self._analytics_trigger_crosser_bbox: (
+            tuple[float, float, float, float] | None
+        ) = None
         self._analytics_trigger_events: list[Any] = []
         self._analytics_trigger_objects: list[DetectedObject] = []
         self._analytics_trigger_frame: SharedFrame | None = None
@@ -915,6 +921,8 @@ class NVR(AbstractNVR):
         capture_time: datetime.datetime | None = None,
         trigger_direction: str | None = None,
         crossing_events: list[Any] | None = None,
+        tripwire_line: tuple[tuple[float, float], tuple[float, float]] | None = None,
+        crosser_bbox: tuple[float, float, float, float] | None = None,
     ) -> None:
         """Invoke recorder.promote_active_recording_analytics compatibly."""
         kwargs: dict[str, Any] = {
@@ -929,15 +937,24 @@ class NVR(AbstractNVR):
             kwargs["trigger_direction"] = trigger_direction
         if crossing_events:
             kwargs["crossing_events"] = crossing_events
+        if tripwire_line is not None:
+            kwargs["tripwire_line"] = tripwire_line
+        if crosser_bbox is not None:
+            kwargs["crosser_bbox"] = crosser_bbox
         try:
             promoter(**kwargs)
         except TypeError:
-            kwargs.pop("crossing_events", None)
+            kwargs.pop("tripwire_line", None)
+            kwargs.pop("crosser_bbox", None)
             try:
                 promoter(**kwargs)
             except TypeError:
-                kwargs.pop("trigger_direction", None)
-                promoter(**kwargs)
+                kwargs.pop("crossing_events", None)
+                try:
+                    promoter(**kwargs)
+                except TypeError:
+                    kwargs.pop("trigger_direction", None)
+                    promoter(**kwargs)
 
     def _flush_crossing_captures(
         self,
@@ -982,6 +999,8 @@ class NVR(AbstractNVR):
                 capture_time=cap_dt,
                 trigger_direction=getattr(capture, "direction", None),
                 crossing_events=list(getattr(capture, "events", []) or []),
+                tripwire_line=getattr(capture, "line", None),
+                crosser_bbox=getattr(capture, "crosser_bbox", None),
             )
 
     def _handle_pending_crossings(
@@ -1069,6 +1088,8 @@ class NVR(AbstractNVR):
             snap_frame = shared_frame
         self._analytics_snapshot_kinds = resolved_kinds
         self._analytics_trigger_direction = getattr(primary, "direction", None)
+        self._analytics_trigger_line = getattr(primary, "line", None)
+        self._analytics_trigger_crosser_bbox = getattr(primary, "crosser_bbox", None)
         self._analytics_trigger_events = list(getattr(primary, "events", []) or [])
         self._trigger_type = analytics_trigger
         self._analytics_trigger_objects = snap_objects
@@ -1423,6 +1444,16 @@ class NVR(AbstractNVR):
                 "_analytics_trigger_events",
                 list(self._analytics_trigger_events),
             )
+            setattr(
+                self._camera,
+                "_analytics_trigger_line",
+                self._analytics_trigger_line,
+            )
+            setattr(
+                self._camera,
+                "_analytics_trigger_crosser_bbox",
+                self._analytics_trigger_crosser_bbox,
+            )
             self._camera.start_recorder(
                 frame_for_start,
                 objects_for_start,
@@ -1430,6 +1461,8 @@ class NVR(AbstractNVR):
             )
         self._analytics_snapshot_kinds = []
         self._analytics_trigger_direction = None
+        self._analytics_trigger_line = None
+        self._analytics_trigger_crosser_bbox = None
         self._analytics_trigger_events = []
         self._analytics_trigger_objects = []
         self._analytics_trigger_frame = None

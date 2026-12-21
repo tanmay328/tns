@@ -114,6 +114,91 @@ def test_maybe_write_analytics_snapshots_annotates_and_fans_out() -> None:
     )
 
 
+def test_maybe_write_highlights_crosser_and_draws_tripwire_line() -> None:
+    """With a tripwire crosser bbox + line, the snapshot draws the line and
+    highlights only the crosser (IN/OUT) and fades the rest — never the plain
+    all-boxes `draw_objects` render."""
+    camera = MagicMock()
+    camera.identifier = "cam1"
+    camera._analytics_snapshot_kinds = ["trespass"]
+    camera.write_snapshot.side_effect = lambda *a, **k: "/tmp/x.jpg"
+
+    recorder = _make_recorder(camera)
+    hd = np.zeros((720, 1280, 3), dtype=np.uint8)
+    objects = [DetectedObject("person", 0.8, 0.2, 0.2, 0.5, 0.6, (640, 360))]
+    start_time = datetime.datetime(2024, 1, 2, 15, 4, 5, tzinfo=datetime.timezone.utc)
+
+    def _run_sync(fn, *args):
+        fn(*args)
+        return MagicMock()
+
+    with (
+        patch(
+            "tns.domains.camera.recorder._submit_thumbnail_future",
+            side_effect=_run_sync,
+        ),
+        patch("tns.domains.camera.recorder.draw_objects") as draw_objects_mock,
+        patch("tns.domains.camera.recorder.draw_tripwire_line") as line_mock,
+        patch("tns.domains.camera.recorder.draw_faded_objects") as faded_mock,
+        patch("tns.domains.camera.recorder.draw_crossing_highlight") as hl_mock,
+    ):
+        recorder._maybe_write_analytics_snapshots(
+            recording_id=7,
+            start_time=start_time,
+            trigger_type=TriggerTypes.TRESPASS,
+            hd_frame=hd,
+            objects_in_fov=objects,
+            trigger_direction="in",
+            tripwire_line=((0.1, 0.5), (0.9, 0.5)),
+            crosser_bbox=(0.3, 0.3, 0.55, 0.75),
+        )
+
+    draw_objects_mock.assert_not_called()
+    line_mock.assert_called_once()
+    faded_mock.assert_called_once()
+    hl_mock.assert_called_once()
+    # The crosser direction is passed through to the highlight.
+    assert hl_mock.call_args.args[2] == "in"
+
+
+def test_maybe_write_ignores_invalid_tripwire_overlay() -> None:
+    """A malformed crosser bbox falls back to the plain all-boxes render."""
+    camera = MagicMock()
+    camera.identifier = "cam1"
+    camera._analytics_snapshot_kinds = ["trespass"]
+    camera.write_snapshot.side_effect = lambda *a, **k: "/tmp/x.jpg"
+
+    recorder = _make_recorder(camera)
+    hd = np.zeros((720, 1280, 3), dtype=np.uint8)
+    objects = [DetectedObject("person", 0.8, 0.2, 0.2, 0.5, 0.6, (640, 360))]
+
+    def _run_sync(fn, *args):
+        fn(*args)
+        return MagicMock()
+
+    with (
+        patch(
+            "tns.domains.camera.recorder._submit_thumbnail_future",
+            side_effect=_run_sync,
+        ),
+        patch("tns.domains.camera.recorder.draw_objects") as draw_objects_mock,
+        patch("tns.domains.camera.recorder.draw_crossing_highlight") as hl_mock,
+    ):
+        recorder._maybe_write_analytics_snapshots(
+            recording_id=8,
+            start_time=datetime.datetime(
+                2024, 1, 2, 15, 4, 5, tzinfo=datetime.timezone.utc
+            ),
+            trigger_type=TriggerTypes.TRESPASS,
+            hd_frame=hd,
+            objects_in_fov=objects,
+            crosser_bbox=(0.3, 0.3),  # too few values
+        )
+
+    draw_objects_mock.assert_called_once()
+    hl_mock.assert_not_called()
+
+
 def test_maybe_write_skips_non_analytics_triggers() -> None:
     camera = MagicMock()
     camera.identifier = "cam1"

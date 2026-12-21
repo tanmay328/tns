@@ -10,6 +10,7 @@ export const MSE_MAX_QUEUE_BYTES: number;
 export const LIVE_WATCHDOG_INTERVAL_MS: number;
 export const LIVE_STALL_RECOVERY_MS: number;
 export const LIVE_FEED_TIMEOUT_MS: number;
+export const LIVE_FIRST_FRAME_TIMEOUT_MS: number;
 export const RECONNECT_MIN_DELAY_MS: number;
 export const RECONNECT_MAX_DELAY_MS: number;
 

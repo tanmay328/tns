@@ -73,7 +73,7 @@ function CameraPlayerItem({
           minWidth: 0,
           maxHeight: "100%",
           maxWidth: "100%",
-          objectFit: "contain",
+          objectFit: "cover",
         },
       }}
     >

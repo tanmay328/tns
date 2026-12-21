@@ -86,6 +86,7 @@ import {
   type LiveStreamQualityMode,
   type LiveStreamTier,
   computeGridConnectDelayMs,
+  isHighDensityGrid,
   makeSubstreamId,
   resolveAutoLiveStreamTier,
   resolveLiveStreamMode,
@@ -852,7 +853,7 @@ const CameraPlayer = memo(
           style={{
             width: "100%",
             height: "100%",
-            objectFit: "contain",
+            objectFit: "cover",
             backgroundColor: theme.palette.background.default,
           }}
           drawObjects={drawObjects}
@@ -894,7 +895,7 @@ const CameraPlayer = memo(
           style={{
             width: "100%",
             height: "100%",
-            objectFit: "contain",
+            objectFit: "cover",
             backgroundColor: theme.palette.background.default,
           }}
           flipView={flipView}
@@ -1085,13 +1086,13 @@ const STREAM_QUALITY_PRESETS: ReadonlyArray<{
     value: "auto",
     label: "AUTO",
     tooltip:
-      "Auto (Default): SD Substream in 8–64 multi-camera grids; HD Main Stream in 1–4 view, Fullscreen, or Digital Zoom",
+      "Auto (Default): SD Substream in multi-camera grids (5+); HD Main Stream in 1–4 view, Fullscreen, or Digital Zoom",
   },
   {
     value: "main",
     label: "HD",
     tooltip:
-      "Main Stream (HD): Full resolution on all tiles — may cause heavy load with more than 4 channels",
+      "Main Stream (HD): Full resolution on all tiles — may cause heavy load with more than 4 channels; high-density grids (128+) still fall back to SD",
   },
   {
     value: "sub",
@@ -1134,10 +1135,12 @@ function Live() {
     () => Object.keys(sourceFilteredCameras).length,
     [sourceFilteredCameras],
   );
-  const multiGridActive =
-    (toolbarSlotCount !== null
+  const activeTileCount =
+    toolbarSlotCount !== null
       ? Math.min(toolbarSlotCount, toolbarVisibleCount)
-      : toolbarVisibleCount) > 4;
+      : toolbarVisibleCount;
+  const multiGridActive = activeTileCount > 4;
+  const highDensityActive = isHighDensityGrid(activeTileCount);
 
   const warnHeavyHdLoad = useCallback(() => {
     toast.warning(
@@ -1146,12 +1149,31 @@ function Live() {
     );
   }, [toast]);
 
-  // Keep HD when switching into 8–64 grids, but warn about heavy load.
+  const warnHighDensitySub = useCallback(() => {
+    toast.info(
+      "High-density grid: tiles are shown in SD substream for performance. Open a tile fullscreen or zoom for HD.",
+      { toastId: "live-high-density-sub" },
+    );
+  }, [toast]);
+
+  // In dense grids HD is forced down to SD; otherwise keep HD in 8–64 grids but
+  // warn about heavy load.
   useEffect(() => {
-    if (multiGridActive && globalStreamQuality === "main") {
+    if (globalStreamQuality !== "main") {
+      return;
+    }
+    if (highDensityActive) {
+      warnHighDensitySub();
+    } else if (multiGridActive) {
       warnHeavyHdLoad();
     }
-  }, [multiGridActive, globalStreamQuality, warnHeavyHdLoad]);
+  }, [
+    multiGridActive,
+    highDensityActive,
+    globalStreamQuality,
+    warnHeavyHdLoad,
+    warnHighDensitySub,
+  ]);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const [cameraDialogOpen, setCameraDialogOpen] = useState(false);

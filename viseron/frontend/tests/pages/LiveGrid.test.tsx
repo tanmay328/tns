@@ -11,6 +11,7 @@ import { GridLayoutSelectorDialog } from "components/player/grid/GridLayoutSelec
 import { SurveillanceGridMatrix } from "components/player/grid/SurveillanceGridMatrix";
 import * as types from "lib/types";
 import Live from "pages/Live";
+import { NUMERIC_GRID_LAYOUTS } from "types/GridLayoutTypes";
 
 vi.mock("screenfull", () => ({
   default: { isEnabled: false, on: vi.fn(), off: vi.fn() },
@@ -75,7 +76,7 @@ describe("SurveillanceGridMatrix & Live Grid Layout", () => {
     usePlayerSettingsStore.getState().setGlobalStreamQuality("auto");
   });
 
-  test.each([4, 8, 16, 32, 48, 64])(
+  test.each([...NUMERIC_GRID_LAYOUTS])(
     "renders exact %i slots for SurveillanceGridMatrix",
     (slotCount) => {
       const cameras = createMockCameras(2);

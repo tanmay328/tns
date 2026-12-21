@@ -186,10 +186,10 @@ def test_crossing_captures_and_retains_shared_frame() -> None:
 
 
 def test_consecutive_crossings_queue_distinct_shared_frames() -> None:
-    """Two people crossing across frames queue a capture per crossing, each
-    carrying the frame whose feet were closest to the tripwire line (the
-    "exact moment" the person stepped across — may be the current scan or a
-    buffered past scan)."""
+    """Two people crossing at different spots queue a capture per crossing,
+    each carrying the frame where that person is on the crossing's destination
+    side (the step-onto-that-side moment). The two spots are far apart, so the
+    spatial de-dup does not collapse them."""
     tracker = TripwireTracker(
         line=((0.0, 0.5), (1.0, 0.5)),
         trespass_enabled=True,
@@ -201,16 +201,12 @@ def test_consecutive_crossings_queue_distinct_shared_frames() -> None:
     f1 = object()
     f2 = object()
 
-    # p1 approaches from above (feet y=0.3, |side|=0.2), then drops below
-    # (feet y=0.9, |side|=0.4). The approach frame f0 is closer to the line,
-    # so its shared_frame is chosen as "exact crossing" for p1.
+    # p1 (left) steps from above (origin) to below (OUT destination) at f1.
     p1_top = _person(0.1, 0.1, 0.3, 0.3)
     p2_bot = _person(0.7, 0.7, 0.9, 0.9)
     p1_bot = _person(0.1, 0.7, 0.3, 0.9)
     p2_top_wait = _person(0.7, 0.7, 0.9, 0.9)
-    # p2 crosses up far (feet y=0.3, |side|=0.2) from below (feet y=0.9,
-    # |side|=0.4). Its current scan is closer to the line than any buffered
-    # one, so the current frame (f2) is chosen.
+    # p2 (right) steps from below (origin) up to above (IN destination) at f2.
     p2_top = _person(0.7, 0.1, 0.9, 0.3)
 
     assert tracker.update([p1_top, p2_bot], shared_frame=f0) == []
@@ -219,11 +215,13 @@ def test_consecutive_crossings_queue_distinct_shared_frames() -> None:
 
     queued = tracker.consume_pending_crossings()
     assert len(queued) == 2
-    # p1's crossing picks the buffered frame f0 (feet closest to the line).
-    assert queued[0].shared_frame is f0
+    # p1 crossed OUT at f1 (its only destination/OUT-side frame).
+    assert queued[0].shared_frame is f1
+    assert queued[0].direction == "out"
     assert queued[0].kinds == ["trespass", "people_counter"]
-    # p2's crossing picks the current frame f2 (|side|=0.2 vs buffered 0.4).
+    # p2 crossed IN at f2 (its only destination/IN-side frame).
     assert queued[1].shared_frame is f2
+    assert queued[1].direction == "in"
     assert queued[1].objects == [p1_bot, p2_top]
     assert queued[1].kinds == ["trespass", "people_counter"]
     assert tracker.consume_pending_crossings() == []
@@ -462,10 +460,13 @@ def test_people_counter_mode_loosens_tracker_defaults() -> None:
     assert loose.feet_match_distance == PEOPLE_COUNTER_FEET_MATCH_DISTANCE
 
 
-def test_exact_crossing_frame_picked_from_buffer() -> None:
-    """The saved snapshot per crossing is the frame whose feet were closest
-    to the tripwire line (the exact step-across moment), chosen from the
-    ring buffer of recent YOLO scans."""
+def test_exact_crossing_frame_picked_on_destination_side() -> None:
+    """The saved snapshot shows the crosser on the crossing's destination side
+    (so an OUT snapshot visibly shows the person on the OUT side), not the
+    ambiguous on-the-line moment. Among buffered + current scans, only frames
+    whose feet are on the destination side are eligible; the current cross
+    frame (below the line, OUT side) wins over buffered approach frames that
+    are still on the origin side."""
     tracker = TripwireTracker(
         line=((0.0, 0.5), (1.0, 0.5)),
         trespass_enabled=True,
@@ -473,9 +474,9 @@ def test_exact_crossing_frame_picked_from_buffer() -> None:
         direction="both",
         debounce_sec=0.0,
     )
-    f_approach = object()  # feet y=0.48, |side|=0.02 — closest to line
-    f_above = object()  # feet y=0.30, |side|=0.20
-    f_below = object()  # feet y=0.90, |side|=0.40
+    f_approach = object()  # feet y=0.48, side=-0.02 — origin (above) side
+    f_above = object()  # feet y=0.30, side=-0.20 — origin side
+    f_below = object()  # feet y=0.90, side=+0.40 — destination (OUT) side
 
     p_above = _person(0.4, 0.1, 0.6, 0.3)
     p_approach = _person(0.4, 0.28, 0.6, 0.48)
@@ -488,10 +489,12 @@ def test_exact_crossing_frame_picked_from_buffer() -> None:
 
     queued = tracker.consume_pending_crossings()
     assert len(queued) == 1
-    # Exact-moment pick: the approach frame (feet at y=0.48, |side|=0.02) wins
-    # over both the earlier above frame and the current-below frame.
-    assert queued[0].shared_frame is f_approach
+    # The only destination-side (OUT) frame is the current below-line scan.
+    assert queued[0].shared_frame is f_below
     assert queued[0].direction == "out"
+    # Capture carries the tripwire line + the crosser's bbox for the snapshot.
+    assert queued[0].line == ((0.0, 0.5), (1.0, 0.5))
+    assert queued[0].crosser_bbox == (0.4, 0.7, 0.6, 0.9)
 
 
 def test_inferred_crossing_recovers_when_yolo_misses_on_line() -> None:
@@ -522,6 +525,53 @@ def test_inferred_crossing_recovers_when_yolo_misses_on_line() -> None:
     events = tracker.update([p_below], shared_frame=f2)
     assert len(events) == 1
     assert events[0].direction == "out"
+    assert tracker.people.out_count == 1
+    assert tracker.people.in_count == 0
+
+
+def test_jitter_within_margin_emits_no_crossing() -> None:
+    """A stationary person whose feet bbox jitters a couple of pixels across the
+    line (|perp| < CROSS_MARGIN on both frames) must never register a phantom
+    crossing — this is the main source of 'snapshots where nobody crossed'."""
+    tracker = TripwireTracker(
+        line=((0.0, 0.5), (1.0, 0.5)),
+        trespass_enabled=True,
+        people_counter_enabled=True,
+        direction="both",
+        debounce_sec=0.0,
+    )
+    # Feet point = bottom-center. y oscillates ~0.005 around the line.
+    above = _person(0.45, 0.30, 0.55, 0.495)  # feet y=0.495, side=-0.005
+    below = _person(0.45, 0.30, 0.55, 0.505)  # feet y=0.505, side=+0.005
+    for p in (above, below, above, below, above):
+        assert tracker.update([p], shared_frame=object()) == []
+    assert tracker.people.in_count == 0
+    assert tracker.people.out_count == 0
+    assert tracker.consume_pending_crossings() == []
+
+
+def test_dedup_collapses_rapid_recrossings_at_same_spot() -> None:
+    """Rapid back-and-forth sign flips near one spot (track churn / jitter just
+    beyond the margin) collapse to a single crossing via spatial-temporal
+    de-dup, instead of one duplicate snapshot per flip."""
+    tracker = TripwireTracker(
+        line=((0.0, 0.5), (1.0, 0.5)),
+        trespass_enabled=True,
+        people_counter_enabled=True,
+        direction="both",
+        debounce_sec=0.0,
+    )
+    above = _person(0.45, 0.30, 0.55, 0.47)  # feet y=0.47, side=-0.03
+    below = _person(0.45, 0.40, 0.55, 0.53)  # feet y=0.53, side=+0.03
+
+    # Without de-dup this sequence would emit 3 crossings (OUT, IN, OUT); the
+    # crossing feet (0.5, 0.47) and (0.5, 0.53) are only 0.06 apart (< radius).
+    assert tracker.update([above], shared_frame=object()) == []
+    ev1 = tracker.update([below], shared_frame=object())  # OUT, registered
+    assert len(ev1) == 1
+    assert tracker.update([above], shared_frame=object()) == []  # deduped
+    assert tracker.update([below], shared_frame=object()) == []  # deduped
+
     assert tracker.people.out_count == 1
     assert tracker.people.in_count == 0
 

@@ -36,19 +36,22 @@ Define the component-agnostic `CameraAttachment` lifecycle contract (ordered pha
       - `PHASE_ORCHESTRATOR = 50` (`nvr` recording/event coordination)
       - `PHASE_PUBLISHERS = 60` (`mqtt`, `webhook`, `discord`, `gotify`, `telegram`)
     - `AttachmentStatus` enum: `DETACHED`, `ATTACHING`, `ATTACHED`, `DEGRADED`, `DETACHING`.
-    - `AttachmentHealth` dataclass: `name`, `domain`, `phase`, `status`, `error: str | None`, `updated_at: float`, `optional: bool = True`.
+    - `AttachmentHealth` dataclass: `name`, `domain`, `phase`, `status`, `error: str | None`, `updated_at: float`, `optional: bool = True`, plus live telemetry counters surfaced to the health API in Plan 5.15.03: `frames_in: int = 0`, `frames_dropped: int = 0`, `last_latency_ms: float = 0.0`, `restarts: int = 0`. (These default to 0 and are only mutated by the backpressure layer in Plan 5.15.05 — defining them here keeps `AttachmentHealth` the single stable health record so later waves add behavior, not new types.)
+    - `ResourceBudget` frozen dataclass (the per-attachment concurrency contract, consumed by Plan 5.15.05; defined here so attachments are budget-aware from day one): `max_frames_in_flight: int = 1`, `max_latency_ms: float | None = None` (drop frames older than this before processing; `None` = never drop on age), `drop_policy: str = "drop_oldest"` (`"drop_oldest" | "drop_newest" | "block"`), `cpu_weight: float = 1.0` (relative scheduling hint). Include a `ResourceBudget.unlimited()` classmethod for publishers/control attachments that must never drop (`max_frames_in_flight=0` meaning unbounded, `drop_policy="block"`).
     - `CameraAttachment` Protocol (runtime_checkable) with:
       - `name: str`, `domain: str`, `phase: int`, `optional: bool`
       - `resource_key(effective_cfg: dict[str, Any]) -> Hashable | None`
+      - `resource_budget(effective_cfg: dict[str, Any]) -> ResourceBudget` (default implementations return `ResourceBudget()`; analyzers override with a real frame cap + age drop — this is the hook the dispatcher/frame-reader read in 5.15.05 so backpressure is declared per attachment, never hardcoded per component)
+      - `capabilities(effective_cfg: dict[str, Any]) -> frozenset[str]` (namespaced capability tokens this attachment provides or requires, e.g. `"analytics.line_cross"`, `"edge.motion_events"`, `"control.encoder"`, `"control.ptz"`; empty by default. Forward hook for the Camera Control Plane (5.16+ gates UI by capability) and edge-analytics offload (5.19 prefers `edge.*` events over on-VMS analytics). Defining the method now means later phases register capabilities through the same contract rather than bolting on a parallel system.)
       - `attach(camera: Any, effective_cfg: dict[str, Any]) -> None`
       - `reconfigure(camera: Any, new_cfg: dict[str, Any]) -> None`
       - `reset_state(camera: Any) -> None` (called on camera disconnect/idle/restart so stateful timers/counters never misfire across gaps)
       - `detach(camera: Any) -> None` (must be idempotent)
-    - `ComponentAttachmentRegistry` storing registered attachment factories keyed by component/attachment name (thread-safe via `threading.RLock`), returning attachments sorted by `(phase, name)` for start and reversed for stop.
-    - AVOID: importing or naming any specific component (`yolo`, `ffmpeg`, `nvr`, `mqtt`) inside `lifecycle_contract.py`.
+    - `ComponentAttachmentRegistry` storing registered attachment factories keyed by component/attachment name (thread-safe via `threading.RLock`), returning attachments sorted by `(phase, name)` for start and reversed for stop. Add `capabilities_index() -> dict[str, frozenset[str]]` (attachment name → declared capabilities) so the manager and future control plane can answer "which attachment provides `control.encoder`?" without hardcoding component names.
+    - AVOID: importing or naming any specific component (`yolo`, `ffmpeg`, `nvr`, `mqtt`) inside `lifecycle_contract.py`. `ResourceBudget` and `capabilities()` carry NO component-specific logic — only generic primitives later waves populate.
   </action>
-  <verify>.\.venv\Scripts\python.exe -c "from tns.lifecycle_contract import ComponentAttachmentRegistry, PHASE_MEDIA, PHASE_ORCHESTRATOR; r = ComponentAttachmentRegistry(); assert PHASE_MEDIA < PHASE_ORCHESTRATOR; print('ok')"</verify>
-  <done>`viseron/tns/lifecycle_contract.py` imports cleanly with zero component-specific imports and exports phase constants, `AttachmentStatus`, `AttachmentHealth`, `CameraAttachment`, and `ComponentAttachmentRegistry`.</done>
+  <verify>.\.venv\Scripts\python.exe -c "from tns.lifecycle_contract import ComponentAttachmentRegistry, ResourceBudget, PHASE_MEDIA, PHASE_ORCHESTRATOR; r = ComponentAttachmentRegistry(); assert PHASE_MEDIA < PHASE_ORCHESTRATOR; b = ResourceBudget(); assert b.max_frames_in_flight == 1 and b.drop_policy == 'drop_oldest'; assert ResourceBudget.unlimited().drop_policy == 'block'; print('ok')"</verify>
+  <done>`viseron/tns/lifecycle_contract.py` imports cleanly with zero component-specific imports and exports phase constants, `AttachmentStatus`, `AttachmentHealth` (with telemetry counters), `ResourceBudget`, `CameraAttachment` (with `resource_budget()` + `capabilities()`), and `ComponentAttachmentRegistry` (with `capabilities_index()`).</done>
 </task>
 
 <task type="auto">
@@ -75,5 +78,6 @@ Define the component-agnostic `CameraAttachment` lifecycle contract (ordered pha
 
 ## Success Criteria
 - [ ] `lifecycle_contract.py` has zero hardcoded component or camera names.
+- [ ] Contract is forward-compatible with later waves: `AttachmentHealth` carries telemetry counters (5.15.03 API + 5.15.05 backpressure), `CameraAttachment` exposes `resource_budget()` (5.15.05) and `capabilities()` (5.16+ control plane, 5.19 edge offload) with safe generic defaults.
 - [ ] `SharedResourcePool` supports atomic `swap()` rollback on factory failure and safe concurrent `acquire()`/`release()`.
 - [ ] Existing `yolo` runtime tiering tests remain green without breaking uncommitted afternoon edits.

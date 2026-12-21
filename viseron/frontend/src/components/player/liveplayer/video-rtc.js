@@ -37,6 +37,12 @@ export const MSE_COALESCE_LIMIT_BYTES = 1024 * 1024;
 export const LIVE_WATCHDOG_INTERVAL_MS = 3000;
 export const LIVE_STALL_RECOVERY_MS = 4000;
 export const LIVE_FEED_TIMEOUT_MS = 8000;
+// First decodable frame can lag far behind connect on cameras with a long GOP
+// (keyframe interval of 9-20s is common on NVR substreams). Tearing the stream
+// down at LIVE_FEED_TIMEOUT_MS while packets are still flowing guarantees a
+// reconnect loop that never shows a frame, so give the first keyframe a much
+// larger budget as long as media is actually arriving.
+export const LIVE_FIRST_FRAME_TIMEOUT_MS = 25000;
 export const RECONNECT_MIN_DELAY_MS = 2000;
 export const RECONNECT_MAX_DELAY_MS = 15000;
 
@@ -325,6 +331,8 @@ export class VideoRTC extends HTMLElement {
     this._lastVideoTime = -1;
     this._recovering = false;
     this._reconnectAttempts = 0;
+    /** Whether the page was actively rendering on the previous watchdog tick. */
+    this._lastPageActive = true;
     /** Consecutive no-frame recoveries; after threshold force MJPEG (no H.264 HW). */
     this._noFrameRecoveries = 0;
 
@@ -509,12 +517,36 @@ export class VideoRTC extends HTMLElement {
     this._lastVideoProgressTS = now;
     this._lastVideoTime = this.video ? this.video.currentTime : -1;
 
+    this._lastPageActive = true;
     this._watchdogTID = setInterval(() => {
       if (!this.isConnected || !this.video || this._recovering) {
         return;
       }
-      if (typeof document !== "undefined" && document.hidden) {
+      // Suppress stall/feed recovery while the page is not actively rendering:
+      // a hidden tab OR a blurred/background window both throttle video decode,
+      // which freezes currentTime and would otherwise trip a false "stalled"
+      // reconnect ("cameras start coming" on every window switch). Keep the
+      // stream connected and snap it back to the live edge when focus returns.
+      const pageActive =
+        typeof document === "undefined"
+          ? true
+          : !document.hidden &&
+            (typeof document.hasFocus === "function"
+              ? document.hasFocus()
+              : true);
+      if (!pageActive) {
+        this._lastPageActive = false;
         this._lastVideoProgressTS = Date.now();
+        this._lastMediaTS = Date.now();
+        return;
+      }
+      if (!this._lastPageActive) {
+        this._lastPageActive = true;
+        this._lastVideoProgressTS = Date.now();
+        this._lastVideoTime = this.video.currentTime;
+        if (this._mseJumpToLive) {
+          this._mseJumpToLive();
+        }
         return;
       }
 
@@ -554,10 +586,17 @@ export class VideoRTC extends HTMLElement {
       // (HW decoder ceiling / missing keyframe). Old logic reset the stall clock and
       // never recovered, leaving tiles on Loading forever.
       if (streamActive && this.video.readyState < 2) {
-        if (
-          this.connectTS > 0 &&
-          currentNow - this.connectTS > LIVE_FEED_TIMEOUT_MS
-        ) {
+        // Packets flowing but no decodable frame yet: almost always waiting for
+        // the camera's first keyframe. The feed-timeout check above already
+        // catches a truly dead feed (WS open, no packets for 8s), so here we
+        // can afford to wait the full long-GOP first-frame budget before
+        // tearing down — this is what stops long-GOP cameras from looping on
+        // Loading and never appearing.
+        const firstFrameBudget = Math.max(
+          LIVE_FIRST_FRAME_TIMEOUT_MS,
+          LIVE_FEED_TIMEOUT_MS,
+        );
+        if (this.connectTS > 0 && currentNow - this.connectTS > firstFrameBudget) {
           this._noFrameRecoveries = (this._noFrameRecoveries || 0) + 1;
           this._recoverStream("no-frame");
         }
@@ -665,6 +704,10 @@ export class VideoRTC extends HTMLElement {
     this.video.style.display = "block"; // fix bottom margin 4px
     this.video.style.width = "100%";
     this.video.style.height = "100%";
+    // Fill the tile rectangle (no letterbox bars) while preserving the camera's
+    // native aspect ratio — matches commercial VMS grids. A host style of
+    // object-fit does not reach this inner <video>, so set it here.
+    this.video.style.objectFit = "cover";
 
     this.appendChild(this.video);
 

@@ -102,9 +102,65 @@ SIGNAL_SCHEMA = vol.Schema(
 LOGGER = logging.getLogger(f"{__name__}.core")
 
 
+def _dump_all_thread_stacks(label: str) -> None:
+    """Log every live thread's stack — used to capture a startup deadlock.
+
+    Runs from a watchdog thread, so it still fires while the MainThread (or any
+    other) is blocked on a lock/join that never returns.
+    """
+    import sys
+    import traceback
+
+    frames = sys._current_frames()  # noqa: SLF001 - intentional diagnostic
+    names = {thread.ident: thread.name for thread in threading.enumerate()}
+    lines = [f"[startup-stall:{label}] Thread stack dump ({len(frames)} threads):"]
+    for ident, frame in frames.items():
+        lines.append(f"\n--- Thread {names.get(ident, '?')} (id={ident}) ---")
+        lines.append("".join(traceback.format_stack(frame)))
+    LOGGER.error("\n".join(lines))
+
+
+def _arm_startup_stall_watchdog(vis: TNS) -> None:
+    """Dump thread stacks if init stalls, to diagnose startup deadlocks.
+
+    Waits for ``initialized_event`` (set at the end of ``setup_tns``). If it is
+    not set within the threshold the setup is wedged somewhere, so dump every
+    thread's stack to the log and keep re-dumping a few times. No-op once init
+    completes or shutdown begins. Thresholds are env-tunable (no hardcoded
+    camera/host values — pure diagnostic timing).
+    """
+    first_delay = float(os.getenv("TNS_STARTUP_STALL_DUMP_SEC", "90"))
+    redump_delay = float(os.getenv("TNS_STARTUP_STALL_REDUMP_SEC", "60"))
+    max_dumps = int(os.getenv("TNS_STARTUP_STALL_MAX_DUMPS", "3"))
+
+    def _watch() -> None:
+        dumps = 0
+        delay = first_delay
+        while not vis.initialized_event.wait(timeout=delay):
+            if vis.shutdown_event.is_set():
+                return
+            dumps += 1
+            LOGGER.error(
+                "TNS startup has not completed after %.0fs — likely a deadlock. "
+                "Dumping thread stacks (%d/%d).",
+                first_delay + redump_delay * (dumps - 1),
+                dumps,
+                max_dumps,
+            )
+            _dump_all_thread_stacks(f"dump{dumps}")
+            if dumps >= max_dumps:
+                return
+            delay = redump_delay
+
+    threading.Thread(
+        target=_watch, name="tns_startup_stall_watchdog", daemon=True
+    ).start()
+
+
 def setup_tns(vis: TNS) -> None:
     """Set up and run TNS."""
     start = timer()
+    _arm_startup_stall_watchdog(vis)
     tns_version = os.getenv("TNS_VERSION")
     LOGGER.info("-------------------------------------------")
     LOGGER.info(f"Initializing TNS {tns_version or ''}")

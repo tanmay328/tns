@@ -5,6 +5,47 @@ created: 2026-12-09T13:07:36+05:30
 updated: 2026-12-09T13:14:00+05:30
 ---
 
+# Debug Session: STARTUP-DEADLOCK-AND-DOUBLE-LAUNCH-COLLISION (2026-12-21)
+
+## Symptoms
+- **Expected:** `localhost:8888` loads; TNS finishes startup and serves the UI.
+- **Actual (two distinct failures):**
+  1. **Startup deadlock:** process alive, port 8888 LISTENING, but every HTTP request timed out (HTTP 000). The worker burned only 0.1s CPU over 4s (idle-blocked, not overloaded) and the log froze for ~3 min mid-startup after "Analysis decode … uses software" + "Resuming recording writers after purge" for several cameras. `initialized_event` was never set.
+  2. **Double-launch collision:** after a restart, a second `npm run dev` was started on top of the first. The two instances fought over the internal `multiprocessing` manager socket → `OSError [WinError 10048]` crash loop in `storage_subprocess` / `queue_manager` (`thread_watchdog` logged "Thread … is dead, restarting" repeatedly). The Tornado server still returned HTTP 200, so the page "loaded" but storage/cameras were dead underneath.
+
+## Evidence
+1. `netstat` showed 8888 listening; `curl` timed out (HTTP 000, 8s). Worker CPU delta ≈ 0.1s/4s → blocked, not spinning. Disk had 97 GB free (not a full-disk stall). Log `LastWriteTime` was ~3 min stale at camera ch8.
+2. Process enumeration showed **two** `dev.mjs` trees (PIDs 3028 & 16824) and two npm wrappers → two concurrent instances. The bg-task log carried the repeating `WinError 10048` traceback from `subprocess_worker.start_server` → `managers.get_server` → `SocketListener` → `bind`.
+3. Static review: `ffmpeg/camera.py` `pause_recording_writers` and `resume_recording_writers` both hold `_frame_reader_lock` (an `RLock`) while stopping/starting pipeline threads and the fragmenter; thread joins there carry timeouts, so the hang is more likely a cross-thread lock-ordering issue between a purge-executor pause and the startup resume than an unbounded join.
+
+## Resolution
+- **Double-launch (fixed):** `scripts/dev.mjs` now probes `127.0.0.1:<TNS_PORT|8888>` (short `node:net` TCP connect) before spawning and exits 1 with a clear message if an instance already answers (`--force` to override). Skipped for the in-process supervisor restart path (`_supervise()` relaunches `python -m tns` directly). Verified: second launch refused, running instance untouched.
+- **Startup deadlock (instrumented, root cause not yet confirmed):** the hang is intermittent and could not be reproduced on demand, and no thread dump existed from the frozen run. Added `_arm_startup_stall_watchdog()` + `_dump_all_thread_stacks()` in `tns/__init__.py` (armed at the top of `setup_tns`): a daemon thread dumps every live thread's stack to `tns.log` if `initialized_event` is not set within `TNS_STARTUP_STALL_DUMP_SEC` (90s), re-dumping up to 3×. Next time the deadlock occurs, the dump will pinpoint the exact wedged frames (hypothesis: `_frame_reader_lock` under purge). Operational recovery meanwhile: fully kill all TNS processes (both instances) and start exactly one.
+- **Verification:** `py_compile` clean; `_dump_all_thread_stacks` self-test logged the MainThread stack; dev.mjs guard exits 1 against a live instance; single clean instance came up HTTP 200 with 16 cameras.
+
+---
+
+# Debug Session: LIVE-VIEW-FALSE-RECONNECTS-AND-LONG-GOP-NO-SHOW (2026-12-21)
+
+## Symptoms
+- **Expected:** Live view streams seamlessly like a commercial VMS — tiles show quickly and keep playing when the user switches browser windows/apps.
+- **Actual:** (1) Tiles "buffer a lot" and some cameras never show up (stuck on Loading). (2) Every time the user switched windows, the tiles visibly reconnected ("the cameras start coming" again).
+
+## Evidence
+1. `liveplayer/video-rtc.js` `_startWatchdog` paused stall/feed recovery only on `document.hidden` (tab switch). An Alt-Tab / window switch keeps the tab `visible` (`document.hidden === false`), but the OS throttles the backgrounded window's `<video>` decode, so `currentTime` stops advancing; after `LIVE_STALL_RECOVERY_MS` (4s) the watchdog fired `_recoverStream("stalled")` for every tile → "Reconnecting" on return.
+2. The no-frame branch recovered a stream at `LIVE_FEED_TIMEOUT_MS` (8s) whenever `readyState < 2`. NVR substreams on this box have a 9–20s keyframe interval (documented in CLAUDE.md gotchas), so a fresh tile was torn down and restarted before its first keyframe ever arrived — an infinite reconnect loop that never painted a frame.
+3. `visibilityCheck` was already `false` (set in `video-stream.ts` before `super.oninit()`), so the tab-hidden teardown path was NOT the cause — the watchdog was.
+
+## Resolution
+- **Root Cause:** Watchdog recovery timing. It treated OS-throttled background decode as a stall (false reconnect on window switch) and treated long-GOP first-keyframe latency as a dead feed (cameras never show).
+- **Fix (`viseron/frontend/src/components/player/liveplayer/video-rtc.js`):**
+  1. Broadened the watchdog's inactive-page guard from `document.hidden` to `pageActive = !document.hidden && document.hasFocus()`. While inactive: stay connected, skip recovery, refresh `_lastVideoProgressTS`/`_lastMediaTS`; on the first active tick after returning, snap to live via `_mseJumpToLive()` (tracked by new `_lastPageActive` flag).
+  2. Added `LIVE_FIRST_FRAME_TIMEOUT_MS = 25000`; the no-frame branch now waits this first-frame budget (while packets flow, `readyState < 2`) before recovering. The 8s feed-timeout still catches a genuinely dead feed (WS open, no packets).
+  3. `video-rtc.d.ts` exports the new const. No camera fps/GOP auto-bump (policy unchanged — real fix is the future Camera Control Plane).
+- **Verification:** `node --check` clean; LivePlayer tests 15/15 (`--pool=forks`); `dist/` rebuilt. OS guides Item 91.
+
+---
+
 # Debug Session: WINERROR-32-LOG-ROLLOVER
 
 ## Symptoms
@@ -98,3 +139,20 @@ updated: 2026-12-09T13:14:00+05:30
   2. Fixed `get_recording_settings()` to use `_default_analytics()` when `saved_defaults` is absent (never copying `first_cam["analytics"]`).
   3. Added optional `preserve_camera_analytics` to `RECORDING_SETTINGS_SCHEMA` (`api/v1/recording.py`) and updated `RecordingSettings.tsx` warning copy.
   4. Added regression test `test_apply_to_all_motion_switch_preserves_tripwire_and_lpr` (`tests/helpers/test_recording_config.py`) and restored `cp_vnr_3216_ch14` `yolo:` / `tripwire:` in live `%LOCALAPPDATA%\TNS\config\config.yaml`.
+
+---
+
+# Debug Session: TRESPASS-SNAPSHOT-DUPLICATES-AND-MIXED-DIRECTION (2026-12-21)
+
+- **Trigger:** Recordings → Trespassing → "Trespassed Events Only" showed near-duplicate snapshots, crowd shots where nobody was at the tripwire line, and an IN/OUT direction filter that still showed a visual mix of in- and out-steps.
+- **Root Cause:**
+  1. **Phantom crossings:** `TripwireTracker.update()` (`viseron/tns/domains/object_detector/tripwire.py`) counted a crossing on *any* feet-side sign flip. At sparse YOLO FPS a seated person whose bbox jitters a few pixels across the line flips sign repeatedly → false crossings and false snapshots.
+  2. **Duplicate crossings:** debounce was per `track_id` only; a lost + re-acquired track (common at ~1 FPS) re-fired the same physical pass, and the inferred-crossing path could double-fire alongside the real one.
+  3. **Unreadable / mixed snapshots:** `_maybe_write_analytics_snapshots()` (`domains/camera/recorder.py`) drew *every* `objects_in_fov` box, never drew the tripwire line, and never marked the crosser — so every snapshot looked like the same crowd and an IN-filtered snapshot still visibly contained OUT-crossers. The saved frame was also picked at the smallest `|signed_side|` (right *on* the line), where the crosser's side is ambiguous.
+- **Fix:**
+  1. **Margin gate** — a sign flip now counts only when `|perp(prev_side)|` and `|perp(side)|` are both ≥ `CROSS_MARGIN` (0.02 normalized, via precomputed `_line_len`), killing on-line jitter.
+  2. **Spatial-temporal de-dup** — `_register_crossing(feet, now, direction)` + `_recent_crossings` suppress a crossing within `CROSS_DEDUP_RADIUS` (0.08) of a prior one inside `CROSS_DEDUP_WINDOW_SEC` (2.0 s), regardless of `track_id`/direction; applied to both the continuous and inferred branches, so `tripwire_events` and the People-counter total are accurate too.
+  3. **Direction-correct moment** — `_pick_exact_crossing(..., direction)` prefers the frame where the crosser is on the crossing's destination side (IN → negative, OUT → positive) nearest the line, and returns the crosser bbox; `PendingCrossingCapture` gained `line` + `crosser_bbox`.
+  4. **Highlight render** — new `draw_tripwire_line` / `draw_faded_objects` / `draw_crossing_highlight` (`viseron/tns/helpers/__init__.py`); `_maybe_write_analytics_snapshots` draws the line, fades other people, and highlights only the crosser with an IN/OUT label when given a valid `crosser_bbox` (shape-validated via `_valid_crosser_bbox` / `_valid_tripwire_line`; falls back to the prior all-boxes render otherwise). NVR (`components/nvr/nvr.py`) stages `_analytics_trigger_line` / `_analytics_trigger_crosser_bbox` and threads them through the active-recording promoter chain, mirroring `_analytics_trigger_direction`.
+  5. Added/updated tripwire tests (`test_exact_crossing_frame_picked_on_destination_side`, `test_jitter_within_margin_emits_no_crossing`, `test_dedup_collapses_rapid_recrossings_at_same_spot`, `test_consecutive_crossings_queue_distinct_shared_frames`) and recorder render tests (`test_maybe_write_highlights_crosser_and_draws_tripwire_line`, `test_maybe_write_ignores_invalid_tripwire_overlay`) — 84 affected tests pass.
+- **Note:** Only crossings detected *after* a backend restart use the new logic; snapshots already written and the current counter value do not change retroactively.

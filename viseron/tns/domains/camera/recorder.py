@@ -57,7 +57,10 @@ from tns.events import EventData
 from tns.helpers import (
     create_directory,
     daterange_to_utc,
+    draw_crossing_highlight,
+    draw_faded_objects,
     draw_objects,
+    draw_tripwire_line,
     get_utc_offset,
     utcnow,
 )
@@ -214,6 +217,41 @@ def _has_relative_coords(obj: Any) -> bool:
         and not isinstance(getattr(obj, attr, None), bool)
         for attr in ("rel_x1", "rel_y1", "rel_x2", "rel_y2")
     )
+
+
+def _is_number(value: Any) -> bool:
+    """Return True for a real int/float (not bool)."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _valid_crosser_bbox(
+    bbox: Any,
+) -> tuple[float, float, float, float] | None:
+    """Return a 4-number tripwire-crosser bbox, else None (guards Mock/bad input)."""
+    if (
+        isinstance(bbox, (tuple, list))
+        and len(bbox) == 4
+        and all(_is_number(v) for v in bbox)
+    ):
+        return (float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3]))
+    return None
+
+
+def _valid_tripwire_line(
+    line: Any,
+) -> tuple[tuple[float, float], tuple[float, float]] | None:
+    """Return a 2-point normalized tripwire line, else None (guards Mock/bad input)."""
+    if (
+        isinstance(line, (tuple, list))
+        and len(line) == 2
+        and all(
+            isinstance(pt, (tuple, list)) and len(pt) == 2 and all(_is_number(c) for c in pt)
+            for pt in line
+        )
+    ):
+        (ax, ay), (bx, by) = line
+        return ((float(ax), float(ay)), (float(bx), float(by)))
+    return None
 
 
 def _prepare_thumbnail_frame(
@@ -750,6 +788,27 @@ class AbstractRecorder(ABC, RecorderBase):
                 domains.append(domain)
         return domains
 
+    def _consume_tripwire_snapshot_overlay(
+        self,
+    ) -> tuple[
+        tuple[tuple[float, float], tuple[float, float]] | None,
+        tuple[float, float, float, float] | None,
+    ]:
+        """Read and clear the tripwire line + crosser bbox the NVR staged.
+
+        Set by the NVR alongside ``_analytics_trigger_direction`` so the start
+        snapshot can draw the line and highlight the person who crossed.
+        """
+        line = getattr(self._camera, "_analytics_trigger_line", None)
+        bbox = getattr(self._camera, "_analytics_trigger_crosser_bbox", None)
+        for attr in ("_analytics_trigger_line", "_analytics_trigger_crosser_bbox"):
+            if hasattr(self._camera, attr):
+                try:
+                    setattr(self._camera, attr, None)
+                except Exception:  # pylint: disable=broad-exception-caught
+                    pass
+        return line, bbox
+
     def _maybe_write_analytics_snapshots(
         self,
         *,
@@ -761,10 +820,16 @@ class AbstractRecorder(ABC, RecorderBase):
         capture_time: datetime.datetime | None = None,
         snapshot_seq: int | None = None,
         trigger_direction: str | None = None,
+        tripwire_line: tuple[tuple[float, float], tuple[float, float]] | None = None,
+        crosser_bbox: tuple[float, float, float, float] | None = None,
     ) -> None:
         """Write annotated full-res JPGs into analytics snapshot folders (async).
 
-        Never updates camera latest_snapshot / Home thumbnails.
+        Never updates camera latest_snapshot / Home thumbnails. When a tripwire
+        ``crosser_bbox`` is supplied, the still draws the tripwire line and
+        highlights only the person who crossed (with an IN/OUT label), fading
+        the other detected people, so the snapshot unambiguously shows the
+        crossing instead of a crowd of equal boxes.
         """
         domains = self._analytics_snapshot_domains(trigger_type)
         # Clear fan-out kinds even if we skip (non-analytics or empty domains).
@@ -787,6 +852,8 @@ class AbstractRecorder(ABC, RecorderBase):
             return
 
         objects = list(objects_in_fov) if objects_in_fov else []
+        valid_bbox = _valid_crosser_bbox(crosser_bbox)
+        valid_line = _valid_tripwire_line(tripwire_line)
         norm_dir = (
             trigger_direction.lower()
             if isinstance(trigger_direction, str)
@@ -807,11 +874,30 @@ class AbstractRecorder(ABC, RecorderBase):
             )
         camera = self._camera
         logger = self._logger
+        highlight_crossing = valid_bbox is not None
 
         def _write() -> None:
             try:
                 height, width = frame_copy.shape[:2]
-                if objects:
+                if highlight_crossing:
+                    # Tripwire still: draw the line, fade the other people, and
+                    # highlight only the crosser with an IN/OUT label so the
+                    # snapshot clearly shows who crossed and which way.
+                    if valid_line is not None:
+                        draw_tripwire_line(
+                            frame_copy, valid_line, resolution=(width, height)
+                        )
+                    if objects:
+                        draw_faded_objects(
+                            frame_copy, objects, resolution=(width, height)
+                        )
+                    draw_crossing_highlight(
+                        frame_copy,
+                        valid_bbox,
+                        norm_dir,
+                        resolution=(width, height),
+                    )
+                elif objects:
                     # Saved analytics snapshots show only the clean
                     # "Label <conf>%" bounding box — never the internal
                     # "Filter: <name>" tuning overlay used in live debug.
@@ -887,6 +973,7 @@ class AbstractRecorder(ABC, RecorderBase):
                 self._camera._analytics_trigger_events = []  # noqa: SLF001
             except Exception:  # pylint: disable=broad-exception-caught
                 pass
+        tripwire_line, crosser_bbox = self._consume_tripwire_snapshot_overlay()
         crossing_events = (
             list(raw_trigger_events) if isinstance(raw_trigger_events, list) else []
         )
@@ -955,6 +1042,8 @@ class AbstractRecorder(ABC, RecorderBase):
                 hd_frame=decoded_frame,
                 objects_in_fov=objects_in_fov,
                 trigger_direction=trigger_direction,
+                tripwire_line=tripwire_line,
+                crosser_bbox=crosser_bbox,
             )
         else:
             hd_frame: np.ndarray | None = None
@@ -1051,6 +1140,8 @@ class AbstractRecorder(ABC, RecorderBase):
         capture_time: datetime.datetime | None = None,
         trigger_direction: str | None = None,
         crossing_events: list[Any] | None = None,
+        tripwire_line: tuple[tuple[float, float], tuple[float, float]] | None = None,
+        crosser_bbox: tuple[float, float, float, float] | None = None,
     ) -> bool:
         """Record an analytics crossing on an active recording.
 
@@ -1119,6 +1210,8 @@ class AbstractRecorder(ABC, RecorderBase):
                 ),
                 snapshot_seq=_next_analytics_snapshot_seq() if was_analytics else None,
                 snapshot_direction=trigger_direction,
+                tripwire_line=tripwire_line,
+                crosser_bbox=crosser_bbox,
             )
         return True
 
@@ -1165,6 +1258,8 @@ class AbstractRecorder(ABC, RecorderBase):
         snapshot_capture_time: datetime.datetime | None = None,
         snapshot_seq: int | None = None,
         snapshot_direction: str | None = None,
+        tripwire_line: tuple[tuple[float, float], tuple[float, float]] | None = None,
+        crosser_bbox: tuple[float, float, float, float] | None = None,
     ) -> None:
         """Redraw thumbnail (when requested) and analytics snapshots from a frame."""
         decoded_frame = self._camera.shared_frames.get_decoded_frame_rgb(
@@ -1193,6 +1288,8 @@ class AbstractRecorder(ABC, RecorderBase):
                     hd_frame=decoded_frame,
                     objects_in_fov=objects_in_fov,
                     trigger_direction=snapshot_direction,
+                    tripwire_line=tripwire_line,
+                    crosser_bbox=crosser_bbox,
                 )
             else:
                 self._maybe_write_analytics_snapshots(
@@ -1204,6 +1301,8 @@ class AbstractRecorder(ABC, RecorderBase):
                     capture_time=snapshot_capture_time,
                     snapshot_seq=snapshot_seq,
                     trigger_direction=snapshot_direction,
+                    tripwire_line=tripwire_line,
+                    crosser_bbox=crosser_bbox,
                 )
 
     @abstractmethod

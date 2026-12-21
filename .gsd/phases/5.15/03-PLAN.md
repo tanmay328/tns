@@ -9,6 +9,8 @@ files_modified:
   - viseron/tns/components/nvr/nvr.py
   - viseron/tns/__init__.py
   - viseron/tns/components/webserver/api/v1/cameras.py
+  - viseron/tns/components/webserver/api/v1/system.py
+  - viseron/tests/domains/camera/test_lifecycle_health_api.py
 autonomous: true
 ---
 
@@ -67,7 +69,23 @@ Introduce `CameraLifecycleController` and `CameraLifecycleManager` providing one
   <done>All existing camera, View-First idle, and NVR tests pass with `CameraLifecycleManager` active and zero regression to recording-first shutdown.</done>
 </task>
 
+<task type="auto">
+  <name>Expose per-camera lifecycle + attachment health to the operator</name>
+  <files>viseron/tns/components/webserver/api/v1/system.py, viseron/tests/domains/camera/test_lifecycle_health_api.py</files>
+  <action>
+    A VMS must show the operator which camera (and which attachment) is degraded and why — today the state machine knows but nothing surfaces it. Expose it read-only (no new state, no control actions here):
+    - Add `camera_lifecycle` to the existing `/api/v1/system/health` payload (do NOT break current fields): `{"camera_lifecycle": {"<cam_id>": {"state": "RUNNING_DEGRADED", "retry_count": 1, "attachments": [{"name", "domain", "phase", "status", "error", "optional", "frames_in", "frames_dropped", "last_latency_ms", "restarts"}], "updated_at": ...}, ...}}` sourced directly from `vis.camera_lifecycle.snapshot_all()`. When `camera_lifecycle` is absent (minimal boot / tests), emit `{}` — never raise.
+    - RBAC: same roles as the rest of `/system/health` (`ADMIN`, `WRITE`, `READ`). This is diagnostics, read-only.
+    - Keep it cheap: `snapshot_all()` reads cached `AttachmentHealth` records under the manager lock; it must NOT probe cameras, touch the DB, or block the IOLoop.
+    - Note: the Camera Health **UI panel** that consumes this (badges on the Live grid + a Health page section) is wired in a later frontend wave / Phase 5.16; this task only guarantees the data is available and stable.
+    - Add `viseron/tests/domains/camera/test_lifecycle_health_api.py`: with 0 cameras the key is `{}`; with a synthetic `RUNNING_DEGRADED` controller the payload reports the degraded attachment name + error string and leaves a sibling `RUNNING`; absent manager → `{}` not a 500.
+  </action>
+  <verify>.\.venv\Scripts\pytest.exe viseron/tests/domains/camera/test_lifecycle_health_api.py -q</verify>
+  <done>`/api/v1/system/health` includes a read-only `camera_lifecycle` map reflecting per-camera state and per-attachment status/error/telemetry, degrades to `{}` safely, and never blocks the IOLoop.</done>
+</task>
+
 ## Success Criteria
 - [ ] `0`, `1`, and `N` cameras work cleanly on `TNS.camera_lifecycle` with zero stale entries after hot-remove.
 - [ ] Minimal unit test mocks without full `TNS` bootstrap do not crash (`getattr` / safe fallback).
 - [ ] State transitions, `RUNNING_DEGRADED` attachment isolation, and `reset_state()` on idle/wake are enforced cleanly.
+- [ ] `/api/v1/system/health` surfaces per-camera lifecycle + attachment health read-only without blocking the IOLoop or breaking existing health fields.

@@ -50,6 +50,20 @@ PEOPLE_COUNTER_FEET_MATCH_DISTANCE = 0.85
 INFERRED_CROSSING_WINDOW_SEC = 1.75
 INFERRED_CROSSING_FEET_DISTANCE = 0.9
 
+# Minimum perpendicular distance (normalized, 0-1) a track's feet must sit from
+# the tripwire on BOTH the before- and after-frame for a sign flip to count as a
+# real crossing. Kills phantom crossings from a stationary person whose feet
+# bbox jitters a few pixels across the line at sparse YOLO FPS.
+CROSS_MARGIN = 0.02
+
+# Spatial-temporal de-duplication: once a crossing is registered at a feet
+# point, any further crossing whose feet land within CROSS_DEDUP_RADIUS
+# (normalized distance) of it within CROSS_DEDUP_WINDOW_SEC is suppressed,
+# regardless of track_id or direction. Collapses the same physical pass that
+# re-fires after a lost/re-acquired track or via the inferred-crossing path.
+CROSS_DEDUP_WINDOW_SEC = 2.0
+CROSS_DEDUP_RADIUS = 0.08
+
 VALID_DIRECTIONS = frozenset({"both", "in", "out"})
 VALID_CROSS_DIRECTIONS = frozenset({"in", "out", "both"})
 
@@ -159,6 +173,11 @@ class PendingCrossingCapture:
     trigger_recording: bool = True
     recording_kinds: list[str] = field(default_factory=list)
     direction: str | None = None
+    # Tripwire line (normalized 0-1 endpoints) and the crossing track's bbox in
+    # the chosen exact-moment frame, so the saved snapshot can draw the line and
+    # highlight only the person who crossed.
+    line: tuple[tuple[float, float], tuple[float, float]] | None = None
+    crosser_bbox: tuple[float, float, float, float] | None = None
 
 
 @dataclass
@@ -244,9 +263,20 @@ class TripwireTracker:
     _frame_buffer: deque[_FrameBufferEntry] = field(default_factory=deque)
     # Tracks that just dropped out — used to infer a crossing we visually missed.
     _ghost_tracks: list[_GhostTrack] = field(default_factory=list)
+    # Normalized tripwire length, for converting signed cross-products to a
+    # perpendicular distance (set in __post_init__).
+    _line_len: float = 1.0
+    # Recent accepted crossings (feet_x, feet_y, timestamp, direction) for
+    # spatial-temporal de-duplication across track-id churn.
+    _recent_crossings: list[tuple[float, float, float, str]] = field(
+        default_factory=list
+    )
 
     def __post_init__(self) -> None:
         """Apply people-counter defaults and rebind the frame buffer."""
+        (ax, ay), (bx, by) = self.line
+        length = ((bx - ax) ** 2 + (by - ay) ** 2) ** 0.5
+        self._line_len = length if length > 0 else 1.0
         if self.people_counter_enabled:
             self.apply_people_counter_mode()
         # Rebind the frame buffer with a bounded maxlen now that we know the size.
@@ -390,6 +420,31 @@ class TripwireTracker:
 
         return assigned
 
+    def _register_crossing(
+        self, feet: tuple[float, float], now: float, direction: str
+    ) -> bool:
+        """Record an accepted crossing; return False if it duplicates a recent one.
+
+        Suppresses a second crossing whose feet land within
+        ``CROSS_DEDUP_RADIUS`` of an already-registered one inside
+        ``CROSS_DEDUP_WINDOW_SEC`` — regardless of ``track_id`` or direction —
+        so one physical pass yields one event even when the track id churns or
+        the inferred-crossing path double-fires.
+        """
+        fx, fy = feet
+        self._recent_crossings = [
+            rc
+            for rc in self._recent_crossings
+            if now - rc[2] <= CROSS_DEDUP_WINDOW_SEC
+        ]
+        for rc_x, rc_y, _rc_ts, _rc_dir in self._recent_crossings:
+            dx = fx - rc_x
+            dy = fy - rc_y
+            if (dx * dx + dy * dy) ** 0.5 <= CROSS_DEDUP_RADIUS:
+                return False
+        self._recent_crossings.append((fx, fy, now, direction))
+        return True
+
     def _pick_exact_crossing(
         self,
         track_id: int,
@@ -397,28 +452,47 @@ class TripwireTracker:
         side_now: float,
         shared_frame_now: Any,
         objects_now: list[DetectedObject],
-    ) -> tuple[Any, list[DetectedObject]]:
-        """Pick the frame where feet are closest to the line for this track.
+        direction: str,
+    ) -> tuple[Any, list[DetectedObject], tuple[float, float, float, float]]:
+        """Pick the exact-moment frame + crossing bbox for this track.
 
-        Looks back at buffered YOLO scans. Whichever past frame has the
-        smallest ``|signed_side|`` for this track (feet nearest the tripwire)
-        becomes the snapshot — that is "the exact moment the person stepped
-        across". Falls back to the current frame if no better option is held.
+        Looks back at buffered YOLO scans plus the current frame. Prefers a
+        frame where the track's feet are already on the crossing's *destination*
+        side (``in`` -> negative side, ``out`` -> positive side) so the saved
+        snapshot visibly shows the person stepped onto that side rather than the
+        ambiguous on-the-line moment; among candidates on that side, the one
+        closest to the line wins. Falls back to the smallest ``|signed_side|``
+        overall, then to the current frame. Also returns the crosser's bbox from
+        the chosen frame so the snapshot can highlight only that person.
         """
-        best_abs = abs(side_now)
+        dest_sign = -1.0 if direction == "in" else (1.0 if direction == "out" else 0.0)
+
         best_shared = shared_frame_now
         best_objects = objects_now
+        best_bbox = bbox_now
+        best_abs = abs(side_now)
+        best_on_dest = dest_sign != 0.0 and side_now * dest_sign > 0
+
         for entry in self._frame_buffer:
             track_info = entry.tracks.get(track_id)
             if track_info is None:
                 continue
-            _bbox, _cx, _cy, side_prev = track_info
+            bbox_prev, _cx, _cy, side_prev = track_info
             abs_prev = abs(side_prev)
-            if abs_prev < best_abs:
-                best_abs = abs_prev
+            on_dest = dest_sign != 0.0 and side_prev * dest_sign > 0
+            if on_dest and not best_on_dest:
+                better = True
+            elif on_dest == best_on_dest and abs_prev < best_abs:
+                better = True
+            else:
+                better = False
+            if better:
                 best_shared = entry.shared_frame
                 best_objects = entry.objects
-        return best_shared, best_objects
+                best_bbox = bbox_prev
+                best_abs = abs_prev
+                best_on_dest = on_dest
+        return best_shared, best_objects, best_bbox
 
     def _infer_missed_crossings(
         self,
@@ -553,12 +627,25 @@ class TripwireTracker:
             if (prev_side > 0) == (side > 0):
                 continue
 
+            # Perpendicular-margin gate: require the feet to sit clearly off the
+            # line on BOTH frames, so a stationary person whose bbox jitters a
+            # few pixels across the line never registers a phantom crossing.
+            if (
+                abs(prev_side) / self._line_len < CROSS_MARGIN
+                or abs(side) / self._line_len < CROSS_MARGIN
+            ):
+                continue
+
             last_ts = self._last_cross_ts.get(track_id, 0.0)
             if now - last_ts < self.debounce_sec:
                 continue
 
             direction = "in" if prev_side > 0 and side < 0 else "out"
             if not self._direction_allowed(direction):
+                continue
+
+            # Collapse the same physical pass (track-id churn / inferred double).
+            if not self._register_crossing((cx, cy), now, direction):
                 continue
 
             cross = TripwireCrossEvent(
@@ -581,14 +668,15 @@ class TripwireTracker:
             if trig_rec:
                 triggered_this_frame = True
 
-            # Exact-crossing frame: pick from ring buffer whichever has feet
-            # nearest the tripwire line for this track_id.
-            exact_shared, exact_objects = self._pick_exact_crossing(
+            # Exact-crossing frame: prefer the buffered/current frame where the
+            # crosser is on the destination side and nearest the line.
+            exact_shared, exact_objects, exact_bbox = self._pick_exact_crossing(
                 track_id=track_id,
                 bbox_now=bbox,
                 side_now=side,
                 shared_frame_now=shared_frame,
                 objects_now=list(objects),
+                direction=direction,
             )
             per_cross_captures.append(
                 PendingCrossingCapture(
@@ -600,6 +688,8 @@ class TripwireTracker:
                     trigger_recording=trig_rec,
                     recording_kinds=recording_kinds,
                     direction=direction,
+                    line=self.line,
+                    crosser_bbox=exact_bbox,
                 )
             )
 
@@ -610,9 +700,15 @@ class TripwireTracker:
             for obj, bbox, track_id in assigned
             if track_id not in pre_existing_track_ids
         ]
-        for track_id, direction, obj, _bbox in self._infer_missed_crossings(
+        for track_id, direction, obj, cross_bbox in self._infer_missed_crossings(
             now, new_track_detections
         ):
+            ix1, _iy1, ix2, iy2 = cross_bbox
+            # Collapse against any crossing already registered at this spot.
+            if not self._register_crossing(
+                ((ix1 + ix2) / 2.0, iy2), now, direction
+            ):
+                continue
             cross = TripwireCrossEvent(
                 direction=direction,
                 label=obj.label,
@@ -640,6 +736,8 @@ class TripwireTracker:
                     trigger_recording=trig_rec,
                     recording_kinds=recording_kinds,
                     direction=direction,
+                    line=self.line,
+                    crosser_bbox=cross_bbox,
                 )
             )
 
