@@ -90,7 +90,7 @@ const child = spawn(pythonBin, ["-m", "tns", ...extraArgs], {
 let sigintCount = 0;
 /** @type {ReturnType<typeof setTimeout> | null} */
 let forceKillTimer = null;
-const FORCE_KILL_GRACE_MS = 5000;
+const FORCE_KILL_GRACE_MS = 25000;
 
 const clearForceKillTimer = () => {
   if (forceKillTimer !== null) {
@@ -123,7 +123,7 @@ process.on("SIGINT", () => {
     // if shutdown hangs or the signal never reached python.
     if (sigintCount === 1) {
       console.log(
-        "\n[tns] Stopping TNS Surveillance (force-kill in 5s if needed; Ctrl+C again to force now)...",
+        "\n[tns] Stopping TNS Surveillance (force-kill in 25s if needed; Ctrl+C again to force now)...",
       );
       clearForceKillTimer();
       forceKillTimer = setTimeout(() => {

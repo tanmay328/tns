@@ -19,6 +19,8 @@ async function invalidateRecordingCaches(
     clients.flatMap((client) => [
       client.invalidateQueries({ queryKey: ["recordings"] }),
       client.invalidateQueries({ queryKey: ["continuous_recordings"] }),
+      client.invalidateQueries({ queryKey: ["analytics_snapshots"] }),
+      client.invalidateQueries({ queryKey: ["people_counter"] }),
     ]),
   );
 }
@@ -332,8 +334,19 @@ export const useDeleteAllRecordings = () => {
   >({
     mutationFn: deleteAllRecordings,
     onSuccess: async () => {
-      toast.success("All recordings deleted successfully");
+      // Backend returns immediately (fire-and-forget): pausing 16 writers,
+      // deleting GBs of fragments, then staggered resume can take 30-60s.
+      // Keep invalidating a few times so the list reflects progress.
+      toast.success(
+        "Delete All started — the list will update as recordings are purged.",
+      );
       await invalidateRecordingCaches(activeQueryClient);
+      const refreshDelaysMs = [2_000, 8_000, 20_000, 45_000];
+      for (const delayMs of refreshDelaysMs) {
+        setTimeout(() => {
+          void invalidateRecordingCaches(activeQueryClient);
+        }, delayMs);
+      }
     },
     onError: async (error) => {
       toast.error(
@@ -370,6 +383,226 @@ function extractDownloadFilename(
   }
   return fallback;
 }
+
+export type AnalyticsSnapshotKind =
+  | "trespass"
+  | "people_counter"
+  | "license_plate";
+
+export type AnalyticsSnapshot = {
+  path: string;
+  url: string;
+  mtime: number;
+  size: number;
+  recording_id: number | null;
+  filename: string;
+  kind: AnalyticsSnapshotKind;
+  trigger_type?: string | null;
+  initial_trigger_type?: string | null;
+  direction?: "in" | "out" | "both" | null;
+};
+
+type AnalyticsSnapshotsVariables = {
+  camera_identifier: string | null;
+  kind: AnalyticsSnapshotKind;
+  failed?: boolean;
+  limit?: number;
+  include_all_detections?: boolean;
+  configOptions?: Omit<
+    UseQueryOptions<AnalyticsSnapshot[], types.APIErrorResponse>,
+    "queryKey" | "queryFn"
+  >;
+};
+
+async function analyticsSnapshots({
+  camera_identifier,
+  kind,
+  failed,
+  limit,
+  include_all_detections,
+}: AnalyticsSnapshotsVariables) {
+  const response = await viseronAPI.get<AnalyticsSnapshot[]>(
+    `recordings/${camera_identifier}/analytics-snapshots`,
+    {
+      params: {
+        kind,
+        ...(failed ? { failed } : null),
+        ...(limit ? { limit } : null),
+        ...(include_all_detections ? { include_all_detections: true } : null),
+      },
+    },
+  );
+  return response.data;
+}
+
+export type PeopleCounterCounts = {
+  camera_identifier: string;
+  total: number;
+  in_count: number;
+  out_count: number;
+  direction: "both" | "in" | "out";
+};
+
+type PeopleCounterVariables = {
+  camera_identifier: string | null;
+  start_date?: string | null;
+  end_date?: string | null;
+  direction?: "both" | "in" | "out";
+  failed?: boolean;
+  configOptions?: Omit<
+    UseQueryOptions<PeopleCounterCounts, types.APIErrorResponse>,
+    "queryKey" | "queryFn"
+  >;
+};
+
+async function fetchPeopleCounter({
+  camera_identifier,
+  start_date,
+  end_date,
+  direction = "both",
+  failed,
+}: PeopleCounterVariables) {
+  const response = await viseronAPI.get<PeopleCounterCounts>(
+    `recordings/${camera_identifier}/people-counter`,
+    {
+      params: {
+        direction,
+        ...(start_date ? { start_date } : null),
+        ...(end_date ? { end_date } : null),
+        ...(failed ? { failed } : null),
+      },
+    },
+  );
+  return response.data;
+}
+
+export const usePeopleCounter = ({
+  camera_identifier,
+  start_date,
+  end_date,
+  direction = "both",
+  failed,
+  configOptions,
+}: PeopleCounterVariables) => {
+  if (camera_identifier === null && configOptions?.enabled) {
+    throw new Error(
+      "camera_identifier can only be null while query is disabled",
+    );
+  }
+
+  return useQuery({
+    queryKey: [
+      "people_counter",
+      camera_identifier,
+      start_date ?? null,
+      end_date ?? null,
+      failed ?? false,
+    ],
+    queryFn: async () =>
+      fetchPeopleCounter({
+        camera_identifier,
+        start_date,
+        end_date,
+        direction,
+        failed,
+      }),
+    enabled: Boolean(camera_identifier) && (configOptions?.enabled ?? true),
+    ...configOptions,
+  });
+};
+
+export type ResetPeopleCounterParams = {
+  camera_identifier: string;
+  failed?: boolean;
+};
+
+export type ResetPeopleCounterResponse = {
+  camera_identifier: string;
+  deleted_events: number;
+  total: number;
+  in_count: number;
+  out_count: number;
+};
+
+async function resetPeopleCounter({
+  camera_identifier,
+  failed,
+}: ResetPeopleCounterParams) {
+  const response = await viseronAPI.post<ResetPeopleCounterResponse>(
+    `recordings/${camera_identifier}/people-counter/reset`,
+    null,
+    failed ? { params: { failed: true } } : undefined,
+  );
+  return response.data;
+}
+
+export const useResetPeopleCounter = () => {
+  const toast = useToast();
+  const activeQueryClient = useQueryClient();
+  return useMutation<
+    ResetPeopleCounterResponse,
+    types.APIErrorResponse,
+    ResetPeopleCounterParams
+  >({
+    mutationFn: resetPeopleCounter,
+    onSuccess: async (_data, variables) => {
+      toast.success("People counter reset to 0");
+      const clients =
+        activeQueryClient === queryClient
+          ? [activeQueryClient]
+          : [activeQueryClient, queryClient];
+      await Promise.all(
+        clients.map((client) =>
+          client.invalidateQueries({
+            queryKey: ["people_counter", variables.camera_identifier],
+          }),
+        ),
+      );
+    },
+    onError: async (error) => {
+      toast.error(
+        error.response && error.response.data.error
+          ? `Error resetting people counter: ${error.response.data.error}`
+          : `An error occurred: ${error.message}`,
+      );
+    },
+  });
+};
+
+export const useAnalyticsSnapshots = ({
+  camera_identifier,
+  kind,
+  failed,
+  limit,
+  include_all_detections,
+  configOptions,
+}: AnalyticsSnapshotsVariables) => {
+  if (camera_identifier === null && configOptions?.enabled) {
+    throw new Error(
+      "camera_identifier can only be null while query is disabled",
+    );
+  }
+
+  return useQuery({
+    queryKey: [
+      "analytics_snapshots",
+      camera_identifier,
+      kind,
+      failed,
+      limit,
+      Boolean(include_all_detections),
+    ],
+    queryFn: async () =>
+      analyticsSnapshots({
+        camera_identifier,
+        kind,
+        failed,
+        limit,
+        include_all_detections,
+      }),
+    ...configOptions,
+  });
+};
 
 export async function downloadContinuousRecording({
   camera_identifier,

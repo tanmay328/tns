@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from tns.components.storage.const import (
+    ANALYTICS_EVENT_CLIP_KINDS,
     TIER_CATEGORY_SNAPSHOTS,
     TIER_SUBCATEGORY_EVENT_CLIPS,
     TIER_SUBCATEGORY_SEGMENTS,
@@ -32,6 +33,19 @@ def get_segments_path(tier: Tier, camera: AbstractCamera | FailedCamera) -> str:
 def get_event_clips_path(tier: Tier, camera: AbstractCamera | FailedCamera) -> str:
     """Get event clips path for camera."""
     return os.path.join(tier.path, TIER_SUBCATEGORY_EVENT_CLIPS, camera.identifier)
+
+
+def get_analytics_event_clips_path(
+    tier: Tier,
+    camera: AbstractCamera | FailedCamera,
+    kind: str,
+) -> str:
+    """Get analytics event-clip path for camera (trespass/people_counter/license_plate)."""
+    if kind not in ANALYTICS_EVENT_CLIP_KINDS:
+        raise ValueError(f"Unknown analytics event clip kind: {kind}")
+    return os.path.join(
+        tier.path, TIER_SUBCATEGORY_EVENT_CLIPS, kind, camera.identifier
+    )
 
 
 def get_thumbnails_path(tier: Tier, camera: AbstractCamera | FailedCamera) -> str:

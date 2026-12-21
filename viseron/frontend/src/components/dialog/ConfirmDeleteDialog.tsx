@@ -12,6 +12,15 @@ interface ConfirmDeleteDialogProps {
   isPending: boolean;
   title: string;
   description: string;
+  confirmLabel?: string;
+  confirmColor?:
+    | "inherit"
+    | "primary"
+    | "secondary"
+    | "success"
+    | "error"
+    | "info"
+    | "warning";
 }
 
 export default function ConfirmDeleteDialog({
@@ -21,6 +30,8 @@ export default function ConfirmDeleteDialog({
   isPending,
   title,
   description,
+  confirmLabel = "Delete",
+  confirmColor = "error",
 }: ConfirmDeleteDialogProps) {
   return (
     <Dialog open={open} onClose={onClose} maxWidth="xs" fullWidth>
@@ -34,11 +45,11 @@ export default function ConfirmDeleteDialog({
         </Button>
         <Button
           variant="contained"
-          color="error"
+          color={confirmColor}
           loading={isPending}
           onClick={onConfirm}
         >
-          Delete
+          {confirmLabel}
         </Button>
       </DialogActions>
     </Dialog>

@@ -227,6 +227,7 @@ export function CustomControls({
     return (
       <Fade in timeout={300}>
         <Box
+          onClick={onPlayPause}
           sx={{
             position: "absolute",
             top: 0,
@@ -237,6 +238,7 @@ export function CustomControls({
             justifyContent: "center",
             alignItems: "center",
             zIndex: ZINDEX,
+            cursor: onPlayPause ? "pointer" : undefined,
           }}
         >
           {onPlayPause && (

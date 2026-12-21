@@ -9,7 +9,7 @@ CAMERA: Final = "camera"
 OBJECT_DETECTOR: Final = "object_detector"
 MOTION_DETECTOR: Final = "motion_detector"
 
-SCANNER_RESULT_RETRIES: Final = 5
+SCANNER_RESULT_RETRIES: Final = 8
 
 # Data stream topic constants
 EVENT_PROCESSED_FRAME_TOPIC = "{camera_identifier}/nvr/processed_frame"

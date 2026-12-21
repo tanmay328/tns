@@ -92,6 +92,9 @@ export interface HardwareTelemetry {
   ai_accelerator: "cuda" | "openvino" | "cpu" | string;
   cuda_available: boolean;
   openvino_available?: boolean;
+  cuda_device_count?: number | null;
+  cuda_device_name?: string | null;
+  recommended_ai_device?: string | null;
   active_frame_readers: number;
 }
 

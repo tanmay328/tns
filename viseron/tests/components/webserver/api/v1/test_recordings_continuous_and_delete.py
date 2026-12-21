@@ -22,7 +22,9 @@ from tns.components.storage import Storage
 from tns.components.storage.const import (
     COMPONENT as STORAGE_COMPONENT,
     TIER_CATEGORY_RECORDER,
+    TIER_CATEGORY_SNAPSHOTS,
     TIER_SUBCATEGORY_EVENT_CLIPS,
+    TIER_SUBCATEGORY_MOTION_DETECTOR,
     TIER_SUBCATEGORY_SEGMENTS,
     TIER_SUBCATEGORY_THUMBNAILS,
 )
@@ -33,6 +35,7 @@ from tns.domains.camera.hourly_compactor import prepare_continuous_download
 from tns.domains.camera.recorder import (
     RecorderBase,
     delete_all_recordings,
+    delete_camera_snapshots,
     delete_continuous_segments,
     get_continuous_recordings,
 )
@@ -54,6 +57,7 @@ def _insert_segment(
     size: int = 1024,
     tier_id: int = 0,
     subcategory: str = TIER_SUBCATEGORY_SEGMENTS,
+    category: str = TIER_CATEGORY_RECORDER,
 ) -> None:
     """Insert a Files row into the test database."""
     session.execute(
@@ -61,7 +65,7 @@ def _insert_segment(
             tier_id=tier_id,
             tier_path=os.path.dirname(os.path.dirname(path)) or "/tmp",
             camera_identifier=camera_identifier,
-            category=TIER_CATEGORY_RECORDER,
+            category=category,
             subcategory=subcategory,
             path=path,
             directory=os.path.dirname(path) or "/tmp",
@@ -527,6 +531,11 @@ class TestContinuousRecordingHelpers:
                 "deleted_recordings": 1,
                 "deleted_segments": 1,
                 "deleted_files_on_disk": 3,
+                "deleted_snapshots": 0,
+                "deleted_motion": 0,
+                "deleted_objects": 0,
+                "deleted_post_processor_results": 0,
+                "deleted_tripwire_events": 0,
             }
             assert not os.path.exists(clip1)
             assert not os.path.exists(thumb1)
@@ -546,6 +555,11 @@ class TestContinuousRecordingHelpers:
                 "deleted_recordings": 1,
                 "deleted_segments": 0,
                 "deleted_files_on_disk": 1,
+                "deleted_snapshots": 0,
+                "deleted_motion": 0,
+                "deleted_objects": 0,
+                "deleted_post_processor_results": 0,
+                "deleted_tripwire_events": 0,
             }
             assert not os.path.exists(clip2)
             assert os.path.exists(seg2)
@@ -563,6 +577,47 @@ class TestContinuousRecordingHelpers:
                 is True
             )
             assert not os.path.exists(seg2)
+
+    def test_delete_camera_snapshots_removes_db_and_disk(
+        self, get_db_session: Callable[[], Session]
+    ) -> None:
+        """Snapshot purge removes analytics Files rows and on-disk JPEGs."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            snap1 = _touch_file(os.path.join(tmpdir, "cam1", "motion_1.jpg"))
+            snap2 = _touch_file(os.path.join(tmpdir, "cam2", "motion_2.jpg"))
+            t0 = datetime.datetime(2025, 7, 1, 12, 0, 0, tzinfo=datetime.timezone.utc)
+            with get_db_session() as session:
+                _insert_segment(
+                    session,
+                    camera_identifier="cam1",
+                    path=snap1,
+                    filename="motion_1.jpg",
+                    orig_ctime=t0,
+                    category=TIER_CATEGORY_SNAPSHOTS,
+                    subcategory=TIER_SUBCATEGORY_MOTION_DETECTOR,
+                    duration=None,
+                )
+                _insert_segment(
+                    session,
+                    camera_identifier="cam2",
+                    path=snap2,
+                    filename="motion_2.jpg",
+                    orig_ctime=t0,
+                    category=TIER_CATEGORY_SNAPSHOTS,
+                    subcategory=TIER_SUBCATEGORY_MOTION_DETECTOR,
+                    duration=None,
+                )
+                session.commit()
+
+            result = delete_camera_snapshots(
+                get_db_session, camera_identifiers=["cam1"]
+            )
+            assert result == {
+                "deleted_snapshots": 1,
+                "deleted_files_on_disk": 1,
+            }
+            assert not os.path.exists(snap1)
+            assert os.path.exists(snap2)
 
 
 class TestContinuousAndDeleteAllAPI(TestAppBaseNoAuth):
@@ -885,18 +940,24 @@ class TestContinuousAndDeleteAllAPI(TestAppBaseNoAuth):
         assert not os.path.exists(data["p_s2"])
         assert os.path.exists(data["p_s3"])
 
-        # DELETE /recordings?camera_identifiers=cam1 deletes cam1 remaining segment
+        # DELETE /recordings?camera_identifiers=cam1 is fire-and-forget: the
+        # HTTP response returns immediately with {accepted: True} and the
+        # actual purge runs as a background task on the event loop. Wait on
+        # that task before asserting on-disk state.
+        from tns.components.webserver.api.v1.recordings import (
+            wait_pending_background_purges,
+        )
+
         filtered_resp = self.fetch(
             "/api/v1/recordings?camera_identifiers=cam1",
             method="DELETE",
             headers={"X-Client-UTC-Offset": "0"},
         )
         assert filtered_resp.code == HTTPStatus.OK
-        assert json.loads(filtered_resp.body) == {
-            "deleted_recordings": 0,
-            "deleted_segments": 1,
-            "deleted_files_on_disk": 1,
-        }
+        body = json.loads(filtered_resp.body)
+        assert body["accepted"] is True
+        assert body["camera_identifiers"] == ["cam1"]
+        self.io_loop.run_sync(wait_pending_background_purges)
         assert not os.path.exists(data["p_s3"])
         assert os.path.exists(data["p_c2"])
         assert os.path.exists(data["p_clip"])
@@ -908,11 +969,9 @@ class TestContinuousAndDeleteAllAPI(TestAppBaseNoAuth):
             headers={"X-Client-UTC-Offset": "0"},
         )
         assert all_resp.code == HTTPStatus.OK
-        assert json.loads(all_resp.body) == {
-            "deleted_recordings": 1,
-            "deleted_segments": 1,
-            "deleted_files_on_disk": 3,
-        }
+        body = json.loads(all_resp.body)
+        assert body["accepted"] is True
+        self.io_loop.run_sync(wait_pending_background_purges)
         assert not os.path.exists(data["p_c2"])
         assert not os.path.exists(data["p_clip"])
         assert not os.path.exists(data["p_thumb"])
@@ -1243,7 +1302,12 @@ class TestContinuousAndDeleteAllRBAC(TestAppBaseAuth):
         )
         assert forbidden_resp.code == HTTPStatus.FORBIDDEN
 
-        # Omitting camera_identifiers only deletes assigned cam1
+        # Omitting camera_identifiers only deletes assigned cam1. The endpoint
+        # is fire-and-forget (see delete_all_and_include_continuous_flag).
+        from tns.components.webserver.api.v1.recordings import (
+            wait_pending_background_purges,
+        )
+
         scoped_resp = self._fetch_as_role(
             Role.WRITE,
             "/api/v1/recordings",
@@ -1251,7 +1315,8 @@ class TestContinuousAndDeleteAllRBAC(TestAppBaseAuth):
             method="DELETE",
         )
         assert scoped_resp.code == HTTPStatus.OK
-        assert json.loads(scoped_resp.body)["deleted_segments"] == 1
+        assert json.loads(scoped_resp.body)["accepted"] is True
+        self.io_loop.run_sync(wait_pending_background_purges)
 
         with self.db_sessionmaker() as session:
             remaining = session.execute(select(Files.camera_identifier)).scalars().all()

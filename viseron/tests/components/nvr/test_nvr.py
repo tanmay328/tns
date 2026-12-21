@@ -1380,3 +1380,329 @@ class TestNVRRecordingSchedule:
         feed_frame_to_nvr(nvr)
         nvr._run()
         assert camera.is_recording is True
+
+
+class TestNVRTripwireAnalyticsPromotion:
+    """Tests for tripwire analytics during active recordings and trigger priority."""
+
+    def test_pending_analytics_promotes_active_recording_and_clears_stale_frame(
+        self, vis: MockTNS, monkeypatch
+    ) -> None:
+        """Crossing during active recording promotes it and clears stale frame."""
+        object_detector = MockObjectDetector(fps=5, scan_on_motion_only=False)
+        nvr, camera = make_nvr(
+            vis, camera_output_fps=5, object_detector=object_detector
+        )
+        fake_time = FakeTime()
+        patch_nvr_utcnow(monkeypatch, fake_time)
+        patch_schedule_now(monkeypatch, fake_time)
+        configure_camera_for_recording_tests(camera, fake_time, idle_timeout=2)
+        camera.recorder.promote_active_recording_analytics = MagicMock(
+            return_value=True
+        )
+
+        # Start an OBJECT recording first.
+        initial_obj = SimpleNamespace(trigger_event_recording=True, label="person")
+        object_detector.objects_in_fov = [initial_obj]
+        feed_frame_to_nvr(nvr)
+        nvr._run()
+        assert camera.is_recording is True
+        assert camera.start_recorder.call_count == 1
+
+        # Simulate tripwire crossing occurring later while the same recording is active.
+        cross_frame = SimpleNamespace(name="cross_frame", capture_time=time.time())
+        cross_obj = SimpleNamespace(trigger_event_recording=True, label="person")
+        object_detector.pending_analytics_triggers = ["trespass"]
+        object_detector.tripwire = SimpleNamespace(
+            last_trigger_objects=[cross_obj],
+            last_trigger_shared_frame=cross_frame,
+        )
+        object_detector.objects_in_fov = [cross_obj]
+
+        nvr._stop_recorder_at = fake_time.now
+        nvr._seconds_left = 1
+        nvr.process_object_event(cross_frame)  # type: ignore[arg-type]
+
+        camera.recorder.promote_active_recording_analytics.assert_called_once_with(
+            trigger_type=TriggerTypes.TRESPASS,
+            shared_frame=cross_frame,
+            objects_in_fov=[cross_obj],
+            snapshot_kinds=["trespass"],
+        )
+        assert object_detector.pending_analytics_triggers == []
+        assert object_detector.tripwire.last_trigger_objects == []
+        assert object_detector.tripwire.last_trigger_shared_frame is None
+        assert nvr._stop_recorder_at is None
+        assert nvr._seconds_left == 0
+
+        # Later when recording stops on an empty frame, no delayed TRESPASS starts.
+        camera.stop_recorder()
+        empty_frame = SimpleNamespace(name="empty_frame", capture_time=time.time())
+        object_detector.objects_in_fov = []
+        nvr.process_object_event(empty_frame)  # type: ignore[arg-type]
+        assert camera.is_recording is False
+        assert camera.start_recorder.call_count == 1
+
+    def test_motion_does_not_overwrite_analytics_trigger_queued_same_frame(
+        self, vis: MockTNS, monkeypatch
+    ) -> None:
+        """process_motion_event must not downgrade an analytics trigger on same tick."""
+        object_detector = MockObjectDetector(fps=5, scan_on_motion_only=False)
+        motion_detector = MockMotionDetector(fps=5, trigger_event_recording=True)
+        nvr, camera = make_nvr(
+            vis,
+            camera_output_fps=5,
+            object_detector=object_detector,
+            motion_detector=motion_detector,
+        )
+        fake_time = FakeTime()
+        patch_nvr_utcnow(monkeypatch, fake_time)
+        patch_schedule_now(monkeypatch, fake_time)
+        configure_camera_for_recording_tests(camera, fake_time, idle_timeout=2)
+
+        cross_frame = SimpleNamespace(name="cross_frame", capture_time=time.time())
+        cross_obj = SimpleNamespace(trigger_event_recording=True, label="person")
+        object_detector.pending_analytics_triggers = ["trespass"]
+        object_detector.tripwire = SimpleNamespace(
+            last_trigger_objects=[cross_obj],
+            last_trigger_shared_frame=cross_frame,
+        )
+        object_detector.objects_in_fov = [cross_obj]
+        motion_detector.motion_detected = True
+
+        nvr.process_object_event(cross_frame)  # type: ignore[arg-type]
+        nvr.process_motion_event()
+
+        assert nvr._start_recorder is True
+        assert nvr._trigger_type == TriggerTypes.TRESPASS
+
+        nvr.start_recorder(
+            SimpleNamespace(name="loop_frame"),  # type: ignore[arg-type]
+            nvr._trigger_type,
+        )
+        camera.start_recorder.assert_called_once_with(
+            cross_frame,
+            [cross_obj],
+            TriggerTypes.TRESPASS,
+        )
+
+    def test_motion_recording_updates_thumbnail_when_person_detected(
+        self, vis: MockTNS, monkeypatch
+    ) -> None:
+        """Motion-started clip captures person bbox when YOLO detects one later."""
+        object_detector = MockObjectDetector(fps=5, scan_on_motion_only=False)
+        motion_detector = MockMotionDetector(fps=5, trigger_event_recording=True)
+        nvr, camera = make_nvr(
+            vis,
+            camera_output_fps=5,
+            object_detector=object_detector,
+            motion_detector=motion_detector,
+        )
+        fake_time = FakeTime()
+        patch_nvr_utcnow(monkeypatch, fake_time)
+        patch_schedule_now(monkeypatch, fake_time)
+        configure_camera_for_recording_tests(camera, fake_time, idle_timeout=2)
+        camera.recorder.update_active_recording_objects_thumbnail = MagicMock(
+            return_value=True
+        )
+
+        # Motion starts recording with no objects yet.
+        motion_detector.motion_detected = True
+        object_detector.objects_in_fov = []
+        feed_frame_to_nvr(nvr)
+        nvr._run()
+        assert camera.is_recording is True
+        assert camera.recorder.active_recording.trigger_type == TriggerTypes.MOTION
+        camera.recorder.active_recording.objects = []
+
+        # Person enters a frame later -> thumbnail updates in-place with bbox.
+        person_frame = SimpleNamespace(name="person_frame", capture_time=time.time())
+        person_obj = SimpleNamespace(trigger_event_recording=True, label="person")
+        object_detector.objects_in_fov = [person_obj]
+        nvr.process_object_event(person_frame)  # type: ignore[arg-type]
+
+        updater = camera.recorder.update_active_recording_objects_thumbnail
+        updater.assert_called_once_with(
+            shared_frame=person_frame,
+            objects_in_fov=[person_obj],
+        )
+
+    def test_active_recording_flushes_all_pending_crossing_captures(
+        self, vis: MockTNS, monkeypatch
+    ) -> None:
+        """All queued crossing captures during an active recording are recorded."""
+        object_detector = MockObjectDetector(fps=5, scan_on_motion_only=False)
+        nvr, camera = make_nvr(
+            vis, camera_output_fps=5, object_detector=object_detector
+        )
+        fake_time = FakeTime()
+        patch_nvr_utcnow(monkeypatch, fake_time)
+        patch_schedule_now(monkeypatch, fake_time)
+        configure_camera_for_recording_tests(camera, fake_time, idle_timeout=2)
+        promoter = MagicMock(return_value=True)
+        camera.recorder.promote_active_recording_analytics = promoter
+
+        camera.is_recording = True
+        frame_a = SimpleNamespace(name="cross_a", capture_time=time.time())
+        frame_b = SimpleNamespace(name="cross_b", capture_time=time.time())
+        obj_a = SimpleNamespace(trigger_event_recording=True, label="person")
+        obj_b = SimpleNamespace(trigger_event_recording=True, label="person")
+        object_detector.pending_crossing_captures = [
+            SimpleNamespace(
+                kinds=["trespass", "people_counter"],
+                recording_kinds=["trespass", "people_counter"],
+                objects=[obj_a],
+                shared_frame=frame_a,
+                timestamp=1797509001.25,
+                trigger_recording=True,
+            ),
+            SimpleNamespace(
+                kinds=["trespass", "people_counter"],
+                recording_kinds=["trespass", "people_counter"],
+                objects=[obj_b],
+                shared_frame=frame_b,
+                timestamp=1797509002.5,
+                trigger_recording=True,
+            ),
+        ]
+        nvr.process_object_event(frame_b)  # type: ignore[arg-type]
+
+        assert promoter.call_count == 2
+        assert promoter.call_args_list[0].kwargs["shared_frame"] is frame_a
+        assert promoter.call_args_list[0].kwargs["objects_in_fov"] == [obj_a]
+        assert promoter.call_args_list[1].kwargs["shared_frame"] is frame_b
+        assert promoter.call_args_list[1].kwargs["objects_in_fov"] == [obj_b]
+        assert object_detector.pending_crossing_captures == []
+
+    def test_idle_start_flushes_extra_crossing_captures_after_start(
+        self, vis: MockTNS, monkeypatch
+    ) -> None:
+        """Starting idle on 2 queued crossings writes the 2nd crossing after start."""
+        object_detector = MockObjectDetector(fps=5, scan_on_motion_only=False)
+        nvr, camera = make_nvr(
+            vis, camera_output_fps=5, object_detector=object_detector
+        )
+        fake_time = FakeTime()
+        patch_nvr_utcnow(monkeypatch, fake_time)
+        patch_schedule_now(monkeypatch, fake_time)
+        configure_camera_for_recording_tests(camera, fake_time, idle_timeout=2)
+        promoter = MagicMock(return_value=True)
+        camera.recorder.promote_active_recording_analytics = promoter
+
+        frame_a = SimpleNamespace(name="cross_a", capture_time=time.time())
+        frame_b = SimpleNamespace(name="cross_b", capture_time=time.time())
+        obj_a = SimpleNamespace(trigger_event_recording=True, label="person")
+        obj_b = SimpleNamespace(trigger_event_recording=True, label="person")
+        object_detector.pending_crossing_captures = [
+            SimpleNamespace(
+                kinds=["trespass"],
+                recording_kinds=["trespass"],
+                objects=[obj_a],
+                shared_frame=frame_a,
+                timestamp=1797509001.25,
+                trigger_recording=True,
+            ),
+            SimpleNamespace(
+                kinds=["trespass"],
+                recording_kinds=["trespass"],
+                objects=[obj_b],
+                shared_frame=frame_b,
+                timestamp=1797509002.5,
+                trigger_recording=True,
+            ),
+        ]
+
+        nvr.process_object_event(frame_b)  # type: ignore[arg-type]
+        assert nvr._start_recorder is True
+
+        nvr.start_recorder(frame_b, nvr._trigger_type)  # type: ignore[arg-type]
+        camera.start_recorder.assert_called_once_with(
+            frame_a, [obj_a], TriggerTypes.TRESPASS
+        )
+        promoter.assert_called_once()
+        assert promoter.call_args.kwargs["shared_frame"] is frame_b
+        assert promoter.call_args.kwargs["objects_in_fov"] == [obj_b]
+        assert nvr._analytics_extra_crossings == []
+
+    def test_camera_license_plate_trigger_merges_and_triggers_generically(
+        self, vis: MockTNS, monkeypatch
+    ) -> None:
+        """LPR camera pending_analytics_triggers merges cleanly without dropping."""
+        object_detector = MockObjectDetector(fps=5, scan_on_motion_only=False)
+        nvr, camera = make_nvr(
+            vis, camera_output_fps=5, object_detector=object_detector
+        )
+        fake_time = FakeTime()
+        patch_nvr_utcnow(monkeypatch, fake_time)
+        patch_schedule_now(monkeypatch, fake_time)
+        configure_camera_for_recording_tests(camera, fake_time, idle_timeout=2)
+        promoter = MagicMock(return_value=True)
+        camera.recorder.promote_active_recording_analytics = promoter
+
+        # 1. Standalone camera LPR trigger on idle camera
+        camera.pending_analytics_triggers = ["license_plate"]
+        frame_lpr = SimpleNamespace(name="lpr_frame", capture_time=time.time())
+        nvr.process_object_event(frame_lpr)  # type: ignore[arg-type]
+        assert nvr._trigger_type == TriggerTypes.LICENSE_PLATE
+        assert nvr._analytics_snapshot_kinds == ["license_plate"]
+        assert camera.pending_analytics_triggers == []
+
+        # 2. Combined crossing + LPR trigger while already recording must merge both
+        nvr._start_recorder = False
+        nvr._trigger_type = None
+        camera.is_recording = True
+        camera.pending_analytics_triggers = ["license_plate"]
+        frame_both = SimpleNamespace(name="both_frame", capture_time=time.time())
+        obj_p = SimpleNamespace(trigger_event_recording=True, label="person")
+        object_detector.pending_crossing_captures = [
+            SimpleNamespace(
+                kinds=["trespass"],
+                recording_kinds=["trespass"],
+                objects=[obj_p],
+                shared_frame=frame_both,
+                timestamp=1797509010.0,
+                trigger_recording=True,
+            )
+        ]
+        nvr.process_object_event(frame_both)  # type: ignore[arg-type]
+        promoter.assert_called_once()
+        assert promoter.call_args.kwargs["snapshot_kinds"] == [
+            "trespass",
+            "license_plate",
+        ]
+        assert camera.pending_analytics_triggers == []
+
+    def test_nvr_stop_stops_recordings_before_camera_and_fragmenter(
+        self, vis: MockTNS
+    ) -> None:
+        """NVR.stop() joins NVR thread, stops recordings, then stops camera."""
+        nvr, camera = make_nvr(vis, camera_output_fps=5)
+        camera.is_recording = True
+        order: list[str] = []
+
+        orig_join = nvr._nvr_thread.join
+
+        def tracked_join(*args, **kwargs) -> None:
+            order.append("nvr_thread_join")
+            orig_join(*args, **kwargs)
+
+        def tracked_stop_recorder(*, force: bool = False) -> None:
+            order.append(f"stop_recorder(force={force})")
+            camera.is_recording = False
+
+        def tracked_stop_camera() -> None:
+            order.append("camera_stop_camera")
+
+        with (
+            patch.object(nvr._nvr_thread, "join", side_effect=tracked_join),
+            patch.object(nvr, "stop_recorder", side_effect=tracked_stop_recorder),
+            patch.object(camera, "stop_camera", side_effect=tracked_stop_camera),
+        ):
+            nvr.stop()
+
+        assert order == [
+            "nvr_thread_join",
+            "stop_recorder(force=True)",
+            "camera_stop_camera",
+        ]
+        assert nvr._manual_recording is None

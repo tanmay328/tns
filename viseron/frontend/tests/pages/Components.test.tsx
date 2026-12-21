@@ -210,6 +210,10 @@ describe("Components Page", () => {
       "href",
       "/components",
     );
+    expect(
+      screen.getByRole("link", { name: "Recording & Storage" }),
+    ).toHaveAttribute("href", "/settings/recording");
+    expect(screen.queryByRole("link", { name: "Settings" })).toBeNull();
     unmountAdminDrawer();
 
     const { unmount: unmountNoAuthDrawer } = renderWithContext(
@@ -223,6 +227,10 @@ describe("Components Page", () => {
       "href",
       "/components",
     );
+    expect(
+      screen.getByRole("link", { name: "Recording & Storage" }),
+    ).toHaveAttribute("href", "/settings/recording");
+    expect(screen.queryByRole("link", { name: "Settings" })).toBeNull();
     unmountNoAuthDrawer();
 
     const { unmount: unmountReadDrawer } = renderWithContext(
@@ -233,6 +241,10 @@ describe("Components Page", () => {
       },
     );
     expect(screen.queryByRole("link", { name: "Components" })).toBeNull();
+    expect(
+      screen.queryByRole("link", { name: "Recording & Storage" }),
+    ).toBeNull();
+    expect(screen.queryByRole("link", { name: "Settings" })).toBeNull();
     unmountReadDrawer();
 
     const { unmount: unmountAdminFooter } = renderWithContext(<AppFooter />, {

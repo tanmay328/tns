@@ -81,10 +81,16 @@ describe("RecordingSettings page", () => {
     expect(motionTriggerSwitch.checked).toBe(true);
     expect(yoloSwitch.checked).toBe(false);
 
-    // Select "24/7 Continuous + AI (YOLO)" again and save
+    // Select "24/7 Continuous + AI (YOLO)" again, opt into applying to all cameras, and save
     fireEvent.click(
       screen.getByRole("button", { name: /24\/7 Continuous \+ AI \(YOLO\)/i }),
     );
+    const applyAllCheckbox = screen.getByLabelText(
+      /Apply mode & triggers to all existing cameras/i,
+    ) as HTMLInputElement;
+    expect(applyAllCheckbox.checked).toBe(false);
+    fireEvent.click(applyAllCheckbox);
+    expect(applyAllCheckbox.checked).toBe(true);
     fireEvent.click(
       screen.getByRole("button", { name: "Save Recording Settings" }),
     );
@@ -714,5 +720,40 @@ describe("RecordingSettings page", () => {
       screen.getByText("Active Mode: AI Object Detection (YOLO)"),
     ).toBeInTheDocument();
     expect(screen.queryByTestId("cpu-yolo-capacity-guardrail")).toBeNull();
+  });
+
+  test("triggers immediate YOLO warmup and shows bottom-left toast when YOLO is toggled on", async () => {
+    const postSpy = vi.spyOn(viseronAPI, "post");
+
+    renderWithContext(<RecordingSettings />, {
+      user: adminUser,
+      queryClient,
+    });
+
+    expect(
+      await screen.findByRole("heading", { name: /Recording & Storage/i }),
+    ).toBeInTheDocument();
+
+    const yoloSwitch = screen.getByLabelText(
+      /YOLO (Enabled|Disabled)/i,
+    ) as HTMLInputElement;
+    expect(yoloSwitch.checked).toBe(false);
+
+    fireEvent.click(yoloSwitch);
+
+    expect(yoloSwitch.checked).toBe(true);
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith(
+        "/recording/yolo/warmup",
+        expect.objectContaining({
+          model_path: "yolov8n.pt",
+        }),
+      );
+    });
+
+    expect(screen.queryByTestId("yolo-warmup-status-chip")).toBeNull();
+    expect(
+      await screen.findByText(/Warming up YOLO model/i),
+    ).toBeInTheDocument();
   });
 });

@@ -398,10 +398,14 @@ export function LivePlayer({
     currentSubKey && failedSubKey === currentSubKey,
   );
 
-  // Multi-grid (>4) always uses sub even if HD is selected — Chrome HW decoder
-  // + NVR dual-tier load freezes external browsers when recording is on.
+  // In AUTO, multi-grid (>4) stays on sub to avoid Chrome HW-decoder / NVR
+  // overload. Explicit HD (main) is allowed with a Live toolbar warning.
   const forceMultiGridSub =
-    totalTiles > 4 && !isFullscreen && !zoomUpgraded && Boolean(subSrc);
+    streamQualityMode === "auto" &&
+    totalTiles > 4 &&
+    !isFullscreen &&
+    !zoomUpgraded &&
+    Boolean(subSrc);
 
   let activeTier: LiveStreamTier = "main";
   if (subSrc && !substreamFailed) {

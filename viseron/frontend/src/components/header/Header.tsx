@@ -300,11 +300,11 @@ export default function AppHeader() {
               </IconButton>
             </Tooltip>
             {!auth.enabled || (auth.enabled && user?.role) === "admin" ? (
-              <Tooltip title="Settings" enterDelay={300}>
+              <Tooltip title="Recording & Storage" enterDelay={300}>
                 <IconButton
                   component={RouterLink}
                   color="primary"
-                  to="/settings"
+                  to="/settings/recording"
                 >
                   <Settings />
                 </IconButton>

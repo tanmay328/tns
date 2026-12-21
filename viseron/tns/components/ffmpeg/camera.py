@@ -43,7 +43,7 @@ from tns.helpers.validators import (
     Deprecated,
     Maybe,
 )
-from tns.watchdog.thread_watchdog import RestartableThread
+from tns.watchdog.thread_watchdog import RestartableThread, ThreadWatchDog
 
 from .const import (
     COMPONENT,
@@ -160,6 +160,7 @@ from .stream import Stream
 
 if TYPE_CHECKING:
     from tns import TNS
+    from tns.components.ffmpeg.pipe import FFmpegPipe
     from tns.components.nvr.nvr import FrameIntervalCalculator
     from tns.components.storage.models import TriggerTypes
     from tns.domains.object_detector.detected_object import DetectedObject
@@ -674,6 +675,10 @@ class Camera(AbstractCamera):
         self._recorder = Recorder(vis, config, self)
 
         self._check_segment_process_thread: RestartableThread | None = None
+        self._active_frame_pipe: FFmpegPipe | None = None
+        self._recording_writers_paused = False
+        self._purge_resume_recording_only = False
+        self._purge_resume_frame_reader = False
 
         self._logger.debug(
             f"Resolution: {self.resolution[0]}x{self.resolution[1]} "
@@ -687,9 +692,12 @@ class Camera(AbstractCamera):
         return "tns.camera." + self.identifier
 
     def _stop_frame_reader(self) -> bool:
-        """Signal the frame reader thread to stop."""
+        """Signal the frame reader thread to stop and unblock any pipe read."""
         self._capture_frames.clear()
         self._frame_reader_stop_event.set()
+        active_pipe = getattr(self, "_active_frame_pipe", None)
+        if active_pipe is not None:
+            active_pipe.close()
         return True
 
     def _create_frame_reader(self) -> tuple[RestartableThread, RestartableThread]:
@@ -788,6 +796,7 @@ class Camera(AbstractCamera):
             nokey_enabled=nokey_enabled,
             target_fps=target_fps,
             on_decode_mode_change=self._set_decode_mode,
+            on_pipe_change=self._set_active_frame_pipe,
         )
 
         return RestartableThread(
@@ -875,9 +884,17 @@ class Camera(AbstractCamera):
             timer.cancel()
             self._frame_reader_cooldown_timer = None
 
+    def _set_active_frame_pipe(self, pipe: FFmpegPipe | None) -> None:
+        """Track the active in-process FFmpegPipe so shutdown can unblock read()."""
+        self._active_frame_pipe = pipe
+
     def _stop_frame_reader_threads(self) -> None:
         """Stop frame_reader and relay threads without altering record-only."""
+        self._capture_frames.clear()
         self._frame_reader_stop_event.set()
+        active_pipe = getattr(self, "_active_frame_pipe", None)
+        if active_pipe is not None:
+            active_pipe.close()
         if self._frame_relay:
             self._logger.debug("Stopping capture thread")
             self._frame_relay.stop()
@@ -889,13 +906,15 @@ class Camera(AbstractCamera):
             self._frame_reader.stop()
             self._frame_reader.join(timeout=5)
             self._frame_reader = None
+            self._active_frame_pipe = None
 
     def _stop_recording_only_threads(self) -> None:
         """Stop record-only monitor thread and its FFmpegPipe."""
+        self._capture_frames.clear()
         if self._check_segment_process_thread:
             self._logger.debug("Stopping record-only process")
             self._check_segment_process_thread.stop()
-            self._check_segment_process_thread.join(timeout=5)
+            self._check_segment_process_thread.join(timeout=2)
             self._check_segment_process_thread = None
             self.stream.close_pipe()
 
@@ -1159,6 +1178,92 @@ class Camera(AbstractCamera):
         self._capture_frames.clear()
         self._stop_frame_reader_threads()
         self._stop_recording_only_threads()
+
+    def pause_recording_writers(self) -> bool:
+        """Stop continuous segment writers so recordings can be deleted safely."""
+        with self._frame_reader_lock:
+            if self._recording_writers_paused:
+                return True
+            if self.view_first_idle and not self.is_recording:
+                return False
+
+            self._recording_writers_paused = True
+            self._purge_resume_recording_only = (
+                self._check_segment_process_thread is not None
+            )
+            self._purge_resume_frame_reader = bool(
+                self._frame_reader is not None and self._frame_reader.is_alive()
+            ) or bool(self._frame_reader_leases)
+
+            self._logger.info(
+                "Pausing recording writers for purge "
+                "(recording_only=%s frame_reader=%s)",
+                self._purge_resume_recording_only,
+                self._purge_resume_frame_reader,
+            )
+            if self.is_recording:
+                self.stop_recorder()
+
+            self._cancel_frame_reader_cooldown()
+            self._capture_frames.clear()
+            self.stopped.set()
+            # Unregister any watchdog-tracked threads for this camera (including
+            # previously cloned ones) so ThreadWatchDog never restarts writers
+            # mid-purge.
+            watched_names = {
+                self._frame_reader_name,
+                f"{self._frame_reader_name}.relay_frame",
+                f"tns.camera.{self.identifier}.segment_check",
+            }
+            for item in list(ThreadWatchDog.registered_items):
+                if getattr(item, "name", None) in watched_names:
+                    ThreadWatchDog.unregister(item)
+            self.fragmenter.stop()
+            self._stop_frame_reader_threads()
+            self._stop_recording_only_threads()
+            return True
+
+    def resume_recording_writers(self) -> None:
+        """Restart continuous segment writers after a purge."""
+        with self._frame_reader_lock:
+            if not self._recording_writers_paused:
+                return
+            self._recording_writers_paused = False
+
+            shutdown_ev = getattr(self._vis, "shutdown_event", None)
+            if shutdown_ev is not None and shutdown_ev.is_set():
+                return
+
+            needs_pipeline = (
+                self._purge_resume_frame_reader
+                or self._purge_resume_recording_only
+                or bool(self._frame_reader_leases)
+                or camera_requires_ffmpeg_pipeline(
+                    self._vis, self._identifier, self._config
+                )
+            )
+            self._purge_resume_recording_only = False
+            self._purge_resume_frame_reader = False
+            if not needs_pipeline:
+                if not self.view_first_idle:
+                    self.enter_view_first_idle()
+                return
+
+            self._logger.info("Resuming recording writers after purge")
+            self._view_first_idle = False
+            self.stopped.clear()
+            self.fragmenter.start()
+            self._capture_frames.set()
+            self._frame_reader_stop_event.clear()
+
+            if self._frame_reader_leases or not self.is_recording_only:
+                if self._frame_reader is None or not self._frame_reader.is_alive():
+                    self._frame_reader, self._frame_relay = self._create_frame_reader()
+                    self._frame_reader.start()
+                    self._frame_relay.start()
+                return
+
+            self._start_recording_only()
 
     def start_recorder(
         self,

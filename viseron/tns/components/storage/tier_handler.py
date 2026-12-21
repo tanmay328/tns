@@ -31,6 +31,7 @@ from watchdog.observers import Observer
 from watchdog.observers.polling import PollingObserverVFS
 
 from tns.components.storage.const import (
+    ANALYTICS_EVENT_CLIP_KINDS,
     COMPONENT,
     EVENT_CHECK_TIER,
     EVENT_FILE_CREATED,
@@ -66,6 +67,7 @@ from tns.components.storage.storage_subprocess import (
 from tns.components.storage.util import (
     EventFileCreated,
     EventFileDeleted,
+    get_analytics_event_clips_path,
     get_event_clips_path,
     get_segments_path,
     get_thumbnails_path,
@@ -218,14 +220,20 @@ class _CategoryDispatchHandler(FileSystemEventHandler):
     def __init__(self) -> None:
         super().__init__()
         self._lock = threading.RLock()
-        self._routes: dict[int, tuple[str, str, TierHandler]] = {}
+        self._routes: dict[int, tuple[list[tuple[str, str]], TierHandler]] = {}
 
     def register(self, handler: TierHandler, path: str) -> None:
         """Register handler for events under path."""
         norm = _normalize_watch_path(path)
         prefix = norm if norm.endswith(os.sep) else f"{norm}{os.sep}"
         with self._lock:
-            self._routes[id(handler)] = (norm, prefix, handler)
+            existing = self._routes.get(id(handler))
+            if existing is None:
+                self._routes[id(handler)] = ([(norm, prefix)], handler)
+            else:
+                paths = existing[0]
+                if (norm, prefix) not in paths:
+                    paths.append((norm, prefix))
 
     def unregister(self, handler: TierHandler) -> int:
         """Unregister handler and return remaining route count."""
@@ -236,16 +244,20 @@ class _CategoryDispatchHandler(FileSystemEventHandler):
     def on_any_event(self, event: FileSystemEvent) -> None:
         """Dispatch filesystem event to TierHandler(s) whose path matches."""
         with self._lock:
-            routes = list(self._routes.values())
+            routes = [
+                (list(paths), handler) for paths, handler in self._routes.values()
+            ]
         src = _src_path(event)
         dest = (
             cast("str", event.dest_path)
             if isinstance(event, FileMovedEvent)
             else None
         )
-        for norm, prefix, handler in routes:
-            if _event_matches_prefix(src, norm, prefix) or (
-                dest is not None and _event_matches_prefix(dest, norm, prefix)
+        for paths, handler in routes:
+            if any(
+                _event_matches_prefix(src, norm, prefix)
+                or (dest is not None and _event_matches_prefix(dest, norm, prefix))
+                for norm, prefix in paths
             ):
                 handler.on_any_event(event)
 
@@ -400,7 +412,9 @@ class TierHandler(FileSystemEventHandler):
 
         self._logger.debug("Tier %s monitoring path: %s", tier_id, self._path)
         try:
-            os.makedirs(self._path, exist_ok=True)
+            watch_paths = self._watched_paths()
+            for watch_path in watch_paths:
+                os.makedirs(watch_path, exist_ok=True)
             manager = getattr(self._storage, "observer_manager", None)
             if isinstance(manager, TierObserverManager):
                 self._observer_manager = manager
@@ -409,12 +423,13 @@ class TierHandler(FileSystemEventHandler):
                 # <tier.path>/thumbnails, or <tier.path>/snapshots/<domain>)
                 # because recorder handlers omit <category> in self._path.
                 watch_root = os.path.dirname(os.path.abspath(self._path))
-                self._observer = manager.register(
-                    self,
-                    watch_root=watch_root,
-                    handler_path=self._path,
-                    poll=bool(tier.poll),
-                )
+                for watch_path in watch_paths:
+                    self._observer = manager.register(
+                        self,
+                        watch_root=watch_root,
+                        handler_path=watch_path,
+                        poll=bool(tier.poll),
+                    )
             else:
                 self._observer = _build_and_start_observer(
                     self,
@@ -453,6 +468,10 @@ class TierHandler(FileSystemEventHandler):
             self._category,
             self._subcategory,
         )
+
+    def _watched_paths(self) -> list[str]:
+        """Return all directories monitored by this tier handler."""
+        return [self._path]
 
     def initialize(self) -> None:
         """Tier handler specific initialization."""
@@ -1318,12 +1337,24 @@ class EventClipTierHandler(TierHandler):
 
     _tier: RecorderTier
 
+    def _watched_paths(self) -> list[str]:
+        """Return standard and analytics event-clip directories for this camera."""
+        return [
+            self._path,
+            *(
+                get_analytics_event_clips_path(self._tier, self._camera, kind)
+                for kind in ANALYTICS_EVENT_CLIP_KINDS
+            ),
+        ]
+
     def initialize(self) -> None:
         """Initialize event clips tier."""
         self._path = get_event_clips_path(self._tier, self._camera)
-        self.add_file_handler(
-            self._path, rf"{self._path}/(.*.{self._camera.identifier}$)"
-        )
+        raw_ext = getattr(self._camera, "extension", None)
+        ext = raw_ext if isinstance(raw_ext, str) and raw_ext else "mp4"
+        ext_pattern = re.escape(ext)
+        for clip_path in self._watched_paths():
+            self.add_file_handler(clip_path, rf"{clip_path}/(.*\.{ext_pattern}$)")
 
     def check_tier(self) -> None:
         """Do nothing, as we move event clips manually."""
@@ -1332,13 +1363,18 @@ class EventClipTierHandler(TierHandler):
         src_path = _src_path(event)
 
         try:
+            date_dir = os.path.basename(os.path.dirname(src_path))
+            filename = os.path.basename(src_path)
             with self._storage.get_session() as session:
                 stmt = (
                     update(Recordings)
                     .where(Recordings.camera_identifier == self._camera.identifier)
                     .where(
-                        Recordings.clip_path.like(
-                            f"%{src_path.split('/')[-2]}/{os.path.basename(src_path)}"
+                        Recordings.clip_path.endswith(
+                            f"/{date_dir}/{filename}", autoescape=True
+                        )
+                        | Recordings.clip_path.endswith(
+                            f"\\{date_dir}\\{filename}", autoescape=True
                         )
                     )
                     .values(clip_path=src_path)

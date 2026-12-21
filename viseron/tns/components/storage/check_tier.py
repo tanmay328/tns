@@ -1010,7 +1010,13 @@ def delete_file(
     path: str,
     logger: logging.Logger,
 ) -> None:
-    """Delete file."""
+    """Delete file.
+
+    Missing files are treated as success: the DB row is removed and no error is
+    raised. Tier checks can hand us numpy scalar paths (``np.str_``); coerce to
+    ``str`` so SQLAlchemy path matching and ``os.remove`` behave consistently.
+    """
+    path = str(path)
     logger.debug("Deleting file %s", path)
     with get_session() as session:
         stmt = delete(Files).where(Files.path == path)
@@ -1020,8 +1026,9 @@ def delete_file(
     try:
         os.remove(path)
     except FileNotFoundError as error:
-        logger.debug(f"Failed to delete file {path}: {error}")
-        raise error
+        # Already gone on disk (manual delete, prior cleanup, or race). DB row
+        # was removed above — do not re-raise or storage_subprocess logs ERROR.
+        logger.debug("File already missing, DB row cleaned: %s (%s)", path, error)
 
 
 def move_file(

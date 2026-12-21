@@ -5,10 +5,10 @@ import { server } from "tests/mocks/server";
 import { renderWithContext } from "tests/utils/renderWithContext";
 import { describe, expect, test } from "vitest";
 
+import AppDrawer from "components/header/Drawer";
 import AppHeader from "components/header/Header";
 import type { SystemHealthResponse } from "lib/api/health";
 import * as types from "lib/types";
-import Settings from "pages/settings";
 import Health from "pages/settings/Health";
 
 const adminUser: types.AuthUserResponse = {
@@ -256,14 +256,18 @@ describe("Health Monitoring Dashboard, Settings, and Header Offline Counter", ()
     expect(screen.getByText("No cameras configured")).toBeInTheDocument();
   });
 
-  test("Settings page lists System & Camera Health alongside Components", () => {
-    renderWithContext(<Settings />, { user: adminUser });
+  test("Drawer lists System & Camera Health alongside Components", () => {
+    renderWithContext(<AppDrawer drawerOpen setDrawerOpen={() => {}} />, {
+      user: adminUser,
+    });
 
-    const healthLink = screen.getByText("System & Camera Health").closest("a");
-    expect(healthLink).toHaveAttribute("href", "/settings/health");
-
-    const componentsLink = screen.getByText("Components").closest("a");
-    expect(componentsLink).toHaveAttribute("href", "/components");
+    expect(
+      screen.getByRole("link", { name: "System & Camera Health" }),
+    ).toHaveAttribute("href", "/settings/health");
+    expect(screen.getByRole("link", { name: "Components" })).toHaveAttribute(
+      "href",
+      "/components",
+    );
   });
 
   test("Header renders numeric offline camera badge when cameras are offline and routes by role", async () => {

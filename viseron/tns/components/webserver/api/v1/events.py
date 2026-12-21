@@ -229,6 +229,11 @@ class EventsAPIHandler(BaseAPIHandler):
                             f"{subpath}/api/v1/hls/"
                             f"{event.camera_identifier}/{event.id}/index.m3u8"
                         ),
+                        "video_url": (
+                            to_files_url(subpath, event.clip_path)
+                            if event.clip_path
+                            else None
+                        ),
                         "thumbnail_path": to_files_url(subpath, event.thumbnail_path)
                         if event.thumbnail_path
                         else None,

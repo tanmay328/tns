@@ -13,6 +13,7 @@ from sqlalchemy import (
     ColumnElement,
     DateTime,
     Float,
+    ForeignKey,
     Index,
     Integer,
     Label,
@@ -194,6 +195,9 @@ class TriggerTypes(Enum):
     MOTION = "motion"
     OBJECT = "object"
     MANUAL = "manual"
+    TRESPASS = "trespass"
+    PEOPLE_COUNTER = "people_counter"
+    LICENSE_PLATE = "license_plate"
 
 
 class Recordings(Base):
@@ -223,6 +227,8 @@ class Recordings(Base):
     )
 
     trigger_type: Mapped[TriggerTypes | None] = mapped_column(nullable=True)
+    initial_trigger_type: Mapped[TriggerTypes | None] = mapped_column(nullable=True)
+    trigger_direction: Mapped[str | None] = mapped_column(String(8), nullable=True)
     trigger_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     thumbnail_path: Mapped[str] = mapped_column(String, nullable=True)
     clip_path: Mapped[str] = mapped_column(String, nullable=True)
@@ -343,4 +349,33 @@ class Events(Base):
     )
     updated_at: Mapped[datetime.datetime] = mapped_column(
         UTCDateTime(timezone=False), onupdate=UTCNow(), nullable=True
+    )
+
+
+class TripwireEvents(Base):
+    """Persistent log of every individual tripwire line crossing."""
+
+    __tablename__ = "tripwire_events"
+
+    __table_args__ = (
+        Index(
+            "idx_tripwire_events_camera_time_dir",
+            "camera_identifier",
+            "crossed_at",
+            "direction",
+        ),
+        Index("idx_tripwire_events_recording_id", "recording_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    camera_identifier: Mapped[str] = mapped_column(String, nullable=False)
+    recording_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("recordings.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    direction: Mapped[str] = mapped_column(String(8), nullable=False)
+    label: Mapped[str] = mapped_column(String(64), nullable=False, default="person")
+    crossed_at: Mapped[datetime.datetime] = mapped_column(
+        UTCDateTime(timezone=False), nullable=False
     )

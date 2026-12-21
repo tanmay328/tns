@@ -54,7 +54,7 @@ from tns.domains import setup_domains
 from tns.domains.camera.const import DOMAIN as CAMERA_DOMAIN
 from tns.event_writer import EventWriter
 from tns.events import Event, EventData
-from tns.exceptions import DataStreamNotLoaded
+from tns.exceptions import DataStreamNotLoaded, DomainNotRegisteredError
 from tns.helpers import (
     check_fd_usage,
     memory_usage_profiler,
@@ -493,6 +493,17 @@ class TNS:
         """Return a dict of all registered identifiers and instances for a domain."""
         return self._domain_registry.get_all_instances(domain)
 
+    def _stop_remaining_cameras(self) -> None:
+        """Stop any active cameras without an NVR before go2rtc/storage tear down."""
+        try:
+            cameras = self.get_registered_identifiers("camera")
+        except DomainNotRegisteredError:
+            return
+        for camera in list(cameras.values()):
+            stopped_ev = getattr(camera, "stopped", None)
+            if stopped_ev is not None and not stopped_ev.is_set():
+                camera.stop_camera()
+
     def shutdown(self) -> None:
         """Shut down TNS."""
         start = timer()
@@ -522,6 +533,7 @@ class TNS:
             LOGGER.warning(f"Failed to shutdown scheduler: {err}")
 
         wait_for_threads_and_processes_to_exit(self, data_stream, TNS_SIGNAL_SHUTDOWN)
+        self._stop_remaining_cameras()
         wait_for_threads_and_processes_to_exit(self, data_stream, TNS_SIGNAL_LAST_WRITE)
         wait_for_threads_and_processes_to_exit(self, data_stream, TNS_SIGNAL_STOPPING)
 

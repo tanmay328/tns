@@ -210,6 +210,21 @@ class AbstractCamera(AbstractDomain):
 
         self._storage = vis.data[STORAGE_COMPONENT]
         self.event_clips_folder: str = self._storage.get_event_clips_path(self)
+        self.event_clips_trespass_folder: str = (
+            self._storage.get_analytics_event_clips_path(self, "trespass")
+        )
+        self.event_clips_people_counter_folder: str = (
+            self._storage.get_analytics_event_clips_path(self, "people_counter")
+        )
+        self.event_clips_license_plate_folder: str = (
+            self._storage.get_analytics_event_clips_path(self, "license_plate")
+        )
+        for _analytics_folder in (
+            self.event_clips_trespass_folder,
+            self.event_clips_people_counter_folder,
+            self.event_clips_license_plate_folder,
+        ):
+            create_directory(_analytics_folder)
         self.segments_folder: str = self._storage.get_segments_path(self)
         self.thumbnails_folder: str = self._storage.get_thumbnails_path(self)
         self.temp_segments_folder: str = os.path.join(
@@ -230,6 +245,21 @@ class AbstractCamera(AbstractDomain):
         self.snapshots_motion_folder: str = self._storage.get_snapshots_path(
             self, SnapshotDomain.MOTION_DETECTOR
         )
+        self.snapshots_trespass_folder: str = self._storage.get_snapshots_path(
+            self, SnapshotDomain.TRESPASS
+        )
+        self.snapshots_people_counter_folder: str = self._storage.get_snapshots_path(
+            self, SnapshotDomain.PEOPLE_COUNTER
+        )
+        self.snapshots_license_plate_analytics_folder: str = (
+            self._storage.get_snapshots_path(self, SnapshotDomain.LICENSE_PLATE)
+        )
+        for _analytics_snap_folder in (
+            self.snapshots_trespass_folder,
+            self.snapshots_people_counter_folder,
+            self.snapshots_license_plate_analytics_folder,
+        ):
+            create_directory(_analytics_snap_folder)
         self.timelapse_folder: str | None = self._storage.get_timelapse_path(self)
         self.temp_timelapse_folder: str | None = (
             os.path.join(TEMP_DIR, "timelapse", self.identifier)
@@ -387,6 +417,12 @@ class AbstractCamera(AbstractDomain):
 
     def start_camera(self) -> None:
         """Start camera streaming."""
+        if getattr(self, "_recording_writers_paused", False):
+            self._logger.debug(
+                "Ignoring start_camera for %s while recording writers are paused",
+                self.identifier,
+            )
+            return
         self._view_first_idle = False
         self.stopped.clear()
         self.fragmenter.start()
@@ -401,8 +437,10 @@ class AbstractCamera(AbstractDomain):
         """Start camera streaming."""
 
     def stop_camera(self) -> None:
-        """Stop camera streaming."""
+        """Stop active recordings first, then camera streaming and fragmenter."""
         self._view_first_idle = False
+        if self.is_recording:
+            self.stop_recorder()
         self._stop_camera()
         self.connected = False
         cached_snapshot = self.get_cached_snapshot_path()
@@ -415,8 +453,6 @@ class AbstractCamera(AbstractDomain):
             EVENT_CAMERA_STOPPED.format(camera_identifier=self.identifier),
             EventEmptyData(),
         )
-        if self.is_recording:
-            self.stop_recorder()
         self.current_frame = None
 
     def enter_view_first_idle(self) -> None:
@@ -455,6 +491,17 @@ class AbstractCamera(AbstractDomain):
     @abstractmethod
     def stop_recorder(self) -> None:
         """Stop camera recorder."""
+
+    def pause_recording_writers(self) -> bool:
+        """Temporarily stop continuous segment writers for a safe purge.
+
+        Returns True when writers were paused and must later be resumed.
+        Default implementation is a no-op for camera backends without writers.
+        """
+        return False
+
+    def resume_recording_writers(self) -> None:
+        """Resume continuous segment writers after a purge."""
 
     @property
     def name(self) -> str:
@@ -592,11 +639,17 @@ class AbstractCamera(AbstractDomain):
         return self.resolution[1]
 
     def get_cached_snapshot_path(self) -> str | None:
-        """Return path to cached latest snapshot JPEG on disk."""
+        """Return path to cached latest snapshot JPEG on disk.
+
+        Prefer clean camera caches only. Never use
+        ``snapshots_object_detector`` — that folder stores YOLO-annotated
+        ``Person XX%`` stills and must not back the tripwire draw UI / Home
+        idle cards.
+        """
         for attr in (
             "snapshots_folder",
-            "snapshots_object_folder",
             "temp_segments_folder",
+            "segments_folder",
         ):
             folder = getattr(self, attr, None)
             if isinstance(folder, (str, os.PathLike)):
@@ -752,8 +805,14 @@ class AbstractCamera(AbstractDomain):
             return self.snapshots_image_classification_folder
         if domain is SnapshotDomain.LICENSE_PLATE_RECOGNITION:
             return self.snapshots_license_plate_folder
-        if domain == SnapshotDomain.MOTION_DETECTOR:
+        if domain is SnapshotDomain.MOTION_DETECTOR:
             return self.snapshots_motion_folder
+        if domain is SnapshotDomain.TRESPASS:
+            return self.snapshots_trespass_folder
+        if domain is SnapshotDomain.PEOPLE_COUNTER:
+            return self.snapshots_people_counter_folder
+        if domain is SnapshotDomain.LICENSE_PLATE:
+            return self.snapshots_license_plate_analytics_folder
         assert_never(domain)
 
     def build_snapshot_frame(
@@ -769,7 +828,8 @@ class AbstractCamera(AbstractDomain):
         snapshot_frame = decoded_frame
 
         if detected_object:
-            draw_objects(snapshot_frame, [detected_object])
+            # User-facing snapshot — omit the internal "Filter: <name>" line.
+            draw_objects(snapshot_frame, [detected_object], show_filter=False)
         if bbox:
             annotate_frame(
                 snapshot_frame,

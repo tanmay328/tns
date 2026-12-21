@@ -18,7 +18,7 @@ from pydantic import Field
 from ruamel.yaml import YAML
 
 import tns
-from tns.const import CONFIG_DIR, TNS_SIGNAL_SHUTDOWN
+from tns.const import CONFIG_DIR, TNS_SIGNAL_LAST_WRITE
 from tns.exceptions import ComponentNotReady, DataStreamNotLoaded
 from tns.helpers.config_model import ComponentRoot
 from tns.helpers.platform import is_windows
@@ -141,7 +141,7 @@ def setup(vis: TNS, config: Go2RTCRoot) -> bool:
     go2rtc = Go2RTC(vis, {COMPONENT: config.go2rtc})
     vis.data[COMPONENT] = go2rtc
     try:
-        unsubscribe = vis.register_signal_handler(TNS_SIGNAL_SHUTDOWN, go2rtc.stop)
+        unsubscribe = vis.register_signal_handler(TNS_SIGNAL_LAST_WRITE, go2rtc.stop)
         go2rtc.set_shutdown_unsubscribe(unsubscribe)
     except DataStreamNotLoaded:
         LOGGER.debug(
@@ -258,7 +258,7 @@ class Go2RTC:
             try:
                 popen_kwargs: dict[str, Any] = {
                     "name": "tns_go2rtc",
-                    "stage": TNS_SIGNAL_SHUTDOWN,
+                    "stage": TNS_SIGNAL_LAST_WRITE,
                     "stdout": log_file,
                     "stderr": sp.STDOUT,
                 }

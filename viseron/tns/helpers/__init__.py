@@ -241,8 +241,14 @@ def put_object_label_relative(
     obj: DetectedObject,
     frame_res: tuple[int, int],
     color: tuple[int, int, int] = (255, 0, 0),
+    show_filter: bool = True,
 ) -> None:
-    """Draw a label using relative coordinates."""
+    """Draw a label using relative coordinates.
+
+    When ``show_filter`` is ``False``, the optional second-line ``Filter: <name>``
+    label is omitted even if ``obj.filter_hit`` is set (used by saved analytics
+    snapshots so only the clean ``Label <conf>%`` text is shown).
+    """
     coordinates = (
         math.floor(obj.rel_x1 * frame_res[0]),
         (math.floor(obj.rel_y1 * frame_res[1])) - 5,
@@ -264,7 +270,8 @@ def put_object_label_relative(
     )[0]
 
     filter_text = ""
-    if obj.filter_hit:
+    draw_filter = bool(obj.filter_hit) and show_filter
+    if draw_filter:
         filter_text = f"Filter: {obj.filter_hit.value}"
         (filter_text_width, filter_text_height) = cv2.getTextSize(
             text=filter_text,
@@ -281,7 +288,7 @@ def put_object_label_relative(
     )
 
     cv2.rectangle(frame, box_coords[0], box_coords[1], color, cv2.FILLED)
-    if obj.filter_hit:
+    if draw_filter:
         cv2.putText(
             img=frame,
             text=text,
@@ -313,9 +320,18 @@ def put_object_label_relative(
 
 
 def draw_object(
-    frame, obj, camera_resolution: tuple[int, int], color=(150, 0, 0), thickness=1
+    frame,
+    obj,
+    camera_resolution: tuple[int, int],
+    color=(150, 0, 0),
+    thickness=1,
+    show_filter: bool = True,
 ) -> None:
-    """Draw a single object on supplied frame."""
+    """Draw a single object on supplied frame.
+
+    When ``show_filter`` is ``False``, the ``Filter: <name>`` second-line label
+    is omitted — used by saved analytics snapshots.
+    """
     if obj.relevant:
         color = (0, 150, 0)
     frame = draw_bounding_box_relative(
@@ -330,7 +346,9 @@ def draw_object(
         color=color,
         thickness=thickness,
     )
-    put_object_label_relative(frame, obj, camera_resolution, color=color)
+    put_object_label_relative(
+        frame, obj, camera_resolution, color=color, show_filter=show_filter
+    )
 
 
 def _annotate_frame(
@@ -374,10 +392,12 @@ def annotate_frame(
     )
 
 
-def _get_object_text(detected_object: DetectedObject) -> str:
+def _get_object_text(
+    detected_object: DetectedObject, show_filter: bool = True
+) -> str:
     """Return text to be displayed for an object."""
     text = f"{detected_object.label.title()} {int(detected_object.confidence * 100)}%"
-    if detected_object.filter_hit:
+    if detected_object.filter_hit and show_filter:
         text += f"\nFilter: {detected_object.filter_hit.value}"
     return text
 
@@ -386,8 +406,14 @@ def draw_objects(
     frame: np.ndarray,
     detected_objects: list[DetectedObject],
     resolution: tuple[int, int] | None = None,
+    show_filter: bool = True,
 ) -> None:
-    """Draw objects on supplied frame."""
+    """Draw objects on supplied frame.
+
+    When ``show_filter`` is ``False`` (used by saved analytics snapshots), the
+    optional ``Filter: <name>`` second-line label is omitted so the JPEG shows
+    only the clean ``Label <conf>%`` text per bounding box.
+    """
     if resolution:
         bounding_boxes = np.array(
             [
@@ -418,7 +444,10 @@ def draw_objects(
             ]
         )
     class_id = np.array([index for index, _ in enumerate(detected_objects)])
-    labels = [_get_object_text(detected_object) for detected_object in detected_objects]
+    labels = [
+        _get_object_text(detected_object, show_filter=show_filter)
+        for detected_object in detected_objects
+    ]
     _annotate_frame(frame, bounding_boxes, class_id, labels)
 
 

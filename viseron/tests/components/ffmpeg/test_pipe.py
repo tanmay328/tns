@@ -128,3 +128,44 @@ def test_close_terminates_and_kills_on_timeout() -> None:
 
     process.terminate.assert_called_once()
     process.kill.assert_called_once()
+
+
+def test_start_sets_windows_process_group_flags_when_on_windows() -> None:
+    """On Windows, FFmpeg is isolated from raw console CTRL_C_EVENT."""
+    with (
+        patch("tns.components.ffmpeg.pipe.is_windows", return_value=True),
+        patch("tns.components.ffmpeg.pipe.RestartablePopen") as popen,
+        patch("tns.components.ffmpeg.pipe.LogPipe"),
+    ):
+        pipe = FFmpegPipe(
+            "cam",
+            LOGGER,
+            10,
+            decoder_command=["ffmpeg", "-i", "x"],
+            segment_command=["ffmpeg", "-i", "seg"],
+        )
+        pipe.start()
+
+    expected_flags = getattr(sp, "CREATE_NO_WINDOW", 0) | getattr(
+        sp, "CREATE_NEW_PROCESS_GROUP", 0
+    )
+    assert popen.call_count == 2
+    for call in popen.call_args_list:
+        assert call.kwargs["start_new_session"] is False
+        if expected_flags:
+            assert call.kwargs["creationflags"] == expected_flags
+
+
+def test_close_is_idempotent() -> None:
+    """Calling close() concurrently or twice terminates the process once."""
+    with (
+        patch("tns.components.ffmpeg.pipe.RestartablePopen") as popen,
+        patch("tns.components.ffmpeg.pipe.LogPipe"),
+    ):
+        process = popen.return_value
+        pipe = FFmpegPipe("cam", LOGGER, 10, decoder_command=["ffmpeg"])
+        pipe.start()
+        pipe.close()
+        pipe.close()
+
+    process.terminate.assert_called_once()

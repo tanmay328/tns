@@ -1070,6 +1070,9 @@ def _collect_hardware_telemetry(vis: TNS | None) -> dict[str, Any]:
         "ai_accelerator": yolo_info["ai_accelerator"],
         "cuda_available": bool(yolo_info["cuda_available"]),
         "openvino_available": bool(yolo_info["openvino_available"]),
+        "cuda_device_count": yolo_info.get("cuda_device_count"),
+        "cuda_device_name": yolo_info.get("cuda_device_name"),
+        "recommended_ai_device": yolo_info.get("device"),
         "active_frame_readers": active_frame_readers,
     }
 

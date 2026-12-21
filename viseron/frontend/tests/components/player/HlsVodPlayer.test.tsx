@@ -37,21 +37,42 @@ vi.mock("hls.js", () => {
 
     currentLevel = 0;
 
-    // Stores the handlers so tests can invoke them manually.
-    handlers: Record<string, (...callbackArgs: any[]) => void> = {};
+    handlers: Record<string, Array<(...callbackArgs: any[]) => void>> = {};
 
     on = vi.fn((event: string, callback: (...callbackArgs: any[]) => void) => {
-      this.handlers[event] = callback;
+      if (!this.handlers[event]) {
+        this.handlers[event] = [];
+      }
+      this.handlers[event].push(callback);
     });
 
     once = vi.fn(
       (event: string, callback: (...callbackArgs: any[]) => void) => {
-        this.handlers[event] = callback;
+        if (!this.handlers[event]) {
+          this.handlers[event] = [];
+        }
+        this.handlers[event].push(callback);
       },
     );
 
+    off = vi.fn((event: string, callback: (...callbackArgs: any[]) => void) => {
+      if (this.handlers[event]) {
+        this.handlers[event] = this.handlers[event].filter(
+          (cb) => cb !== callback,
+        );
+      }
+    });
+
+    emit = (event: string, ...args: any[]) => {
+      (this.handlers[event] ?? []).forEach((cb) => cb(...args));
+    };
+
     attachMedia = vi.fn((media: HTMLMediaElement) => {
       this.media = media;
+    });
+
+    detachMedia = vi.fn(() => {
+      this.media = null;
     });
 
     loadSource = vi.fn();
@@ -157,18 +178,95 @@ describe("HlsVodPlayer", () => {
         hls.on.mock.calls[index][0] === "hlsManifestParsed",
     );
     const loadSourceOrder = hls.loadSource.mock.invocationCallOrder[0];
-    expect(registrationOrder).toHaveLength(1);
-    expect(registrationOrder[0]).toBeLessThan(loadSourceOrder);
+    expect(registrationOrder.length).toBeGreaterThanOrEqual(1);
+    registrationOrder.forEach((order: number) => {
+      expect(order).toBeLessThan(loadSourceOrder);
+    });
   });
 
-  it("starts loading fragments when MANIFEST_PARSED fires", () => {
-    const hls = renderAndPlay();
+  it("starts playback on 1st click anywhere on the thumbnail overlay", () => {
+    const mp4Recording: types.Recording = {
+      ...mockRecording,
+      video_url: "/files/C:/recordings/event_clips/camera1/2026-12-17/1_12-00-00.mp4",
+    };
 
-    // Without this the playlist is fetched but no segments are ever requested.
+    renderWithContext(
+      <HlsVodPlayer camera={mockCamera} recording={mp4Recording} />,
+    );
+    const video = screen
+      .getByTestId("hls-vod-player")
+      .querySelector("video") as HTMLVideoElement;
+    const playSpy = vi.spyOn(video, "play").mockResolvedValue(undefined);
+
+    const playButton = screen.getByTestId("player-play-pause-button");
+    const overlay = playButton.parentElement as HTMLElement;
+    fireEvent.click(overlay);
+
+    expect(playSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("starts loading fragments when MANIFEST_PARSED fires and resumes play cleanly on 1st click", () => {
+    renderWithContext(
+      <HlsVodPlayer camera={mockCamera} recording={mockRecording} />,
+    );
+    const video = screen
+      .getByTestId("hls-vod-player")
+      .querySelector("video") as HTMLVideoElement;
+    const playSpy = vi.spyOn(video, "play").mockResolvedValue(undefined);
+    const hls = latestHls();
+
+    // Attached once ahead of click so 1st click does not reset MediaSource.
+    expect(hls.attachMedia).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByTestId("player-play-pause-button"));
+    fireEvent.play(video);
+
+    expect(hls.attachMedia).toHaveBeenCalledTimes(1);
+    expect(hls.loadSource).toHaveBeenCalledWith(mockRecording.hls_url);
+
+    // Without startLoad the playlist is fetched but no segments are requested.
     act(() => {
-      hls.handlers.hlsManifestParsed();
+      hls.emit("hlsManifestParsed");
     });
 
     expect(hls.startLoad).toHaveBeenCalledWith(0);
+    // Resumes paused video once manifest/data is ready without needing a 2nd click.
+    expect(playSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("assigns direct video_url natively without HLS attachMedia churn and falls back to hls_url on error", () => {
+    const mp4Recording: types.Recording = {
+      ...mockRecording,
+      video_url: "/files/C:/recordings/event_clips/camera1/2026-12-17/1_12-00-00.mp4",
+    };
+
+    renderWithContext(
+      <HlsVodPlayer camera={mockCamera} recording={mp4Recording} />,
+    );
+    const video = screen
+      .getByTestId("hls-vod-player")
+      .querySelector("video") as HTMLVideoElement;
+    const playSpy = vi.spyOn(video, "play").mockResolvedValue(undefined);
+    const hls = latestHls();
+
+    expect(video.getAttribute("src")).toBe(mp4Recording.video_url);
+    expect(video.getAttribute("preload")).toBe("none");
+    expect(hls.attachMedia).not.toHaveBeenCalled();
+
+    act(() => {
+      fireEvent.click(screen.getByTestId("player-play-pause-button"));
+      fireEvent.play(video);
+    });
+
+    expect(playSpy).toHaveBeenCalledTimes(1);
+    expect(hls.loadSource).not.toHaveBeenCalled();
+
+    act(() => {
+      fireEvent.error(video);
+    });
+
+    expect(hls.attachMedia).toHaveBeenCalledWith(video);
+    expect(hls.loadSource).toHaveBeenCalledWith(mp4Recording.hls_url);
+    expect(playSpy).toHaveBeenCalledTimes(2);
   });
 });

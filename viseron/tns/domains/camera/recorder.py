@@ -7,6 +7,7 @@ import logging
 import math
 import os
 import shutil
+import subprocess as sp
 import threading
 import time
 import weakref
@@ -17,22 +18,41 @@ from time import sleep
 from typing import TYPE_CHECKING, Any, TypedDict
 
 import cv2
-from sqlalchemy import delete, func, insert, select, update
+import numpy as np
+from sqlalchemy import case, delete, func, insert, select, update
 
 from tns.components.data_stream import COMPONENT as DATA_STREAM_COMPONENT
 from tns.components.storage.const import (
     COMPONENT as STORAGE_COMPONENT,
     TIER_CATEGORY_RECORDER,
+    TIER_CATEGORY_SNAPSHOTS,
     TIER_SUBCATEGORY_EVENT_CLIPS,
     TIER_SUBCATEGORY_SEGMENTS,
     TIER_SUBCATEGORY_THUMBNAILS,
 )
-from tns.components.storage.models import Files, Recordings
+from tns.components.storage.models import (
+    Files,
+    Motion,
+    MotionContours,
+    Objects,
+    PostProcessorResults,
+    Recordings,
+    TriggerTypes,
+    TripwireEvents,
+)
 from tns.components.storage.queries import get_recording_fragments
-from tns.const import CAMERA_SEGMENT_DURATION, TNS_SIGNAL_SHUTDOWN
+from tns.const import (
+    CAMERA_SEGMENT_DURATION,
+    TEMP_DIR,
+    TNS_SIGNAL_LAST_WRITE,
+)
 from tns.domains.camera.fragmenter import Fragment
 from tns.domains.camera.hourly_compactor import HOURLY_FILENAME_RE, SEGMENT_FILE_LOCK
 from tns.domains.camera.schedule import resolve_timezone
+from tns.domains.object_detector.tripwire import (
+    VALID_CROSS_DIRECTIONS,
+    merge_trigger_directions,
+)
 from tns.events import EventData
 from tns.helpers import (
     create_directory,
@@ -41,8 +61,14 @@ from tns.helpers import (
     get_utc_offset,
     utcnow,
 )
-from tns.helpers.platform import sanitize_filename, to_files_url
+from tns.helpers.platform import (
+    find_ffmpeg_binary,
+    find_ffprobe_binary,
+    sanitize_filename,
+    to_files_url,
+)
 from tns.helpers.validators import UNDEFINED
+from tns.tns_types import SnapshotDomain
 from tns.watchdog.thread_watchdog import RestartableThread
 
 from .const import (
@@ -66,17 +92,26 @@ from .entity.image import ThumbnailImage
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
-    import numpy as np
     from sqlalchemy.orm import Session
 
     from tns import TNS
-    from tns.components.storage.models import TriggerTypes
     from tns.domains.camera import AbstractCamera, FailedCamera
     from tns.domains.object_detector.detected_object import DetectedObject
 
     from .shared_frames import SharedFrame
 
 LOGGER = logging.getLogger(__name__)
+
+_ANALYTICS_TRIGGER_TO_SNAPSHOT_DOMAIN: dict[TriggerTypes, SnapshotDomain] = {
+    TriggerTypes.TRESPASS: SnapshotDomain.TRESPASS,
+    TriggerTypes.PEOPLE_COUNTER: SnapshotDomain.PEOPLE_COUNTER,
+    TriggerTypes.LICENSE_PLATE: SnapshotDomain.LICENSE_PLATE,
+}
+_KIND_TO_SNAPSHOT_DOMAIN: dict[str, SnapshotDomain] = {
+    "trespass": SnapshotDomain.TRESPASS,
+    "people_counter": SnapshotDomain.PEOPLE_COUNTER,
+    "license_plate": SnapshotDomain.LICENSE_PLATE,
+}
 INIT_SEGMENT_FILENAME = "init.mp4"
 IN_PROGRESS_GRACE_SECONDS = 120
 ZERO_UTC_OFFSET = datetime.timedelta(0)
@@ -92,6 +127,16 @@ _LATEST_THUMBNAIL_LOCK = threading.Lock()
 _LATEST_THUMBNAIL_PENDING: dict[str, tuple[str, np.ndarray]] = {}
 _LATEST_THUMBNAIL_IN_FLIGHT: set[str] = set()
 _SHUTDOWN_HOOK_VIS: weakref.WeakSet[Any] = weakref.WeakSet()
+_ANALYTICS_SNAPSHOT_SEQ_LOCK = threading.Lock()
+_ANALYTICS_SNAPSHOT_SEQ = 0
+
+
+def _next_analytics_snapshot_seq() -> int:
+    """Return a monotonically increasing sequence number for snapshot filenames."""
+    global _ANALYTICS_SNAPSHOT_SEQ  # noqa: PLW0603
+    with _ANALYTICS_SNAPSHOT_SEQ_LOCK:
+        _ANALYTICS_SNAPSHOT_SEQ += 1
+        return _ANALYTICS_SNAPSHOT_SEQ
 
 
 def _get_thumbnail_executor() -> ThreadPoolExecutor:
@@ -118,6 +163,12 @@ def shutdown_thumbnail_executor(wait: bool = False) -> None:
         _LATEST_THUMBNAIL_IN_FLIGHT.clear()
     if executor is not None:
         executor.shutdown(wait=wait)
+
+
+def _shutdown_thumbnails_on_last_write() -> None:
+    """Flush queued thumbnail writes and stop the executor after cameras stop."""
+    drain_thumbnail_futures(timeout=2.0)
+    shutdown_thumbnail_executor(wait=True)
 
 
 def drain_thumbnail_futures(timeout: float = 5.0) -> None:
@@ -182,20 +233,74 @@ def _prepare_thumbnail_frame(
     else:
         target_width = width
         target_height = height
-        prepared = frame
+        prepared = frame.copy() if objects else frame
 
     if objects:
         object_list = list(objects)
+        # Thumbnails (<id>.jpg, latest_thumbnail.jpg) are user-facing —
+        # never draw the internal "Filter: <name>" tuning overlay on them.
         if all(_has_relative_coords(obj) for obj in object_list):
             draw_objects(
                 prepared,
                 object_list,
                 resolution=(target_width, target_height),
+                show_filter=False,
             )
         else:
-            draw_objects(prepared, object_list)
+            draw_objects(prepared, object_list, show_filter=False)
 
     return prepared
+
+
+def _probe_clip_duration(clip_path: str) -> float | None:
+    """Return MP4 duration in seconds via ffprobe, or None if unavailable."""
+    ffprobe_bin = find_ffprobe_binary() or "ffprobe"
+    cmd = [
+        ffprobe_bin,
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "default=noprint_wrappers=1:nokey=1",
+        clip_path,
+    ]
+    try:
+        completed = sp.run(  # noqa: S603
+            cmd,
+            check=False,
+            capture_output=True,
+            timeout=5,
+        )
+    except Exception:  # pylint: disable=broad-exception-caught
+        return None
+    if completed.returncode != 0 or not completed.stdout:
+        return None
+    try:
+        duration = float(completed.stdout.decode("utf-8", errors="ignore").strip())
+    except (ValueError, TypeError):
+        return None
+    if not math.isfinite(duration) or duration <= 0:
+        return None
+    return duration
+
+
+def _compute_clip_thumbnail_seek_seconds(
+    lookback: float,
+    segment_duration: float,
+    clip_duration: float | None,
+) -> float:
+    """Return seek offset near the recording trigger, clamped below clip duration."""
+    target_offset = max(0.0, float(lookback) + float(segment_duration))
+    if (
+        clip_duration is not None
+        and math.isfinite(clip_duration)
+        and clip_duration > 0
+    ):
+        margin = min(0.5, clip_duration * 0.25)
+        max_seek = max(0.0, clip_duration - margin)
+        return min(target_offset, max_seek)
+    return target_offset
 
 
 def _write_jpeg_atomic(
@@ -311,9 +416,13 @@ class RecordingDict(TypedDict):
     end_time: datetime.datetime | None
     end_timestamp: float | None
     trigger_type: TriggerTypes | None
+    initial_trigger_type: TriggerTypes | None
+    trigger_direction: str | None
     trigger_id: int | None
     thumbnail_path: str
     hls_url: str
+    # Direct MP4 event clip when concatenate_fragments finished (preferred over HLS).
+    video_url: str | None
 
 
 @dataclass
@@ -346,6 +455,8 @@ class Recording:
     clip_path: str | None
     objects: list[DetectedObject]
     trigger_type: TriggerTypes | None
+    initial_trigger_type: TriggerTypes | None = None
+    trigger_direction: str | None = None
 
     def as_dict(self):
         """Return as dict."""
@@ -359,6 +470,12 @@ class Recording:
             "thumbnail_path": self.thumbnail_path,
             "objects": self.objects,
             "trigger_type": self.trigger_type,
+            "initial_trigger_type": (
+                self.initial_trigger_type
+                if self.initial_trigger_type is not None
+                else self.trigger_type
+            ),
+            "trigger_direction": self.trigger_direction,
         }
 
     def get_fragments(
@@ -531,6 +648,13 @@ class AbstractRecorder(ABC, RecorderBase):
         self._last_closed_recording: Recording | None = None
 
         create_directory(self._camera.event_clips_folder)
+        for _analytics_folder in (
+            getattr(self._camera, "event_clips_trespass_folder", None),
+            getattr(self._camera, "event_clips_people_counter_folder", None),
+            getattr(self._camera, "event_clips_license_plate_folder", None),
+        ):
+            if _analytics_folder:
+                create_directory(_analytics_folder)
         create_directory(self._camera.segments_folder)
         create_directory(self._camera.temp_segments_folder)
         create_directory(self._camera.thumbnails_folder)
@@ -551,7 +675,7 @@ class AbstractRecorder(ABC, RecorderBase):
         if DATA_STREAM_COMPONENT in vis.data and vis not in _SHUTDOWN_HOOK_VIS:
             _SHUTDOWN_HOOK_VIS.add(vis)
             vis.register_signal_handler(
-                TNS_SIGNAL_SHUTDOWN, shutdown_thumbnail_executor
+                TNS_SIGNAL_LAST_WRITE, _shutdown_thumbnails_on_last_write
             )
 
     def _save_thumbnail_to_disk(self) -> bool:
@@ -607,6 +731,135 @@ class AbstractRecorder(ABC, RecorderBase):
             )
         return prepared, thumbnail_path
 
+    def _analytics_snapshot_domains(
+        self, trigger_type: TriggerTypes
+    ) -> list[SnapshotDomain]:
+        """Resolve snapshot domains for this analytics start (multi-kind fan-out)."""
+        kinds = getattr(self._camera, "_analytics_snapshot_kinds", None)
+        domains: list[SnapshotDomain] = []
+        seen: set[SnapshotDomain] = set()
+        if isinstance(kinds, list) and kinds:
+            for kind in kinds:
+                domain = _KIND_TO_SNAPSHOT_DOMAIN.get(str(kind))
+                if domain is not None and domain not in seen:
+                    domains.append(domain)
+                    seen.add(domain)
+        if not domains:
+            domain = _ANALYTICS_TRIGGER_TO_SNAPSHOT_DOMAIN.get(trigger_type)
+            if domain is not None:
+                domains.append(domain)
+        return domains
+
+    def _maybe_write_analytics_snapshots(
+        self,
+        *,
+        recording_id: int,
+        start_time: datetime.datetime,
+        trigger_type: TriggerTypes,
+        hd_frame: np.ndarray,
+        objects_in_fov: list[DetectedObject] | None,
+        capture_time: datetime.datetime | None = None,
+        snapshot_seq: int | None = None,
+        trigger_direction: str | None = None,
+    ) -> None:
+        """Write annotated full-res JPGs into analytics snapshot folders (async).
+
+        Never updates camera latest_snapshot / Home thumbnails.
+        """
+        domains = self._analytics_snapshot_domains(trigger_type)
+        # Clear fan-out kinds even if we skip (non-analytics or empty domains).
+        if hasattr(self._camera, "_analytics_snapshot_kinds"):
+            try:
+                self._camera._analytics_snapshot_kinds = []  # noqa: SLF001
+            except Exception:  # pylint: disable=broad-exception-caught
+                pass
+        if not domains:
+            return
+
+        try:
+            frame_copy = hd_frame.copy()
+        except Exception:  # pylint: disable=broad-exception-caught
+            self._logger.debug(
+                "Analytics snapshot skipped for %s: could not copy HD frame",
+                self._camera.identifier,
+                exc_info=True,
+            )
+            return
+
+        objects = list(objects_in_fov) if objects_in_fov else []
+        norm_dir = (
+            trigger_direction.lower()
+            if isinstance(trigger_direction, str)
+            and trigger_direction.lower() in VALID_CROSS_DIRECTIONS
+            else None
+        )
+        dir_suffix = f"_{norm_dir}" if norm_dir is not None else ""
+        if capture_time is None and snapshot_seq is None:
+            filename = (
+                f"{recording_id}_{start_time.strftime('%H-%M-%S')}{dir_suffix}.jpg"
+            )
+        else:
+            stamp = capture_time or start_time
+            seq = _next_analytics_snapshot_seq() if snapshot_seq is None else snapshot_seq
+            filename = (
+                f"{recording_id}_{stamp.strftime('%H-%M-%S')}_"
+                f"{stamp.microsecond // 1000:03d}_{seq}{dir_suffix}.jpg"
+            )
+        camera = self._camera
+        logger = self._logger
+
+        def _write() -> None:
+            try:
+                height, width = frame_copy.shape[:2]
+                if objects:
+                    # Saved analytics snapshots show only the clean
+                    # "Label <conf>%" bounding box — never the internal
+                    # "Filter: <name>" tuning overlay used in live debug.
+                    if all(_has_relative_coords(obj) for obj in objects):
+                        draw_objects(
+                            frame_copy,
+                            objects,
+                            resolution=(width, height),
+                            show_filter=False,
+                        )
+                    else:
+                        draw_objects(frame_copy, objects, show_filter=False)
+                for domain in domains:
+                    try:
+                        camera.write_snapshot(
+                            frame_copy,
+                            domain,
+                            filename=filename,
+                        )
+                    except Exception:  # pylint: disable=broad-exception-caught
+                        logger.warning(
+                            "Failed writing analytics snapshot %s for %s",
+                            domain.value,
+                            camera.identifier,
+                            exc_info=True,
+                        )
+            except Exception:  # pylint: disable=broad-exception-caught
+                logger.warning(
+                    "Analytics snapshot annotate/write failed for %s",
+                    camera.identifier,
+                    exc_info=True,
+                )
+
+        if _submit_thumbnail_future(_write) is None:
+            # Executor unavailable — do not block clip start; best-effort sync.
+            try:
+                threading.Thread(
+                    target=_write,
+                    name=f"tns_analytics_snap_{camera.identifier}",
+                    daemon=True,
+                ).start()
+            except Exception:  # pylint: disable=broad-exception-caught
+                logger.debug(
+                    "Could not schedule analytics snapshot write for %s",
+                    camera.identifier,
+                    exc_info=True,
+                )
+
     def start(
         self,
         shared_frame: SharedFrame | None,
@@ -618,6 +871,31 @@ class AbstractRecorder(ABC, RecorderBase):
         self.is_recording = True
         start_time = utcnow()
         save_to_disk = self._save_thumbnail_to_disk()
+        raw_trigger_direction = getattr(
+            self._camera, "_analytics_trigger_direction", None
+        )
+        if hasattr(self._camera, "_analytics_trigger_direction"):
+            try:
+                self._camera._analytics_trigger_direction = None  # noqa: SLF001
+            except Exception:  # pylint: disable=broad-exception-caught
+                pass
+        raw_trigger_events = getattr(
+            self._camera, "_analytics_trigger_events", None
+        )
+        if hasattr(self._camera, "_analytics_trigger_events"):
+            try:
+                self._camera._analytics_trigger_events = []  # noqa: SLF001
+            except Exception:  # pylint: disable=broad-exception-caught
+                pass
+        crossing_events = (
+            list(raw_trigger_events) if isinstance(raw_trigger_events, list) else []
+        )
+        trigger_direction = (
+            raw_trigger_direction.lower()
+            if isinstance(raw_trigger_direction, str)
+            and raw_trigger_direction.lower() in VALID_CROSS_DIRECTIONS
+            else None
+        )
 
         with self._storage.get_session() as session:
             stmt = (
@@ -625,6 +903,8 @@ class AbstractRecorder(ABC, RecorderBase):
                 .values(
                     camera_identifier=self._camera.identifier,
                     trigger_type=trigger_type,
+                    initial_trigger_type=trigger_type,
+                    trigger_direction=trigger_direction,
                     start_time=start_time,
                     adjusted_start_time=start_time
                     - datetime.timedelta(seconds=self.lookback)
@@ -647,8 +927,19 @@ class AbstractRecorder(ABC, RecorderBase):
             session.execute(stmt2)
             session.commit()
 
+        if crossing_events:
+            record_tripwire_events(
+                self._storage.get_session,
+                self._camera.identifier,
+                recording_id,
+                crossing_events,
+                logger=self._logger,
+            )
+
         thumbnail: np.ndarray | None = None
         if shared_frame is not None:
+            # Draw bounding boxes on the exact frame YOLO analyzed so boxes align
+            # with the subject; grab_mainstream_still() can lag/lead and misalign.
             decoded_frame = self._camera.shared_frames.get_decoded_frame_rgb(
                 shared_frame
             ).copy()
@@ -657,31 +948,70 @@ class AbstractRecorder(ABC, RecorderBase):
                 decoded_frame,
                 objects_in_fov,
             )
-        else:
-            cached_snapshot_path = (
-                self._camera.get_cached_snapshot_path()
-                if hasattr(self._camera, "get_cached_snapshot_path")
-                else None
+            self._maybe_write_analytics_snapshots(
+                recording_id=recording_id,
+                start_time=start_time,
+                trigger_type=trigger_type,
+                hd_frame=decoded_frame,
+                objects_in_fov=objects_in_fov,
+                trigger_direction=trigger_direction,
             )
-            if isinstance(cached_snapshot_path, (str, os.PathLike)):
-                cached_path_str = os.fspath(cached_snapshot_path)
-                if cached_path_str:
-                    latest_path = (
-                        os.path.join(
-                            self._camera.thumbnails_folder, "latest_thumbnail.jpg"
-                        )
-                        if save_to_disk
-                        else None
-                    )
-                    _submit_thumbnail_future(
-                        _write_thumbnail_from_cache,
+        else:
+            hd_frame: np.ndarray | None = None
+            grab_hd = getattr(self._camera, "grab_mainstream_still", None)
+            if callable(grab_hd):
+                try:
+                    candidate = grab_hd()
+                    if isinstance(candidate, np.ndarray) and candidate.size > 0:
+                        hd_frame = candidate
+                except Exception:  # pylint: disable=broad-exception-caught
+                    self._logger.debug(
+                        "HD mainstream still failed for %s; falling back to cache",
                         self._camera.identifier,
-                        thumbnail_path,
-                        latest_path,
-                        cached_path_str,
-                        list(objects_in_fov) if objects_in_fov else [],
-                        self._logger,
+                        exc_info=True,
                     )
+                    hd_frame = None
+
+            if hd_frame is not None:
+                # Never stamp stale objects_in_fov onto a frame from a different source.
+                thumbnail, _ = self.create_thumbnail(
+                    recording_id,
+                    hd_frame,
+                    [],
+                )
+                self._maybe_write_analytics_snapshots(
+                    recording_id=recording_id,
+                    start_time=start_time,
+                    trigger_type=trigger_type,
+                    hd_frame=hd_frame,
+                    objects_in_fov=[],
+                    trigger_direction=trigger_direction,
+                )
+            else:
+                cached_snapshot_path = (
+                    self._camera.get_cached_snapshot_path()
+                    if hasattr(self._camera, "get_cached_snapshot_path")
+                    else None
+                )
+                if isinstance(cached_snapshot_path, (str, os.PathLike)):
+                    cached_path_str = os.fspath(cached_snapshot_path)
+                    if cached_path_str:
+                        latest_path = (
+                            os.path.join(
+                                self._camera.thumbnails_folder, "latest_thumbnail.jpg"
+                            )
+                            if save_to_disk
+                            else None
+                        )
+                        _submit_thumbnail_future(
+                            _write_thumbnail_from_cache,
+                            self._camera.identifier,
+                            thumbnail_path,
+                            latest_path,
+                            cached_path_str,
+                            list(objects_in_fov) if objects_in_fov else [],
+                            self._logger,
+                        )
 
         recording = Recording(
             id=recording_id,
@@ -695,6 +1025,8 @@ class AbstractRecorder(ABC, RecorderBase):
             clip_path=None,
             objects=objects_in_fov,
             trigger_type=trigger_type,
+            initial_trigger_type=trigger_type,
+            trigger_direction=trigger_direction,
         )
 
         self._start(recording, shared_frame, objects_in_fov)
@@ -708,6 +1040,171 @@ class AbstractRecorder(ABC, RecorderBase):
             ),
         )
         return recording
+
+    def promote_active_recording_analytics(
+        self,
+        *,
+        trigger_type: TriggerTypes,
+        shared_frame: SharedFrame | None,
+        objects_in_fov: list[DetectedObject],
+        snapshot_kinds: list[str],
+        capture_time: datetime.datetime | None = None,
+        trigger_direction: str | None = None,
+        crossing_events: list[Any] | None = None,
+    ) -> bool:
+        """Record an analytics crossing on an active recording.
+
+        When the active recording was non-analytics (MOTION / OBJECT) or lacked
+        bounding boxes, promotes trigger_type and updates the clip thumbnail
+        once. When an analytics clip already has its initial bounding-box
+        thumbnail, preserves ``<recording_id>.jpg`` and writes a separate unique
+        analytics snapshot per crossing.
+        """
+        recording = self._active_recording
+        if recording is None:
+            return False
+
+        was_analytics = recording.trigger_type in _ANALYTICS_TRIGGER_TO_SNAPSHOT_DOMAIN
+        had_objects = bool(recording.objects)
+
+        updates: dict[str, object] = {}
+        if recording.trigger_type in (
+            None,
+            TriggerTypes.MOTION,
+            TriggerTypes.OBJECT,
+        ):
+            recording.trigger_type = trigger_type
+            updates["trigger_type"] = trigger_type
+
+        merged_direction = merge_trigger_directions(
+            recording.trigger_direction, trigger_direction
+        )
+        if merged_direction != recording.trigger_direction:
+            recording.trigger_direction = merged_direction
+            updates["trigger_direction"] = merged_direction
+
+        if updates:
+            with self._storage.get_session() as session:
+                stmt = (
+                    update(Recordings)
+                    .where(Recordings.id == recording.id)
+                    .values(**updates)
+                )
+                session.execute(stmt)
+                session.commit()
+
+        if crossing_events:
+            record_tripwire_events(
+                self._storage.get_session,
+                self._camera.identifier,
+                recording.id,
+                crossing_events,
+                logger=self._logger,
+            )
+
+        if not had_objects and objects_in_fov:
+            recording.objects = list(objects_in_fov)
+
+        if shared_frame is not None:
+            update_thumbnail = not (was_analytics and had_objects)
+            self._refresh_active_recording_visuals(
+                recording=recording,
+                shared_frame=shared_frame,
+                objects_in_fov=objects_in_fov,
+                trigger_type=trigger_type,
+                snapshot_kinds=snapshot_kinds,
+                update_thumbnail=update_thumbnail,
+                snapshot_capture_time=(
+                    (capture_time or utcnow()) if was_analytics else None
+                ),
+                snapshot_seq=_next_analytics_snapshot_seq() if was_analytics else None,
+                snapshot_direction=trigger_direction,
+            )
+        return True
+
+    def update_active_recording_objects_thumbnail(
+        self,
+        *,
+        shared_frame: SharedFrame | None,
+        objects_in_fov: list[DetectedObject],
+    ) -> bool:
+        """Populate thumbnail and objects on an active recording missing bounding boxes.
+
+        Covers recordings started by MOTION (or reopened/no-box starts) once the
+        object detector spots a triggering subject inside the clip, without
+        altering ``trigger_type``.
+        """
+        recording = self._active_recording
+        if (
+            recording is None
+            or recording.objects
+            or shared_frame is None
+            or not objects_in_fov
+        ):
+            return False
+
+        recording.objects = list(objects_in_fov)
+        self._refresh_active_recording_visuals(
+            recording=recording,
+            shared_frame=shared_frame,
+            objects_in_fov=objects_in_fov,
+            trigger_type=recording.trigger_type,
+            snapshot_kinds=None,
+        )
+        return True
+
+    def _refresh_active_recording_visuals(
+        self,
+        *,
+        recording: Recording,
+        shared_frame: SharedFrame,
+        objects_in_fov: list[DetectedObject],
+        trigger_type: TriggerTypes | None,
+        snapshot_kinds: list[str] | None,
+        update_thumbnail: bool = True,
+        snapshot_capture_time: datetime.datetime | None = None,
+        snapshot_seq: int | None = None,
+        snapshot_direction: str | None = None,
+    ) -> None:
+        """Redraw thumbnail (when requested) and analytics snapshots from a frame."""
+        decoded_frame = self._camera.shared_frames.get_decoded_frame_rgb(
+            shared_frame
+        ).copy()
+        if update_thumbnail:
+            thumbnail, _ = self.create_thumbnail(
+                recording.id,
+                decoded_frame,
+                objects_in_fov,
+            )
+            recording.thumbnail = thumbnail
+        resolved_trigger = trigger_type or TriggerTypes.OBJECT
+        if snapshot_kinds:
+            setattr(
+                self._camera,
+                "_analytics_snapshot_kinds",
+                list(snapshot_kinds),
+            )
+        if snapshot_kinds or resolved_trigger in _ANALYTICS_TRIGGER_TO_SNAPSHOT_DOMAIN:
+            if snapshot_capture_time is None and snapshot_seq is None:
+                self._maybe_write_analytics_snapshots(
+                    recording_id=recording.id,
+                    start_time=recording.start_time,
+                    trigger_type=resolved_trigger,
+                    hd_frame=decoded_frame,
+                    objects_in_fov=objects_in_fov,
+                    trigger_direction=snapshot_direction,
+                )
+            else:
+                self._maybe_write_analytics_snapshots(
+                    recording_id=recording.id,
+                    start_time=recording.start_time,
+                    trigger_type=resolved_trigger,
+                    hd_frame=decoded_frame,
+                    objects_in_fov=objects_in_fov,
+                    capture_time=snapshot_capture_time,
+                    snapshot_seq=snapshot_seq,
+                    trigger_direction=snapshot_direction,
+                )
 
     @abstractmethod
     def _start(
@@ -734,6 +1231,8 @@ class AbstractRecorder(ABC, RecorderBase):
                     Recordings.thumbnail_path,
                     Recordings.clip_path,
                     Recordings.trigger_type,
+                    Recordings.initial_trigger_type,
+                    Recordings.trigger_direction,
                 )
             )
             row = session.execute(stmt).first()
@@ -768,6 +1267,9 @@ class AbstractRecorder(ABC, RecorderBase):
                 clip_path=row.clip_path,
                 objects=[],
                 trigger_type=row.trigger_type,
+                initial_trigger_type=getattr(row, "initial_trigger_type", None)
+                or row.trigger_type,
+                trigger_direction=getattr(row, "trigger_direction", None),
             )
 
         self._active_recording = reopened
@@ -852,7 +1354,11 @@ class AbstractRecorder(ABC, RecorderBase):
         ]
         num_fragments = len(fragments)
         if num_fragments == 0:
-            self._logger.error("No fragments available")
+            # Common after bulk delete while an event recording is still finalizing.
+            self._logger.warning(
+                "No fragments available for recording %s (segments may have been deleted)",
+                getattr(recording, "id", None),
+            )
             return None
         event_clip = self._camera.fragmenter.concatenate_fragments(fragments)
         if not event_clip:
@@ -861,9 +1367,25 @@ class AbstractRecorder(ABC, RecorderBase):
         # Create filename — {id}_{HH-MM-SS}.mp4 for 1 UI card = 1 disk file
         video_name = self.video_name(recording.start_time, recording.id)
 
-        # Create foldername using server-local date (consistent with filename)
+        # Create foldername using server-local date (consistent with filename).
+        # Analytics triggers land under event_clips/<kind>/<camera>/.
+        clips_root = self._camera.event_clips_folder
+        trigger = getattr(recording, "trigger_type", None)
+        trigger_val = getattr(trigger, "value", trigger)
+        if trigger_val == "trespass":
+            clips_root = getattr(
+                self._camera, "event_clips_trespass_folder", clips_root
+            )
+        elif trigger_val == "people_counter":
+            clips_root = getattr(
+                self._camera, "event_clips_people_counter_folder", clips_root
+            )
+        elif trigger_val in ("license_plate", "license_plate_recognition"):
+            clips_root = getattr(
+                self._camera, "event_clips_license_plate_folder", clips_root
+            )
         full_path = os.path.join(
-            self._camera.event_clips_folder,
+            clips_root,
             (recording.start_time + get_utc_offset()).date().isoformat(),
         )
 
@@ -888,6 +1410,7 @@ class AbstractRecorder(ABC, RecorderBase):
             session.commit()
 
         recording.clip_path = clip_path
+        self._refresh_thumbnail_from_clip(recording, clip_path)
         self._vis.dispatch_event(
             EVENT_RECORDER_COMPLETE.format(camera_identifier=self._camera.identifier),
             EventRecorderData(
@@ -897,6 +1420,90 @@ class AbstractRecorder(ABC, RecorderBase):
         )
 
         return num_fragments
+
+    def _refresh_thumbnail_from_clip(
+        self, recording: Recording, clip_path: str
+    ) -> None:
+        """Backfill missing event thumbnail from the event-clip MP4.
+
+        Never overwrites an existing <recording_id>.jpg thumbnail created at
+        start() from the analyzed shared_frame or cached snapshot. When missing
+        (e.g. shared_frame=None with cold cache), seeks near the recording
+        trigger offset without drawing stale detection boxes.
+        """
+        if not self._save_thumbnail_to_disk():
+            return
+        thumbnail_path = os.path.join(
+            self._camera.thumbnails_folder, f"{recording.id}.jpg"
+        )
+        if os.path.isfile(thumbnail_path):
+            return
+        if not clip_path or not os.path.isfile(clip_path):
+            return
+        grab = getattr(self._camera, "_ffmpeg_still_from_source", None)
+        try:
+            clip_duration = _probe_clip_duration(clip_path)
+            seek_seconds = _compute_clip_thumbnail_seek_seconds(
+                self.lookback,
+                CAMERA_SEGMENT_DURATION,
+                clip_duration,
+            )
+            frame = None
+            ffmpeg_bin = find_ffmpeg_binary() or "ffmpeg"
+            cmd = [
+                ffmpeg_bin,
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-ss",
+                f"{seek_seconds:.3f}",
+                "-i",
+                clip_path,
+                "-frames:v",
+                "1",
+                "-f",
+                "image2pipe",
+                "-vcodec",
+                "mjpeg",
+                "-",
+            ]
+            completed = sp.run(  # noqa: S603
+                cmd,
+                check=False,
+                capture_output=True,
+                timeout=12,
+            )
+            if completed.returncode == 0 and completed.stdout:
+                decode = getattr(self._camera, "_decode_jpeg_bytes", None)
+                if callable(decode):
+                    decoded = decode(completed.stdout)
+                    if isinstance(decoded, np.ndarray) and decoded.size > 0:
+                        frame = decoded
+                if frame is None:
+                    decoded = cv2.imdecode(
+                        np.frombuffer(completed.stdout, dtype=np.uint8),
+                        cv2.IMREAD_COLOR,
+                    )
+                    if isinstance(decoded, np.ndarray) and decoded.size > 0:
+                        frame = decoded
+            if frame is None and callable(grab):
+                grabbed = grab(clip_path, from_file=True)
+                if isinstance(grabbed, np.ndarray) and grabbed.size > 0:
+                    frame = grabbed
+            if not isinstance(frame, np.ndarray) or frame.size == 0:
+                return
+            self.create_thumbnail(
+                recording.id,
+                frame,
+                [],
+            )
+        except Exception:  # pylint: disable=broad-exception-caught
+            self._logger.debug(
+                "Failed refreshing thumbnail from clip for %s recording %s",
+                self._camera.identifier,
+                recording.id,
+                exc_info=True,
+            )
 
     @abstractmethod
     def _stop(self, recording: Recording):
@@ -1260,30 +1867,40 @@ def delete_continuous_segments(
 
     deleted_ids: list[int] = []
     disk_count = 0
-    failed_paths: list[str] = []
-    with SEGMENT_FILE_LOCK:
-        for file_id, path in zip(matching_ids, paths_to_remove):
-            if _safe_remove_file(path):
-                deleted_ids.append(file_id)
-                disk_count += 1
-            elif not path or not os.path.exists(path):
-                # Already gone on disk — clear the DB row.
-                deleted_ids.append(file_id)
-            else:
-                # Still locked (e.g. active recorder). Keep DB row for retry.
-                failed_paths.append(path)
+    pending: list[tuple[int, str]] = list(zip(matching_ids, paths_to_remove))
 
-        if deleted_ids:
-            with get_session() as session:
-                session.execute(delete(Files).where(Files.id.in_(deleted_ids)))
-                session.commit()
+    for attempt in range(2):
+        if not pending:
+            break
+        if attempt > 0:
+            sleep(0.5)
+        still_pending: list[tuple[int, str]] = []
+        newly_deleted: list[int] = []
+        with SEGMENT_FILE_LOCK:
+            for file_id, path in pending:
+                if _safe_remove_file(path):
+                    newly_deleted.append(file_id)
+                    disk_count += 1
+                elif not path or not os.path.exists(path):
+                    # Already gone on disk — clear the DB row.
+                    newly_deleted.append(file_id)
+                else:
+                    # Still locked (e.g. active recorder). Keep DB row for retry.
+                    still_pending.append((file_id, path))
 
-    if failed_paths:
+            if newly_deleted:
+                with get_session() as session:
+                    session.execute(delete(Files).where(Files.id.in_(newly_deleted)))
+                    session.commit()
+                deleted_ids.extend(newly_deleted)
+        pending = still_pending
+
+    if pending:
         LOGGER.warning(
             "Kept %d continuous segment DB row(s) because files were still locked "
             "on disk (sample: %s)",
-            len(failed_paths),
-            failed_paths[:3],
+            len(pending),
+            [path for _, path in pending[:3]],
         )
 
     return {
@@ -1292,13 +1909,178 @@ def delete_continuous_segments(
     }
 
 
+def _normalize_camera_list(
+    camera_identifiers: Sequence[str] | str | None,
+) -> list[str] | None:
+    """Normalize camera identifier input to a list, or None for all cameras."""
+    if camera_identifiers is None:
+        return None
+    if isinstance(camera_identifiers, str):
+        return [camera_identifiers]
+    cam_list = list(camera_identifiers)
+    return cam_list if cam_list else []
+
+
+def _wipe_files_under_directory(directory: str) -> int:
+    """Recursively delete files under directory; keep the folder itself."""
+    if not directory or not os.path.isdir(directory):
+        return 0
+    removed = 0
+    for root, _dirs, files in os.walk(directory, topdown=False):
+        for name in files:
+            path = os.path.join(root, name)
+            if _safe_remove_file(path):
+                removed += 1
+        for name in _dirs:
+            dir_path = os.path.join(root, name)
+            try:
+                os.rmdir(dir_path)
+            except OSError:
+                pass
+    return removed
+
+
+def wipe_camera_media_directories(camera: AbstractCamera | FailedCamera) -> int:
+    """Wipe known on-disk media folders for a camera (DB may already be empty)."""
+    folders: list[str] = []
+    for attr in (
+        "segments_folder",
+        "event_clips_folder",
+        "event_clips_trespass_folder",
+        "event_clips_people_counter_folder",
+        "event_clips_license_plate_folder",
+        "thumbnails_folder",
+        "temp_segments_folder",
+        "snapshots_object_folder",
+        "snapshots_face_folder",
+        "snapshots_image_classification_folder",
+        "snapshots_license_plate_folder",
+        "snapshots_motion_folder",
+        "snapshots_trespass_folder",
+        "snapshots_people_counter_folder",
+        "snapshots_license_plate_analytics_folder",
+    ):
+        path = getattr(camera, attr, None)
+        if isinstance(path, str) and path:
+            folders.append(path)
+
+    identifier = getattr(camera, "identifier", None)
+    if isinstance(identifier, str) and identifier:
+        folders.append(os.path.join(TEMP_DIR, "segments", identifier))
+
+    removed = 0
+    seen: set[str] = set()
+    for folder in folders:
+        normalized = os.path.normcase(os.path.normpath(folder))
+        if normalized in seen:
+            continue
+        seen.add(normalized)
+        removed += _wipe_files_under_directory(folder)
+        create_directory(folder)
+    return removed
+
+
+def delete_camera_snapshots(
+    get_session: Callable[[], Session],
+    camera_identifiers: Sequence[str] | str | None = None,
+) -> dict[str, int]:
+    """Delete analytics/object snapshot files for one or more cameras.
+
+    Args:
+        get_session: Callable that returns a database session.
+        camera_identifiers: Optional camera identifier(s). None deletes all.
+
+    Returns:
+        Dictionary with deleted_snapshots and deleted_files_on_disk counts.
+    """
+    cam_list = _normalize_camera_list(camera_identifiers)
+    if cam_list is not None and not cam_list:
+        return {"deleted_snapshots": 0, "deleted_files_on_disk": 0}
+
+    paths_to_remove: list[str] = []
+    with get_session() as session:
+        stmt = (
+            delete(Files)
+            .where(Files.category == TIER_CATEGORY_SNAPSHOTS)
+            .returning(Files.path)
+        )
+        if cam_list is not None:
+            stmt = stmt.where(Files.camera_identifier.in_(cam_list))
+        deleted_paths = session.execute(stmt).scalars().all()
+        for path in deleted_paths:
+            if path:
+                paths_to_remove.append(path)
+        session.commit()
+
+    disk_count = 0
+    for path in paths_to_remove:
+        if _safe_remove_file(path):
+            disk_count += 1
+
+    return {
+        "deleted_snapshots": len(paths_to_remove),
+        "deleted_files_on_disk": disk_count,
+    }
+
+
+def _purge_detection_rows(
+    get_session: Callable[[], Session],
+    cam_list: list[str] | None,
+) -> dict[str, int]:
+    """Delete motion/object/post-processor/tripwire rows for the target cameras."""
+    with get_session() as session:
+        motion_stmt = select(Motion.id)
+        objects_stmt = delete(Objects)
+        ppr_stmt = delete(PostProcessorResults)
+        tripwire_stmt = delete(TripwireEvents)
+        if cam_list is not None:
+            motion_stmt = motion_stmt.where(Motion.camera_identifier.in_(cam_list))
+            objects_stmt = objects_stmt.where(Objects.camera_identifier.in_(cam_list))
+            ppr_stmt = ppr_stmt.where(
+                PostProcessorResults.camera_identifier.in_(cam_list)
+            )
+            tripwire_stmt = tripwire_stmt.where(
+                TripwireEvents.camera_identifier.in_(cam_list)
+            )
+
+        motion_ids = list(session.execute(motion_stmt).scalars().all())
+        deleted_contours = 0
+        if motion_ids:
+            contour_result = session.execute(
+                delete(MotionContours).where(MotionContours.motion_id.in_(motion_ids))
+            )
+            deleted_contours = contour_result.rowcount or 0
+
+        motion_delete = delete(Motion)
+        if cam_list is not None:
+            motion_delete = motion_delete.where(Motion.camera_identifier.in_(cam_list))
+        deleted_motion = session.execute(motion_delete).rowcount or 0
+        deleted_objects = session.execute(objects_stmt).rowcount or 0
+        deleted_ppr = session.execute(ppr_stmt).rowcount or 0
+        deleted_tripwire = session.execute(tripwire_stmt).rowcount or 0
+        session.commit()
+
+    return {
+        "deleted_motion": int(deleted_motion),
+        "deleted_motion_contours": int(deleted_contours),
+        "deleted_objects": int(deleted_objects),
+        "deleted_post_processor_results": int(deleted_ppr),
+        "deleted_tripwire_events": int(deleted_tripwire),
+    }
+
+
 def delete_all_recordings(
     get_session: Callable[[], Session],
     utc_offset: datetime.timedelta = ZERO_UTC_OFFSET,
     camera_identifiers: Sequence[str] | str | None = None,
     include_continuous: bool = True,
+    include_snapshots: bool = True,
+    include_detection_rows: bool = True,
 ) -> dict[str, int]:
-    """Delete event recordings and optionally continuous segments.
+    """Delete event recordings, files, and optionally continuous/snapshot media.
+
+    Full delete-all (no date filter) clears recorder + snapshot Files rows,
+    related detection rows, and continuous segments so DB and disk stay aligned.
 
     Args:
         get_session: Callable that returns a database session.
@@ -1306,24 +2088,23 @@ def delete_all_recordings(
         camera_identifiers: Optional camera identifier(s) to restrict deletion.
             When None, deletes across all cameras.
         include_continuous: When True, also deletes continuous recording segments.
+        include_snapshots: When True, also deletes snapshot Files rows.
+        include_detection_rows: When True, also deletes motion/object/PPR rows.
 
     Returns:
-        Dictionary with deleted_recordings, deleted_segments, and
-        deleted_files_on_disk counts.
+        Dictionary with deleted_* counts.
     """
-    cam_list: list[str] | None
-    if camera_identifiers is None:
-        cam_list = None
-    elif isinstance(camera_identifiers, str):
-        cam_list = [camera_identifiers]
-    else:
-        cam_list = list(camera_identifiers)
-        if not cam_list:
-            return {
-                "deleted_recordings": 0,
-                "deleted_segments": 0,
-                "deleted_files_on_disk": 0,
-            }
+    cam_list = _normalize_camera_list(camera_identifiers)
+    if cam_list is not None and not cam_list:
+        return {
+            "deleted_recordings": 0,
+            "deleted_segments": 0,
+            "deleted_files_on_disk": 0,
+            "deleted_snapshots": 0,
+            "deleted_motion": 0,
+            "deleted_objects": 0,
+            "deleted_tripwire_events": 0,
+        }
 
     paths_to_remove: set[str] = set()
     with get_session() as session:
@@ -1338,22 +2119,44 @@ def delete_all_recordings(
             if rec.thumbnail_path:
                 paths_to_remove.add(rec.thumbnail_path)
 
+        # Event clips + thumbnails always. Segments only when continuous is included.
+        recorder_subcats = [TIER_SUBCATEGORY_EVENT_CLIPS, TIER_SUBCATEGORY_THUMBNAILS]
+        if include_continuous:
+            recorder_subcats.append(TIER_SUBCATEGORY_SEGMENTS)
+
         files_stmt = (
             delete(Files)
             .where(Files.category == TIER_CATEGORY_RECORDER)
-            .where(
-                Files.subcategory.in_(
-                    [TIER_SUBCATEGORY_EVENT_CLIPS, TIER_SUBCATEGORY_THUMBNAILS]
-                )
-            )
-            .returning(Files.path)
+            .where(Files.subcategory.in_(recorder_subcats))
+            .returning(Files.id, Files.path, Files.subcategory)
         )
         if cam_list is not None:
             files_stmt = files_stmt.where(Files.camera_identifier.in_(cam_list))
-        deleted_file_paths = session.execute(files_stmt).scalars().all()
-        for file_path in deleted_file_paths:
-            if file_path:
-                paths_to_remove.add(file_path)
+        deleted_file_rows = session.execute(files_stmt).all()
+        segment_rows_removed = 0
+        for row in deleted_file_rows:
+            if row.path:
+                paths_to_remove.add(row.path)
+            if (
+                row.subcategory == TIER_SUBCATEGORY_SEGMENTS
+                and os.path.basename(row.path or "") != INIT_SEGMENT_FILENAME
+            ):
+                segment_rows_removed += 1
+
+        snapshot_count = 0
+        if include_snapshots:
+            snap_stmt = (
+                delete(Files)
+                .where(Files.category == TIER_CATEGORY_SNAPSHOTS)
+                .returning(Files.path)
+            )
+            if cam_list is not None:
+                snap_stmt = snap_stmt.where(Files.camera_identifier.in_(cam_list))
+            snap_paths = session.execute(snap_stmt).scalars().all()
+            snapshot_count = len(snap_paths)
+            for path in snap_paths:
+                if path:
+                    paths_to_remove.add(path)
 
         session.commit()
 
@@ -1362,20 +2165,37 @@ def delete_all_recordings(
         if _safe_remove_file(path):
             disk_count += 1
 
-    seg_count = 0
+    # Retry any continuous segments that stayed locked during the first pass.
+    seg_count = segment_rows_removed
     if include_continuous:
         seg_result = delete_continuous_segments(
             get_session,
             camera_identifier=cam_list,
             utc_offset=utc_offset,
         )
-        seg_count = seg_result["deleted_segments"]
+        seg_count += seg_result["deleted_segments"]
         disk_count += seg_result["deleted_files_on_disk"]
+
+    detection = {
+        "deleted_motion": 0,
+        "deleted_objects": 0,
+        "deleted_post_processor_results": 0,
+        "deleted_tripwire_events": 0,
+    }
+    if include_detection_rows:
+        detection = _purge_detection_rows(get_session, cam_list)
 
     return {
         "deleted_recordings": len(deleted_recordings),
         "deleted_segments": seg_count,
         "deleted_files_on_disk": disk_count,
+        "deleted_snapshots": snapshot_count,
+        "deleted_motion": detection.get("deleted_motion", 0),
+        "deleted_objects": detection.get("deleted_objects", 0),
+        "deleted_post_processor_results": detection.get(
+            "deleted_post_processor_results", 0
+        ),
+        "deleted_tripwire_events": detection.get("deleted_tripwire_events", 0),
     }
 
 
@@ -1487,6 +2307,9 @@ def delete_recordings(
 
 def _recording_file_dict(recording: Recordings, subpath: str = "") -> RecordingDict:
     """Return a dict with recording file information."""
+    clip_url = (
+        to_files_url(subpath, recording.clip_path) if recording.clip_path else None
+    )
     return {
         "id": recording.id,
         "camera_identifier": recording.camera_identifier,
@@ -1495,10 +2318,132 @@ def _recording_file_dict(recording: Recordings, subpath: str = "") -> RecordingD
         "end_time": recording.end_time,
         "end_timestamp": recording.end_time.timestamp() if recording.end_time else None,
         "trigger_type": recording.trigger_type,
+        "initial_trigger_type": recording.initial_trigger_type,
+        "trigger_direction": getattr(recording, "trigger_direction", None),
         "trigger_id": recording.trigger_id,
         "thumbnail_path": to_files_url(subpath, recording.thumbnail_path),
         "hls_url": (
             # pylint: disable=line-too-long
             f"{subpath}/api/v1/hls/{recording.camera_identifier}/{recording.id}/index.m3u8"
         ),
+        "video_url": clip_url,
     }
+
+
+def record_tripwire_events(
+    get_session: Callable[[], Session],
+    camera_identifier: str,
+    recording_id: int | None,
+    events: Sequence[Any],
+    *,
+    logger: logging.Logger | None = None,
+) -> int:
+    """Persist one TripwireEvents row per crossing (fault-isolated)."""
+    rows: list[dict[str, Any]] = []
+    for ev in events:
+        raw_dir = getattr(ev, "direction", None)
+        norm_dir = raw_dir.lower() if isinstance(raw_dir, str) else ""
+        if norm_dir not in VALID_CROSS_DIRECTIONS:
+            continue
+        raw_label = getattr(ev, "label", None)
+        label = (
+            str(raw_label).strip()[:64]
+            if isinstance(raw_label, str) and raw_label.strip()
+            else "person"
+        )
+        raw_ts = getattr(ev, "timestamp", None)
+        if isinstance(raw_ts, datetime.datetime):
+            crossed_at = (
+                raw_ts.astimezone(datetime.timezone.utc)
+                if raw_ts.tzinfo is not None
+                else raw_ts.replace(tzinfo=datetime.timezone.utc)
+            )
+        elif isinstance(raw_ts, (int, float)):
+            crossed_at = datetime.datetime.fromtimestamp(
+                float(raw_ts), tz=datetime.timezone.utc
+            )
+        else:
+            crossed_at = utcnow()
+        rows.append(
+            {
+                "camera_identifier": camera_identifier,
+                "recording_id": recording_id,
+                "direction": norm_dir,
+                "label": label,
+                "crossed_at": crossed_at,
+            }
+        )
+    if not rows:
+        return 0
+    log = logger or LOGGER
+    try:
+        with get_session() as session:
+            session.execute(insert(TripwireEvents), rows)
+            session.commit()
+        return len(rows)
+    except Exception:  # pylint: disable=broad-exception-caught
+        log.warning(
+            "Failed to persist %s tripwire event(s) for %s",
+            len(rows),
+            camera_identifier,
+            exc_info=True,
+        )
+        return 0
+
+
+def get_people_counter_counts(
+    get_session: Callable[[], Session],
+    camera_identifier: str,
+    utc_offset: datetime.timedelta,
+    *,
+    start_date: str | None = None,
+    end_date: str | None = None,
+) -> dict[str, int]:
+    """Aggregate persistent tripwire_events counts for a camera."""
+    stmt = select(
+        func.count(TripwireEvents.id),
+        func.coalesce(
+            func.sum(
+                case((TripwireEvents.direction.in_(("in", "both")), 1), else_=0)
+            ),
+            0,
+        ),
+        func.coalesce(
+            func.sum(
+                case((TripwireEvents.direction.in_(("out", "both")), 1), else_=0)
+            ),
+            0,
+        ),
+    ).where(TripwireEvents.camera_identifier == camera_identifier)
+
+    if start_date:
+        start_utc, _ = daterange_to_utc(start_date, utc_offset)
+        stmt = stmt.where(TripwireEvents.crossed_at >= start_utc)
+    if end_date:
+        end_start_utc, _ = daterange_to_utc(end_date, utc_offset)
+        end_excl_utc = end_start_utc + datetime.timedelta(days=1)
+        stmt = stmt.where(TripwireEvents.crossed_at < end_excl_utc)
+
+    with get_session() as session:
+        row = session.execute(stmt).one()
+    return {
+        "total": int(row[0] or 0),
+        "in_count": int(row[1] or 0),
+        "out_count": int(row[2] or 0),
+    }
+
+
+def reset_people_counter(
+    get_session: Callable[[], Session],
+    camera_identifier: str,
+) -> int:
+    """Delete all tripwire_events rows for one camera and return deleted count."""
+    with get_session() as session:
+        result = session.execute(
+            delete(TripwireEvents).where(
+                TripwireEvents.camera_identifier == camera_identifier
+            )
+        )
+        deleted = int(result.rowcount or 0)
+        session.commit()
+    return deleted

@@ -231,4 +231,83 @@ Remove `.gsd/POST_PHASE_5_CHANGES.md`; keep `.gsd/LINUX_GUIDE.md` and `.gsd/WIND
 
 ---
 
-*Last updated: 2026-12-11*
+## [DECISION-013] Compute Prefs Live in Recording Settings Store (Not YAML Root)
+**Date**: 2026-12-16
+**Status**: Accepted
+
+### Context
+An early Compute & Accelerators design wrote a top-level `compute:` block into `config.yaml`. TNS treats top-level keys as component modules and attempted to import `tns.components.compute`, breaking setup / saves.
+
+### Decision
+Persist accelerator preferences under the **recording settings store** as `compute:` (alongside `playback` / `defaults`), apply resolved device fields into real component YAML sections (`yolo`, `ffmpeg`, etc.) when enabling/applying, and migrate/strip any legacy top-level YAML `compute:` on load (`config.py`).
+
+### Rationale
+Keeps UI prefs durable without inventing a fake component package, matching how playback settings already work.
+
+### Consequences
+Agents must not reintroduce root `compute:` in `config.yaml`. See `helpers/compute_config.py` and `recording_config.py`.
+
+---
+
+## [DECISION-014] Tripwire / Idle Snapshots Must Be Clean Frames Only
+**Date**: 2026-12-17
+**Status**: Accepted
+
+### Context
+`?hd=1` and cached snapshot fallbacks briefly served object-detector annotated JPEGs (`Person XX%` boxes), polluting tripwire draw and home idle cards.
+
+### Decision
+`GET /api/v1/camera/<id>/snapshot?hd=1` and `get_cached_snapshot_path()` may only use mainstream grabs, still URLs, clean snapshot folders / temp segments, or clean live memory frames. Paths under `object_detector` / annotated analytics folders are forbidden as fallbacks. Annotated stills remain valid for the Recordings **Snapshots** UI only.
+
+### Rationale
+Operators must draw tripwires on an unmarked scene; detection overlays belong in analytics galleries.
+
+### Consequences
+If mainstream grab fails and no clean cache exists, the UI may blank until Refresh after the stream is warm — prefer that over annotated poison.
+
+---
+
+## [DECISION-015] Camera Storage Folders Keep Identifiers (No Display-Name Rename)
+**Date**: 2026-12-16
+**Status**: Accepted (revert of short-lived experiment)
+
+### Context
+A change tried to rename on-disk recording folders to ONVIF/channel display names (e.g. `GREEN ROOM`). That conflicted with identifier-keyed go2rtc/ffmpeg/NVR wiring and risked messy migrations.
+
+### Decision
+Keep all storage / segments / event_clips folder names as **camera identifiers** (`cp_vnr_3216_ch5`, etc.). Display names stay UI-only. The rename work was fully reverted; no disk migration was applied.
+
+### Rationale
+Identifiers are stable across renames and match stream keys; display names change often.
+
+### Consequences
+Do not reintroduce display-name folder renames without an explicit new decision and migration plan.
+
+---
+
+## [DECISION-016] Commercial VMS Standard: Zero Camera Hardcoding & Component Isolation (Cross-IDE Mandatory Rule)
+**Date**: 2026-12-19
+**Status**: Accepted
+
+### Context
+TNS Surveillance is intended to ship as commercial VMS/NVR software comparable to CP Plus, Hikvision, Dahua, and Axis. Developers use multiple IDE agents (Antigravity, Cursor, Claude Code, Copilot, Codex/Windsurf, etc.), and a rule placed in only one IDE's directory risks being missed by other agents.
+
+### Decision
+1. Add **Section 6: Commercial VMS / Zero-Hardcoding & Component-Isolation Rule (MANDATORY)** directly into `.agents/rules/viseron-native.md` (single source of truth, auto-included in root `GEMINI.md`), and summarize it in `PROJECT_RULES.md` (Override #6) and `GEMINI.md`.
+2. Deduplicate `.gemini/GEMINI.md` and `.gemini/rules/viseron-native.md` into thin pointers to `.agents/rules/viseron-native.md`, trim obsolete boilerplate from `PROJECT_RULES.md`, and remove stale paths/contradictions (dual-repo note, hardcoded local path, nonexistent `installers/`/`native/`/`viseron_old/`/`docs/` references, Linux `init.mp4`, `.mp4` fragmenter note) plus obsolete `adapters/`.
+3. Add thin, always-on cross-IDE adapter entry points containing the concise non-negotiable mandate and links back to the canonical source:
+   - `AGENTS.md` (universal cross-IDE standard: Antigravity, Codex, Cursor, Windsurf, Cline, Zed, OpenCode)
+   - `.cursor/rules/production-camera-architecture.mdc` (`alwaysApply: true` for Cursor IDE)
+   - `CLAUDE.md` (Claude Code / Claude IDE extensions)
+   - `.github/copilot-instructions.md` (GitHub Copilot)
+
+### Rationale
+A single canonical rule file prevents long-term drift and cuts token bloat, while thin always-on IDE adapters guarantee that every agent automatically enforces zero camera hardcoding, dynamic `0`/`1`/`N` add/remove lifecycle safety, per-camera fault isolation, clean-install portability, and strict isolation from preexisting or future user-enabled components — even when an agent does not auto-follow Markdown links.
+
+### Consequences
+- Every agent session across supported IDEs loads the mandate automatically before planning or editing.
+- Maintain TNS-specific rules only in `.agents/rules/viseron-native.md` (no duplicate mirror to sync).
+
+---
+
+*Last updated: 2026-12-19*

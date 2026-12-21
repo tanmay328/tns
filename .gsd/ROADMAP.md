@@ -1,12 +1,12 @@
 ---
 milestone: v1.0-native
 version: 1.0.0
-updated: 2026-12-15T10:40:00+05:30
+updated: 2026-12-17T14:50:00+05:30
 ---
 
 # Roadmap
 
-> **Current Position:** Phase 5.10 Complete -> **Phase 5.11 Ready for Planning** (Granular RBAC) -> **Linux Gate** -> **Phase 6** (Electron Offline Installers)
+> **Current Position:** Phase 5.10 Complete → **Phase 5.15 Planned** (Camera Lifecycle & Extensible Event Registry, 4 plans / 3 waves) → **Phase 5.11 Ready for Planning** (Granular RBAC) → **Linux Gate** → **Phase 6** (Electron Offline Installers)
 
 ## Must-Haves (from SPEC)
 
@@ -186,6 +186,17 @@ updated: 2026-12-15T10:40:00+05:30
 
 ---
 
+### Phase 5.15: Camera Lifecycle & Extensible Event Registry
+**Status:** 📋 Planned (4 plans across 3 waves — ready for `/execute 5.15`)
+**Objective:** Introduce a component-agnostic per-camera lifecycle state machine (`CameraLifecycleManager` + ordered `10 -> 60` `CameraAttachment` contract + reusable refcounted `SharedResourcePool`) and replace the closed PostgreSQL `triggertypes` enum constraint with an extensible `EventTypeRegistry` + backward-compatible `VARCHAR(64)` migration chained off `f3b8d5c2a1e4` (`tripwire_events`), preserving `trigger_direction`, `TripwireEvents`, `yolo/_model_pool`, and all existing analytics/people-counter flows.
+**Depends on:** Phase 5.10 (and coordinated with uncommitted `f3b8d5c2a1e4` / `e2a7c4b9d1f3` working tree changes)
+**Plans:** `.gsd/phases/5.15/` (`01-PLAN.md` – `04-PLAN.md`)
+- [ ] Wave 1 (`01`, `02`): `CameraAttachment` contract + `SharedResourcePool`; `EventTypeRegistry` + `GET /api/v1/events/types` + `VARCHAR(64)` migration (`LOWER(col::text)`) chained off `f3b8d5c2a1e4`
+- [ ] Wave 2 (`03`): `CameraState`, `CameraLifecycleController`, `CameraLifecycleManager` wired into `TNS`, `AbstractCamera`, `NVR.stop()`, and `remove_cameras_endpoint()`
+- [ ] Wave 3 (`04`): Registry-driven recorder clip paths + dynamic `RecordingTypeFilter` + synthetic `0`/`1`/`N` fault-isolation & refcount-swap test suite
+
+---
+
 ### Phase 5.11: Granular Per-User Role-Based Access Control (RBAC)
 **Status:** ⬜ Not Started
 **Objective:** Keep the 3 fixed base roles (`admin` / Super Admin, `write` / Live View + Playback, `read` / Live View Only) as presets and add customizable per-user permission checkboxes (`live_view`, `ptz_control`, `playback`, `download_recordings`, `delete_recordings`, `manual_recording`, `manage_cameras`, `view_logs_health`, `recording_settings`, `admin_system`) scoped strictly to `assigned_cameras`, enforced uniformly across backend REST/WebSocket handlers, `ApproveRequestDialog`, `Users.tsx`, `Drawer.tsx`, and page/action guards, while protecting Super Admin from self-lockout.
@@ -222,6 +233,7 @@ updated: 2026-12-15T10:40:00+05:30
 | 5.8 | ✅ | 3/3 | 100% |
 | 5.9 | ✅ | 4/4 | 100% |
 | 5.10 | ✅ | 6/6 | 100% |
+| 5.15 | 📋 planned | 0/4 | 0% |
 | 5.11 | ⬜ | 0/TBD | 0% |
 | 6 | ⬜ | 0/3 | 0% |
 
@@ -242,5 +254,6 @@ updated: 2026-12-15T10:40:00+05:30
 | 5.8 | 2026-12-09 | 2026-12-09 | — |
 | 5.9 | 2026-12-09 | 2026-12-10 | — |
 | 5.10 | 2026-12-14 | 2026-12-15 | — |
+| 5.15 | 2026-12-19 | — | planned |
 | 5.11 | — | — | — |
 | 6 | — | — | — |

@@ -499,6 +499,7 @@ def test_playback_settings_and_summary(tmp_path, fake_vis) -> None:
         "lookback_adjust": False,
         "group_cameras": True,
         "show_mode_banner": False,
+        "max_analytics_snapshots": 500,
     }
     assert get_playback_settings(fake_vis) == saved
 
@@ -1140,3 +1141,248 @@ def test_default_global_profile_and_non_motion_preset_deactivation() -> None:
         _apply_mode_preset_to_profile(working, motion_mode)
         assert working["motion_detector"]["engine"] == "onvif", motion_mode
         assert working["motion_detector"]["trigger_event_recording"] is True
+
+
+def test_storage_and_format_save_preserves_camera_yolo_and_analytics(tmp_path) -> None:
+    """Saving storage/recording_format must never wipe per-camera YOLO/analytics."""
+    cfg_path = tmp_path / "config.yaml"
+    rec_dir = tmp_path / "recordings"
+    rec_dir.mkdir()
+    cfg_path.write_text(
+        """
+ffmpeg:
+  camera:
+    cam_a:
+      name: Synthetic Cam A
+      host: 192.0.2.10
+      port: 554
+      path: /stream1
+      width: 1280
+      height: 720
+      fps: 15
+      recorder:
+        continuous_recording: true
+nvr:
+  cam_a: {}
+storage: {}
+""",
+        encoding="utf-8",
+    )
+    fake_vis = SimpleNamespace(data={})
+
+    # Global defaults remain off / continuous_motion (like Tab 0 default)
+    update_recording_settings(
+        fake_vis,
+        str(cfg_path),
+        {"mode": "continuous_motion", "apply_to_all_cameras": False},
+    )
+
+    # Enable per-camera YOLO + trespass + people_counter + lpr override on cam_a
+    update_camera_recording_override(
+        fake_vis,
+        str(cfg_path),
+        "cam_a",
+        {
+            "mode": "ai_yolo",
+            "continuous_recording": True,
+            "yolo": {
+                "enabled": True,
+                "scan_on_motion_only": False,
+                "labels": [{"label": "person", "confidence": 0.6}],
+            },
+            "analytics": {
+                "trespass": {
+                    "enabled": True,
+                    "line": [
+                        {"x": 0.1, "y": 0.5},
+                        {"x": 0.9, "y": 0.5},
+                    ],
+                },
+                "people_counter": {"enabled": True},
+                "lpr": {"enabled": True},
+            },
+        },
+    )
+
+    # Tab 1 save: storage + recording_format WITHOUT apply_to_all_cameras
+    update_recording_settings(
+        fake_vis,
+        str(cfg_path),
+        {
+            "recording_format": "h265",
+            "storage": {
+                "recorder_path": str(rec_dir),
+                "snapshots_path": str(rec_dir),
+                "sync_snapshots_path": True,
+                "snapshots_same_as_recorder": True,
+            },
+        },
+    )
+
+    raw_after = _load_yaml_allowing_secret(cfg_path.read_text(encoding="utf-8"))
+    yolo_cams = raw_after["yolo"]["object_detector"]["cameras"]
+    assert "cam_a" in yolo_cams
+    tripwire = yolo_cams["cam_a"]["tripwire"]
+    assert tripwire["trespass"]["enabled"] is True
+    assert len(tripwire["line"]) == 2
+    assert tripwire["people_counter"]["enabled"] is True
+    assert "cam_a" in raw_after["fastalpr"]["license_plate_recognition"]["cameras"]
+    # Only the recording format should have updated on cam_a's recorder
+    assert raw_after["ffmpeg"]["camera"]["cam_a"]["recorder"]["codec"] == "libx265"
+    assert (
+        raw_after["ffmpeg"]["camera"]["cam_a"]["recorder"]["continuous_recording"]
+        is True
+    )
+
+
+def test_apply_to_all_motion_switch_preserves_tripwire_and_lpr(tmp_path) -> None:
+    """Global apply_to_all switching motion engine keeps per-camera analytics."""
+    cfg_path = tmp_path / "config.yaml"
+    cfg_path.write_text(
+        """
+ffmpeg:
+  camera:
+    cam_a:
+      name: Synthetic Cam A
+      host: 192.0.2.10
+      port: 554
+      path: /stream1
+      width: 1280
+      height: 720
+      fps: 15
+    cam_b:
+      name: Synthetic Cam B
+      host: 192.0.2.11
+      port: 554
+      path: /stream1
+      width: 1280
+      height: 720
+      fps: 15
+nvr:
+  cam_a: {}
+  cam_b: {}
+onvif:
+  cameras:
+    cam_a:
+      port: 80
+    cam_b:
+      port: 80
+  motion_detector:
+    cameras:
+      cam_a:
+        fps: 1.0
+        area: 0.08
+      cam_b:
+        fps: 1.0
+        area: 0.08
+storage: {}
+""",
+        encoding="utf-8",
+    )
+    fake_vis = SimpleNamespace(data={})
+
+    # Per-camera tripwire + LPR on cam_a only.
+    update_camera_recording_override(
+        fake_vis,
+        str(cfg_path),
+        "cam_a",
+        {
+            "mode": "motion_only",
+            "motion_detector": {"engine": "onvif", "fps": 1.0, "area": 0.08},
+            "yolo": {
+                "enabled": True,
+                "fps": 1.0,
+                "scan_on_motion_only": True,
+                "labels": [{"label": "person", "confidence": 0.55}],
+            },
+            "analytics": {
+                "trespass": {
+                    "enabled": True,
+                    "line": [
+                        {"x": 0.2, "y": 0.5},
+                        {"x": 0.8, "y": 0.6},
+                    ],
+                },
+                "people_counter": {"enabled": True},
+                "lpr": {"enabled": True},
+            },
+        },
+    )
+
+    # Global save: switch all cameras ONVIF -> MOG2 with global YOLO disabled.
+    update_recording_settings(
+        fake_vis,
+        str(cfg_path),
+        {
+            "mode": "motion_only",
+            "motion_detector": {"engine": "mog2", "fps": 1.0, "area": 0.1},
+            "yolo": {"enabled": False},
+            "apply_to_all_cameras": True,
+        },
+    )
+
+    after_mog2 = _load_yaml_allowing_secret(cfg_path.read_text(encoding="utf-8"))
+    # Both cameras switched from onvif -> mog2.
+    assert "motion_detector" not in after_mog2["onvif"]
+    assert set(after_mog2["mog2"]["motion_detector"]["cameras"].keys()) == {
+        "cam_a",
+        "cam_b",
+    }
+    # cam_a kept its YOLO, tripwire line, trespass, people_counter, and LPR.
+    yolo_cams = after_mog2["yolo"]["object_detector"]["cameras"]
+    assert "cam_a" in yolo_cams
+    assert "cam_b" not in yolo_cams
+    trip = yolo_cams["cam_a"]["tripwire"]
+    assert trip["trespass"]["enabled"] is True
+    assert trip["people_counter"]["enabled"] is True
+    assert len(trip["line"]) == 2
+    assert trip["line"][0]["x"] == pytest.approx(0.2)
+    assert "cam_a" in after_mog2["fastalpr"]["license_plate_recognition"]["cameras"]
+
+    # Switching motion to none keeps cam_a tripwire alive with scan_on_motion_only off.
+    update_recording_settings(
+        fake_vis,
+        str(cfg_path),
+        {
+            "mode": "off",
+            "motion_detector": {"engine": "none", "trigger_event_recording": False},
+            "yolo": {"enabled": False},
+            "apply_to_all_cameras": True,
+        },
+    )
+    after_none = _load_yaml_allowing_secret(cfg_path.read_text(encoding="utf-8"))
+    assert "mog2" not in after_none
+    assert (
+        after_none["yolo"]["object_detector"]["cameras"]["cam_a"]["scan_on_motion_only"]
+        is False
+    )
+
+    # Explicit preserve_camera_analytics=False still overwrites and prunes cleanly.
+    update_recording_settings(
+        fake_vis,
+        str(cfg_path),
+        {
+            "mode": "off",
+            "motion_detector": {"engine": "none", "trigger_event_recording": False},
+            "yolo": {"enabled": False},
+            "apply_to_all_cameras": True,
+            "preserve_camera_analytics": False,
+        },
+    )
+    after_wipe = _load_yaml_allowing_secret(cfg_path.read_text(encoding="utf-8"))
+    assert "yolo" not in after_wipe
+    assert "fastalpr" not in after_wipe
+
+
+def test_max_analytics_snapshots_setting_validation_and_persistence() -> None:
+    """max_analytics_snapshots defaults to 500, allows >2000, rejects invalid values."""
+    fake_vis = SimpleNamespace(data={})
+    assert get_playback_settings(fake_vis)["max_analytics_snapshots"] == 500
+
+    saved = save_playback_settings(fake_vis, {"max_analytics_snapshots": 5000})
+    assert saved["max_analytics_snapshots"] == 5000
+    assert get_playback_settings(fake_vis)["max_analytics_snapshots"] == 5000
+
+    for bad_val in (0, -5, 1.5, True, "500"):
+        with pytest.raises(ValueError, match="max_analytics_snapshots"):
+            save_playback_settings(fake_vis, {"max_analytics_snapshots": bad_val})

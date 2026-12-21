@@ -1,7 +1,7 @@
 # Requirements
 
 > Milestone: `v1.0-native`
-> Updated: 2026-12-14 (Phase 5.10 Complete)
+> Updated: 2026-12-17 (Phase 5.12 code-complete; Phase 5.11 next)
 
 ## Overview
 Requirements derived from `SPEC.md` to rebrand Viseron to **TNS** (backend) / **TNS Surveillance** (frontend) and run natively on Windows and Ubuntu Linux with full component parity and OS installers.
@@ -33,6 +33,7 @@ Requirements derived from `SPEC.md` to rebrand Viseron to **TNS** (backend) / **
 | REQ-18 | Real-time System & Camera Health Monitoring (`/api/v1/system/health` + `/api/v1/health` reporting native `:8888`, `go2rtc :1984`, PostgreSQL, CPU/RAM/Disk, camera status/FPS + `Health.tsx` + `Header.tsx` offline badge) | User Request (`viseron_old` ref) | 5 | Complete |
 | REQ-19 | KVMS-grade multi-channel decode/motion/AI performance & end-to-end recording pipeline audit across all 7 presets: auto hwaccel (`cuda`/`d3d11va`/`vaapi`) with global all-camera CPU fallback, `-skip_frame nokey` + long-GOP guard, shared per-host ONVIF Edge Motion (`PullMessages`) defaulting ONVIF cameras with `mog2` auto-fallback, demand-gated `frame_reader`, async 640px thumbnails + continuous event coalescing, interval-aware `check_tier.py` retention & sub-range 4-format downloads on compacted hourly `.mp4`s, tiered offline-ready `yolo` (`CUDA`/`OpenVINO`/bounded `CPU`), and Option C View-First Smart Idle (`Off` by default) | User Request, DECISION-009 | 5.10 | Complete |
 | REQ-20 | Granular per-user RBAC permission checkboxes on top of the 3 base roles (`admin`/`write`/`read`), scoped to `assigned_cameras`, covering all 10 surveillance/admin capabilities across API, WebSockets, and UI | User Request, DECISION-010 | 5.11 | Pending |
+| REQ-21 | Analytics event recording (trespass / people counter / LPR) off-by-default, per-camera tripwire draw on clean HD stills, Compute & Accelerators settings (recording-store prefs), and Recordings Clips/Snapshots browsing with analytics type filters | User Request, DECISION-013–015 | 5.12 | Complete (commit pending) |
 
 ---
 
@@ -83,3 +84,4 @@ Requirements derived from `SPEC.md` to rebrand Viseron to **TNS** (backend) / **
 | REQ-18 | 5 | 5.5 | Complete |
 | REQ-19 | 5.10 | 5.10-1–5.10-6 | Complete |
 | REQ-20 | 5.11 | TBD (Phase 5.11) | Pending |
+| REQ-21 | 5.12 | 5.12 wave + HANDOFF | Complete (commit pending) |

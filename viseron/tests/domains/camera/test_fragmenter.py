@@ -25,6 +25,7 @@ from tns.domains.camera.fragmenter import (
     Fragment,
     Fragmenter,
     FragmenterThreadPoolWorker,
+    _get_file_path,
     generate_playlist,
     get_available_timespans,
     get_skipped_segment_count,
@@ -92,6 +93,31 @@ def test_generate_playlist() -> None:
 /test/test2.mp4
 #EXT-X-ENDLIST"""
     )
+
+
+def test_get_file_path_normalizes_windows_backslash_for_ffmpeg_stdin() -> None:
+    """FFmpeg HLS-from-stdin needs forward slashes when paths contain spaces."""
+    win_path = r"C:\Users\ACER\Desktop\tns recordings\segments\cam\.chunks\a.mp4"
+    assert _get_file_path(win_path, file_directive=True) == (
+        "file:C:/Users/ACER/Desktop/tns recordings/segments/cam/.chunks/a.mp4"
+    )
+    assert _get_file_path(win_path, file_directive=False) == win_path
+
+
+def test_generate_playlist_file_directive_uses_forward_slashes() -> None:
+    """Event-clip concat playlists must not emit backslash file: URIs."""
+    now = utcnow()
+    win_seg = r"C:\Users\ACER\Desktop\tns recordings\seg\a.mp4"
+    win_init = r"C:\Users\ACER\Desktop\tns recordings\seg\init.mp4"
+    playlist = generate_playlist(
+        [Fragment("a.mp4", win_seg, 5.0, now)],
+        win_init,
+        end=True,
+        file_directive=True,
+    )
+    assert "\\" not in playlist
+    assert 'URI="file:C:/Users/ACER/Desktop/tns recordings/seg/init.mp4"' in playlist
+    assert "file:C:/Users/ACER/Desktop/tns recordings/seg/a.mp4" in playlist
 
 
 PLAYLIST_BASE_TIME = datetime.datetime(2024, 1, 1)

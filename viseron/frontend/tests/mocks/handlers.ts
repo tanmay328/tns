@@ -1525,6 +1525,41 @@ export const createHandlers = (
       HttpResponse.json(recordingState.settings, { status: 200 }),
     ),
 
+    http.get(`${API_BASE_URL}/recording/yolo/status`, () =>
+      HttpResponse.json(
+        {
+          status: recordingState.settings.yolo.enabled ? "ready" : "idle",
+          model_path: recordingState.settings.yolo.model_path,
+          device: recordingState.settings.yolo.device ?? "cpu",
+          accelerator_tier: "cpu",
+          half_precision: false,
+          error: null,
+          active_models: [],
+        },
+        { status: 200 },
+      ),
+    ),
+
+    http.post(`${API_BASE_URL}/recording/yolo/warmup`, async ({ request }) => {
+      const body = (await request.json().catch(() => ({}))) as {
+        model_path?: string | null;
+        device?: string | null;
+      };
+      return HttpResponse.json(
+        {
+          status: "warming_up",
+          model_path:
+            body?.model_path || recordingState.settings.yolo.model_path,
+          device: body?.device || recordingState.settings.yolo.device || "cpu",
+          accelerator_tier: "cpu",
+          half_precision: false,
+          error: null,
+          active_models: [],
+        },
+        { status: 200 },
+      );
+    }),
+
     http.put(`${API_BASE_URL}/recording/settings`, async ({ request }) => {
       const body = (await request.json()) as UpdateRecordingSettingsPayload;
       const { settings, modeById, inferMode } = recordingState;

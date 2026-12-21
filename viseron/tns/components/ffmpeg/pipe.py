@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import os
 import subprocess as sp
-from typing import TYPE_CHECKING, BinaryIO
+import threading
+from typing import TYPE_CHECKING, Any, BinaryIO
 
 from tns.helpers.logs import LogPipe
 from tns.helpers.platform import is_windows
@@ -39,6 +40,7 @@ class FFmpegPipe:
         self._log_pipe: LogPipe | None = None
         self._rawvideo_pipe: BinaryIO | None = None
         self.segment_process: RestartablePopen | None = None
+        self._close_lock = threading.Lock()
 
     def _close_log_pipe(self) -> None:
         try:
@@ -98,6 +100,16 @@ class FFmpegPipe:
             if process is None:
                 self._close_rawvideo_pipe()
 
+    @staticmethod
+    def _windows_popen_kwargs() -> dict[str, Any]:
+        """Isolate FFmpeg from console CTRL_C_EVENT on Windows."""
+        if not is_windows():
+            return {}
+        flags = getattr(sp, "CREATE_NO_WINDOW", 0) | getattr(
+            sp, "CREATE_NEW_PROCESS_GROUP", 0
+        )
+        return {"creationflags": flags} if flags else {}
+
     def start(self) -> None:
         """Start the FFmpeg subprocesses.
 
@@ -107,6 +119,7 @@ class FFmpegPipe:
         """
         self._close_rawvideo_pipe()
         self._close_log_pipe()
+        win_kwargs = self._windows_popen_kwargs()
         try:
             self._log_pipe = LogPipe(self._logger, self._loglevel)
 
@@ -121,6 +134,7 @@ class FFmpegPipe:
                     stdout=sp.PIPE,
                     stderr=self._log_pipe,
                     start_new_session=False,
+                    **win_kwargs,
                 )
 
             if self._decoder_command:
@@ -138,6 +152,7 @@ class FFmpegPipe:
                         stdout=sp.PIPE,
                         stderr=self._log_pipe,
                         start_new_session=False,
+                        **win_kwargs,
                     )
         except Exception:
             # A segment may already be running when decoder startup fails.
@@ -194,15 +209,16 @@ class FFmpegPipe:
             self._logger.error(f"Failed to close {description}: {error}")
 
     def close(self) -> None:
-        """Close the FFmpeg subprocesses."""
-        self._logger.debug("Closing pipe")
-        if self.segment_process:
-            self._terminate(self.segment_process, "segment process")
-            if self._dedicated_rawvideo_fd:
-                self.segment_process = None
-        if self._pipe:
-            self._terminate(self._pipe, "pipe")
-            if self._dedicated_rawvideo_fd:
-                self._pipe = None
-        self._close_rawvideo_pipe()
-        self._close_log_pipe()
+        """Close the FFmpeg subprocesses safely."""
+        with self._close_lock:
+            self._logger.debug("Closing pipe")
+            segment_process = self.segment_process
+            self.segment_process = None
+            decoder_pipe = self._pipe
+            self._pipe = None
+            if segment_process:
+                self._terminate(segment_process, "segment process")
+            if decoder_pipe:
+                self._terminate(decoder_pipe, "pipe")
+            self._close_rawvideo_pipe()
+            self._close_log_pipe()

@@ -5,13 +5,17 @@ from __future__ import annotations
 import importlib.util
 import os
 import sys
+import threading
+import time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
 
+import numpy as np
 import pytest
 
 import tns.components.yolo.object_detector as od
+from tns.components.yolo import CONFIG_SCHEMA
 from tns.components.yolo.const import (
     CONFIG_DEVICE,
     CONFIG_HALF_PRECISION,
@@ -285,3 +289,280 @@ def test_object_detector_uses_offline_openvino_bundle_and_reports_telemetry(
     detector.unload()
     info_after = od.get_yolo_accelerator_info()
     assert info_after["model_path"] is None
+
+
+def _patch_abstract_od_init(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stub heavy AbstractObjectDetector.__init__ for unit tests."""
+
+    def _fake_base_init(
+        self: AbstractObjectDetector,
+        vis_arg: MockTNS,
+        component: str,
+        config: dict[Any, Any],
+        camera_identifier: str,
+    ) -> None:
+        self._config = config
+        self._vis = vis_arg
+        self._camera_identifier = camera_identifier
+        self._camera = vis_arg.get_registered_domain("camera", camera_identifier)
+        self._listeners = []
+        self._object_detection_thread = SimpleNamespace(
+            stop=MagicMock(),
+            join=MagicMock(),
+            is_alive=MagicMock(return_value=False),
+        )
+        vis_arg._domain_registry.register(
+            component_name=component,
+            component_path=f"tns.components.{component}",
+            domain="object_detector",
+            identifier=camera_identifier,
+            config=config,
+            require_domains=None,
+            optional_domains=None,
+        )
+
+    monkeypatch.setattr(AbstractObjectDetector, "__init__", _fake_base_init)
+
+
+def test_shared_yolo_pool_warms_once_and_refcounts_cameras(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, vis: MockTNS
+) -> None:
+    """Multiple cameras share one warmed model instance until the last one unloads."""
+    model_pt = tmp_path / "yolov8n.pt"
+    model_pt.write_bytes(b"pt")
+
+    fake_torch = _make_fake_torch(cuda_available=False)
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda _name: None)
+    monkeypatch.setattr(od, "set_ultralytics_settings", lambda: None)
+    _patch_abstract_od_init(monkeypatch)
+
+    load_calls: list[Any] = []
+    predict_calls: list[tuple[int, tuple[int, ...]]] = []
+
+    class _CountingYOLO:
+        def __init__(self, model_path: Any) -> None:
+            self.instance_id = len(load_calls) + 1
+            load_calls.append(model_path)
+            self.names = {0: "person"}
+
+        def predict(self, frame: Any, **_kwargs: Any) -> list[Any]:
+            predict_calls.append((self.instance_id, tuple(frame.shape)))
+            return []
+
+    monkeypatch.setattr(od, "YOLO", _CountingYOLO)
+
+    _ = MockComponent(vis, "yolo")
+    for cid in ("cam_a", "cam_b", "cam_c"):
+        _ = MockCamera(vis, identifier=cid, resolution=(704, 576))
+
+    cfg = {
+        CONFIG_OBJECT_DETECTOR: {
+            CONFIG_MODEL_PATH: str(model_pt),
+            CONFIG_MIN_CONFIDENCE: 0.25,
+            CONFIG_IOU: 0.7,
+            CONFIG_HALF_PRECISION: False,
+            CONFIG_DEVICE: "cpu",
+        }
+    }
+
+    det_a = od.ObjectDetector(vis, cfg, "cam_a")
+    det_b = od.ObjectDetector(vis, cfg, "cam_b")
+    assert len(load_calls) == 1
+    assert len(predict_calls) == 1
+    assert predict_calls[0][1] == (576, 704, 3)
+    assert det_a._detector is det_b._detector
+
+    # Removing cam_a keeps shared runtime warm for cam_b and new cam_c
+    det_a.unload()
+    det_c = od.ObjectDetector(vis, cfg, "cam_c")
+    assert len(load_calls) == 1
+    assert len(predict_calls) == 1
+    assert det_c._detector is det_b._detector
+
+    # Last camera unload releases the pooled model; future add loads freshly once
+    det_b.unload()
+    det_c.unload()
+    status_after = od.get_yolo_warmup_status(vis)
+    assert status_after["status"] == "idle"
+    assert status_after["active_models"] == []
+
+    det_new = od.ObjectDetector(vis, cfg, "cam_a")
+    assert len(load_calls) == 2
+    assert len(predict_calls) == 2
+    det_new.unload()
+
+
+def test_shared_yolo_pool_concurrency_and_cpu_threads_knobs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, vis: MockTNS
+) -> None:
+    """inference_concurrency=1 serializes predict(), >1 scales, cpu_threads updates."""
+    model_pt = tmp_path / "yolov8n.pt"
+    model_pt.write_bytes(b"pt")
+
+    fake_torch = _make_fake_torch(cuda_available=False)
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda _name: None)
+    monkeypatch.setattr(od, "set_ultralytics_settings", lambda: None)
+    _patch_abstract_od_init(monkeypatch)
+
+    active_in_predict = 0
+    max_observed = 0
+    count_lock = threading.Lock()
+
+    class _SlowYOLO:
+        def __init__(self, _model_path: Any) -> None:
+            self.names = {0: "person"}
+            self.warmed = False
+
+        def predict(self, *_args: Any, **_kwargs: Any) -> list[Any]:
+            nonlocal active_in_predict, max_observed
+            if not self.warmed:
+                self.warmed = True
+                return []
+            with count_lock:
+                active_in_predict += 1
+                max_observed = max(max_observed, active_in_predict)
+            time.sleep(0.05)
+            with count_lock:
+                active_in_predict -= 1
+            return []
+
+    monkeypatch.setattr(od, "YOLO", _SlowYOLO)
+
+    _ = MockComponent(vis, "yolo")
+    _ = MockCamera(vis, identifier="cam1", resolution=(640, 480))
+    _ = MockCamera(vis, identifier="cam2", resolution=(640, 480))
+
+    cfg_serial = {
+        CONFIG_OBJECT_DETECTOR: {
+            CONFIG_MODEL_PATH: str(model_pt),
+            CONFIG_MIN_CONFIDENCE: 0.25,
+            CONFIG_IOU: 0.7,
+            CONFIG_HALF_PRECISION: False,
+            CONFIG_DEVICE: "cpu",
+            "inference_concurrency": 1,
+            "cpu_threads": 6,
+        }
+    }
+    det1 = od.ObjectDetector(vis, cfg_serial, "cam1")
+    det2 = od.ObjectDetector(vis, cfg_serial, "cam2")
+    fake_torch.set_num_threads.assert_called_with(6)
+
+    frame = np.zeros((480, 640, 3), dtype=np.uint8)
+    t1 = threading.Thread(target=lambda: det1.return_objects(frame))
+    t2 = threading.Thread(target=lambda: det2.return_objects(frame))
+    t1.start()
+    t2.start()
+    t1.join()
+    t2.join()
+    assert max_observed == 1
+
+    od.unload(vis)
+
+    max_observed = 0
+    cfg_parallel = {
+        CONFIG_OBJECT_DETECTOR: {
+            **cfg_serial[CONFIG_OBJECT_DETECTOR],
+            "inference_concurrency": 2,
+            "cpu_threads": "auto",
+        }
+    }
+    det3 = od.ObjectDetector(vis, cfg_parallel, "cam1")
+    det4 = od.ObjectDetector(vis, cfg_parallel, "cam2")
+    t3 = threading.Thread(target=lambda: det3.return_objects(frame))
+    t4 = threading.Thread(target=lambda: det4.return_objects(frame))
+    t3.start()
+    t4.start()
+    t3.join()
+    t4.join()
+    assert max_observed == 2
+    od.unload(vis)
+
+
+def test_trigger_yolo_warmup_prewarms_and_reports_status(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, vis: MockTNS
+) -> None:
+    """trigger_yolo_warmup warms into the shared pool and reports ready status."""
+    model_pt = tmp_path / "yolov8n.pt"
+    model_pt.write_bytes(b"pt")
+
+    fake_torch = _make_fake_torch(cuda_available=False)
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda _name: None)
+    monkeypatch.setattr(od, "set_ultralytics_settings", lambda: None)
+
+    load_count = 0
+
+    class _PrewarmYOLO:
+        def __init__(self, _model_path: Any) -> None:
+            nonlocal load_count
+            load_count += 1
+            self.names = {0: "person"}
+
+        def predict(self, *_args: Any, **_kwargs: Any) -> list[Any]:
+            return []
+
+    monkeypatch.setattr(od, "YOLO", _PrewarmYOLO)
+
+    initial = od.trigger_yolo_warmup(vis, model_path=str(model_pt), device="cpu")
+    assert initial["status"] in ("warming_up", "ready")
+
+    deadline = time.monotonic() + 3.0
+    status = od.get_yolo_warmup_status(vis)
+    while status["status"] == "warming_up" and time.monotonic() < deadline:
+        time.sleep(0.02)
+        status = od.get_yolo_warmup_status(vis)
+
+    assert status["status"] == "ready"
+    assert load_count == 1
+
+    # Attaching a real camera reuses the pre-warmed model without reloading
+    _patch_abstract_od_init(monkeypatch)
+    _ = MockComponent(vis, "yolo")
+    _ = MockCamera(vis, identifier="cam_prewarm", resolution=(640, 480))
+    det = od.ObjectDetector(
+        vis,
+        {
+            CONFIG_OBJECT_DETECTOR: {
+                CONFIG_MODEL_PATH: str(model_pt),
+                CONFIG_MIN_CONFIDENCE: 0.25,
+                CONFIG_IOU: 0.7,
+                CONFIG_HALF_PRECISION: False,
+                CONFIG_DEVICE: "cpu",
+            }
+        },
+        "cam_prewarm",
+    )
+    assert load_count == 1
+    det.unload()
+    assert od.get_yolo_warmup_status(vis)["status"] == "idle"
+
+
+def test_yolo_schema_accepts_optional_concurrency_and_cpu_threads() -> None:
+    """YOLO CONFIG_SCHEMA validates inference_concurrency and cpu_threads cleanly."""
+    base = {
+        "yolo": {
+            "object_detector": {
+                "model_path": "yolov8n.pt",
+                "cameras": {"cam1": {}},
+            }
+        }
+    }
+    parsed_default = CONFIG_SCHEMA(base)["yolo"]["object_detector"]
+    assert parsed_default["inference_concurrency"] == 1
+    assert parsed_default["cpu_threads"] == "auto"
+
+    tuned = {
+        "yolo": {
+            "object_detector": {
+                "model_path": "yolov8n.pt",
+                "inference_concurrency": 3,
+                "cpu_threads": 6,
+                "cameras": {"cam1": {}},
+            }
+        }
+    }
+    parsed_tuned = CONFIG_SCHEMA(tuned)["yolo"]["object_detector"]
+    assert parsed_tuned["inference_concurrency"] == 3
+    assert parsed_tuned["cpu_threads"] == 6

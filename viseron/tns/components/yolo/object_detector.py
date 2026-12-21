@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 import importlib
 import importlib.util
 import logging
 import os
+from queue import Empty, LifoQueue
 import sys
 import threading
+import time
 from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
@@ -20,17 +23,23 @@ from tns.helpers.ultralytics_settings import set_ultralytics_settings
 
 from .const import (
     COMPONENT,
+    CONFIG_CPU_THREADS,
     CONFIG_DEVICE,
     CONFIG_HALF_PRECISION,
+    CONFIG_INFERENCE_CONCURRENCY,
     CONFIG_IOU,
     CONFIG_MIN_CONFIDENCE,
     CONFIG_MODEL_PATH,
     CONFIG_OBJECT_DETECTOR,
     DEFAULT_BUNDLED_MODEL_NAME,
+    DEFAULT_CPU_THREADS,
+    DEFAULT_INFERENCE_CONCURRENCY,
     ENV_MODELS_DIR,
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from ultralytics import YOLO as _YOLO  # noqa: F401
     from ultralytics.engine.results import Results
 
@@ -43,8 +52,51 @@ YOLO: Any = None
 
 _CPU_THREADS_LOCK = threading.Lock()
 _CPU_THREADS_CONFIGURED = False
+_LAST_CPU_THREADS: int | None = None
 _RUNTIME_INFO_LOCK = threading.Lock()
 _ACTIVE_RUNTIME_INFO: dict[int, dict[str, Any]] = {}
+_MODEL_POOL_LOCK = threading.Lock()
+_WARMUP_STATUS_KEY = "_warmup_status"
+_MODEL_POOL_KEY = "_model_pool"
+_UI_PREWARM_HOLDER = "_ui_prewarm"
+_DEFAULT_WARMUP_WIDTH = 640
+_DEFAULT_WARMUP_HEIGHT = 480
+_MAX_WARMUP_DIM = 1920
+_MIN_WARMUP_DIM = 16
+_MIN_FRAME_RES_LEN = 2
+_LATEST_WARMUP_STATUS: dict[str, Any] = {
+    "status": "idle",
+    "model_path": None,
+    "device": None,
+    "accelerator_tier": None,
+    "half_precision": False,
+    "error": None,
+    "started_at": None,
+    "ready_at": None,
+    "active_models": [],
+}
+
+RuntimeKey = tuple[str, str, str, bool]
+
+
+@dataclass
+class _SharedYoloRuntime:
+    """Shared refcounted YOLO runtime entry for one (model, tier, device, fp16) key."""
+
+    key: RuntimeKey
+    target_concurrency: int = 1
+    primary_detector: Any = None
+    slots: LifoQueue[Any] = field(default_factory=LifoQueue)
+    total_slots: int = 0
+    slot_creation_lock: threading.Lock = field(default_factory=threading.Lock)
+    slot_factory: Callable[[], Any] | None = None
+    holders: set[int | str] = field(default_factory=set)
+    status: str = "warming_up"
+    error: str | None = None
+    load_error: BaseException | None = None
+    warmup_event: threading.Event = field(default_factory=threading.Event)
+    started_at: float = field(default_factory=time.time)
+    ready_at: float | None = None
 
 
 def _probe_cuda_available() -> bool:
@@ -86,20 +138,40 @@ def _cuda_supports_fp16(torch_mod: Any) -> bool:
     return True
 
 
-def _configure_cpu_threads() -> None:
-    """Cap PyTorch CPU intra-op threads once so go2rtc and Tornado are never starved."""
-    global _CPU_THREADS_CONFIGURED  # noqa: PLW0603
+def _resolve_target_cpu_threads(cpu_threads: int | str | None) -> int:
+    """Resolve requested cpu_threads ('auto' or positive integer) into an int >= 1."""
+    if (
+        isinstance(cpu_threads, int)
+        and not isinstance(cpu_threads, bool)
+        and cpu_threads >= 1
+    ):
+        return int(cpu_threads)
+    if isinstance(cpu_threads, str):
+        cleaned = cpu_threads.strip().lower()
+        if cleaned and cleaned != "auto":
+            try:
+                parsed = int(cleaned)
+                if parsed >= 1:
+                    return parsed
+            except ValueError:
+                pass
+    return min(4, max(1, (os.cpu_count() or 4) // 2))
+
+
+def _configure_cpu_threads(cpu_threads: int | str | None = DEFAULT_CPU_THREADS) -> int:
+    """Configure PyTorch CPU intra-op threads cleanly without redundant updates."""
+    global _CPU_THREADS_CONFIGURED, _LAST_CPU_THREADS  # noqa: PLW0603
+    target_threads = _resolve_target_cpu_threads(cpu_threads)
     with _CPU_THREADS_LOCK:
-        if _CPU_THREADS_CONFIGURED:
-            return
+        if _CPU_THREADS_CONFIGURED and target_threads == _LAST_CPU_THREADS:
+            return target_threads
         try:
             import torch  # noqa: PLC0415
         except ImportError:
-            return
+            return target_threads
 
         set_num_threads = getattr(torch, "set_num_threads", None)
         if callable(set_num_threads):
-            target_threads = min(4, max(1, (os.cpu_count() or 4) // 2))
             try:
                 set_num_threads(target_threads)
                 LOGGER.debug(
@@ -109,6 +181,8 @@ def _configure_cpu_threads() -> None:
             except (RuntimeError, OSError, AttributeError) as err:
                 LOGGER.debug("Could not set PyTorch CPU thread cap: %s", err)
         _CPU_THREADS_CONFIGURED = True
+        _LAST_CPU_THREADS = target_threads
+    return target_threads
 
 
 def _candidate_model_search_dirs() -> list[str]:
@@ -195,6 +269,7 @@ def resolve_yolo_runtime_tier(
     configured_device: str | None,
     resolved_model_path: str,
     half_precision: bool = False,
+    cpu_threads: int | str | None = DEFAULT_CPU_THREADS,
 ) -> tuple[str, str, bool]:
     """Resolve 3-tier YOLO acceleration ('cuda' -> 'openvino' -> bounded 'cpu').
 
@@ -205,7 +280,7 @@ def resolve_yolo_runtime_tier(
     if explicit and explicit.lower() != "auto":
         lowered = explicit.lower()
         if lowered == "cpu":
-            _configure_cpu_threads()
+            _configure_cpu_threads(cpu_threads)
             return ("cpu", "cpu", False)
         if lowered.startswith("cuda") or lowered.isdigit():
             return ("cuda", explicit, bool(half_precision))
@@ -229,14 +304,458 @@ def resolve_yolo_runtime_tier(
         return ("openvino", "cpu", False)
 
     # Tier 3: Bounded-thread CPU fallback
-    _configure_cpu_threads()
+    _configure_cpu_threads(cpu_threads)
     return ("cpu", "cpu", False)
+
+
+def _probe_cuda_device_meta() -> tuple[int | None, str | None]:
+    """Return (device_count, device_name) when CUDA is available."""
+    try:
+        import torch  # noqa: PLC0415
+
+        cuda_mod = getattr(torch, "cuda", None)
+        if cuda_mod is None or not bool(cuda_mod.is_available()):
+            return None, None
+        count = (
+            int(cuda_mod.device_count())
+            if callable(cuda_mod.device_count)
+            else None
+        )
+        name = None
+        get_name = getattr(cuda_mod, "get_device_name", None)
+        if callable(get_name) and count:
+            try:
+                name = str(get_name(0))
+            except Exception:  # noqa: BLE001
+                name = None
+        return count, name
+    except Exception:  # noqa: BLE001
+        return None, None
+
+
+def _get_vis_yolo_store(vis: TNS | None) -> dict[str, Any]:
+    """Return per-TNS component storage dictionary defensively."""
+    if vis is None or not isinstance(getattr(vis, "data", None), dict):
+        return {}
+    comp_data = vis.data.get(COMPONENT)
+    if not isinstance(comp_data, dict):
+        comp_data = {}
+        vis.data[COMPONENT] = comp_data
+    return comp_data
+
+
+def _get_model_pool(vis: TNS | None) -> dict[RuntimeKey, _SharedYoloRuntime]:
+    """Return per-TNS shared YOLO model pool dictionary."""
+    store = _get_vis_yolo_store(vis)
+    pool = store.get(_MODEL_POOL_KEY)
+    if not isinstance(pool, dict):
+        pool = {}
+        store[_MODEL_POOL_KEY] = pool
+    return pool
+
+
+def _set_warmup_status(
+    vis: TNS | None,
+    *,
+    status: str,
+    model_path: str | None = None,
+    device: str | None = None,
+    accelerator_tier: str | None = None,
+    half_precision: bool = False,
+    error: str | None = None,
+    started_at: float | None = None,
+    ready_at: float | None = None,
+) -> None:
+    """Update cached YOLO warmup status for UI telemetry."""
+    payload = {
+        "status": status,
+        "model_path": model_path,
+        "device": device,
+        "accelerator_tier": accelerator_tier,
+        "half_precision": bool(half_precision),
+        "error": error,
+        "started_at": started_at,
+        "ready_at": ready_at,
+    }
+    store = _get_vis_yolo_store(vis)
+    if store is not None:
+        store[_WARMUP_STATUS_KEY] = dict(payload)
+    with _RUNTIME_INFO_LOCK:
+        _LATEST_WARMUP_STATUS.update(payload)
+
+
+def get_yolo_warmup_status(vis: TNS | None = None) -> dict[str, Any]:
+    """Return live YOLO warmup state ('idle' | 'warming_up' | 'ready' | 'failed')."""
+    with _MODEL_POOL_LOCK:
+        pool = _get_model_pool(vis) if vis is not None else {}
+        entries = list(pool.values())
+        active_models = [
+            {
+                "model_path": entry.key[0],
+                "accelerator_tier": entry.key[1],
+                "device": entry.key[2],
+                "half_precision": bool(entry.key[3]),
+                "status": entry.status,
+                "error": entry.error,
+                "holders": len(entry.holders),
+                "concurrency": entry.target_concurrency,
+                "ready_at": entry.ready_at,
+            }
+            for entry in entries
+        ]
+        warming_entry = next(
+            (entry for entry in entries if entry.status == "warming_up"), None
+        )
+        ready_entry = next(
+            (entry for entry in reversed(entries) if entry.status == "ready"), None
+        )
+        failed_entry = next(
+            (entry for entry in reversed(entries) if entry.status == "failed"), None
+        )
+
+        chosen = warming_entry or ready_entry or failed_entry
+        if chosen is not None:
+            return {
+                "status": chosen.status,
+                "model_path": chosen.key[0],
+                "accelerator_tier": chosen.key[1],
+                "device": chosen.key[2],
+                "half_precision": bool(chosen.key[3]),
+                "error": chosen.error,
+                "started_at": chosen.started_at,
+                "ready_at": chosen.ready_at,
+                "active_models": active_models,
+            }
+
+        store = _get_vis_yolo_store(vis)
+        cached = store.get(_WARMUP_STATUS_KEY) if vis is not None else None
+        if isinstance(cached, dict):
+            return {**cached, "active_models": active_models}
+
+    with _RUNTIME_INFO_LOCK:
+        return {**_LATEST_WARMUP_STATUS, "active_models": []}
+
+
+def _resolve_yolo_class() -> Any:
+    """Return monkeypatched YOLO class or lazily import ultralytics.YOLO."""
+    yolo_cls = YOLO
+    if yolo_cls is None:
+        try:
+            from ultralytics import YOLO as ULTRALYTICS_YOLO  # noqa: N814, PLC0415
+        except ImportError as error:
+            LOGGER.error("Optional dependency 'ultralytics' missing: %s", error)
+            raise DomainNotReady(
+                f"Optional dependency 'ultralytics' missing: {error}"
+            ) from error
+        yolo_cls = ULTRALYTICS_YOLO
+    return yolo_cls
+
+
+def _resolve_warmup_shape(frame_res: tuple[int, int] | None) -> tuple[int, int]:
+    """Return valid bounded (height, width) dummy shape for YOLO model warmup."""
+    if (
+        isinstance(frame_res, tuple)
+        and len(frame_res) >= _MIN_FRAME_RES_LEN
+        and isinstance(frame_res[0], int)
+        and isinstance(frame_res[1], int)
+        and not isinstance(frame_res[0], bool)
+        and not isinstance(frame_res[1], bool)
+        and frame_res[0] >= _MIN_WARMUP_DIM
+        and frame_res[1] >= _MIN_WARMUP_DIM
+    ):
+        width = min(int(frame_res[0]), _MAX_WARMUP_DIM)
+        height = min(int(frame_res[1]), _MAX_WARMUP_DIM)
+        return height, width
+    return _DEFAULT_WARMUP_HEIGHT, _DEFAULT_WARMUP_WIDTH
+
+
+def _warmup_yolo_detector(
+    detector: Any,
+    *,
+    conf: float,
+    iou: float,
+    quantize: int,
+    device: str,
+    frame_res: tuple[int, int] | None = None,
+) -> None:
+    """Run a single dummy inference so Ultralytics fuses layers & warms kernels once."""
+    predict_fn = getattr(detector, "predict", None)
+    if not callable(predict_fn):
+        return
+    height, width = _resolve_warmup_shape(frame_res)
+    dummy = np.zeros((height, width, 3), dtype=np.uint8)
+    started = time.monotonic()
+    try:
+        predict_fn(
+            dummy,
+            conf=conf,
+            iou=iou,
+            quantize=quantize,
+            device=device,
+            verbose=False,
+        )
+        LOGGER.info(
+            "Warmed up YOLO detector on %s (%dx%d) in %.2fs",
+            device,
+            width,
+            height,
+            time.monotonic() - started,
+        )
+    except Exception as err:  # noqa: BLE001
+        LOGGER.debug("Non-fatal YOLO warmup skip on %s: %s", device, err)
+
+
+def _acquire_shared_runtime(
+    vis: TNS | None,
+    *,
+    key: RuntimeKey,
+    holder_id: int | str,
+    requested_concurrency: int,
+    predict_conf: float,
+    predict_iou: float,
+    frame_res: tuple[int, int] | None = None,
+) -> _SharedYoloRuntime:
+    """Acquire or initialize a shared warmed YOLO runtime entry."""
+    set_ultralytics_settings()
+    yolo_cls = _resolve_yolo_class()
+    model_to_load, accelerator_tier, effective_device, use_half = key
+    quantize = 16 if use_half else 32
+    is_real_holder = holder_id != _UI_PREWARM_HOLDER
+
+    def _build_and_warmup_slot() -> Any:
+        instance = yolo_cls(model_to_load)
+        _warmup_yolo_detector(
+            instance,
+            conf=predict_conf,
+            iou=predict_iou,
+            quantize=quantize,
+            device=effective_device,
+            frame_res=frame_res,
+        )
+        return instance
+
+    while True:
+        wait_event: threading.Event | None = None
+        creator = False
+        with _MODEL_POOL_LOCK:
+            pool = _get_model_pool(vis)
+            if not is_real_holder:
+                for old_key in list(pool.keys()):
+                    if old_key != key:
+                        old_entry = pool[old_key]
+                        old_entry.holders.discard(_UI_PREWARM_HOLDER)
+                        if not old_entry.holders and old_entry.status != "warming_up":
+                            pool.pop(old_key, None)
+
+            entry = pool.get(key)
+            if entry is not None:
+                entry.target_concurrency = max(
+                    entry.target_concurrency, requested_concurrency
+                )
+                entry.holders.add(holder_id)
+                if is_real_holder:
+                    entry.holders.discard(_UI_PREWARM_HOLDER)
+                if entry.status == "ready" and entry.primary_detector is not None:
+                    _set_warmup_status(
+                        vis,
+                        status="ready",
+                        model_path=model_to_load,
+                        device=effective_device,
+                        accelerator_tier=accelerator_tier,
+                        half_precision=use_half,
+                        started_at=entry.started_at,
+                        ready_at=entry.ready_at,
+                    )
+                    return entry
+                wait_event = entry.warmup_event
+            else:
+                entry = _SharedYoloRuntime(
+                    key=key,
+                    target_concurrency=max(1, requested_concurrency),
+                    slot_factory=_build_and_warmup_slot,
+                    holders={holder_id},
+                    status="warming_up",
+                )
+                pool[key] = entry
+                creator = True
+                _set_warmup_status(
+                    vis,
+                    status="warming_up",
+                    model_path=model_to_load,
+                    device=effective_device,
+                    accelerator_tier=accelerator_tier,
+                    half_precision=use_half,
+                    started_at=entry.started_at,
+                )
+
+        if not creator and wait_event is not None:
+            wait_event.wait()
+            with _MODEL_POOL_LOCK:
+                if entry.status == "ready" and entry.primary_detector is not None:
+                    return entry
+                load_err = entry.load_error
+                entry.holders.discard(holder_id)
+                if not entry.holders:
+                    pool = _get_model_pool(vis)
+                    if pool.get(key) is entry:
+                        pool.pop(key, None)
+            if load_err is not None:
+                raise DomainNotReady from load_err
+            continue
+
+        try:
+            detector = _build_and_warmup_slot()
+        except Exception as error:  # noqa: BLE001
+            LOGGER.error("YOLO model file not loaded: %s", error)
+            with _MODEL_POOL_LOCK:
+                entry.status = "failed"
+                entry.error = str(error)
+                entry.load_error = error
+                pool = _get_model_pool(vis)
+                if pool.get(key) is entry:
+                    pool.pop(key, None)
+                _set_warmup_status(
+                    vis,
+                    status="failed",
+                    model_path=model_to_load,
+                    device=effective_device,
+                    accelerator_tier=accelerator_tier,
+                    half_precision=use_half,
+                    error=str(error),
+                    started_at=entry.started_at,
+                )
+                entry.warmup_event.set()
+            raise DomainNotReady from error
+
+        ready_ts = time.time()
+        with _MODEL_POOL_LOCK:
+            entry.primary_detector = detector
+            entry.total_slots = 1
+            entry.slots.put(detector)
+            entry.status = "ready"
+            entry.error = None
+            entry.load_error = None
+            entry.ready_at = ready_ts
+            _set_warmup_status(
+                vis,
+                status="ready",
+                model_path=model_to_load,
+                device=effective_device,
+                accelerator_tier=accelerator_tier,
+                half_precision=use_half,
+                started_at=entry.started_at,
+                ready_at=ready_ts,
+            )
+            entry.warmup_event.set()
+        return entry
+
+
+def _release_shared_runtime(
+    vis: TNS | None, entry: _SharedYoloRuntime | None, holder_id: int | str
+) -> None:
+    """Release a camera/prewarm holder from a shared YOLO runtime entry."""
+    if entry is None:
+        return
+    with _MODEL_POOL_LOCK:
+        entry.holders.discard(holder_id)
+        if not entry.holders:
+            pool = _get_model_pool(vis)
+            if pool.get(entry.key) is entry:
+                pool.pop(entry.key, None)
+            while not entry.slots.empty():
+                try:
+                    entry.slots.get_nowait()
+                except Empty:
+                    break
+            entry.primary_detector = None
+            entry.total_slots = 0
+            if not pool:
+                _set_warmup_status(vis, status="idle")
+
+
+def trigger_yolo_warmup(
+    vis: TNS | None,
+    *,
+    model_path: str | None = None,
+    device: str | None = None,
+    half_precision: bool = False,
+    inference_concurrency: int = DEFAULT_INFERENCE_CONCURRENCY,
+    cpu_threads: int | str = DEFAULT_CPU_THREADS,
+) -> dict[str, Any]:
+    """Start non-blocking background YOLO model load + warmup for Settings UI."""
+    resolved_model_path = resolve_yolo_model_path(model_path)
+    accelerator_tier, effective_device, use_half = resolve_yolo_runtime_tier(
+        device,
+        resolved_model_path,
+        half_precision=bool(half_precision),
+        cpu_threads=cpu_threads,
+    )
+    model_to_load = resolved_model_path
+    if accelerator_tier == "openvino":
+        ov_dir = _find_openvino_model_dir(resolved_model_path)
+        if ov_dir:
+            model_to_load = ov_dir
+
+    key: RuntimeKey = (model_to_load, accelerator_tier, effective_device, use_half)
+    with _MODEL_POOL_LOCK:
+        pool = _get_model_pool(vis)
+        existing = pool.get(key)
+        if existing is not None:
+            if existing.status == "ready":
+                _set_warmup_status(
+                    vis,
+                    status="ready",
+                    model_path=model_to_load,
+                    device=effective_device,
+                    accelerator_tier=accelerator_tier,
+                    half_precision=use_half,
+                    started_at=existing.started_at,
+                    ready_at=existing.ready_at,
+                )
+                return get_yolo_warmup_status(vis)
+            if existing.status == "warming_up":
+                return get_yolo_warmup_status(vis)
+
+        _set_warmup_status(
+            vis,
+            status="warming_up",
+            model_path=model_to_load,
+            device=effective_device,
+            accelerator_tier=accelerator_tier,
+            half_precision=use_half,
+            started_at=time.time(),
+        )
+
+    def _run_background_warmup() -> None:
+        try:
+            _acquire_shared_runtime(
+                vis,
+                key=key,
+                holder_id=_UI_PREWARM_HOLDER,
+                requested_concurrency=max(1, int(inference_concurrency)),
+                predict_conf=0.25,
+                predict_iou=0.7,
+                frame_res=(_DEFAULT_WARMUP_WIDTH, _DEFAULT_WARMUP_HEIGHT),
+            )
+        except Exception as err:  # noqa: BLE001
+            LOGGER.warning("Background YOLO warmup failed: %s", err)
+
+    thread = threading.Thread(
+        target=_run_background_warmup,
+        name="yolo_warmup",
+        daemon=True,
+    )
+    thread.start()
+    return get_yolo_warmup_status(vis)
 
 
 def get_yolo_accelerator_info() -> dict[str, Any]:
     """Return active and host-detected YOLO AI accelerator telemetry."""
     cuda_available = _probe_cuda_available()
     openvino_available = _probe_openvino_available()
+    cuda_count, cuda_name = (
+        _probe_cuda_device_meta() if cuda_available else (None, None)
+    )
 
     with _RUNTIME_INFO_LOCK:
         active = (
@@ -244,6 +763,15 @@ def get_yolo_accelerator_info() -> dict[str, Any]:
             if _ACTIVE_RUNTIME_INFO
             else None
         )
+        warmup_status = dict(_LATEST_WARMUP_STATUS)
+
+    base_meta = {
+        "cuda_available": cuda_available,
+        "openvino_available": openvino_available,
+        "cuda_device_count": cuda_count,
+        "cuda_device_name": cuda_name,
+        "warmup_status": warmup_status.get("status", "idle"),
+    }
 
     if active is not None:
         return {
@@ -251,8 +779,11 @@ def get_yolo_accelerator_info() -> dict[str, Any]:
             "device": active["effective_device"],
             "half_precision": bool(active["use_half"]),
             "model_path": active["model_path"],
-            "cuda_available": cuda_available,
-            "openvino_available": openvino_available,
+            "inference_concurrency": active.get(
+                "inference_concurrency", DEFAULT_INFERENCE_CONCURRENCY
+            ),
+            "cpu_threads": active.get("cpu_threads", DEFAULT_CPU_THREADS),
+            **base_meta,
         }
 
     if cuda_available:
@@ -270,8 +801,9 @@ def get_yolo_accelerator_info() -> dict[str, Any]:
         "device": detected_device,
         "half_precision": detected_tier == "cuda",
         "model_path": None,
-        "cuda_available": cuda_available,
-        "openvino_available": openvino_available,
+        "inference_concurrency": DEFAULT_INFERENCE_CONCURRENCY,
+        "cpu_threads": DEFAULT_CPU_THREADS,
+        **base_meta,
     }
 
 
@@ -280,6 +812,32 @@ def setup(vis: TNS, config: dict[str, Any], identifier: str) -> bool:
     ObjectDetector(vis, config, identifier)
 
     return True
+
+
+def unload(vis: TNS) -> None:
+    """Unload all shared YOLO runtime pool entries for the component/domain."""
+    with _MODEL_POOL_LOCK:
+        pool = _get_model_pool(vis)
+        released_ids: set[int] = set()
+        for entry in pool.values():
+            for holder in entry.holders:
+                if isinstance(holder, int):
+                    released_ids.add(holder)
+            entry.holders.clear()
+            while not entry.slots.empty():
+                try:
+                    entry.slots.get_nowait()
+                except Empty:
+                    break
+            entry.primary_detector = None
+            entry.total_slots = 0
+        pool.clear()
+        _set_warmup_status(vis, status="idle")
+
+    if released_ids:
+        with _RUNTIME_INFO_LOCK:
+            for obj_id in released_ids:
+                _ACTIVE_RUNTIME_INFO.pop(obj_id, None)
 
 
 class ObjectDetector(AbstractObjectDetector):
@@ -292,18 +850,16 @@ class ObjectDetector(AbstractObjectDetector):
             vis, COMPONENT, config[CONFIG_OBJECT_DETECTOR], camera_identifier
         )
 
-        set_ultralytics_settings()
-
-        yolo_cls = YOLO
-        if yolo_cls is None:
-            try:
-                from ultralytics import YOLO as ULTRALYTICS_YOLO  # noqa: N814, PLC0415
-            except ImportError as error:
-                LOGGER.error("Optional dependency 'ultralytics' missing: %s", error)
-                raise DomainNotReady(
-                    f"Optional dependency 'ultralytics' missing: {error}"
-                ) from error
-            yolo_cls = ULTRALYTICS_YOLO
+        raw_concurrency = self._config.get(
+            CONFIG_INFERENCE_CONCURRENCY, DEFAULT_INFERENCE_CONCURRENCY
+        )
+        inference_concurrency = (
+            max(1, int(raw_concurrency))
+            if isinstance(raw_concurrency, (int, float))
+            and not isinstance(raw_concurrency, bool)
+            else DEFAULT_INFERENCE_CONCURRENCY
+        )
+        raw_cpu_threads = self._config.get(CONFIG_CPU_THREADS, DEFAULT_CPU_THREADS)
 
         resolved_model_path = resolve_yolo_model_path(
             self._config.get(CONFIG_MODEL_PATH)
@@ -312,10 +868,13 @@ class ObjectDetector(AbstractObjectDetector):
             self._config.get(CONFIG_DEVICE),
             resolved_model_path,
             half_precision=bool(self._config.get(CONFIG_HALF_PRECISION, False)),
+            cpu_threads=raw_cpu_threads,
         )
         self._accelerator_tier = accelerator_tier
         self._effective_device = effective_device
         self._use_half = use_half
+        self._inference_concurrency = inference_concurrency
+        self._cpu_threads = raw_cpu_threads
 
         model_to_load = resolved_model_path
         if accelerator_tier == "openvino":
@@ -323,11 +882,23 @@ class ObjectDetector(AbstractObjectDetector):
             if ov_dir:
                 model_to_load = ov_dir
 
-        try:
-            self._detector = yolo_cls(model_to_load)
-        except Exception as error:
-            LOGGER.error("YOLO model file not loaded: %s", error)
-            raise DomainNotReady from error
+        runtime_key: RuntimeKey = (
+            model_to_load,
+            accelerator_tier,
+            effective_device,
+            use_half,
+        )
+        frame_res = getattr(self._camera, "resolution", None)
+        self._runtime_entry: _SharedYoloRuntime | None = _acquire_shared_runtime(
+            self._vis,
+            key=runtime_key,
+            holder_id=id(self),
+            requested_concurrency=inference_concurrency,
+            predict_conf=self._config[CONFIG_MIN_CONFIDENCE],
+            predict_iou=self._config[CONFIG_IOU],
+            frame_res=frame_res if isinstance(frame_res, tuple) else None,
+        )
+        self._detector = self._runtime_entry.primary_detector
 
         with _RUNTIME_INFO_LOCK:
             _ACTIVE_RUNTIME_INFO[id(self)] = {
@@ -335,14 +906,17 @@ class ObjectDetector(AbstractObjectDetector):
                 "effective_device": effective_device,
                 "use_half": use_half,
                 "model_path": model_to_load,
+                "inference_concurrency": inference_concurrency,
+                "cpu_threads": raw_cpu_threads,
             }
 
         LOGGER.info(
-            "Loaded YOLO model: %s (tier=%s, device=%s, fp16=%s)",
+            "Loaded YOLO model: %s (tier=%s, device=%s, fp16=%s, concurrency=%d)",
             model_to_load,
             accelerator_tier,
             effective_device,
             use_half,
+            inference_concurrency,
         )
         LOGGER.info(f"Labels: {self._detector.names}")
 
@@ -380,10 +954,10 @@ class ObjectDetector(AbstractObjectDetector):
                 )
         return objects
 
-    def return_objects(self, frame: np.ndarray) -> list[DetectedObject]:
-        """Perform object detection."""
+    def _run_predict(self, detector: Any, frame: np.ndarray) -> list[DetectedObject]:
+        """Run YOLO prediction on one detector slot and postprocess results."""
         try:
-            results = self._detector.predict(
+            results = detector.predict(
                 frame,
                 conf=self._config[CONFIG_MIN_CONFIDENCE],
                 iou=self._config[CONFIG_IOU],
@@ -395,13 +969,55 @@ class ObjectDetector(AbstractObjectDetector):
             LOGGER.error(f"Error calling yolo prediction check yolo config: {error}")
             return []
 
-        # predict() is typed as returning an iterator/list of Results or Tensor, but
-        # with stream=False (default) and a non-embedding model it is a list[Results].
         return self.postprocess(cast("list[Results]", results))
+
+    def return_objects(self, frame: np.ndarray) -> list[DetectedObject] | None:
+        """Perform object detection."""
+        entry = getattr(self, "_runtime_entry", None)
+        if entry is None or self._detector is not entry.primary_detector:
+            return self._run_predict(self._detector, frame)
+
+        slot: Any = None
+        try:
+            slot = entry.slots.get_nowait()
+        except Empty:
+            with entry.slot_creation_lock:
+                if (
+                    entry.total_slots < entry.target_concurrency
+                    and entry.slot_factory is not None
+                ):
+                    try:
+                        slot = entry.slot_factory()
+                        entry.total_slots += 1
+                    except Exception:  # noqa: BLE001
+                        slot = None
+            if slot is None:
+                deadline = getattr(self, "_active_frame_deadline", None)
+                if deadline is not None:
+                    remaining = max(0.05, deadline - time.time())
+                    try:
+                        slot = entry.slots.get(timeout=remaining)
+                    except Empty:
+                        LOGGER.debug(
+                            "Skipped YOLO inference for %s: slot busy past "
+                            "max_frame_age",
+                            self._camera_identifier,
+                        )
+                        return None
+                else:
+                    slot = entry.slots.get()
+
+        try:
+            return self._run_predict(slot, frame)
+        finally:
+            entry.slots.put(slot)
 
     def unload(self) -> None:
         """Unload the object detector."""
         with _RUNTIME_INFO_LOCK:
             _ACTIVE_RUNTIME_INFO.pop(id(self), None)
         super().unload()
-        del self._detector
+        entry = getattr(self, "_runtime_entry", None)
+        self._runtime_entry = None
+        self._detector = None
+        _release_shared_runtime(getattr(self, "_vis", None), entry, id(self))

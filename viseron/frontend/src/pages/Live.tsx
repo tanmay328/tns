@@ -78,6 +78,7 @@ import { useAuthContext } from "context/AuthContext";
 import { useFullscreen } from "context/FullscreenContext";
 import { useHasCamerasConfigured } from "hooks/UseHasCamerasConfigured";
 import { useTitle } from "hooks/UseTitle";
+import { useToast } from "hooks/UseToast";
 import { useCameras, useRetryCamera } from "lib/api/cameras";
 import { BASE_PATH } from "lib/api/client";
 import { objHasValues, removeURLParameter } from "lib/helpers";
@@ -1090,7 +1091,7 @@ const STREAM_QUALITY_PRESETS: ReadonlyArray<{
     value: "main",
     label: "HD",
     tooltip:
-      "Main Stream (HD): Full resolution on all tiles — available in 1–4 view or fullscreen",
+      "Main Stream (HD): Full resolution on all tiles — may cause heavy load with more than 4 channels",
   },
   {
     value: "sub",
@@ -1113,6 +1114,7 @@ function Live() {
       })),
     );
   const { isFullscreen } = useFullscreen();
+  const toast = useToast();
   const cameras = useCameras({});
   const hasCamerasConfigured = useHasCamerasConfigured();
   const sourceFilter = useSourceFilterStore((state) => state.sourceFilter);
@@ -1137,12 +1139,20 @@ function Live() {
       ? Math.min(toolbarSlotCount, toolbarVisibleCount)
       : toolbarVisibleCount) > 4;
 
-  // HD is not usable on 8–64 grids; snap back to AUTO so tiles stay on SD.
+  const warnHeavyHdLoad = useCallback(() => {
+    toast.warning(
+      "Heavy load: HD main stream on more than 4 channels may strain the browser and NVR.",
+      { toastId: "live-hd-heavy-load" },
+    );
+  }, [toast]);
+
+  // Keep HD when switching into 8–64 grids, but warn about heavy load.
   useEffect(() => {
     if (multiGridActive && globalStreamQuality === "main") {
-      setGlobalStreamQuality("auto");
+      warnHeavyHdLoad();
     }
-  }, [multiGridActive, globalStreamQuality, setGlobalStreamQuality]);
+  }, [multiGridActive, globalStreamQuality, warnHeavyHdLoad]);
+
   const containerRef = useRef<HTMLDivElement>(null);
   const [cameraDialogOpen, setCameraDialogOpen] = useState(false);
   const [gridLayoutDialogOpen, setGridLayoutDialogOpen] = useState(false);
@@ -1293,31 +1303,26 @@ function Live() {
                   _event,
                   nextQuality: LiveStreamQualityMode | null,
                 ) => {
-                  if (nextQuality !== null) {
-                    setGlobalStreamQuality(nextQuality);
+                  if (nextQuality === null) {
+                    return;
                   }
+                  if (nextQuality === "main" && multiGridActive) {
+                    warnHeavyHdLoad();
+                  }
+                  setGlobalStreamQuality(nextQuality);
                 }}
                 aria-label="Live stream quality mode"
               >
-                {STREAM_QUALITY_PRESETS.map((preset) => {
-                  const hdDisabled =
-                    preset.value === "main" && multiGridActive;
-                  return (
-                    <ToggleButton
-                      key={preset.value}
-                      value={preset.value}
-                      disabled={hdDisabled}
-                      title={
-                        hdDisabled
-                          ? "HD available in 1–4 view or fullscreen"
-                          : preset.tooltip
-                      }
-                      sx={{ px: 1, py: 0.25, fontSize: "0.75rem" }}
-                    >
-                      {preset.label}
-                    </ToggleButton>
-                  );
-                })}
+                {STREAM_QUALITY_PRESETS.map((preset) => (
+                  <ToggleButton
+                    key={preset.value}
+                    value={preset.value}
+                    title={preset.tooltip}
+                    sx={{ px: 1, py: 0.25, fontSize: "0.75rem" }}
+                  >
+                    {preset.label}
+                  </ToggleButton>
+                ))}
               </ToggleButtonGroup>
             </Stack>
 

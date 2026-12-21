@@ -25,7 +25,7 @@ from tns.components.go2rtc.const import (
     ENV_GO2RTC_BIN,
     GO2RTC_API_URL,
 )
-from tns.const import TNS_SIGNAL_SHUTDOWN
+from tns.const import TNS_SIGNAL_LAST_WRITE
 from tns.exceptions import ComponentNotReady, DataStreamNotLoaded
 from tns.helpers.config_validation import validate_config
 
@@ -198,7 +198,7 @@ def test_setup_writes_config_spawns_process_waits_ready_and_registers_shutdown(
         popen_args, popen_kwargs = mock_popen.call_args
         assert popen_args[0] == [str(fake_bin), "--config", str(config_path)]
         assert popen_kwargs["name"] == "tns_go2rtc"
-        assert popen_kwargs["stage"] == TNS_SIGNAL_SHUTDOWN
+        assert popen_kwargs["stage"] == TNS_SIGNAL_LAST_WRITE
         assert popen_kwargs["stderr"] == sp.STDOUT
         assert popen_kwargs["stdout"].name == str(log_path)
         create_no_window = getattr(sp, "CREATE_NO_WINDOW", None)
@@ -208,7 +208,7 @@ def test_setup_writes_config_spawns_process_waits_ready_and_registers_shutdown(
         assert mock_get.call_count == 2
         mock_get.assert_called_with(f"{GO2RTC_API_URL}/api/streams", timeout=1)
         vis.register_signal_handler.assert_called_once_with(
-            TNS_SIGNAL_SHUTDOWN, go2rtc.stop
+            TNS_SIGNAL_LAST_WRITE, go2rtc.stop
         )
 
         # Calling start() again while process is running is a no-op

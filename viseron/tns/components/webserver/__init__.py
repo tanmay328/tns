@@ -442,7 +442,7 @@ class Webserver(threading.Thread):
             if self._cleanup_task and not self._cleanup_task.done():
                 self._cleanup_task.cancel()
 
-            for connection in self._vis.data[WEBSOCKET_CONNECTIONS]:
+            for connection in list(self._vis.data.get(WEBSOCKET_CONNECTIONS, [])):
                 LOGGER.debug("Closing websocket connection, %s", connection)
                 await connection.force_close()
 
@@ -458,6 +458,13 @@ class Webserver(threading.Thread):
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            try:
+                await asyncio.wait_for(
+                    self._asyncio_ioloop.shutdown_default_executor(),
+                    timeout=2.0,
+                )
+            except (TimeoutError, RuntimeError):
+                LOGGER.debug("Timed out shutting down asyncio default executor")
             LOGGER.debug("Stopping IOloop")
             self._asyncio_ioloop.stop()
             self._ioloop.stop()

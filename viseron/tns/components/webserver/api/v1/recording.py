@@ -15,6 +15,14 @@ import voluptuous as vol
 from tns.components.storage.const import TIER_SUBCATEGORY_SEGMENTS
 from tns.components.webserver.api.handlers import BaseAPIHandler
 from tns.components.webserver.auth import Role
+from tns.components.yolo.const import (
+    DEFAULT_CPU_THREADS,
+    DEFAULT_INFERENCE_CONCURRENCY,
+)
+from tns.components.yolo.object_detector import (
+    get_yolo_warmup_status,
+    trigger_yolo_warmup,
+)
 from tns.const import CONFIG_PATH
 from tns.helpers.filesystem_browser import (
     browse_directory,
@@ -107,19 +115,32 @@ _COMMON_PROFILE_FIELDS = {
     vol.Optional("save_thumbnail"): vol.Maybe(bool),
     vol.Optional("motion_detector"): dict,
     vol.Optional("yolo"): dict,
+    vol.Optional("analytics"): dict,
     vol.Optional("schedule"): dict,
 }
+
+COMPUTE_SETTINGS_SCHEMA = vol.Schema(
+    {
+        vol.Optional("apply_recommended"): bool,
+        vol.Optional("prefs"): dict,
+        vol.Optional("global_ai_device"): vol.Maybe(str),
+        vol.Optional("ffmpeg_hwaccel"): vol.Maybe(str),
+        vol.Optional("components"): dict,
+    }
+)
 
 RECORDING_SETTINGS_SCHEMA = vol.Schema(
     {
         **_COMMON_PROFILE_FIELDS,
         vol.Optional("apply_to_all_cameras"): bool,
+        vol.Optional("preserve_camera_analytics"): bool,
         vol.Optional("storage"): dict,
         vol.Optional("recorder_path"): str,
         vol.Optional("snapshots_path"): str,
         vol.Optional("sync_snapshots_path"): bool,
         vol.Optional("snapshots_same_as_recorder"): bool,
         vol.Optional("playback"): PLAYBACK_SETTINGS_SCHEMA,
+        vol.Optional("compute"): COMPUTE_SETTINGS_SCHEMA,
     }
 )
 
@@ -143,6 +164,13 @@ CAMERA_RECORDING_SCHEMA = vol.Schema(
     {
         **_COMMON_PROFILE_FIELDS,
         vol.Optional("reset_to_defaults"): bool,
+    }
+)
+
+YOLO_WARMUP_SCHEMA = vol.Schema(
+    {
+        vol.Optional("model_path"): vol.Maybe(str),
+        vol.Optional("device"): vol.Maybe(str),
     }
 )
 
@@ -258,6 +286,19 @@ class RecordingAPIHandler(BaseAPIHandler):
             "method": "put_playback_endpoint",
             "requires_role": [Role.ADMIN],
             "json_body_schema": PLAYBACK_SETTINGS_SCHEMA,
+        },
+        {
+            "path_pattern": r"/recording/yolo/warmup",
+            "supported_methods": ["POST"],
+            "method": "post_yolo_warmup_endpoint",
+            "requires_role": [Role.ADMIN],
+            "json_body_schema": YOLO_WARMUP_SCHEMA,
+        },
+        {
+            "path_pattern": r"/recording/yolo/status",
+            "supported_methods": ["GET"],
+            "method": "get_yolo_status_endpoint",
+            "requires_role": [Role.ADMIN],
         },
     ]
 
@@ -632,3 +673,50 @@ class RecordingAPIHandler(BaseAPIHandler):
                 "restart_required": False,
             }
         )
+
+    def _start_yolo_warmup(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Resolve configured model/device defaults and trigger background YOLO warmup."""
+        settings = get_recording_settings(self._vis, CONFIG_PATH)
+        yolo_cfg = settings.get("yolo") or {}
+        raw_model = payload.get("model_path")
+        model_path = (
+            raw_model.strip()
+            if isinstance(raw_model, str) and raw_model.strip()
+            else yolo_cfg.get("model_path")
+        )
+        raw_device = payload.get("device")
+        device = (
+            raw_device.strip()
+            if isinstance(raw_device, str) and raw_device.strip()
+            else yolo_cfg.get("device")
+        )
+        if not device:
+            compute_prefs = (settings.get("compute") or {}).get("prefs") or {}
+            yolo_pref = (compute_prefs.get("components") or {}).get("yolo") or {}
+            pref_dev = yolo_pref.get("device")
+            if isinstance(pref_dev, str) and pref_dev.strip() and pref_dev != "inherit":
+                device = pref_dev.strip()
+            elif isinstance(compute_prefs.get("global_ai_device"), str):
+                device = compute_prefs["global_ai_device"].strip() or None
+
+        return trigger_yolo_warmup(
+            self._vis,
+            model_path=model_path,
+            device=device,
+            inference_concurrency=int(
+                yolo_cfg.get("inference_concurrency") or DEFAULT_INFERENCE_CONCURRENCY
+            ),
+            cpu_threads=yolo_cfg.get("cpu_threads") or DEFAULT_CPU_THREADS,
+        )
+
+    async def post_yolo_warmup_endpoint(self) -> None:
+        """Start background YOLO warmup immediately when YOLO is enabled in Settings."""
+        status_payload = await self.run_in_executor(
+            self._start_yolo_warmup, self.json_body
+        )
+        await self.response_success(response=status_payload)
+
+    async def get_yolo_status_endpoint(self) -> None:
+        """Return live YOLO model warmup and active pool state."""
+        status_payload = await self.run_in_executor(get_yolo_warmup_status, self._vis)
+        await self.response_success(response=status_payload)

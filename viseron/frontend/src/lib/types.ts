@@ -185,9 +185,13 @@ export interface Recording {
   end_time: string;
   end_timestamp: number;
   trigger_type: string;
+  initial_trigger_type?: string | null;
+  trigger_direction?: "in" | "out" | "both" | null;
   trigger_id: number | null;
   thumbnail_path: string;
   hls_url: string;
+  /** Direct MP4 event clip when available — preferred over HLS segments. */
+  video_url?: string | null;
 }
 
 export interface RecordingsAll {
@@ -245,6 +249,11 @@ export interface DeleteAllRecordingsResponse {
   deleted_recordings: number;
   deleted_segments: number;
   deleted_files_on_disk: number;
+  deleted_snapshots?: number;
+  deleted_motion?: number;
+  deleted_objects?: number;
+  deleted_post_processor_results?: number;
+  wiped_leftover_files?: number;
 }
 
 export type CameraSourceType = "camera" | "nvr";

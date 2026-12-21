@@ -1026,3 +1026,60 @@ class TestRecordingAPI(TestAppBaseAuth):
             assert off_data["motion_detector"]["engine"] == "none"
             assert off_data["yolo"]["enabled"] is True
             assert off_data["yolo"]["scan_on_motion_only"] is False
+
+            # Preserve optional inference_concurrency & cpu_threads tuning knobs
+            tuned_resp = self.fetch_with_auth(
+                "/api/v1/recording/settings",
+                method="PUT",
+                body=json.dumps(
+                    {
+                        "yolo": {
+                            "enabled": True,
+                            "inference_concurrency": 2,
+                            "cpu_threads": 6,
+                        }
+                    }
+                ),
+            )
+            assert tuned_resp.code == HTTPStatus.OK
+            tuned_data = json.loads(tuned_resp.body)["settings"]
+            assert tuned_data["yolo"]["inference_concurrency"] == 2
+            assert tuned_data["yolo"]["cpu_threads"] == 6
+
+            with patch(
+                "tns.components.webserver.api.v1.recording.trigger_yolo_warmup",
+                return_value={
+                    "status": "warming_up",
+                    "model_path": "yolov8n.pt",
+                    "device": "cpu",
+                    "accelerator_tier": "cpu",
+                    "half_precision": False,
+                    "error": None,
+                    "active_models": [],
+                },
+            ) as mock_warmup, patch(
+                "tns.components.webserver.api.v1.recording.get_yolo_warmup_status",
+                return_value={
+                    "status": "ready",
+                    "model_path": "yolov8n.pt",
+                    "device": "cpu",
+                    "accelerator_tier": "cpu",
+                    "half_precision": False,
+                    "error": None,
+                    "active_models": [],
+                },
+            ):
+                warmup_resp = self.fetch_with_auth(
+                    "/api/v1/recording/yolo/warmup",
+                    method="POST",
+                    body=json.dumps({"model_path": "yolov8n.pt"}),
+                )
+                assert warmup_resp.code == HTTPStatus.OK
+                assert json.loads(warmup_resp.body)["status"] == "warming_up"
+                assert mock_warmup.call_count == 1
+                assert mock_warmup.call_args.kwargs["inference_concurrency"] == 2
+                assert mock_warmup.call_args.kwargs["cpu_threads"] == 6
+
+                status_resp = self.fetch_with_auth("/api/v1/recording/yolo/status")
+                assert status_resp.code == HTTPStatus.OK
+                assert json.loads(status_resp.body)["status"] == "ready"

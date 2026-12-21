@@ -445,3 +445,32 @@ class TestStop:
         stream.stop()
         stream.join()
         assert not stream._data_consumer.is_alive()
+
+    def test_callback_pool_threads_have_no_stage_and_drain_on_join(self) -> None:
+        """Pool threads skip stage joins and exit cleanly on join."""
+        stream = DataStream(object())
+        observed_stage: list[Any] = []
+        done = threading.Event()
+
+        def _cb(_data: Any) -> None:
+            observed_stage.append(
+                getattr(threading.current_thread(), "__stage__", "missing")
+            )
+            done.set()
+
+        sub_id = stream.subscribe_data("topic/pool_stage", _cb)
+        try:
+            stream.publish_data("topic/pool_stage", data=1)
+            assert done.wait(timeout=5)
+            assert observed_stage == [None]
+        finally:
+            stream.unsubscribe_data("topic/pool_stage", sub_id)
+            stream.stop()
+            stream.join()
+
+        pool_threads = [
+            t
+            for t in threading.enumerate()
+            if t.name.startswith("data_stream_callback") and t.is_alive()
+        ]
+        assert pool_threads == []

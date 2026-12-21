@@ -262,8 +262,12 @@ describe("SurveillanceGridMatrix & Live Grid Layout", () => {
   });
 
   test("defaults to AUTO stream mode: HD main in <=4 grid, SD __sub in 8-64 grid, HD on fullscreen, and manual HD/SD override", async () => {
-    useCameraStore.getState().setSelectedCameras(["camera1", "camera2"]);
-    useCameraStore.getState().setSelectionOrder(["camera1", "camera2"]);
+    const cameras = createMockCameras(8);
+    server.use(http.get("/api/v1/cameras", () => HttpResponse.json(cameras)));
+
+    const cameraIds = Object.keys(cameras);
+    useCameraStore.getState().setSelectedCameras(cameraIds);
+    useCameraStore.getState().setSelectionOrder(cameraIds);
 
     renderWithContext(<Live />, {
       auth: { enabled: true, onboarding_complete: true },
@@ -330,12 +334,29 @@ describe("SurveillanceGridMatrix & Live Grid Layout", () => {
       "/live?src=camera1__sub",
     );
 
-    // Manual HD override forces Main stream even in 16-grid
-    fireEvent.click(within(streamGroup).getByRole("button", { name: "HD" }));
+    // Manual HD override is enabled in 16-grid, forces Main stream, and warns
+    const hdButton = within(streamGroup).getByRole("button", { name: "HD" });
+    expect(hdButton).toBeEnabled();
+    fireEvent.click(hdButton);
+    expect(
+      await screen.findByText(
+        /Heavy load: HD main stream on more than 4 channels/i,
+      ),
+    ).toBeInTheDocument();
     videoStreams = document.querySelectorAll("video-stream");
     expect((videoStreams[0] as HTMLElement & { src: string }).src).toBe(
       "/live?src=camera1",
     );
+
+    // HD stays enabled across larger grid presets
+    for (const layout of ["8", "32", "48", "64"] as const) {
+      fireEvent.click(
+        within(presetGroup).getByRole("button", { name: layout }),
+      );
+      expect(
+        within(streamGroup).getByRole("button", { name: "HD" }),
+      ).toBeEnabled();
+    }
 
     // Manual SD override forces Substream even in 4-grid
     fireEvent.click(within(presetGroup).getByRole("button", { name: "4" }));

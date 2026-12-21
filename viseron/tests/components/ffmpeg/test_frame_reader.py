@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import pickle
 import queue
+import threading
 from contextlib import ExitStack
 from unittest.mock import MagicMock, patch
 
@@ -18,6 +19,7 @@ from tns.components.ffmpeg.frame_reader import (
     FrameReaderConfig,
     frame_reader_logger_name,
     run_frame_reader,
+    run_frame_reader_thread,
 )
 
 
@@ -198,3 +200,35 @@ def test_restart_delay_resets_after_a_frame() -> None:
         10,
         DEFAULT_RESTART_DELAY,
     ]
+
+
+def test_stop_event_exits_cleanly_without_error_logs(caplog) -> None:
+    """Setting stop_event exits before logging spurious frame/exit errors."""
+    capture_frames = threading.Event()
+    capture_frames.set()
+    decode_error = threading.Event()
+    stop_event = threading.Event()
+    frame_queue: queue.Queue[bytes] = queue.Queue(maxsize=2)
+
+    with (
+        patch("tns.components.ffmpeg.frame_reader.FFmpegPipe") as ffmpeg_pipe,
+        caplog.at_level(logging.ERROR),
+    ):
+
+        def _read_and_stop(_size: int) -> None:
+            stop_event.set()
+
+        ffmpeg_pipe.return_value.read.side_effect = _read_and_stop
+        ffmpeg_pipe.return_value.poll.return_value = 1
+        run_frame_reader_thread(
+            _config(),
+            frame_queue,
+            capture_frames,
+            decode_error,
+            stop_event=stop_event,
+        )
+
+    assert not decode_error.is_set()
+    assert "Did not receive a frame" not in caplog.text
+    assert "Frame reader process has exited" not in caplog.text
+    ffmpeg_pipe.return_value.close.assert_called_once()

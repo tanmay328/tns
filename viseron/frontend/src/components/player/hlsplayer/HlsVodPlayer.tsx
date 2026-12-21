@@ -23,43 +23,129 @@ export type PlayableRecording = {
   id: string | number;
   hls_url: string;
   thumbnail_path: string;
+  /** Direct MP4 when event-clip remux finished — avoids broken HLS timelines. */
+  video_url?: string | null;
 };
 
 const useLoadSourceOnPlay = (
   hlsRef: React.MutableRefObject<Hls | null>,
   hlsClientIdRef: React.MutableRefObject<string>,
   videoRef: React.RefObject<HTMLVideoElement | null>,
-  camera: types.Camera | types.FailedCamera,
+  wantPlayRef: React.MutableRefObject<boolean>,
   recording: PlayableRecording | null,
   autoPlay: boolean,
 ) => {
   const [playPressed, setPlayPressed] = useState(false);
+  const recordingId = recording?.id ?? null;
+  const hlsUrl = recording?.hls_url ?? null;
+  const directMp4 = recording?.video_url?.trim() || null;
 
   useEffect(() => {
-    if (!recording) {
+    if (!hlsUrl && !directMp4) {
       return () => {};
     }
     const video = videoRef.current;
     if (!video) return () => {};
 
-    const handlePlay = () => {
-      if (!hlsRef.current) {
+    let usingDirectMp4 = Boolean(directMp4);
+    let fellBackToHls = false;
+    let hlsSourceLoaded = false;
+
+    const ensureHlsAttachedAndLoaded = () => {
+      if (!hlsRef.current || !hlsUrl) {
         return;
       }
-      hlsClientIdRef.current = uuidv4();
-      hlsRef.current.loadSource(recording.hls_url);
-      setPlayPressed(true);
+      if (hlsRef.current.media !== video) {
+        hlsRef.current.attachMedia(video);
+      }
+      if (!hlsSourceLoaded) {
+        hlsSourceLoaded = true;
+        hlsClientIdRef.current = uuidv4();
+        hlsRef.current.loadSource(hlsUrl);
+      }
     };
 
-    if (autoPlay) {
-      handlePlay();
-      video.play().catch(() => {});
-      return () => {};
+    const resumeIfWanted = () => {
+      if (wantPlayRef.current && video.paused && !video.ended) {
+        video.play()?.catch(() => {});
+      }
+    };
+
+    const handleDirectMp4Error = () => {
+      if (!usingDirectMp4 || fellBackToHls || !hlsUrl) {
+        return;
+      }
+      fellBackToHls = true;
+      usingDirectMp4 = false;
+      video.removeAttribute("src");
+      video.load?.();
+      ensureHlsAttachedAndLoaded();
+      setPlayPressed(true);
+      resumeIfWanted();
+    };
+
+    const handlePlay = () => {
+      wantPlayRef.current = true;
+      setPlayPressed(true);
+      if (!usingDirectMp4 || fellBackToHls) {
+        ensureHlsAttachedAndLoaded();
+      }
+    };
+
+    if (usingDirectMp4 && directMp4) {
+      // Detach HLS before assigning native MP4 so clicking Play never swaps
+      // src or detaches MediaSource mid-play() and aborts the 1st click.
+      if (hlsRef.current?.media) {
+        try {
+          hlsRef.current.detachMedia();
+        } catch {
+          /* ignore */
+        }
+      }
+      if (video.getAttribute("src") !== directMp4) {
+        video.src = directMp4;
+      }
+    } else if (hlsRef.current && hlsRef.current.media !== video) {
+      // Attach HLS MediaSource ahead of the 1st click so play() is not aborted.
+      hlsRef.current.attachMedia(video);
     }
 
-    video.addEventListener("play", handlePlay, { once: true });
-    return () => video.removeEventListener("play", handlePlay);
-  }, [hlsRef, hlsClientIdRef, videoRef, camera, recording, autoPlay]);
+    video.addEventListener("error", handleDirectMp4Error);
+    video.addEventListener("canplay", resumeIfWanted);
+    video.addEventListener("loadeddata", resumeIfWanted);
+    const hlsInstance = hlsRef.current;
+    hlsInstance?.on(Hls.Events.MANIFEST_PARSED, resumeIfWanted);
+
+    if (autoPlay) {
+      wantPlayRef.current = true;
+      handlePlay();
+      video.play()?.catch(() => {});
+      return () => {
+        video.removeEventListener("error", handleDirectMp4Error);
+        video.removeEventListener("canplay", resumeIfWanted);
+        video.removeEventListener("loadeddata", resumeIfWanted);
+        hlsInstance?.off(Hls.Events.MANIFEST_PARSED, resumeIfWanted);
+      };
+    }
+
+    video.addEventListener("play", handlePlay);
+    return () => {
+      video.removeEventListener("play", handlePlay);
+      video.removeEventListener("error", handleDirectMp4Error);
+      video.removeEventListener("canplay", resumeIfWanted);
+      video.removeEventListener("loadeddata", resumeIfWanted);
+      hlsInstance?.off(Hls.Events.MANIFEST_PARSED, resumeIfWanted);
+    };
+  }, [
+    hlsRef,
+    hlsClientIdRef,
+    videoRef,
+    wantPlayRef,
+    recordingId,
+    hlsUrl,
+    directMp4,
+    autoPlay,
+  ]);
 
   return { playPressed };
 };
@@ -77,6 +163,7 @@ const initializePlayer = (
     NodeJS.Timeout | undefined
   >,
   delayedRecoveryTimeoutRef: React.MutableRefObject<NodeJS.Timeout | undefined>,
+  attachOnInit = false,
 ) => {
   // Destroy the previous hls instance if it exists
   if (hlsRef.current) {
@@ -94,7 +181,7 @@ const initializePlayer = (
     hlsRef.current?.startLoad(0);
   });
 
-  if (videoRef.current) {
+  if (attachOnInit && videoRef.current) {
     hlsRef.current.attachMedia(videoRef.current);
   }
 
@@ -113,6 +200,7 @@ const initializePlayer = (
         setHlsRefsError,
         delayedInitializationTimeoutRef,
         delayedRecoveryTimeoutRef,
+        true,
       );
     },
   });
@@ -198,6 +286,7 @@ export function HlsVodPlayer({
   const hlsRef = useRef<Hls | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const hlsClientIdRef = useRef<string>(uuidv4());
+  const wantPlayRef = useRef<boolean>(autoPlay);
 
   const { hlsRefError } = useHlsStore(
     useShallow((state) => ({
@@ -221,6 +310,14 @@ export function HlsVodPlayer({
     isMuted,
   } = useHlsPlayerControls(videoRef);
 
+  const handlePlayPauseWithIntent = useCallback(() => {
+    const video = videoRef.current;
+    if (video) {
+      wantPlayRef.current = video.paused;
+    }
+    handlePlayPause();
+  }, [handlePlayPause]);
+
   const { isFullscreen, isFullscreenSupported, toggleFullscreen } =
     useFullscreen(videoRef);
 
@@ -229,7 +326,7 @@ export function HlsVodPlayer({
     hlsRef,
     hlsClientIdRef,
     videoRef,
-    camera,
+    wantPlayRef,
     recording,
     autoPlay,
   );
@@ -255,6 +352,8 @@ export function HlsVodPlayer({
       <video
         ref={videoRef}
         poster={poster}
+        preload="none"
+        onClick={handlePlayPauseWithIntent}
         style={{
           width: "100%",
           height: "100%",
@@ -269,7 +368,7 @@ export function HlsVodPlayer({
 
       <CustomControls
         isPlaying={isPlaying}
-        onPlayPause={handlePlayPause}
+        onPlayPause={handlePlayPauseWithIntent}
         onJumpBackward={handleJumpBackward}
         onJumpForward={handleJumpForward}
         isVisible={controlsVisible || isHovering}

@@ -9,6 +9,7 @@ import re
 import subprocess as sp
 import threading
 import uuid
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from math import ceil
@@ -16,6 +17,7 @@ from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
 from apscheduler.jobstores.base import JobLookupError
 
+from tns.components.data_stream import COMPONENT as DATA_STREAM_COMPONENT
 from tns.components.storage.const import (
     COMPONENT as STORAGE_COMPONENT,
     EVENT_CHECK_TIER,
@@ -25,7 +27,12 @@ from tns.components.storage.const import (
 )
 from tns.components.storage.models import FilesMeta
 from tns.components.storage.queries import get_time_period_fragments
-from tns.const import CAMERA_SEGMENT_DURATION, TEMP_DIR, TNS_SIGNAL_SHUTDOWN
+from tns.const import (
+    CAMERA_SEGMENT_DURATION,
+    TEMP_DIR,
+    TNS_SIGNAL_LAST_WRITE,
+    TNS_SIGNAL_SHUTDOWN,
+)
 from tns.domains.camera.const import (
     CHUNKS_DIR_NAME,
     CONFIG_FFMPEG_LOGLEVEL,
@@ -105,6 +112,14 @@ def shutdown_fragmenter_executor(wait: bool = True) -> None:
         _FRAGMENTER_EXECUTOR = None
     if executor is not None:
         executor.shutdown(wait=wait)
+
+
+_SHUTDOWN_HOOK_VIS: weakref.WeakSet[Any] = weakref.WeakSet()
+
+
+def _shutdown_fragmenter_pool() -> None:
+    """Shut down the shared fragmenter executor after all fragmenters stop."""
+    shutdown_fragmenter_executor(wait=True)
 
 
 class _OutputCollectorQueue:
@@ -290,6 +305,14 @@ class Fragmenter:
         self._event_listeners.append(
             vis.register_signal_handler(TNS_SIGNAL_SHUTDOWN, self._shutdown)
         )
+        if (
+            DATA_STREAM_COMPONENT in getattr(vis, "data", {})
+            and vis not in _SHUTDOWN_HOOK_VIS
+        ):
+            _SHUTDOWN_HOOK_VIS.add(vis)
+            vis.register_signal_handler(
+                TNS_SIGNAL_LAST_WRITE, _shutdown_fragmenter_pool
+            )
 
     @property
     def _log_pipe_ffmpeg(self) -> LogPipe:
@@ -377,7 +400,7 @@ class Fragmenter:
         """Handle shutdown event."""
         self._logger.debug("Shutting down fragment thread")
         if not self._camera.stopped.is_set():
-            self._camera.stopped.wait(timeout=5)
+            self._camera.stopped.wait(timeout=10)
         self.stop()
         self._close_log_pipe_ffmpeg()
 
@@ -722,9 +745,13 @@ def _get_file_path(
     """Prepend 'file:' directive to file path if file_directive is True.
 
     'file:' Needed when ffmpeg reads a playlist from stdin.
+
+    Windows backslash paths that contain spaces fail inside FFmpeg's HLS demuxer
+    with ``Error when loading first segment`` / ``No such file or directory`` even
+    when the file exists. Forward slashes work (see hourly_compactor._ffmpeg_path).
     """
     if file_directive:
-        return f"file:{file}"
+        return f"file:{file.replace('\\', '/')}"
     return file
 
 

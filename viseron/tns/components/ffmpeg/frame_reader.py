@@ -65,6 +65,7 @@ class FrameReaderConfig:
     nokey_enabled: bool = False
     target_fps: float = 1.0
     on_decode_mode_change: Callable[[str], None] | None = None
+    on_pipe_change: Callable[[FFmpegPipe | None], None] | None = None
 
 
 def frame_reader_logger_name(camera_identifier: str) -> str:
@@ -111,6 +112,19 @@ def _report_decode_mode(config: FrameReaderConfig, mode: str) -> None:
         config.on_decode_mode_change(mode)
 
 
+def _report_pipe_change(
+    config: FrameReaderConfig, pipe: FFmpegPipe | None
+) -> None:
+    """Invoke active pipe callback when registered."""
+    if config.on_pipe_change is not None:
+        config.on_pipe_change(pipe)
+
+
+def _is_stopping(stop_event: threading.Event | None) -> bool:
+    """Return True when the frame reader stop_event has been signaled."""
+    return stop_event is not None and stop_event.is_set()
+
+
 def _wait_retry_delay(
     stop_event: threading.Event | None, capture_frames: Any, delay: float
 ) -> bool:
@@ -119,6 +133,18 @@ def _wait_retry_delay(
         return stop_event.wait(delay) or not capture_frames.is_set()
     time.sleep(delay)
     return False
+
+
+def _should_trigger_hw_fallback(
+    using_hw: bool,
+    steady_frames_received: int,
+    consecutive_hw_init_failures: int,
+) -> tuple[int, bool]:
+    """Increment startup hwaccel failure count and report if global fallback trips."""
+    if not using_hw or steady_frames_received >= _HW_STARTUP_STEADY_FRAME_COUNT:
+        return consecutive_hw_init_failures, False
+    updated = consecutive_hw_init_failures + 1
+    return updated, updated >= _HW_STARTUP_FAILURE_THRESHOLD
 
 
 def _read_frames_loop(
@@ -171,8 +197,10 @@ def _read_frames_loop(
         nonlocal pipe_started_at
         using_hw = new_hw
         using_nokey = new_nokey
+        _report_pipe_change(config, None)
         pipe.close()
         pipe = _build_pipe(_select_command(config, hw=using_hw, nokey=using_nokey))
+        _report_pipe_change(config, pipe)
         pipe.start()
         decode_error.clear()
         empty_frames = 0
@@ -182,6 +210,7 @@ def _read_frames_loop(
         nokey_verified = False
         pipe_started_at = time.monotonic() if using_nokey else 0.0
 
+    _report_pipe_change(config, pipe)
     pipe.start()
 
     try:
@@ -228,6 +257,8 @@ def _read_frames_loop(
                 # A dead or unreachable camera would otherwise spawn a new decode
                 # process every few seconds indefinitely. Back off exponentially so
                 # the retry rate drops quickly once failures are clearly persistent.
+                if _is_stopping(stop_event):
+                    break
                 logger.warning(
                     "Camera failed to produce frames, restarting in %s seconds",
                     wait_delay,
@@ -310,7 +341,7 @@ def _read_frames_loop(
                         nokey_verified = True
                 continue
 
-            if stop_event is not None and stop_event.is_set():
+            if _is_stopping(stop_event):
                 break
 
             if using_hw and is_global_hwaccel_disabled():
@@ -319,21 +350,25 @@ def _read_frames_loop(
                 continue
 
             if pipe.poll() is not None:
+                if _is_stopping(stop_event):
+                    break
                 logger.error("Frame reader process has exited")
-                if (
-                    using_hw
-                    and steady_frames_received < _HW_STARTUP_STEADY_FRAME_COUNT
-                ):
-                    consecutive_hw_init_failures += 1
-                    if consecutive_hw_init_failures >= _HW_STARTUP_FAILURE_THRESHOLD:
-                        trigger_global_hwaccel_fallback(
-                            config.camera_identifier,
-                            config.hwaccel_backend,
-                            "consecutive hardware decoder startup failures",
-                        )
-                        _report_decode_mode(config, "cpu_fallback")
-                        _hot_swap_pipe(new_hw=False, new_nokey=using_nokey)
-                        continue
+                consecutive_hw_init_failures, trip_fallback = (
+                    _should_trigger_hw_fallback(
+                        using_hw,
+                        steady_frames_received,
+                        consecutive_hw_init_failures,
+                    )
+                )
+                if trip_fallback:
+                    trigger_global_hwaccel_fallback(
+                        config.camera_identifier,
+                        config.hwaccel_backend,
+                        "consecutive hardware decoder startup failures",
+                    )
+                    _report_decode_mode(config, "cpu_fallback")
+                    _hot_swap_pipe(new_hw=False, new_nokey=using_nokey)
+                    continue
                 decode_error.set()
                 continue
 
@@ -356,23 +391,28 @@ def _read_frames_loop(
 
             empty_frames += 1
             if empty_frames >= MAX_EMPTY_FRAMES:
+                if _is_stopping(stop_event):
+                    break
                 logger.error("Did not receive a frame")
-                if (
-                    using_hw
-                    and steady_frames_received < _HW_STARTUP_STEADY_FRAME_COUNT
-                ):
-                    consecutive_hw_init_failures += 1
-                    if consecutive_hw_init_failures >= _HW_STARTUP_FAILURE_THRESHOLD:
-                        trigger_global_hwaccel_fallback(
-                            config.camera_identifier,
-                            config.hwaccel_backend,
-                            "consecutive hardware decoder startup failures",
-                        )
-                        _report_decode_mode(config, "cpu_fallback")
-                        _hot_swap_pipe(new_hw=False, new_nokey=using_nokey)
-                        continue
+                consecutive_hw_init_failures, trip_fallback = (
+                    _should_trigger_hw_fallback(
+                        using_hw,
+                        steady_frames_received,
+                        consecutive_hw_init_failures,
+                    )
+                )
+                if trip_fallback:
+                    trigger_global_hwaccel_fallback(
+                        config.camera_identifier,
+                        config.hwaccel_backend,
+                        "consecutive hardware decoder startup failures",
+                    )
+                    _report_decode_mode(config, "cpu_fallback")
+                    _hot_swap_pipe(new_hw=False, new_nokey=using_nokey)
+                    continue
                 decode_error.set()
     finally:
+        _report_pipe_change(config, None)
         pipe.close()
 
 

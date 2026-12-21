@@ -111,12 +111,19 @@ class SerialDelivery:
                 )
 
 
+def _mark_internal_pool_thread() -> None:
+    """Tag DataStream pool threads so shutdown stages do not time out on them."""
+    threading.current_thread().__stage__ = None  # type: ignore[attr-defined]
+
+
 class Dispatcher:
     """Route published data to a subscriber using its resolved delivery kind."""
 
     def __init__(self, workers: int = CALLBACK_WORKERS) -> None:
         self._executor = ThreadPoolExecutor(
-            max_workers=workers, thread_name_prefix="data_stream_callback"
+            max_workers=workers,
+            thread_name_prefix="data_stream_callback",
+            initializer=_mark_internal_pool_thread,
         )
 
     def deliver(self, subscriber: Subscriber, data: Any) -> None:
@@ -166,8 +173,8 @@ class Dispatcher:
         thread.start()
 
     def shutdown(self) -> None:
-        """Stop accepting new callback deliveries."""
-        self._executor.shutdown(wait=False)
+        """Stop accepting new callback deliveries and drain worker threads."""
+        self._executor.shutdown(wait=True)
 
 
 def _invoke_callback(subscriber: Subscriber, data: Any) -> None:

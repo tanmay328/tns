@@ -505,3 +505,24 @@ class TestConnectedSince:
 
         payload = AbstractCamera.as_dict(stub)
         assert payload["connected_since"] == NOW.timestamp()
+
+    def test_stop_camera_stops_recording_before_stream_and_fragmenter(self) -> None:
+        """stop_camera() stops active recordings before FFmpeg and fragmenter."""
+        camera = _ConnectionStub()
+        camera.is_recording = True
+        order: list[str] = []
+
+        def _stop_recorder() -> None:
+            order.append("stop_recorder")
+            camera.is_recording = False
+
+        def _stop_stream() -> None:
+            order.append("_stop_camera")
+
+        camera.stop_recorder = _stop_recorder  # type: ignore[method-assign]
+        camera._stop_camera = _stop_stream  # type: ignore[method-assign]
+        camera.fragmenter.stop.side_effect = lambda: order.append("fragmenter_stop")
+
+        camera.stop_camera()
+
+        assert order == ["stop_recorder", "_stop_camera", "fragmenter_stop"]

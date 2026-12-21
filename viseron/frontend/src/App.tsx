@@ -21,7 +21,6 @@ const Onboarding = lazy(() => import("pages/Onboarding"));
 const Profile = lazy(() => import("pages/Profile"));
 const PublicLayout = lazy(() => import("layouts/PublicLayout"));
 const Recordings = lazy(() => import("pages/recordings/Recordings"));
-const Settings = lazy(() => import("pages/settings"));
 const RecordingSettings = lazy(
   () => import("pages/settings/RecordingSettings"),
 );
@@ -113,7 +112,10 @@ function App() {
             {
               path: "/settings",
               children: [
-                { index: true, element: <Settings /> },
+                {
+                  index: true,
+                  element: <Navigate to="/settings/recording" replace />,
+                },
                 {
                   path: "/settings/configuration",
                   element: <Configuration />,

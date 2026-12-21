@@ -1,9 +1,11 @@
 import {
+  Car,
   MachineLearningModel,
   Movement,
   Scan,
   Time,
   Video,
+  WarningAlt,
 } from "@carbon/icons-react";
 import ToggleButton from "@mui/material/ToggleButton";
 import ToggleButtonGroup from "@mui/material/ToggleButtonGroup";
@@ -64,6 +66,16 @@ const FILTER_OPTIONS: Array<{
     value: "motion_ai",
     label: RECORDING_TYPE_FILTER_LABELS.motion_ai,
     icon: <Scan size={16} />,
+  },
+  {
+    value: "trespass",
+    label: RECORDING_TYPE_FILTER_LABELS.trespass,
+    icon: <WarningAlt size={16} />,
+  },
+  {
+    value: "license_plate",
+    label: RECORDING_TYPE_FILTER_LABELS.license_plate,
+    icon: <Car size={16} />,
   },
 ];
 

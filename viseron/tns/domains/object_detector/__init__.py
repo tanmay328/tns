@@ -68,6 +68,7 @@ from .const import (
     CONFIG_MASK,
     CONFIG_MAX_FRAME_AGE,
     CONFIG_SCAN_ON_MOTION_ONLY,
+    CONFIG_TRIPWIRE,
     CONFIG_ZONE_NAME,
     CONFIG_ZONES,
     DEFAULT_FPS,
@@ -110,6 +111,7 @@ from .const import (
     DESC_MASK,
     DESC_MAX_FRAME_AGE,
     DESC_SCAN_ON_MOTION_ONLY,
+    DESC_TRIPWIRE,
     DESC_ZONE_NAME,
     DESC_ZONES,
     DOMAIN,
@@ -120,7 +122,15 @@ from .const import (
 )
 from .detected_object import DetectedObject, EventDetectedObjectsData
 from .sensor import ObjectDetectorFPSSensor
+from .tripwire import (
+    MAX_PENDING_CROSSINGS,
+    PendingCrossingCapture,
+    TripwireTracker,
+    build_tripwire_tracker,
+)
 from .zone import Zone
+
+_SLOW_SCAN_WARN_SECONDS = 4.0
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -258,6 +268,7 @@ CAMERA_SCHEMA = vol.Schema(
         vol.Optional(CONFIG_ZONES, default=DEFAULT_ZONES, description=DESC_ZONES): [
             ZONE_SCHEMA
         ],
+        vol.Optional(CONFIG_TRIPWIRE, description=DESC_TRIPWIRE): dict,
     },
 )
 
@@ -305,6 +316,15 @@ class AbstractObjectDetector(AbstractDomain):
         self._inference_fps: deque[float] = deque(maxlen=50)
         self._theoretical_max_fps: deque[float] = deque(maxlen=50)
 
+        self._active_frame_deadline: float | None = None
+        self._scan_stage: str = "idle"
+        self._scan_stage_started_at: float = time.monotonic()
+        self._last_frame_age_s: float = 0.0
+        self._last_preproc_s: float = 0.0
+        self._last_infer_s: float = 0.0
+        self._last_post_s: float = 0.0
+        self._last_store_s: float = 0.0
+
         self._mask = []
         if config[CONFIG_CAMERAS][camera_identifier][CONFIG_MASK]:
             self._mask = generate_mask(
@@ -334,15 +354,25 @@ class AbstractObjectDetector(AbstractDomain):
         for zone in config[CONFIG_CAMERAS][camera_identifier][CONFIG_ZONES]:
             self.zones.append(Zone(vis, component, camera_identifier, zone, self._mask))
 
-        if not self.zones and not self.object_filters:
+        self.tripwire: TripwireTracker | None = build_tripwire_tracker(
+            config[CONFIG_CAMERAS][camera_identifier]
+        )
+        self.pending_analytics_triggers: list[str] = []
+        self.pending_crossing_captures: list[PendingCrossingCapture] = []
+
+        if not self.zones and not self.object_filters and self.tripwire is None:
             self._logger.warning(
                 "No labels or zones configured. No objects will be detected"
             )
 
-        self._min_confidence = min(
+        min_label_conf = min(
             (label.confidence for label in self.concat_labels()),
             default=1.0,
         )
+        if self.tripwire is not None:
+            self._min_confidence = min(min_label_conf, self.tripwire.min_confidence)
+        else:
+            self._min_confidence = min_label_conf
 
         self._latest_snapshot_entity = LatestSnapshotImage(
             vis, self._camera, SnapshotDomain.OBJECT_DETECTOR
@@ -382,7 +412,16 @@ class AbstractObjectDetector(AbstractDomain):
         self._scan_on_motion_only = self._config[CONFIG_CAMERAS][
             self._camera.identifier
         ][CONFIG_SCAN_ON_MOTION_ONLY]
-        if self.scan_on_motion_only:
+        if self.tripwire is not None:
+            # Tripwire runs independently of motion detection (ONVIF / MOG2).
+            if self._scan_on_motion_only:
+                self._logger.info(
+                    "Tripwire active for %s; running object detection "
+                    "independently of motion detector",
+                    camera_identifier,
+                )
+            self._scan_on_motion_only = False
+        elif self.scan_on_motion_only:
             try:
                 vis.get_registered_domain(MOTION_DETECTOR_DOMAIN, camera_identifier)
             except DomainNotRegisteredError:
@@ -545,6 +584,38 @@ class AbstractObjectDetector(AbstractDomain):
     def preprocess(self, frame):
         """Perform preprocessing of frame before running detection."""
 
+    def _dispatch_scanner_result(self, camera_identifier: str) -> None:
+        """Notify NVR result queue immediately so scanner_results never stalls."""
+        self._vis.dispatch_event(
+            EVENT_OBJECT_DETECTOR_RESULT.format(camera_identifier=camera_identifier),
+            EventObjectDetectorScannerResult(
+                camera_identifier=camera_identifier,
+                objects=self.objects_in_fov,
+            ),
+            store=False,
+        )
+
+    def _set_scan_stage(self, stage: str) -> None:
+        """Record the active object detection pipeline stage for diagnostics."""
+        self._scan_stage = stage
+        self._scan_stage_started_at = time.monotonic()
+
+    def scan_diagnostics(self) -> str:
+        """Return compact runtime timing and queue diagnostics for NVR timeouts."""
+        elapsed = max(0.0, time.monotonic() - self._scan_stage_started_at)
+        try:
+            q_size = self.object_detection_queue.qsize()
+        except Exception:  # noqa: BLE001
+            q_size = -1
+        return (
+            f"stage={self._scan_stage} elapsed={elapsed:.2f}s od_q={q_size} "
+            f"age={self._last_frame_age_s:.2f}s "
+            f"last_preproc={self._last_preproc_s:.2f}s "
+            f"last_infer={self._last_infer_s:.2f}s "
+            f"last_post={self._last_post_s:.2f}s "
+            f"last_store={self._last_store_s:.2f}s"
+        )
+
     def _object_detection(self) -> None:
         """Object detection thread."""
         while not self._kill_received:
@@ -555,45 +626,114 @@ class AbstractObjectDetector(AbstractDomain):
 
             shared_frame = frame_to_scan.data.shared_frame
             frame_time = time.time()
-            if (frame_age := frame_time - shared_frame.capture_time) > self._config[
-                CONFIG_CAMERAS
-            ][shared_frame.camera_identifier][CONFIG_MAX_FRAME_AGE]:
+            max_frame_age = self._config[CONFIG_CAMERAS][
+                shared_frame.camera_identifier
+            ][CONFIG_MAX_FRAME_AGE]
+            frame_age = frame_time - shared_frame.capture_time
+            self._last_frame_age_s = max(0.0, frame_age)
+            if frame_age > max_frame_age:
                 self._logger.debug(f"Frame is {frame_age} seconds old. Discarding")
+                self._dispatch_scanner_result(shared_frame.camera_identifier)
                 continue
 
-            self._detect(shared_frame, frame_time)
+            self._active_frame_deadline = shared_frame.capture_time + max_frame_age
+            try:
+                self._detect(shared_frame, frame_time)
+            except Exception:  # noqa: BLE001
+                self._logger.exception(
+                    "Error during object detection for camera %s",
+                    shared_frame.camera_identifier,
+                )
+                self._dispatch_scanner_result(shared_frame.camera_identifier)
+            finally:
+                self._active_frame_deadline = None
+                self._set_scan_stage("idle")
 
         self._logger.debug("Object detection thread stopped")
 
     def _detect(self, shared_frame: SharedFrame, frame_time: float):
         """Perform object detection and publish data."""
+        self._set_scan_stage("preproc")
         decoded_frame = self._camera.shared_frames.get_decoded_frame_rgb(shared_frame)
         if self._mask:
             apply_mask(decoded_frame, self._mask_image)
         preprocessed_frame = self.preprocess(decoded_frame)
-        self._preproc_fps.append(1 / (time.time() - frame_time))
+        preproc_s = max(time.time() - frame_time, 1e-6)
+        self._last_preproc_s = preproc_s
+        self._preproc_fps.append(1 / preproc_s)
 
-        frame_time = time.time()
+        self._set_scan_stage("infer")
+        infer_started = time.time()
         objects = self.return_objects(preprocessed_frame)
         if objects is None:
+            self._dispatch_scanner_result(shared_frame.camera_identifier)
             return
 
-        self._inference_fps.append(1 / (time.time() - frame_time))
+        infer_s = max(time.time() - infer_started, 1e-6)
+        self._last_infer_s = infer_s
+        self._inference_fps.append(1 / infer_s)
 
+        self._set_scan_stage("post")
+        post_started = time.time()
         self.filter_fov(shared_frame, objects)
         self.filter_zones(shared_frame, objects)
+        if self.tripwire is not None:
+            # Feed raw detector outputs filtered only by tripwire label and its
+            # own min_confidence so tripwire never depends on labels[] settings.
+            tw_label = self.tripwire.label.lower()
+            tw_min_conf = self.tripwire.min_confidence
+            tripwire_objects = [
+                obj
+                for obj in objects
+                if str(getattr(obj, "label", "")).lower() == tw_label
+                and float(getattr(obj, "confidence", 0.0)) >= tw_min_conf
+            ]
+            self.tripwire.update(tripwire_objects, shared_frame=shared_frame)
+            crossings = self.tripwire.consume_pending_crossings()
+            if crossings:
+                self.pending_crossing_captures.extend(crossings)
+                if len(self.pending_crossing_captures) > MAX_PENDING_CROSSINGS:
+                    self.pending_crossing_captures = (
+                        self.pending_crossing_captures[-MAX_PENDING_CROSSINGS:]
+                    )
+                for capture in crossings:
+                    if not capture.trigger_recording:
+                        continue
+                    rec_kinds = capture.recording_kinds or capture.kinds
+                    for kind in rec_kinds:
+                        if kind not in self.pending_analytics_triggers:
+                            self.pending_analytics_triggers.append(kind)
+        post_s = max(time.time() - post_started, 1e-6)
+        self._last_post_s = post_s
+
+        # Notify NVR before writing snapshots / DB rows so disk or PostgreSQL
+        # latency cannot stall scanner_results().
+        self._dispatch_scanner_result(shared_frame.camera_identifier)
+
+        self._set_scan_stage("store")
+        store_started = time.time()
         self._insert_objects(shared_frame, objects)
-        self._vis.dispatch_event(
-            EVENT_OBJECT_DETECTOR_RESULT.format(
-                camera_identifier=shared_frame.camera_identifier
-            ),
-            EventObjectDetectorScannerResult(
-                camera_identifier=shared_frame.camera_identifier,
-                objects=self.objects_in_fov,
-            ),
-            store=False,
-        )
-        self._theoretical_max_fps.append(1 / (time.time() - frame_time))
+        store_s = max(time.time() - store_started, 1e-6)
+        self._last_store_s = store_s
+
+        total_scan_s = preproc_s + infer_s + post_s
+        if (
+            total_scan_s >= _SLOW_SCAN_WARN_SECONDS
+            or store_s >= _SLOW_SCAN_WARN_SECONDS
+        ):
+            self._logger.warning(
+                "Slow object detection scan for %s: preproc=%.2fs infer=%.2fs "
+                "post=%.2fs store=%.2fs age=%.2fs",
+                shared_frame.camera_identifier,
+                preproc_s,
+                infer_s,
+                post_s,
+                store_s,
+                self._last_frame_age_s,
+            )
+
+        elapsed = max(time.time() - infer_started, 1e-6)
+        self._theoretical_max_fps.append(1 / elapsed)
 
     @abstractmethod
     def return_objects(self, frame) -> list[DetectedObject] | None:

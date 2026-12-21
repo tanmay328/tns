@@ -86,6 +86,7 @@ class CameraAPIHandler(BaseAPIHandler):
                     vol.Optional("rand", default=None): vol.Maybe(str),
                     vol.Optional("width", default=None): vol.Maybe(vol.Coerce(int)),
                     vol.Optional("height", default=None): vol.Maybe(vol.Coerce(int)),
+                    vol.Optional("hd", default=False): request_argument_bool,
                     vol.Optional("access_token", default=None): vol.Maybe(str),
                 },
             ),
@@ -218,6 +219,35 @@ class CameraAPIHandler(BaseAPIHandler):
             return jpg
         return None
 
+    def _snapshot_hd(self, camera: AbstractCamera) -> bytes | None:
+        """Return latest mainstream HD still as JPEG (no downscale)."""
+        grab = getattr(camera, "grab_mainstream_still", None)
+        frame = grab() if callable(grab) else None
+        if frame is None:
+            return None
+        ret, jpg = cv2.imencode(
+            ".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 100]
+        )
+        if not ret:
+            return None
+        data = jpg.tobytes()
+        # Seed clean cache so later HD failures don't blank the tripwire UI.
+        cache_fn = getattr(camera, "cache_latest_snapshot", None)
+        if callable(cache_fn):
+            try:
+                cache_fn(data)
+            except Exception:  # pylint: disable=broad-except
+                pass
+        return data
+
+    def _snapshot_clean_memory(self, camera: AbstractCamera) -> bytes | None:
+        """Return a clean (non-annotated) JPEG from the live decoded frame."""
+        current_frame = camera.current_frame
+        if not current_frame:
+            return None
+        _ret, jpg = camera.get_snapshot(current_frame, None, None)
+        return jpg
+
     async def get_snapshot(self, camera_identifier: str) -> None:
         """Return camera snapshot."""
         camera = await self.run_in_executor(self._get_camera, camera_identifier)
@@ -228,7 +258,18 @@ class CameraAPIHandler(BaseAPIHandler):
             )
             return
 
-        if getattr(camera, "view_first_idle", False) is True:
+        want_hd = bool(self.request_arguments.get("hd"))
+        no_cache_headers = (
+            {
+                "Content-Type": "image/jpeg",
+                "Cache-Control": "no-store, no-cache, must-revalidate",
+                "Pragma": "no-cache",
+            }
+            if want_hd
+            else {"Content-Type": "image/jpeg"}
+        )
+
+        if getattr(camera, "view_first_idle", False) is True and not want_hd:
             jpg = await self.run_in_executor(
                 self._load_cached_snapshot, camera, camera_identifier
             )
@@ -245,7 +286,40 @@ class CameraAPIHandler(BaseAPIHandler):
 
         jpg = None
         try:
-            if camera.still_image_configured:
+            if want_hd:
+                jpg = await self.run_in_executor(self._snapshot_hd, camera)
+                if jpg is None and camera.still_image_configured:
+                    # Full-res still URL if mainstream grab unavailable.
+                    width = self.request_arguments.get("width")
+                    height = self.request_arguments.get("height")
+                    self.request_arguments["width"] = None
+                    self.request_arguments["height"] = None
+                    try:
+                        jpg = await self.run_in_executor(
+                            self._snapshot_from_url, camera
+                        )
+                    finally:
+                        self.request_arguments["width"] = width
+                        self.request_arguments["height"] = height
+                if jpg is None:
+                    # Clean on-disk cache (never object_detector annotated stills).
+                    jpg = await self.run_in_executor(
+                        self._load_cached_snapshot, camera, camera_identifier
+                    )
+                    if jpg is not None:
+                        get_path = getattr(camera, "get_cached_snapshot_path", None)
+                        _cache = get_path() if callable(get_path) else None
+                        if (
+                            isinstance(_cache, str)
+                            and "object_detector" in _cache.replace("\\", "/")
+                        ):
+                            jpg = None
+                if jpg is None:
+                    # Last resort: live decoded frame (clean, may be SD).
+                    jpg = await self.run_in_executor(
+                        self._snapshot_clean_memory, camera
+                    )
+            elif camera.still_image_configured:
                 jpg = await self.run_in_executor(self._snapshot_from_url, camera)
             else:
                 jpg = await self.run_in_executor(self._snapshot_from_memory, camera)
@@ -276,9 +350,7 @@ class CameraAPIHandler(BaseAPIHandler):
             )
             return
 
-        await self.response_success(
-            response=jpg, headers={"Content-Type": "image/jpeg"}
-        )
+        await self.response_success(response=jpg, headers=no_cache_headers)
         return
 
     async def post_snapshot_cache(self, camera_identifier: str) -> None:

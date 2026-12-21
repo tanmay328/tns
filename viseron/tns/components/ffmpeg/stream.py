@@ -1166,6 +1166,15 @@ class FFprobe:
                 self._logger,
                 FFPROBE_LOGLEVELS[self._config[CONFIG_FFPROBE_LOGLEVEL]],
             )
+            win_flags = (
+                getattr(sp, "CREATE_NO_WINDOW", 0)
+                | getattr(sp, "CREATE_NEW_PROCESS_GROUP", 0)
+                if is_windows()
+                else 0
+            )
+            pipe_kwargs: dict[str, Any] = (
+                {"creationflags": win_flags} if win_flags else {}
+            )
             pipe = RestartablePopen(
                 ffprobe_command,
                 name=f"tns.camera.{self._camera_identifier}.ffprobe",
@@ -1173,6 +1182,7 @@ class FFprobe:
                 stdin=sp.DEVNULL,
                 stdout=sp.PIPE,
                 stderr=log_pipe,
+                **pipe_kwargs,
             )
             try:
                 stdout, _ = pipe.communicate(timeout=self._ffprobe_timeout)
