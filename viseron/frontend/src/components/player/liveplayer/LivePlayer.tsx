@@ -23,7 +23,7 @@ import { useCanHover } from "lib/hooks/useCanHover";
 import {
   type LiveStreamQualityMode,
   type LiveStreamTier,
-  isHighDensityGrid,
+  exceedsHdDecoderBudget,
   resolveLiveStreamMedia,
 } from "lib/streamUtils";
 import * as types from "lib/types";
@@ -404,7 +404,7 @@ export function LivePlayer({
   );
 
   // In AUTO, multi-grid (>4) stays on sub to avoid Chrome HW-decoder / NVR
-  // overload. Explicit HD (main) is allowed with a Live toolbar warning.
+  // overload.
   const forceMultiGridSub =
     streamQualityMode === "auto" &&
     totalTiles > 4 &&
@@ -412,11 +412,11 @@ export function LivePlayer({
     !zoomUpgraded &&
     Boolean(subSrc);
 
-  // High-density grids (128+ tiles) cannot sustain HD across that many
-  // decoders at all, so SD is forced even when the operator explicitly chose
-  // HD. A single enlarged tile (fullscreen / digital-zoom) is still exempt.
+  // Past the browser's decoder budget HD cannot play on every tile, so SD is
+  // used even when the operator chose HD. A single enlarged tile (fullscreen /
+  // digital-zoom) is exempt and still gets the main stream.
   const forceHighDensitySub =
-    isHighDensityGrid(totalTiles) &&
+    exceedsHdDecoderBudget(totalTiles) &&
     !isFullscreen &&
     !zoomUpgraded &&
     Boolean(subSrc);

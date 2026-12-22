@@ -3,6 +3,7 @@ import { HttpResponse, http } from "msw";
 import { useGridLayoutStore } from "stores/GridLayoutStore";
 import { server } from "tests/mocks/server";
 import { renderWithContext } from "tests/utils/renderWithContext";
+import { NUMERIC_GRID_LAYOUTS } from "types/GridLayoutTypes";
 import { beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { useCameraStore } from "components/camera/useCameraStore";
@@ -11,7 +12,6 @@ import { GridLayoutSelectorDialog } from "components/player/grid/GridLayoutSelec
 import { SurveillanceGridMatrix } from "components/player/grid/SurveillanceGridMatrix";
 import * as types from "lib/types";
 import Live from "pages/Live";
-import { NUMERIC_GRID_LAYOUTS } from "types/GridLayoutTypes";
 
 vi.mock("screenfull", () => ({
   default: { isEnabled: false, on: vi.fn(), off: vi.fn() },
@@ -335,15 +335,20 @@ describe("SurveillanceGridMatrix & Live Grid Layout", () => {
       "/live?src=camera1__sub",
     );
 
-    // Manual HD override is enabled in 16-grid, forces Main stream, and warns
+    // HD past the decoder budget keeps the 16-grid on SD and says why
     const hdButton = within(streamGroup).getByRole("button", { name: "HD" });
     expect(hdButton).toBeEnabled();
     fireEvent.click(hdButton);
     expect(
-      await screen.findByText(
-        /Heavy load: HD main stream on more than 4 channels/i,
-      ),
+      await screen.findByText(/HD plays on up to 4 tiles/i),
     ).toBeInTheDocument();
+    videoStreams = document.querySelectorAll("video-stream");
+    expect((videoStreams[0] as HTMLElement & { src: string }).src).toBe(
+      "/live?src=camera1__sub",
+    );
+
+    // ...while the 4-grid honours HD on every tile
+    fireEvent.click(within(presetGroup).getByRole("button", { name: "4" }));
     videoStreams = document.querySelectorAll("video-stream");
     expect((videoStreams[0] as HTMLElement & { src: string }).src).toBe(
       "/live?src=camera1",

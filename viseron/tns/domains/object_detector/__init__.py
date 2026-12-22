@@ -360,7 +360,7 @@ class AbstractObjectDetector(AbstractDomain):
         )
         self._tripwire_capture: TripwireCaptureWriter | None = (
             TripwireCaptureWriter(
-                self._camera, self._storage.get_session, self._logger
+                self._camera, self._storage.get_session, self._logger, vis=vis
             )
             if self.tripwire is not None
             else None

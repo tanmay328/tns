@@ -564,6 +564,16 @@ class AbstractCamera(AbstractDomain):
         """Set stream output fps."""
 
     @property
+    def source_fps(self) -> float:
+        """Highest fps the camera can deliver to scanners.
+
+        Scanner fps is capped at this, not at ``output_fps``: output_fps is
+        derived from the scanners, so after a hot reload it still holds the
+        previous setting and would pin a raised scanner fps to the old value.
+        """
+        return self.output_fps
+
+    @property
     @abstractmethod
     def resolution(self) -> tuple[int, int]:
         """Return stream resolution."""

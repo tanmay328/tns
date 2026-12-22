@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
-from tns.components.ffmpeg.pipe import FFmpegPipe
+from tns.components.ffmpeg.pipe import FFmpegPipe, startup_decode_level_func
 
 LOGGER = logging.getLogger(__name__)
 
@@ -169,3 +169,19 @@ def test_close_is_idempotent() -> None:
         pipe.close()
 
     process.terminate.assert_called_once()
+
+
+def test_startup_decoder_noise_is_debug_only_during_grace() -> None:
+    """Mid-picture join errors are DEBUG at startup and ERROR afterwards."""
+    now = {"t": 100.0}
+    level = startup_decode_level_func(
+        logging.ERROR, started_at=100.0, grace_seconds=15.0, clock=lambda: now["t"]
+    )
+    line = "[h264 @ 00000274ba8f5e00] cabac_init_idc 4 overflow"
+    assert level(line) == (logging.DEBUG, line)
+    assert level("[hevc @ 0x55] Could not find ref with POC 3")[0] == logging.DEBUG
+    other = "[rtsp @ 0x55] method SETUP failed: 461 Unsupported Transport"
+    assert level(other) == (logging.ERROR, other)
+
+    now["t"] = 116.0
+    assert level(line) == (logging.ERROR, line)

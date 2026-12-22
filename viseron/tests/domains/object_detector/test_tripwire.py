@@ -231,6 +231,78 @@ def test_standing_still_off_the_line_never_counts() -> None:
     assert events == []
 
 
+def _box(cx: float, top: float, feet_y: float, conf: float = 0.9) -> DetectedObject:
+    return DetectedObject(
+        "person", conf, cx - BOX_W / 2, top, cx + BOX_W / 2, feet_y, (100, 100)
+    )
+
+
+def test_feet_hidden_by_passer_by_does_not_double_count() -> None:
+    """Legs covered right after crossing: the short box must not re-arm + recount."""
+    frames = [
+        [_box(0.5, 0.20, 0.40)],
+        [_box(0.5, 0.26, 0.46)],
+        [_box(0.5, 0.34, 0.54)],  # crossed: OUT
+        [_box(0.5, 0.32, 0.46)],  # legs hidden: box cut short, "feet" jump back
+        [_box(0.5, 0.34, 0.48)],
+        [_box(0.5, 0.40, 0.60)],  # visible again, further on
+        [_box(0.5, 0.44, 0.64)],
+    ]
+    events, _, _ = _run(_tracker(), frames)
+    assert [e.direction for e in events] == ["out"]
+
+
+def test_track_born_on_cut_off_box_does_not_count_when_legs_appear() -> None:
+    """Upper body only (legs behind someone) then full box: not a crossing."""
+    frames = [
+        [_box(0.5, 0.30, 0.46)],  # legs hidden: short box, feet above the line
+        [_box(0.5, 0.31, 0.47)],
+        [_box(0.5, 0.31, 0.47)],
+        [_box(0.5, 0.32, 0.56)],  # legs visible: taller box, feet below
+        [_box(0.5, 0.33, 0.57)],
+    ]
+    events, _, _ = _run(_tracker(), frames)
+    assert events == []
+
+
+def test_lost_cut_off_track_jumping_to_full_body_does_not_count() -> None:
+    """A lost upper-body-only track re-matched to a full-body box across the line."""
+    frames = [
+        [_box(0.5, 0.36, 0.46)],
+        [_box(0.5, 0.36, 0.46)],
+        [_box(0.5, 0.36, 0.46)],
+        [],
+        [],
+        [_box(0.5, 0.38, 0.56)],
+        [_box(0.5, 0.39, 0.57)],
+    ]
+    events, _, _ = _run(_tracker(), frames)
+    assert events == []
+
+
+def test_person_walking_toward_camera_still_counts() -> None:
+    """Steady growth from perspective is not mistaken for revealed feet."""
+    frames = []
+    for i in range(8):
+        h = 0.18 + 0.01 * i
+        feet = 0.40 + 0.03 * i
+        frames.append([_box(0.5, feet - h, feet)])
+    events, _, _ = _run(_tracker(), frames)
+    assert [e.direction for e in events] == ["out"]
+
+
+def test_one_track_never_counts_twice_within_cooldown() -> None:
+    """Bounce across and back within 1 s counts once; a later return counts."""
+    tracker = _tracker(jitter_sensitivity=100)
+    ys = [0.40, 0.46, 0.54, 0.46, 0.40]
+    events, _, _ = _run(tracker, _walk(0.5, ys))
+    assert [e.direction for e in events] == ["out"]
+
+    later = [0.40, 0.40, 0.40, 0.46, 0.54]
+    more, _, _ = _run(tracker, _walk(0.5, later), t0=100.0 + DT * len(ys) + 1.0)
+    assert [e.direction for e in more] == ["out"]
+
+
 # --------------------------------------------------------------------------
 # Identity / association
 

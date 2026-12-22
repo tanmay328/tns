@@ -347,3 +347,38 @@ async def test_reset_people_counter_api_resets_only_target_camera_and_resumes(
     assert get_people_counter_counts(
         get_db_session, "cam_reset_a", datetime.timedelta(0)
     ) == {"total": 1, "in_count": 1, "out_count": 0}
+
+
+@pytest.mark.asyncio
+async def test_purge_notifies_ui_once_rows_are_gone() -> None:
+    """Background Delete All tells open UIs when it actually finishes, per camera."""
+    order: list[str] = []
+    fake_vis = MagicMock()
+    fake_vis.dispatch_event.side_effect = lambda event, *_a, **_k: order.append(
+        event
+    )
+
+    handler = RecordingsAPIHandler.__new__(RecordingsAPIHandler)
+    handler._vis = fake_vis
+    handler._begin_recording_purge = MagicMock(return_value=[])
+    handler._end_recording_purge = MagicMock()
+    handler._reset_in_memory_people_counters = MagicMock(
+        side_effect=lambda ids: order.append("reset")
+    )
+
+    def _delete() -> dict:
+        order.append("delete")
+        return {"deleted_tripwire_events": 3, "deleted_snapshots": 0}
+
+    await handler._run_recording_purge(  # noqa: SLF001
+        ["cam_n1", "cam_n2"], _delete, include_snapshots=True
+    )
+
+    assert order == [
+        "delete",
+        "reset",
+        "cam_n1/recordings/purged",
+        "cam_n2/recordings/purged",
+    ]
+    for call in fake_vis.dispatch_event.call_args_list:
+        assert call.kwargs == {"store": False}

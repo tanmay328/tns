@@ -27,15 +27,18 @@ import os
 import threading
 from typing import TYPE_CHECKING, Any
 
+from tns.domains.object_detector.const import EVENT_TRIPWIRE_CROSSING
 from tns.domains.object_detector.tripwire import (
     LINE_MODE_EXTENDED,
     PendingCrossingCapture,
     effective_line,
 )
+from tns.events import EventData
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
+    from tns import TNS
     from tns.domains.object_detector.detected_object import DetectedObject
 
 LOGGER = logging.getLogger(__name__)
@@ -55,6 +58,23 @@ def tripwire_snapshot_filename(crossed_at: float, seq: int, direction: str) -> s
 def _next_seq() -> int:
     with _SEQ_LOCK:
         return next(_SEQ)
+
+
+@dataclass
+class TripwireCrossingEventData(EventData):
+    """Websocket notice that a crossing was saved (UI refreshes counters)."""
+
+    camera_identifier: str
+    direction: str | None
+    crossed_at: float
+
+    def as_dict(self) -> dict[str, Any]:
+        """Serialize for the websocket event stream."""
+        return {
+            "camera_identifier": self.camera_identifier,
+            "direction": self.direction,
+            "crossed_at": self.crossed_at,
+        }
 
 
 @dataclass
@@ -135,11 +155,14 @@ class TripwireCaptureWriter:
         camera: Any,
         get_session: Callable[[], Session] | None,
         logger: logging.Logger | None = None,
+        *,
+        vis: TNS | None = None,
     ) -> None:
         """Bind the camera (frames + folders) and the storage session factory."""
         self._camera = camera
         self._get_session = get_session
         self._logger = logger or LOGGER
+        self._vis = vis
 
     def process(
         self, captures: list[PendingCrossingCapture]
@@ -213,8 +236,33 @@ class TripwireCaptureWriter:
                     "Tripwire event row failed for %s", camera_id, exc_info=True
                 )
 
-        if not folders or not filename or capture.shared_frame is None:
+        if folders and filename and capture.shared_frame is not None:
+            self._write_snapshot(capture, folders, filename, camera_id)
+        self._notify(capture, camera_id)
+
+    def _notify(self, capture: PendingCrossingCapture, camera_id: str) -> None:
+        if self._vis is None:
             return
+        try:
+            self._vis.dispatch_event(
+                EVENT_TRIPWIRE_CROSSING.format(camera_identifier=camera_id),
+                TripwireCrossingEventData(
+                    camera_identifier=camera_id,
+                    direction=capture.direction,
+                    crossed_at=capture.timestamp,
+                ),
+                store=False,
+            )
+        except Exception:  # noqa: BLE001
+            self._logger.debug("Tripwire crossing notice failed", exc_info=True)
+
+    def _write_snapshot(
+        self,
+        capture: PendingCrossingCapture,
+        folders: list[str],
+        filename: str,
+        camera_id: str,
+    ) -> None:
         try:
             frame = self._camera.shared_frames.get_decoded_frame_rgb(
                 capture.shared_frame

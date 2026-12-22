@@ -577,18 +577,13 @@ export class VideoRTC extends HTMLElement {
       if (!this.isConnected || !this.video || this._recovering) {
         return;
       }
-      // Suppress stall/feed recovery while the page is not actively rendering:
-      // a hidden tab OR a blurred/background window both throttle video decode,
-      // which freezes currentTime and would otherwise trip a false "stalled"
-      // reconnect ("cameras start coming" on every window switch). Keep the
-      // stream connected and snap it back to the live edge when focus returns.
+      // Only a hidden page (background tab, minimised or fully covered window)
+      // stops rendering; there currentTime freezes and recovery would misfire,
+      // so stand down and snap to the live edge on return. A visible window
+      // without focus (operator in another app, TNS on a second monitor or a
+      // video wall) keeps rendering and must keep recovering frozen tiles.
       const pageActive =
-        typeof document === "undefined"
-          ? true
-          : !document.hidden &&
-            (typeof document.hasFocus === "function"
-              ? document.hasFocus()
-              : true);
+        typeof document === "undefined" ? true : !document.hidden;
       if (!pageActive) {
         this._lastPageActive = false;
         this._lastVideoProgressTS = Date.now();

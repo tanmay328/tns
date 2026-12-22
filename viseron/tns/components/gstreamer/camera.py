@@ -471,6 +471,14 @@ class Camera(AbstractCamera):
         self.stream.output_fps = fps
 
     @property
+    def source_fps(self) -> float:
+        """Return the decoded source stream fps (falls back to output fps)."""
+        fps = getattr(self.stream, "fps", None)
+        if isinstance(fps, (int, float)) and not isinstance(fps, bool) and fps > 0:
+            return fps
+        return self.output_fps
+
+    @property
     def resolution(self):
         """Return stream resolution."""
         return self._resolution

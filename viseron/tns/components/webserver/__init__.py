@@ -17,9 +17,14 @@ from tornado.routing import PathMatches
 
 from tns.components.webserver.auth import Auth
 from tns.components.webserver.rate_limit import RateLimiter
-from tns.const import DEFAULT_PORT, TNS_SIGNAL_SHUTDOWN
+from tns.const import CONFIG_DIR, DEFAULT_PORT, TNS_SIGNAL_SHUTDOWN
 from tns.exceptions import ComponentNotReady
 from tns.helpers import normalize_subpath, utcnow
+from tns.helpers.hang_watchdog import (
+    HANG_DUMP_DIR_NAME,
+    HangWatchdog,
+    hang_watchdog_seconds,
+)
 from tns.helpers.storage import Storage
 
 from .api import APIRouter
@@ -356,6 +361,12 @@ class Webserver(threading.Thread):
         # Named request-class executor pools (hls_live / media_api / config_api).
         self._request_pools = _create_request_pools()
 
+        self._hang_watchdog = HangWatchdog(
+            self._asyncio_ioloop,
+            os.path.join(CONFIG_DIR, HANG_DUMP_DIR_NAME),
+            hang_watchdog_seconds(),
+        )
+
     def get_request_pool(self, name: str | None) -> ThreadPoolExecutor | None:
         """Return a named request-class executor pool, or None for the default."""
         if not name:
@@ -483,6 +494,9 @@ class Webserver(threading.Thread):
         # Start periodic cleanup task
         self._cleanup_task = self._asyncio_ioloop.create_task(self._periodic_cleanup())
 
+        watchdog = getattr(self, "_hang_watchdog", None)
+        if watchdog is not None:
+            watchdog.start()
         self._ioloop.start()
         self._ioloop.close(all_fds=True)
         LOGGER.debug("IOLoop closed")
@@ -490,6 +504,9 @@ class Webserver(threading.Thread):
     def stop(self) -> None:
         """Stop ioloop."""
         LOGGER.debug("Stopping webserver")
+        watchdog = getattr(self, "_hang_watchdog", None)
+        if watchdog is not None:
+            watchdog.stop()
         if self._remove_session_revoked_listener:
             self._remove_session_revoked_listener()
             self._remove_session_revoked_listener = None

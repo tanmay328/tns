@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 import os
+import re
 import subprocess as sp
 import threading
-from typing import TYPE_CHECKING, Any, BinaryIO
+import time
+from typing import Any, BinaryIO
 
 from tns.helpers.logs import LogPipe
 from tns.helpers.platform import is_windows
@@ -13,8 +16,26 @@ from tns.watchdog.subprocess_watchdog import RestartablePopen
 
 from .const import ORIN_RAWVIDEO_OUTPUT
 
-if TYPE_CHECKING:
-    import logging
+# A decoder joining a live stream mid-picture reports slice errors until the
+# first keyframe arrives; that is expected on every (re)connect, not a fault.
+STARTUP_DECODE_GRACE_SECONDS = 15.0
+_DECODER_MESSAGE_RE = re.compile(r"^\[(?:h264|hevc|h265) @ ")
+
+
+def startup_decode_level_func(
+    default_level: int | None,
+    started_at: float,
+    grace_seconds: float = STARTUP_DECODE_GRACE_SECONDS,
+    clock=time.monotonic,
+):
+    """Return a LogPipe level function that quiets startup decoder noise."""
+
+    def _level(line: str) -> tuple[int | None, str]:
+        if clock() - started_at < grace_seconds and _DECODER_MESSAGE_RE.match(line):
+            return logging.DEBUG, line
+        return default_level, line
+
+    return _level
 
 
 class FFmpegPipe:
@@ -121,7 +142,13 @@ class FFmpegPipe:
         self._close_log_pipe()
         win_kwargs = self._windows_popen_kwargs()
         try:
-            self._log_pipe = LogPipe(self._logger, self._loglevel)
+            self._log_pipe = LogPipe(
+                self._logger,
+                self._loglevel,
+                output_level_func=startup_decode_level_func(
+                    self._loglevel, time.monotonic()
+                ),
+            )
 
             if self._segment_command:
                 self._logger.debug(

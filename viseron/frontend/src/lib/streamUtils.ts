@@ -16,8 +16,7 @@ const UNIVIEW_MEDIA_RE = /^(\/media\/video)1(?=$|[/?])/i;
 const TVT_STREAMTYPE_RE = /([?&]streamType=)main(?=$|&)/i;
 const REOLINK_MAIN_RE =
   /^(\/h26[45]Preview_(?:\d+|\{[a-z0-9_:]+\})_)main(?=$|[/?])/i;
-const PREVIEW_MAIN_RE =
-  /^(\/Preview_(?:\d+|\{[a-z0-9_:]+\})_)main(?=$|[/?])/i;
+const PREVIEW_MAIN_RE = /^(\/Preview_(?:\d+|\{[a-z0-9_:]+\})_)main(?=$|[/?])/i;
 const AV_STREAM_MAIN_RE =
   /^(\/(?:.*\/)?ch(?:\d+|\{[a-z0-9_:]+\})\/)main(\/av_stream.*)$/i;
 const HANWHA_MAIN_RE =
@@ -91,17 +90,18 @@ export interface AutoStreamTierContext {
 }
 
 /**
- * Per-page tile count above which HD main stream is physically unsustainable
- * (128+ simultaneous decoders): tiles are forced to the SD substream even when
- * the operator explicitly selected HD. Fullscreen / digital-zoom single views
- * are exempt — one enlarged tile has the decoder headroom. Tiers at or below
- * this count (…4, 8, 16, 32, 48, 64) keep the existing AUTO behaviour where
- * explicit HD is honoured (with a heavy-load warning).
+ * Browser hardware video decoders run out long before the grid does: on-site,
+ * HD main streams in a 16-grid left 8 tiles playing and 8 stuck on Loading, and
+ * the playing ones froze under load (a tab switch released and re-acquired the
+ * decoders, which is why it briefly "fixed" playback). Like iVMS / SmartPSS
+ * ("decoding resources insufficient, switched to sub stream"), explicit HD is
+ * honoured only up to this many tiles; larger grids show SD and HD applies to a
+ * fullscreen or digitally zoomed tile, which always has decoder headroom.
  */
-export const HIGH_DENSITY_FORCE_SUB_TILES = 64;
+export const HD_GRID_MAX_TILES = 4;
 
-export function isHighDensityGrid(totalTiles: number): boolean {
-  return totalTiles > HIGH_DENSITY_FORCE_SUB_TILES;
+export function exceedsHdDecoderBudget(totalTiles: number): boolean {
+  return totalTiles > HD_GRID_MAX_TILES;
 }
 
 /**

@@ -17,6 +17,7 @@ EVENT_OBJECT_DETECTOR_RESULT = "object_detector/{camera_identifier}/result"
 # Event topic constants
 EVENT_OBJECTS_IN_FOV = "{camera_identifier}/objects"
 EVENT_OBJECTS_IN_ZONE = "{camera_identifier}/zone/{zone_name}/objects"
+EVENT_TRIPWIRE_CROSSING = "{camera_identifier}/tripwire/crossing"
 
 
 # LABEL_SCHEMA

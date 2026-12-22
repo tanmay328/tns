@@ -10,6 +10,17 @@ import queryClient, { viseronAPI } from "lib/api/client";
 import { useInvalidateQueryOnEvent } from "lib/api/utils";
 import * as types from "lib/types";
 
+// Crossings can burst; the server debounces the notice (seconds).
+const TRIPWIRE_EVENT_DEBOUNCE = 1;
+
+const tripwireRefreshEvents = (
+  cameraIdentifier: string | null,
+  queryKey: readonly unknown[],
+) => [
+  { event: `${cameraIdentifier}/tripwire/crossing`, queryKey },
+  { event: `${cameraIdentifier}/recordings/purged`, queryKey },
+];
+
 async function invalidateRecordingCaches(
   activeClient: ReturnType<typeof useQueryClient>,
 ) {
@@ -71,6 +82,10 @@ export const useRecordings = ({
     },
     {
       event: `${camera_identifier}/recorder/stop`,
+      queryKey: ["recordings", camera_identifier],
+    },
+    {
+      event: `${camera_identifier}/recordings/purged`,
       queryKey: ["recordings", camera_identifier],
     },
   ]);
@@ -484,6 +499,14 @@ export const usePeopleCounter = ({
   failed,
   configOptions,
 }: PeopleCounterVariables) => {
+  useInvalidateQueryOnEvent(
+    tripwireRefreshEvents(camera_identifier, [
+      "people_counter",
+      camera_identifier,
+    ]),
+    TRIPWIRE_EVENT_DEBOUNCE,
+  );
+
   if (camera_identifier === null && configOptions?.enabled) {
     throw new Error(
       "camera_identifier can only be null while query is disabled",
@@ -577,6 +600,14 @@ export const useAnalyticsSnapshots = ({
   include_all_detections,
   configOptions,
 }: AnalyticsSnapshotsVariables) => {
+  useInvalidateQueryOnEvent(
+    tripwireRefreshEvents(camera_identifier, [
+      "analytics_snapshots",
+      camera_identifier,
+    ]),
+    TRIPWIRE_EVENT_DEBOUNCE,
+  );
+
   if (camera_identifier === null && configOptions?.enabled) {
     throw new Error(
       "camera_identifier can only be null while query is disabled",

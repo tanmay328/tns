@@ -197,9 +197,7 @@ def drain_thumbnail_futures(timeout: float = 5.0) -> None:
         wait(pending, timeout=remaining)
 
 
-def _submit_thumbnail_future(
-    fn: Callable[..., Any], *args: Any
-) -> Future[Any] | None:
+def _submit_thumbnail_future(fn: Callable[..., Any], *args: Any) -> Future[Any] | None:
     """Submit a task to the shared thumbnail executor and track its future."""
     executor = _get_thumbnail_executor()
     try:
@@ -302,11 +300,7 @@ def _compute_clip_thumbnail_seek_seconds(
 ) -> float:
     """Return seek offset near the recording trigger, clamped below clip duration."""
     target_offset = max(0.0, float(lookback) + float(segment_duration))
-    if (
-        clip_duration is not None
-        and math.isfinite(clip_duration)
-        and clip_duration > 0
-    ):
+    if clip_duration is not None and math.isfinite(clip_duration) and clip_duration > 0:
         margin = min(0.5, clip_duration * 0.25)
         max_seek = max(0.0, clip_duration - margin)
         return min(target_offset, max_seek)
@@ -316,11 +310,7 @@ def _compute_clip_thumbnail_seek_seconds(
 def _clamp_clip_seek(offset: float, clip_duration: float | None) -> float:
     """Clamp a clip seek offset to [0, clip_duration - margin]."""
     seek = max(0.0, float(offset)) if math.isfinite(offset) else 0.0
-    if (
-        clip_duration is not None
-        and math.isfinite(clip_duration)
-        and clip_duration > 0
-    ):
+    if clip_duration is not None and math.isfinite(clip_duration) and clip_duration > 0:
         margin = min(0.5, clip_duration * 0.25)
         seek = min(seek, max(0.0, clip_duration - margin))
     return seek
@@ -333,9 +323,7 @@ def _utc_timestamp(value: datetime.datetime) -> float:
     return value.timestamp()
 
 
-def _frame_capture_time(
-    shared_frame: Any, fallback: datetime.datetime
-) -> float:
+def _frame_capture_time(shared_frame: Any, fallback: datetime.datetime) -> float:
     """Wall-clock capture time of a detection frame, else the fallback time."""
     capture_time = getattr(shared_frame, "capture_time", None)
     if (
@@ -364,9 +352,7 @@ def _is_resolution_upgrade(
     return min(int(frame.shape[1]), THUMBNAIL_MAX_WIDTH) > current_width
 
 
-def _write_jpeg_atomic(
-    path: str, frame: np.ndarray, logger: logging.Logger
-) -> bool:
+def _write_jpeg_atomic(path: str, frame: np.ndarray, logger: logging.Logger) -> bool:
     """Atomically write JPEG at quality 82 via .tmp.<tid>.jpg staging rename."""
     parent = os.path.dirname(path)
     if parent:
@@ -871,7 +857,9 @@ class AbstractRecorder(ABC, RecorderBase):
             )
         else:
             stamp = capture_time or start_time
-            seq = _next_analytics_snapshot_seq() if snapshot_seq is None else snapshot_seq
+            seq = (
+                _next_analytics_snapshot_seq() if snapshot_seq is None else snapshot_seq
+            )
             filename = (
                 f"{recording_id}_{stamp.strftime('%H-%M-%S')}_"
                 f"{stamp.microsecond // 1000:03d}_{seq}{dir_suffix}.jpg"
@@ -1249,9 +1237,7 @@ class AbstractRecorder(ABC, RecorderBase):
             recording.thumbnail_capture_time = _frame_capture_time(
                 shared_frame, recording.start_time
             )
-            recording.thumbnail_objects = (
-                list(objects_in_fov) if objects_in_fov else []
-            )
+            recording.thumbnail_objects = list(objects_in_fov) if objects_in_fov else []
         resolved_trigger = trigger_type or TriggerTypes.OBJECT
         if snapshot_kinds:
             setattr(
@@ -1414,9 +1400,7 @@ class AbstractRecorder(ABC, RecorderBase):
         )
         concat_thread.start()
 
-    def _linked_events_since(
-        self, start_time: datetime.datetime
-    ) -> datetime.datetime:
+    def _linked_events_since(self, start_time: datetime.datetime) -> datetime.datetime:
         """Earliest crossing time a clip covers (start minus lookback/segment)."""
         return (
             start_time
@@ -1786,8 +1770,54 @@ def _safe_remove_file(path: str | None) -> bool:
                 continue
             break
     if last_err is not None:
-        LOGGER.warning(f"Failed to remove file {path}: {last_err}")
+        LOGGER.warning(
+            f"Failed to remove file {path}: {last_err}; will retry once released"
+        )
+        _queue_pending_removal(path)
     return False
+
+
+# On Windows any reader that opened a file without FILE_SHARE_DELETE (a playback
+# request, a thumbnail or clip FFmpeg) blocks its deletion. Such files are
+# retried later instead of being left behind as orphans whose rows are gone.
+_PENDING_REMOVALS: set[str] = set()
+_PENDING_REMOVALS_LOCK = threading.Lock()
+MAX_PENDING_REMOVALS = 10_000
+
+
+def _queue_pending_removal(path: str) -> None:
+    with _PENDING_REMOVALS_LOCK:
+        if len(_PENDING_REMOVALS) < MAX_PENDING_REMOVALS:
+            _PENDING_REMOVALS.add(path)
+
+
+def pending_file_removals() -> int:
+    """Return how many files are waiting to be deleted once released."""
+    with _PENDING_REMOVALS_LOCK:
+        return len(_PENDING_REMOVALS)
+
+
+def retry_pending_file_removals() -> int:
+    """Try once more to delete files that were locked; return how many went."""
+    with _PENDING_REMOVALS_LOCK:
+        paths = list(_PENDING_REMOVALS)
+        _PENDING_REMOVALS.clear()
+    removed = 0
+    still_locked: list[str] = []
+    for path in paths:
+        try:
+            os.remove(path)
+            removed += 1
+        except FileNotFoundError:
+            continue
+        except OSError:
+            still_locked.append(path)
+    if still_locked:
+        with _PENDING_REMOVALS_LOCK:
+            _PENDING_REMOVALS.update(still_locked)
+    if removed:
+        LOGGER.info("Removed %d previously locked file(s)", removed)
+    return removed
 
 
 def get_continuous_recordings(
@@ -2144,9 +2174,7 @@ def get_continuous_thumbnail(
                     tmp_file.write(data)
                 os.replace(tmp_path, cache_path)
                 if isinstance(oldest, datetime.datetime):
-                    _prune_continuous_thumbnail_cache(
-                        cache_dir, _utc_timestamp(oldest)
-                    )
+                    _prune_continuous_thumbnail_cache(cache_dir, _utc_timestamp(oldest))
             except OSError:
                 pass
             return data
@@ -2281,14 +2309,23 @@ def _normalize_camera_list(
     return cam_list if cam_list else []
 
 
-def _wipe_files_under_directory(directory: str) -> int:
-    """Recursively delete files under directory; keep the folder itself."""
+def _wipe_files_under_directory(directory: str, before: float | None = None) -> int:
+    """Recursively delete files under directory; keep the folder itself.
+
+    With ``before``, only files last modified before that epoch time go.
+    """
     if not directory or not os.path.isdir(directory):
         return 0
     removed = 0
     for root, _dirs, files in os.walk(directory, topdown=False):
         for name in files:
             path = os.path.join(root, name)
+            if before is not None:
+                try:
+                    if os.path.getmtime(path) >= before:
+                        continue
+                except OSError:
+                    continue
             if _safe_remove_file(path):
                 removed += 1
         for name in _dirs:
@@ -2300,8 +2337,22 @@ def _wipe_files_under_directory(directory: str) -> int:
     return removed
 
 
-def wipe_camera_media_directories(camera: AbstractCamera | FailedCamera) -> int:
-    """Wipe known on-disk media folders for a camera (DB may already be empty)."""
+_LIVE_WRITER_DIR_ATTRS = ("temp_segments_folder",)
+
+
+def wipe_camera_media_directories(
+    camera: AbstractCamera | FailedCamera,
+    *,
+    before: float | None = None,
+    include_live_writer_dirs: bool = True,
+) -> int:
+    """Wipe known on-disk media folders for a camera (DB may already be empty).
+
+    ``include_live_writer_dirs=False`` leaves the running FFmpeg writer's
+    working folder (init.mp4, index.m3u8, the open segment) alone so a purge
+    can run without stopping the camera. ``before`` keeps files written after
+    that epoch time.
+    """
     folders: list[str] = []
     for attr in (
         "segments_folder",
@@ -2310,7 +2361,7 @@ def wipe_camera_media_directories(camera: AbstractCamera | FailedCamera) -> int:
         "event_clips_people_counter_folder",
         "event_clips_license_plate_folder",
         "thumbnails_folder",
-        "temp_segments_folder",
+        *(_LIVE_WRITER_DIR_ATTRS if include_live_writer_dirs else ()),
         "snapshots_object_folder",
         "snapshots_face_folder",
         "snapshots_image_classification_folder",
@@ -2325,17 +2376,28 @@ def wipe_camera_media_directories(camera: AbstractCamera | FailedCamera) -> int:
             folders.append(path)
 
     identifier = getattr(camera, "identifier", None)
-    if isinstance(identifier, str) and identifier:
+    if include_live_writer_dirs and isinstance(identifier, str) and identifier:
         folders.append(os.path.join(TEMP_DIR, "segments", identifier))
+
+    protected: set[str] = set()
+    if not include_live_writer_dirs:
+        live_dirs = [getattr(camera, attr, None) for attr in _LIVE_WRITER_DIR_ATTRS]
+        if isinstance(identifier, str) and identifier:
+            live_dirs.append(os.path.join(TEMP_DIR, "segments", identifier))
+        protected = {
+            os.path.normcase(os.path.normpath(path))
+            for path in live_dirs
+            if isinstance(path, str) and path
+        }
 
     removed = 0
     seen: set[str] = set()
     for folder in folders:
         normalized = os.path.normcase(os.path.normpath(folder))
-        if normalized in seen:
+        if normalized in seen or normalized in protected:
             continue
         seen.add(normalized)
-        removed += _wipe_files_under_directory(folder)
+        removed += _wipe_files_under_directory(folder, before=before)
         create_directory(folder)
     return removed
 
@@ -2801,15 +2863,11 @@ def get_people_counter_counts(
     stmt = select(
         func.count(TripwireEvents.id),
         func.coalesce(
-            func.sum(
-                case((TripwireEvents.direction.in_(("in", "both")), 1), else_=0)
-            ),
+            func.sum(case((TripwireEvents.direction.in_(("in", "both")), 1), else_=0)),
             0,
         ),
         func.coalesce(
-            func.sum(
-                case((TripwireEvents.direction.in_(("out", "both")), 1), else_=0)
-            ),
+            func.sum(case((TripwireEvents.direction.in_(("out", "both")), 1), else_=0)),
             0,
         ),
     ).where(TripwireEvents.camera_identifier == camera_identifier)

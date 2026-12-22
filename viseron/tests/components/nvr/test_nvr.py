@@ -132,13 +132,16 @@ def make_nvr(
     vis: MockTNS,
     *,
     camera_output_fps=10,
+    camera_source_fps=None,
     object_detector=None,
     motion_detector=None,
 ):
     """Create NVR instance."""
+    extra = {} if camera_source_fps is None else {"source_fps": camera_source_fps}
     camera = MockCamera(
         vis=vis,
         output_fps=camera_output_fps,
+        **extra,
     )
 
     with (
@@ -1406,6 +1409,43 @@ def _crossing(
         shared_frame=frame,
         objects=objects or [],
     )
+
+
+class TestNVRScannerFpsCeiling:
+    """Scanner fps is capped by what the camera source can deliver."""
+
+    def test_raised_fps_after_hot_reload_is_not_pinned_to_old_output_fps(
+        self, vis: MockTNS
+    ) -> None:
+        """A reload keeps the old output fps (1); a 5 fps detector must still get 5."""
+        object_detector = MockObjectDetector(fps=5)
+        nvr, _camera = make_nvr(
+            vis,
+            camera_output_fps=1,
+            camera_source_fps=25,
+            object_detector=object_detector,
+        )
+        assert nvr._frame_scanners[OBJECT_DETECTOR].scan_fps == 5
+
+    def test_scanner_fps_still_capped_at_source_fps(self, vis: MockTNS) -> None:
+        object_detector = MockObjectDetector(fps=30)
+        nvr, _camera = make_nvr(
+            vis,
+            camera_output_fps=1,
+            camera_source_fps=12,
+            object_detector=object_detector,
+        )
+        assert nvr._frame_scanners[OBJECT_DETECTOR].scan_fps == 12
+
+    def test_unknown_source_fps_falls_back_to_output_fps(self, vis: MockTNS) -> None:
+        object_detector = MockObjectDetector(fps=8)
+        nvr, _camera = make_nvr(
+            vis,
+            camera_output_fps=6,
+            camera_source_fps=0,
+            object_detector=object_detector,
+        )
+        assert nvr._frame_scanners[OBJECT_DETECTOR].scan_fps == 6
 
 
 class TestNVRTripwireAnalyticsPromotion:

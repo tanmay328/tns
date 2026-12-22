@@ -132,6 +132,26 @@ describe("VideoRTC stall handling (skip to live instead of reconnecting)", () =>
     vi.advanceTimersByTime(LIVE_WATCHDOG_INTERVAL_MS * 3);
     expect(recover).toHaveBeenCalledWith("feed-timeout");
   });
+
+  it("keeps recovering while visible but unfocused (operator in another app)", () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    tick();
+    tick();
+    tick();
+    expect(recover).toHaveBeenCalledWith("stalled");
+  });
+
+  it("stands down while hidden and snaps to live once visible again", () => {
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    vi.advanceTimersByTime(LIVE_WATCHDOG_INTERVAL_MS * 5);
+    expect(recover).not.toHaveBeenCalled();
+    expect(jump).not.toHaveBeenCalled();
+
+    hidden.mockReturnValue(false);
+    vi.advanceTimersByTime(LIVE_WATCHDOG_INTERVAL_MS);
+    expect(jump).toHaveBeenCalledTimes(1);
+    expect(recover).not.toHaveBeenCalled();
+  });
 });
 
 describe("VideoRTC release on removal (demand-gated live pulls)", () => {

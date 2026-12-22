@@ -80,6 +80,17 @@ LOW_CONFIDENCE_RATIO = 0.5
 LOW_CONFIDENCE_FLOOR = 0.1
 _FILTER_ALPHA = 0.6
 _FILTER_BETA = 0.3
+# Someone walking in front of a person cuts their box short from the bottom,
+# so the "feet" jump across the line. A box suddenly shorter than this
+# fraction of the track's usual height holds the side state instead of
+# moving it (the usual height adapts within a couple of frames, so a
+# persistent change is still followed). A box suddenly taller by the inverse
+# means the earlier boxes were the cut-off ones: the side is re-anchored on
+# the full box without counting, and the usual height snaps to it.
+OCCLUSION_HEIGHT_RATIO = 0.8
+_HEIGHT_EMA_ALPHA = 0.3
+# One track never counts twice within this window (stops jitter double counts).
+TRACK_RECROSS_COOLDOWN_SEC = 1.0
 _MIN_BOX_HEIGHT = 0.02
 _INFEASIBLE = 1e6
 _EPS = 1e-12
@@ -378,6 +389,10 @@ class _Track:
     side: int = 0
     anchor: Point | None = None
     anchor_ts: float = 0.0
+    height_ema: float = 0.0
+    feet_hidden: bool = False
+    feet_revealed: bool = False
+    last_cross_ts: float | None = None
 
     @property
     def last_seen(self) -> float:
@@ -499,6 +514,15 @@ class TripwireTracker:
             vx, vy = vx * v_max / speed, vy * v_max / speed
         track.pos = (px + _FILTER_ALPHA * rx, py + _FILTER_ALPHA * ry)
         track.vel = (vx, vy)
+        height = _height(obs.bbox)
+        usual = track.height_ema or height
+        track.feet_hidden = height < OCCLUSION_HEIGHT_RATIO * usual
+        track.feet_revealed = height * OCCLUSION_HEIGHT_RATIO > usual
+        track.height_ema = (
+            height
+            if track.feet_revealed
+            else usual + _HEIGHT_EMA_ALPHA * (height - usual)
+        )
         track.prev_obs = track.obs
         track.obs = obs
         track.hits += 1
@@ -512,6 +536,7 @@ class TripwireTracker:
             label=str(getattr(obj, "label", self.label)),
             obs=obs,
             pos=obs.feet,
+            height_ema=_height(obs.bbox),
         )
         self._next_track_id += 1
         self._tracks[track.track_id] = track
@@ -520,6 +545,8 @@ class TripwireTracker:
 
     def _evaluate_crossing(self, track: _Track) -> tuple[str, float] | None:
         """Advance the track's side state; return (direction, crossed_at) or None."""
+        if track.feet_hidden:
+            return None
         line = self._detect_line
         feet = track.obs.feet
         dist = _signed_distance(line, feet)
@@ -528,7 +555,12 @@ class TripwireTracker:
         if side_now == 0:
             return None
         now = track.obs.ts
-        if track.side == 0 or track.anchor is None or side_now == track.side:
+        if (
+            track.feet_revealed
+            or track.side == 0
+            or track.anchor is None
+            or side_now == track.side
+        ):
             track.side, track.anchor, track.anchor_ts = side_now, feet, now
             return None
 
@@ -538,6 +570,12 @@ class TripwireTracker:
             return None
         if not _segment_hits_line(anchor, feet, line, ENDPOINT_TOLERANCE):
             return None
+        if (
+            track.last_cross_ts is not None
+            and now - track.last_cross_ts < TRACK_RECROSS_COOLDOWN_SEC
+        ):
+            return None
+        track.last_cross_ts = now
         direction = "in" if side_now < 0 else "out"
         d_from = _signed_distance(line, anchor)
         frac = d_from / (d_from - dist) if d_from != dist else 1.0

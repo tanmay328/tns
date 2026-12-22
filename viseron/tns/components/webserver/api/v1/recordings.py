@@ -22,7 +22,7 @@ from tns.components.storage.const import LATEST_SNAPSHOT_FILENAME
 from tns.components.storage.models import Recordings, TriggerTypes
 from tns.components.webserver.api.handlers import BaseAPIHandler
 from tns.components.webserver.auth import Role
-from tns.domains.camera.const import CONFIG_RECORDER
+from tns.domains.camera.const import CONFIG_RECORDER, EVENT_RECORDINGS_PURGED
 from tns.domains.events.registry import get_event_type_registry
 from tns.domains.camera.hourly_compactor import (
     _safe_unlink,
@@ -36,9 +36,12 @@ from tns.domains.camera.recorder import (
     get_continuous_recordings,
     get_continuous_thumbnail,
     get_people_counter_counts,
+    pending_file_removals,
     reset_people_counter,
+    retry_pending_file_removals,
     wipe_camera_media_directories,
 )
+from tns.events import EventEmptyData
 from tns.exceptions import DomainNotRegisteredError
 from tns.helpers.platform import to_files_url
 from tns.helpers.recording_config import (
@@ -52,9 +55,10 @@ from tns.tns_types import Domain
 
 LOGGER = logging.getLogger(__name__)
 
-# Give FFmpeg/Windows time to release segment handles after writers pause.
+# Give Windows time to release a just-closed event clip before it is deleted.
 _PURGE_SETTLE_SECONDS = 0.75
-_PURGE_RESUME_STAGGER_SECONDS = 0.2
+# Files a reader still held during a purge are retried after these delays.
+PENDING_REMOVAL_RETRY_DELAYS = (10.0, 60.0, 300.0)
 # Dedicated single-worker executor so multi-GB purges serialize safely and never
 # starve Tornado's shared default ThreadPoolExecutor (auth/API/UI requests).
 _PURGE_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tns_purge")
@@ -71,16 +75,13 @@ _PENDING_BACKGROUND_PURGES: set[asyncio.Task] = set()
 async def wait_pending_background_purges() -> None:
     """Await every outstanding fire-and-forget purge task (for tests)."""
     while _PENDING_BACKGROUND_PURGES:
-        await asyncio.gather(
-            *list(_PENDING_BACKGROUND_PURGES), return_exceptions=True
-        )
+        await asyncio.gather(*list(_PENDING_BACKGROUND_PURGES), return_exceptions=True)
+
 
 LATEST_DAILY_GROUP = "latest_daily"
 LATEST_DAILY_MSG = "'daily' must be used together with 'latest'"
 DATE_REGEX = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
-ANALYTICS_SNAPSHOT_KINDS = frozenset(
-    {"trespass", "people_counter", "license_plate"}
-)
+ANALYTICS_SNAPSHOT_KINDS = frozenset({"trespass", "people_counter", "license_plate"})
 _PEOPLE_COUNTER_DIRECTIONS = frozenset({"both", "in", "out"})
 _ANALYTICS_SNAPSHOT_FILENAME_RE = re.compile(
     r"^(?P<recording_id>\d+)_\d{2}-\d{2}-\d{2}"
@@ -208,6 +209,27 @@ def _camera_recording_format(camera: object) -> str:
         if isinstance(rec_cfg, dict):
             return detect_recording_format(rec_cfg)
     return DEFAULT_RECORDING_FORMAT
+
+
+def _schedule_pending_removal_retries(
+    loop: asyncio.AbstractEventLoop,
+    delays: tuple[float, ...] = PENDING_REMOVAL_RETRY_DELAYS,
+) -> None:
+    """Retry deleting files that were locked during a purge, off the loop."""
+
+    def _attempt(remaining: tuple[float, ...]) -> None:
+        future = loop.run_in_executor(_PURGE_EXECUTOR, retry_pending_file_removals)
+
+        def _after(fut) -> None:
+            if not fut.cancelled() and fut.exception() is not None:
+                LOGGER.debug("Locked-file retry failed", exc_info=fut.exception())
+            if remaining and pending_file_removals():
+                loop.call_later(remaining[0], _attempt, remaining[1:])
+
+        future.add_done_callback(_after)
+
+    if delays:
+        loop.call_later(delays[0], _attempt, delays[1:])
 
 
 class RecordingsAPIHandler(BaseAPIHandler):
@@ -633,11 +655,7 @@ class RecordingsAPIHandler(BaseAPIHandler):
             folders_to_scan.append((folder, False))
         if kind == "trespass" and include_all_detections:
             od_folder = getattr(camera, "snapshots_object_folder", None)
-            if (
-                isinstance(od_folder, str)
-                and od_folder
-                and od_folder != folder
-            ):
+            if isinstance(od_folder, str) and od_folder and od_folder != folder:
                 folders_to_scan.append((od_folder, True))
 
         if not folders_to_scan:
@@ -695,9 +713,8 @@ class RecordingsAPIHandler(BaseAPIHandler):
                                 recording_id = int(match.group("recording_id"))
                             except (TypeError, ValueError):
                                 recording_id = None
-                            raw_parsed_dir = (
-                                match.group("direction")
-                                or match.group("direction_short")
+                            raw_parsed_dir = match.group("direction") or match.group(
+                                "direction_short"
                             )
                             if raw_parsed_dir:
                                 parsed_direction = raw_parsed_dir.lower()
@@ -1047,52 +1064,31 @@ class RecordingsAPIHandler(BaseAPIHandler):
         failed = self._get_failed_cameras() or {}
         return list({*cameras.keys(), *failed.keys()})
 
-    def _begin_recording_purge(self, camera_identifiers: list[str]) -> tuple[list, list]:
-        """Stop recorders and pause continuous writers for the given cameras."""
+    def _begin_recording_purge(self, camera_identifiers: list[str]) -> list:
+        """Close in-progress event clips and hold new ones until the purge ends.
+
+        Camera pipelines (live, analysis, continuous segment writers) are never
+        stopped: like a production VMS, a purge only removes closed media.
+        Stopping and restarting every camera turned a delete into a fleet-wide
+        restart and is what exposed the Windows hang this replaced.
+        """
         paused_nvrs: list = []
-        paused_cameras: list = []
         for camera_id in camera_identifiers:
             try:
                 nvr = self._vis.get_registered_domain(Domain.NVR, camera_id)
             except DomainNotRegisteredError:
-                nvr = None
-            if nvr is not None:
-                try:
-                    nvr.begin_recording_purge()
-                    paused_nvrs.append(nvr)
-                except Exception:  # pylint: disable=broad-except
-                    LOGGER.exception(
-                        "Failed to begin recording purge for NVR %s", camera_id
-                    )
-
-            camera = self._get_camera(camera_id) or self._get_camera(
-                camera_id, failed=True
-            )
-            if camera is None:
                 continue
             try:
-                # Require exact True so MagicMock cameras in tests stay no-ops.
-                if camera.pause_recording_writers() is True:
-                    paused_cameras.append(camera)
+                nvr.begin_recording_purge()
+                paused_nvrs.append(nvr)
             except Exception:  # pylint: disable=broad-except
                 LOGGER.exception(
-                    "Failed to pause recording writers for camera %s", camera_id
+                    "Failed to begin recording purge for NVR %s", camera_id
                 )
-        return paused_nvrs, paused_cameras
+        return paused_nvrs
 
-    def _end_recording_purge(self, paused_nvrs: list, paused_cameras: list) -> None:
-        """Resume writers and allow recorders to start again after a purge."""
-        stagger = _PURGE_RESUME_STAGGER_SECONDS if len(paused_cameras) > 4 else 0.0
-        for idx, camera in enumerate(paused_cameras):
-            try:
-                camera.resume_recording_writers()
-            except Exception:  # pylint: disable=broad-except
-                LOGGER.exception(
-                    "Failed to resume recording writers for camera %s",
-                    getattr(camera, "identifier", camera),
-                )
-            if stagger and idx + 1 < len(paused_cameras):
-                time.sleep(stagger)
+    def _end_recording_purge(self, paused_nvrs: list) -> None:
+        """Allow event recorders to start again after a purge."""
         for nvr in paused_nvrs:
             try:
                 nvr.end_recording_purge()
@@ -1102,9 +1098,7 @@ class RecordingsAPIHandler(BaseAPIHandler):
                     getattr(getattr(nvr, "camera", None), "identifier", nvr),
                 )
 
-    def _reset_in_memory_people_counters(
-        self, camera_identifiers: list[str]
-    ) -> None:
+    def _reset_in_memory_people_counters(self, camera_identifiers: list[str]) -> None:
         """Reset in-memory TripwireTracker people counters for purged cameras."""
         for camera_id in camera_identifiers:
             try:
@@ -1119,8 +1113,31 @@ class RecordingsAPIHandler(BaseAPIHandler):
                 people.in_count = 0
                 people.out_count = 0
 
-    def _sweep_camera_media_dirs(self, camera_identifiers: list[str]) -> int:
-        """Remove leftover on-disk media even when DB rows are already gone."""
+    def _notify_recordings_purged(self, camera_identifiers: list[str]) -> None:
+        """Tell open UIs a purge finished so lists and counters re-fetch.
+
+        Delete All answers before its background purge ends; without this the
+        UI's last refresh can land before the rows are gone and stay stale.
+        """
+        for camera_id in camera_identifiers:
+            try:
+                self._vis.dispatch_event(
+                    EVENT_RECORDINGS_PURGED.format(camera_identifier=camera_id),
+                    EventEmptyData(),
+                    store=False,
+                )
+            except Exception:  # pylint: disable=broad-except
+                LOGGER.debug("Purge notice failed for %s", camera_id, exc_info=True)
+
+    def _sweep_camera_media_dirs(
+        self, camera_identifiers: list[str], before: float | None = None
+    ) -> int:
+        """Remove leftover closed media even when DB rows are already gone.
+
+        Live writer working folders are left alone and only files last written
+        before ``before`` are removed, so segments the running pipelines write
+        during the purge survive with their rows.
+        """
         removed = 0
         for camera_id in camera_identifiers:
             camera = self._get_camera(camera_id) or self._get_camera(
@@ -1129,7 +1146,9 @@ class RecordingsAPIHandler(BaseAPIHandler):
             if camera is None:
                 continue
             try:
-                removed += wipe_camera_media_directories(camera)
+                removed += wipe_camera_media_directories(
+                    camera, before=before, include_live_writer_dirs=False
+                )
             except Exception:  # pylint: disable=broad-except
                 LOGGER.exception(
                     "Failed to wipe media directories for camera %s", camera_id
@@ -1144,20 +1163,22 @@ class RecordingsAPIHandler(BaseAPIHandler):
         include_snapshots: bool = True,
         wipe_leftover_dirs: bool = False,
     ) -> dict:
-        """Stop writers, delete recordings/snapshots, then resume writers.
+        """Delete recordings/snapshots while every camera keeps running.
 
-        Writers are paused first so Windows file locks release, then DB/disk are
-        purged, leftover camera folders are swept when requested, and continuous
-        recording is restarted cleanly via resume_recording_writers().
+        Only in-progress event clips are closed (and new ones held) for the
+        duration; continuous writers, live and analysis are untouched. Rows go
+        first, then leftover closed files older than the purge cutoff, so media
+        written during the purge stays consistent with its rows.
         """
         loop = asyncio.get_running_loop()
         purge_ids = self._resolve_purge_camera_ids(camera_identifiers)
-        paused_nvrs, paused_cameras = await loop.run_in_executor(
+        paused_nvrs = await loop.run_in_executor(
             _PURGE_EXECUTOR, self._begin_recording_purge, purge_ids
         )
-        if paused_nvrs or paused_cameras:
+        if paused_nvrs:
             await asyncio.sleep(_PURGE_SETTLE_SECONDS)
         try:
+            cutoff = time.time()
             result = await loop.run_in_executor(_PURGE_EXECUTOR, delete_callable)
             if not isinstance(result, dict):
                 result = {"deleted": bool(result)}
@@ -1180,19 +1201,24 @@ class RecordingsAPIHandler(BaseAPIHandler):
                 self._reset_in_memory_people_counters(purge_ids)
             if wipe_leftover_dirs:
                 swept = await loop.run_in_executor(
-                    _PURGE_EXECUTOR, self._sweep_camera_media_dirs, purge_ids
+                    _PURGE_EXECUTOR,
+                    self._sweep_camera_media_dirs,
+                    purge_ids,
+                    cutoff,
                 )
                 result["wiped_leftover_files"] = swept
                 result["deleted_files_on_disk"] = int(
                     result.get("deleted_files_on_disk", 0)
                 ) + int(swept)
+            self._notify_recordings_purged(purge_ids)
+            pending = pending_file_removals()
+            if pending:
+                result["pending_locked_files"] = pending
+                _schedule_pending_removal_retries(loop)
             return result
         finally:
             await loop.run_in_executor(
-                _PURGE_EXECUTOR,
-                self._end_recording_purge,
-                paused_nvrs,
-                paused_cameras,
+                _PURGE_EXECUTOR, self._end_recording_purge, paused_nvrs
             )
 
     async def delete_continuous_recordings_camera(
@@ -1217,9 +1243,7 @@ class RecordingsAPIHandler(BaseAPIHandler):
             )
             return
 
-        start_timestamp = cast(
-            "int | None", self.request_arguments["start_timestamp"]
-        )
+        start_timestamp = cast("int | None", self.request_arguments["start_timestamp"])
         end_timestamp = cast("int | None", self.request_arguments["end_timestamp"])
         if (
             start_timestamp is not None
@@ -1275,9 +1299,7 @@ class RecordingsAPIHandler(BaseAPIHandler):
                     )
                     return
 
-        include_continuous = cast(
-            "bool", self.request_arguments["include_continuous"]
-        )
+        include_continuous = cast("bool", self.request_arguments["include_continuous"])
         # Fire-and-forget: pausing writers, deleting GBs of fragments, and
         # staggered-resuming 16 cameras can take 20-60s on a busy install.
         # Keeping the HTTP response open that long makes the UI feel frozen

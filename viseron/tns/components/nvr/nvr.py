@@ -358,7 +358,7 @@ class NVR(AbstractNVR):
                 self._camera.identifier,
                 MOTION_DETECTOR,
                 self._logger,
-                self._camera.output_fps,
+                self._scanner_fps_ceiling(),
                 self._motion_detector.fps,
                 EVENT_MOTION_DETECTOR_SCAN.format(
                     camera_identifier=self._camera.identifier
@@ -380,7 +380,7 @@ class NVR(AbstractNVR):
                 self._camera.identifier,
                 OBJECT_DETECTOR,
                 self._logger,
-                self._camera.output_fps,
+                self._scanner_fps_ceiling(),
                 self._object_detector.fps,
                 EVENT_OBJECT_DETECTOR_SCAN.format(
                     camera_identifier=self._camera.identifier
@@ -528,6 +528,14 @@ class NVR(AbstractNVR):
             except DomainNotRegisteredError:
                 continue
             self._post_processors[domain] = post_processor
+
+    def _scanner_fps_ceiling(self) -> float:
+        """Max scanner fps: the camera's source fps, else its output fps."""
+        source = getattr(self._camera, "source_fps", None)
+        if isinstance(source, (int, float)) and not isinstance(source, bool):
+            if source > 0:
+                return source
+        return self._camera.output_fps
 
     def calculate_output_fps(self, scanners: list[FrameIntervalCalculator]) -> None:
         """Calculate output fps based on fps of all scanners."""

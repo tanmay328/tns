@@ -86,7 +86,7 @@ import {
   type LiveStreamQualityMode,
   type LiveStreamTier,
   computeGridConnectDelayMs,
-  isHighDensityGrid,
+  exceedsHdDecoderBudget,
   makeSubstreamId,
   resolveAutoLiveStreamTier,
   resolveLiveStreamMode,
@@ -1092,7 +1092,7 @@ const STREAM_QUALITY_PRESETS: ReadonlyArray<{
     value: "main",
     label: "HD",
     tooltip:
-      "Main Stream (HD): Full resolution on all tiles — may cause heavy load with more than 4 channels; high-density grids (128+) still fall back to SD",
+      "Main Stream (HD): Full resolution on every tile in 1–4 views (including side slots); larger grids use SD because the browser runs out of video decoders. Fullscreen or Digital Zoom always gives HD",
   },
   {
     value: "sub",
@@ -1139,41 +1139,20 @@ function Live() {
     toolbarSlotCount !== null
       ? Math.min(toolbarSlotCount, toolbarVisibleCount)
       : toolbarVisibleCount;
-  const multiGridActive = activeTileCount > 4;
-  const highDensityActive = isHighDensityGrid(activeTileCount);
+  const hdCappedToSd = exceedsHdDecoderBudget(activeTileCount);
 
-  const warnHeavyHdLoad = useCallback(() => {
-    toast.warning(
-      "Heavy load: HD main stream on more than 4 channels may strain the browser and NVR.",
-      { toastId: "live-hd-heavy-load" },
-    );
-  }, [toast]);
-
-  const warnHighDensitySub = useCallback(() => {
+  const notifyHdCappedToSd = useCallback(() => {
     toast.info(
-      "High-density grid: tiles are shown in SD substream for performance. Open a tile fullscreen or zoom for HD.",
-      { toastId: "live-high-density-sub" },
+      "HD plays on up to 4 tiles. Larger grids show SD so every tile stays live; open a tile fullscreen or zoom in for HD.",
+      { toastId: "live-hd-capped-sd" },
     );
   }, [toast]);
 
-  // In dense grids HD is forced down to SD; otherwise keep HD in 8–64 grids but
-  // warn about heavy load.
   useEffect(() => {
-    if (globalStreamQuality !== "main") {
-      return;
+    if (globalStreamQuality === "main" && hdCappedToSd) {
+      notifyHdCappedToSd();
     }
-    if (highDensityActive) {
-      warnHighDensitySub();
-    } else if (multiGridActive) {
-      warnHeavyHdLoad();
-    }
-  }, [
-    multiGridActive,
-    highDensityActive,
-    globalStreamQuality,
-    warnHeavyHdLoad,
-    warnHighDensitySub,
-  ]);
+  }, [hdCappedToSd, globalStreamQuality, notifyHdCappedToSd]);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const [cameraDialogOpen, setCameraDialogOpen] = useState(false);
@@ -1327,9 +1306,6 @@ function Live() {
                 ) => {
                   if (nextQuality === null) {
                     return;
-                  }
-                  if (nextQuality === "main" && multiGridActive) {
-                    warnHeavyHdLoad();
                   }
                   setGlobalStreamQuality(nextQuality);
                 }}

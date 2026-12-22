@@ -230,3 +230,27 @@ def test_rendered_snapshot_is_valid_jpeg(tmp_path) -> None:
     name = os.listdir(tmp_path / "trespass")[0]
     image = cv2.imread(str(tmp_path / "trespass" / name))
     assert image is not None and image.shape[:2] == (120, 200)
+
+
+def test_saved_crossing_notifies_ui_without_storing_event(tmp_path) -> None:
+    """Each saved crossing pings the UI (live counter) and never fills the DB."""
+    vis = MagicMock()
+    writer = TripwireCaptureWriter(_camera(tmp_path), None, vis=vis)
+    writer.process([_capture(direction="out")])
+    vis.dispatch_event.assert_called_once()
+    args, kwargs = vis.dispatch_event.call_args
+    assert args[0] == "cam_synthetic/tripwire/crossing"
+    assert args[1].as_dict() == {
+        "camera_identifier": "cam_synthetic",
+        "direction": "out",
+        "crossed_at": CROSSED_AT,
+    }
+    assert kwargs == {"store": False}
+
+
+def test_notice_failure_never_breaks_capture(tmp_path) -> None:
+    vis = MagicMock()
+    vis.dispatch_event.side_effect = RuntimeError("stream down")
+    writer = TripwireCaptureWriter(_camera(tmp_path), None, vis=vis)
+    writer.process([_capture()])
+    assert len(os.listdir(tmp_path / "trespass")) == 1

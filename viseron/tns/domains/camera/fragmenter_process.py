@@ -16,7 +16,6 @@ import subprocess as sp
 import time
 from typing import TYPE_CHECKING, Any, Protocol
 
-import psutil
 from path import Path
 
 from tns.domains.camera.const import CHUNKS_DIR_NAME, MP4BOX_PATH
@@ -28,9 +27,7 @@ if TYPE_CHECKING:
     import threading
 
 
-def _read_text_with_retry(
-    path: str, retries: int = 6, base_delay: float = 0.02
-) -> str:
+def _read_text_with_retry(path: str, retries: int = 6, base_delay: float = 0.02) -> str:
     """Read a UTF-8 file, retrying brief Windows rename/lock contention."""
     for attempt in range(retries):
         try:
@@ -52,28 +49,49 @@ class OutputQueue(Protocol):
     def put(self, item: dict[str, Any]) -> Any:
         """Enqueue a fragmenter output message."""
 
+
 TIMELAPSE_FFMPEG_TIMEOUT = 10
 _STRFTIME_SEGMENT_STEM_LENGTH = 14
 
 
-def _get_open_files(path: str, process: psutil.Process) -> list[str]:
-    """Get open files for a process."""
-    files = []
-    norm_dir = os.path.normcase(os.path.normpath(path))
-    prefix = norm_dir if norm_dir.endswith(os.sep) else norm_dir + os.sep
-    try:
-        open_files = process.open_files()
-        for file in open_files:
-            norm_file = os.path.normcase(os.path.normpath(file.path))
-            if norm_file.startswith(prefix):
-                files.append(os.path.basename(file.path))
-    except psutil.Error:
-        pass
-    return files
+# A writer that has not touched its newest file for this long has closed it.
+SEGMENT_QUIET_SECONDS = 30.0
+
+
+def _finished_by_quiet_period(
+    path: str, names: list[str], now: float | None = None
+) -> list[str]:
+    """Return files a sequential writer has finished, judged from mtimes alone.
+
+    Segment writers write one file at a time, so every file but the newest is
+    closed; the newest counts as closed once it has been quiet for
+    SEGMENT_QUIET_SECONDS (writer stopped or died).
+    """
+    stamped: list[tuple[float, str]] = []
+    for name in names:
+        try:
+            stamped.append((os.stat(os.path.join(path, name)).st_mtime, name))
+        except OSError:
+            continue
+    if not stamped:
+        return []
+    current = time.time() if now is None else now
+    newest = max(stamped)[1]
+    return [
+        name
+        for mtime, name in stamped
+        if name != newest or current - mtime >= SEGMENT_QUIET_SECONDS
+    ]
 
 
 def _get_mp4_files_to_fragment(path: str) -> list[str]:
-    """Get mp4/m4s files that are finished and not in use by ffmpeg/gstreamer."""
+    """Get mp4/m4s files that are finished and no longer being written.
+
+    Never asks the OS which files a writer holds open: on Windows
+    psutil.Process.open_files() can hang inside NtQueryObject while holding the
+    kernel lock of a file object FFmpeg inherited from TNS (tns.log), which
+    froze every logging thread and with it the whole server.
+    """
     mp4_files = [
         file for file in Path(path).walkfiles() if file.endswith((".mp4", ".m4s"))
     ]
@@ -82,8 +100,6 @@ def _get_mp4_files_to_fragment(path: str) -> list[str]:
     m3u8_path = os.path.join(path, "index.m3u8")
     if os.path.isfile(m3u8_path):
         # FFmpeg writes a segment filename into index.m3u8 only after closing it.
-        # Reading index.m3u8 avoids psutil.Process.open_files() stalls (~55s on
-        # Windows FFmpeg pipe handles) that cause HLS segments to age out.
         try:
             with open(m3u8_path, encoding="utf-8") as playlist_file:
                 playlist_content = playlist_file.read()
@@ -100,15 +116,8 @@ def _get_mp4_files_to_fragment(path: str) -> list[str]:
         if any(str(f.name).endswith(".m4s") for f in mp4_files):
             return []
 
-    files_in_use = ["init.mp4"]
-    for process in psutil.process_iter():
-        try:
-            process_name = process.name().lower()
-            if any(pattern in process_name for pattern in ("ffmpeg", "gstreamer")):
-                files_in_use.extend(_get_open_files(path, process))
-        except psutil.Error:
-            pass
-    return [str(f.name) for f in mp4_files if str(f.name) not in files_in_use]
+    candidates = [str(f.name) for f in mp4_files if str(f.name) != "init.mp4"]
+    return _finished_by_quiet_period(path, candidates)
 
 
 def _extract_extinf_number(playlist_content: str, file: str) -> float | None:
@@ -466,9 +475,7 @@ class FragmenterWork:
         self._segment_hook_mp4box(file, orig_ctime)
         outdir_name = file.split(".", maxsplit=1)[0]
         mp4_file = _segment_mp4_filename(file)
-        init_src = os.path.join(
-            self.temp_segments_folder, outdir_name, "clip_init.mp4"
-        )
+        init_src = os.path.join(self.temp_segments_folder, outdir_name, "clip_init.mp4")
         seg_src = os.path.join(self.temp_segments_folder, outdir_name, "clip_1.m4s")
         try:
             chunks_dir = self._chunks_folder()

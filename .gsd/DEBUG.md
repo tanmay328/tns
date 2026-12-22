@@ -5,6 +5,101 @@ created: 2026-12-09T13:07:36+05:30
 updated: 2026-12-09T13:14:00+05:30
 ---
 
+# Debug Session: TRIPWIRE-PHANTOM-IN-FROM-REVEALED-LEGS (2026-12-22)
+
+## Symptoms
+- ch14, 3 people walking out together: 1 IN + 3 OUT. The IN snapshot boxes one man's upper body only (legs hidden), at the doorway, away from the line.
+
+## Evidence
+1. Offline replay (yolov8n, 1280x720, 5 fps, all 5 sampling phases, with and without the occlusion hold): exactly 3 OUT, timed with the 3 live OUTs.
+2. Replay trace: a confirmed far-side track with an upper-body box (h 0.22) was lost for 5 frames while its gate grew to ~0.5; the nearest near-side walker (h 0.49, 0.22 away) was refused only by the 2.0 height ratio (2.2).
+3. The snapshot frame is the track's observation nearest the line, i.e. the old upper-body box, matching the live IN image.
+
+## Resolution
+- Box suddenly taller than usual/0.8 → `feet_revealed`: re-anchor side, no count, snap height EMA. See WINDOWS_GUIDE §7.
+- **Verification:** object_detector 133 passed (2 new tests fail without the fix); live: watch group walk-throughs on ch14 after the next restart.
+
+---
+
+# Debug Session: LIVE-HD-GRID-LOADING-AND-TAB-SWITCH-SMOOTHING (2026-12-22)
+
+## Symptoms
+- Stream: HD in a 16-grid: 8 tiles play, 8 stuck on Loading; playing tiles freeze after 3-4 s; returning from another app plays smoothly for 3-4 s then freezes; switching tabs repeatedly makes it smooth on every switch.
+
+## Evidence
+1. go2rtc: every browser consumer on mainstreams (no `__sub`); `/api/v1/cameras` reports `live_substream_available: true` for all 16.
+2. Loading vs playing tiles were not split by codec (4 of 8 playing were H.265), so it was decoder capacity, not codec support.
+3. `video-rtc.js` watchdog: `pageActive` required `document.hasFocus()`, so recovery was off whenever another app had focus.
+4. ch13 `cabac_init_idc` errors: 22 lines in one burst at stream start (18:15), none afterwards.
+
+## Resolution
+- HD decoder budget (4 tiles), watchdog gated on `document.hidden` only, startup decoder noise demoted to DEBUG for 15 s. See WINDOWS_GUIDE §7.
+- **Verification:** frontend 73/73 (player + LiveGrid), ffmpeg tests 116 passed; on-site: 16-grid with HD selected should show all tiles live in SD, fullscreen tile in HD.
+
+---
+
+# Debug Session: TRIPWIRE-DOUBLE-COUNT-OCCLUDED-FEET (2026-12-22)
+
+## Symptoms
+- ch14: the same person counted IN twice 0.7 s apart (two snapshots of her at the line). At 1 fps: OUT/IN pairs on one walker.
+
+## Evidence
+1. Offline replay of the recorded chunks (YOLO yolov8n, 1280x720, 5 fps, ch14's tripwire config) reproduced 6/7 live crossings; the extra live IN coincided with a man passing in front of her while her feet were at the band edge (d -0.014 → -0.038, band 0.028).
+2. 1 fps pairs: same frame/box in both snapshots, emitted in one update → two tracks swapped detections (gate ~3 body heights at dt=1 s).
+
+## Resolution
+- Hold side state while the box is >20% shorter than the track's usual height (feet hidden); 1 s per-track recount cooldown; run detection ≥5 fps. See WINDOWS_GUIDE §7.
+- **Verification:** object_detector tests 130 passed (2 new, proven to fail without the fix); live: watch ch14 IN/OUT vs walk-throughs after the next restart.
+
+---
+
+# Debug Session: SCANNER-FPS-RAISE-IGNORED-ON-HOT-RELOAD (2026-12-22)
+
+## Symptoms
+- ch14 YOLO saved at 5 fps (config 18:09:43) but detection kept running at 1 fps.
+
+## Evidence
+1. Log 18:09:52: `FPS for object_detector is too high, highest possible FPS is 1.0`, then `Analysis decode ... (1.0 fps)`.
+2. `FrameIntervalCalculator` clamps `scan_fps` to `camera.output_fps`; `calculate_output_fps` later sets output_fps = max(scan_fps) → circular, stale after reload.
+
+## Resolution
+- Cap at `camera.source_fps` (source stream fps) via `NVR._scanner_fps_ceiling()`. See WINDOWS_GUIDE §7.
+- **Verification:** `TestNVRScannerFpsCeiling` 3/3; on-site after restart: ch14 analysis decode logs 5.0 fps and no "too high" warning.
+
+---
+
+# Debug Session: DELETE-ALL-FREEZES-SERVER (2026-12-22)
+
+## Symptoms
+- After Delete All every camera showed offline; Tornado stopped answering, `tns.log` stopped at 17:45:02, no recording files written; process alive at ~0 CPU.
+
+## Evidence
+1. Log: purge paused all 16 cameras at 17:43:12, 12 resumed by 17:45:02, then silence (ch2/4/1/9 never resumed).
+2. `py-spy dump`: `LogPipe` thread in `StreamHandler.flush` <- `FileHandler.emit` (tns.log) holding the handler lock; 7 threads in `Handler.acquire`; 2 `tns_fragmenter_*` threads in `psutil Process.open_files` via `_get_open_files`; 3 native-only threads.
+3. The purge sweep had deleted `<temp>/segments/<cam>/index.m3u8`, forcing the psutil fallback in `_get_mp4_files_to_fragment`.
+
+## Resolution
+- Fragmenter no longer uses psutil (playlist, else mtime quiet-period). Purges never stop camera pipelines and never touch the live writer folder. Hang watchdog writes thread dumps to `<config>/hang_dumps`. See WINDOWS_GUIDE §7.
+- On-site re-test (18:24): all 16 cameras kept recording through Delete All (no gap); one ch14 chunk held by a reader (WinError 32) stayed as an orphan -> locked files are now queued and retried after the purge.
+- **Verification:** new tests 17/17 + affected suites; on-site: Delete All with live grid open, cameras must stay online and recording.
+
+---
+
+# Debug Session: PEOPLE-COUNTER-STALE-AFTER-DELETE-ALL (2026-12-22)
+
+## Symptoms
+- After Delete All, the ch14 People counter still showed 733.
+
+## Evidence
+1. Log: purge paused writers 17:43:14, resumed 17:44:24, no failure logged; `delete_all_recordings` → `_purge_detection_rows` deletes `tripwire_events` (covered by `test_delete_all_recordings_resets_only_target_camera_people_counter`).
+2. `useDeleteAllRecordings` refreshes at 0/2/8/20/45 s; the endpoint is fire-and-forget, so every refresh landed before the rows were deleted.
+
+## Resolution
+- Backend `{camera}/recordings/purged` + `{camera}/tripwire/crossing` events; counter/snapshot/recordings queries invalidate on them. See WINDOWS_GUIDE §7.
+- **Verification:** 146 backend + 180 frontend tests green; on-site: Delete All → counter drops to 0 when the purge ends; a crossing bumps it live.
+
+---
+
 # Debug Session: TRIPWIRE-SNAPSHOTS-WRONG-PERSON-TIME-AND-MISSED (2026-12-22)
 
 ## Symptoms
