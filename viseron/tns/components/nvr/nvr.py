@@ -1720,6 +1720,17 @@ class NVR(AbstractNVR):
         self._kill_received = True
         self._wake_event.set()
 
+        # Reflect teardown intent before the recording-first stop order runs;
+        # stop_camera() below finalizes the controller to STOPPED.
+        manager = getattr(self._vis, "camera_lifecycle", None)
+        if manager is not None:
+            try:
+                from tns.domains.camera.lifecycle import CameraState  # noqa: PLC0415
+
+                manager.set_state(self._camera.identifier, CameraState.STOPPING)
+            except Exception as err:  # noqa: BLE001
+                self._logger.debug("lifecycle STOPPING reflect failed: %s", err)
+
         # Stop NVR loop first so no new event/manual recordings can start.
         if (
             self._nvr_thread.is_alive()

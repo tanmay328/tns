@@ -153,6 +153,38 @@ export interface MotionDetectorConfig {
   fallback_to_mog2?: boolean;
 }
 
+export type DetectionSource = "camera_first" | "camera_only" | "tns";
+
+const TNS_MOTION_ENGINES: MotionDetectorEngine[] = [
+  "mog2",
+  "background_subtractor",
+];
+
+export function deriveDetectionSource(
+  motion: Pick<MotionDetectorConfig, "engine" | "fallback_to_mog2">,
+): DetectionSource | null {
+  if (motion.engine === "onvif") {
+    return motion.fallback_to_mog2 === false ? "camera_only" : "camera_first";
+  }
+  return TNS_MOTION_ENGINES.includes(motion.engine) ? "tns" : null;
+}
+
+export function applyDetectionSource(
+  motion: MotionDetectorConfig,
+  source: DetectionSource,
+): MotionDetectorConfig {
+  if (source === "tns") {
+    return TNS_MOTION_ENGINES.includes(motion.engine)
+      ? motion
+      : { ...motion, engine: "mog2" };
+  }
+  return {
+    ...motion,
+    engine: "onvif",
+    fallback_to_mog2: source === "camera_first",
+  };
+}
+
 export interface YoloLabelConfig {
   label: string;
   confidence: number;
@@ -290,6 +322,9 @@ export interface CameraRecordingConfig {
   create_event_clip: boolean;
   save_thumbnail: boolean;
   nvr_enabled: boolean;
+  detection_source?: DetectionSource | null;
+  detection_source_available?: boolean;
+  effective_detection_source?: DetectionSource | null;
   motion_detector: MotionDetectorConfig;
   yolo: YoloConfig;
   analytics?: AnalyticsConfig;
@@ -339,12 +374,7 @@ export interface UpdatePlaybackSettingsResponse extends RecordingPlaybackRespons
 }
 
 export type ComputeBadge =
-  | "on"
-  | "starting"
-  | "failed"
-  | "missing_deps"
-  | "off_needs_config"
-  | "remote";
+  "on" | "starting" | "failed" | "missing_deps" | "off_needs_config" | "remote";
 
 export interface ComputeDeviceOption {
   value: string;
@@ -431,6 +461,10 @@ export interface RecordingSettingsResponse {
   storage: StorageRetentionConfig;
   recorder: RecorderSettingsConfig;
   motion_detector: MotionDetectorConfig;
+  detection_source?: DetectionSource | null;
+  detection_sources?: DetectionSource[];
+  default_detection_source?: DetectionSource;
+  detection_source_available?: boolean;
   yolo: YoloConfig;
   analytics?: AnalyticsConfig;
   schedule: RecordingScheduleConfig;

@@ -52,6 +52,7 @@ from tns.const import (
 from tns.domain_registry import DomainRegistry
 from tns.domains import setup_domains
 from tns.domains.camera.const import DOMAIN as CAMERA_DOMAIN
+from tns.domains.camera.lifecycle import CameraLifecycleManager
 from tns.event_writer import EventWriter
 from tns.events import Event, EventData
 from tns.exceptions import DataStreamNotLoaded, DomainNotRegisteredError
@@ -231,6 +232,8 @@ class TNS:
         self.data[FAILED] = {}
 
         self._domain_registry = DomainRegistry(self)
+
+        self.camera_lifecycle = CameraLifecycleManager(self)
 
         self._thread_watchdog: ThreadWatchDog | None = None
         self._subprocess_watchdog: SubprocessWatchDog | None = None
@@ -590,6 +593,12 @@ class TNS:
 
         wait_for_threads_and_processes_to_exit(self, data_stream, TNS_SIGNAL_SHUTDOWN)
         self._stop_remaining_cameras()
+        # Finalize any lifecycle controllers not already stopped via stop_camera
+        # (idempotent — controllers already STOPPED are skipped).
+        try:
+            self.camera_lifecycle.stop_all()
+        except Exception as err:  # noqa: BLE001
+            LOGGER.debug("camera_lifecycle.stop_all during shutdown failed: %s", err)
         wait_for_threads_and_processes_to_exit(self, data_stream, TNS_SIGNAL_LAST_WRITE)
         wait_for_threads_and_processes_to_exit(self, data_stream, TNS_SIGNAL_STOPPING)
 

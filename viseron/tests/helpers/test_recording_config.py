@@ -1123,7 +1123,10 @@ def test_default_global_profile_and_non_motion_preset_deactivation() -> None:
     assert profile["motion_detector"]["engine"] == "none"
     assert profile["motion_detector"]["trigger_event_recording"] is False
     assert profile["yolo"]["enabled"] is False
-    assert profile["yolo"]["scan_on_motion_only"] is False
+    # Bare default is motion-gated (production default). Every named mode's
+    # preset overrides this below; it only stands for the "custom" mode, and the
+    # object_detector self-heals it to False when no motion detector exists.
+    assert profile["yolo"]["scan_on_motion_only"] is True
 
     for non_motion_mode in ("off", "continuous_only", "ai_yolo", "continuous_ai"):
         working = _default_global_profile()

@@ -1094,6 +1094,22 @@ def _collect_core_health(vis: TNS | None) -> dict[str, Any]:
     }
 
 
+def _collect_camera_lifecycle(vis: TNS | None) -> dict[str, Any]:
+    """Return per-camera lifecycle + attachment health, or ``{}`` when absent.
+
+    Read-only and cheap: reads cached ``AttachmentHealth`` records under the
+    manager lock. Never probes cameras, touches the DB, or blocks the IOLoop,
+    and never raises (degrades to ``{}`` on a minimal boot / in tests).
+    """
+    manager = getattr(vis, "camera_lifecycle", None)
+    if manager is None or not hasattr(manager, "snapshot_all"):
+        return {}
+    try:
+        return manager.snapshot_all()
+    except Exception:  # noqa: BLE001
+        return {}
+
+
 def _assemble_system_health(
     vis: TNS | None,
     core_health: dict[str, Any],
@@ -1136,6 +1152,7 @@ def _assemble_system_health(
         "hardware": hardware,
         "cameras": cameras,
         "camera_summary": camera_summary,
+        "camera_lifecycle": _collect_camera_lifecycle(vis),
         "timestamp": round(now, 3),
     }
 

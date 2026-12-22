@@ -1258,7 +1258,10 @@ class SnapshotTierHandler(RetentionTierHandler):
 
     def _follow_move(self, src_path: str, pending_move: PendingMove) -> None:
         """Point detector rows at the new location of a snapshot that moved tier."""
-        model = SNAPSHOT_REFERENCE_MODELS[self._subcategory]
+        model = SNAPSHOT_REFERENCE_MODELS.get(self._subcategory)
+        if model is None:
+            # Analytics stills are listed from their folder, no row points at them.
+            return
         with self._storage.get_session() as session:
             session.execute(
                 update(model)

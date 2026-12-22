@@ -6,7 +6,7 @@ updated: 2026-12-17T14:50:00+05:30
 
 # Roadmap
 
-> **Current Position:** Phase 5.10 Complete → **Phase 5.15 Planned** (Camera Lifecycle, Event Registry & Backpressure Contract, 5 plans / 4 waves) → **Phases 5.16–5.19 Planned** (Camera Control Plane: discovery/encoder/image/OSD → masks/zones/PTZ/audio/alarm → firmware/self-heal → edge-analytics offload) → **Phase 5.11 Ready for Planning** (Granular RBAC) → **Linux Gate** → **Phase 6** (Electron Offline Installers)
+> **Current Position:** Phase 5.10 Complete → **Phase 5.15 Executed** (Camera Lifecycle, Event Registry & Backpressure Contract, 5 plans / 4 waves; on-site 16ch load test deferred) → **Phases 5.16–5.19 Planned** (Camera Control Plane: discovery/encoder/image/OSD → masks/zones/PTZ/audio/alarm → firmware/self-heal → edge-analytics offload) → **Phase 5.11 Ready for Planning** (Granular RBAC) → **Linux Gate** → **Phase 6** (Electron Offline Installers)
 
 ## Must-Haves (from SPEC)
 
@@ -187,14 +187,15 @@ updated: 2026-12-17T14:50:00+05:30
 ---
 
 ### Phase 5.15: Camera Lifecycle, Extensible Event Registry & Backpressure Contract
-**Status:** 📋 Planned (5 plans across 4 waves — ready for `/execute 5.15`)
+**Status:** ✅ Executed 2026-12-22 (5 plans / 4 waves — synthetic-verified; real-camera 16ch live-load confirmation deferred to on-site). Uncommitted on `win`.
 **Objective:** Introduce a component-agnostic per-camera lifecycle state machine (`CameraLifecycleManager` + ordered `10 -> 60` `CameraAttachment` contract carrying `ResourceBudget` + `capabilities()` + reusable refcounted `SharedResourcePool`), replace the closed PostgreSQL `triggertypes` enum with an extensible `EventTypeRegistry` + backward-compatible `VARCHAR(64)` migration chained off `f3b8d5c2a1e4` (`tripwire_events`), surface per-camera/per-attachment health to the operator, and add a **backpressure & concurrency contract** (bounded drop-aware frame queues + request-class Tornado executors) that fixes the multi-camera live-view freeze and all-camera `motion_detector` timeouts — all preserving `trigger_direction`, `TripwireEvents`, `yolo/_model_pool`, and existing analytics/people-counter flows.
 **Depends on:** Phase 5.10 (and coordinated with uncommitted `f3b8d5c2a1e4` / `e2a7c4b9d1f3` working tree changes)
 **Plans:** `.gsd/phases/5.15/` (`01-PLAN.md` – `05-PLAN.md`)
-- [ ] Wave 1 (`01`, `02`): `CameraAttachment` contract (+ `ResourceBudget`, `capabilities()`, `AttachmentHealth` telemetry) + `SharedResourcePool`; `EventTypeRegistry` + `GET /api/v1/events/types` + `VARCHAR(64)` migration (`LOWER(col::text)`) chained off `f3b8d5c2a1e4`
-- [ ] Wave 2 (`03`): `CameraState`, `CameraLifecycleController`, `CameraLifecycleManager` wired into `TNS`, `AbstractCamera`, `NVR.stop()`, `remove_cameras_endpoint()` + read-only per-camera/attachment health on `/api/v1/system/health`
-- [ ] Wave 3 (`04`): Registry-driven recorder clip paths + dynamic `RecordingTypeFilter` + synthetic `0`/`1`/`N` fault-isolation & refcount-swap test suite
-- [ ] Wave 4 (`05`): Backpressure contract — bounded drop-aware per-subscriber delivery driven by `ResourceBudget`, backpressure telemetry into health, and request-class Tornado executors (`hls_live` / `media_api` / `config_api` / purge) with a shared fire-and-forget helper
+- [x] Wave 1 (`01`, `02`): `CameraAttachment` contract (+ `ResourceBudget`, `capabilities()`, `AttachmentHealth` telemetry) + `SharedResourcePool`; `EventTypeRegistry` + `GET /api/v1/events/types` + `VARCHAR(64)` migration `a1b2c3d4e5f6` (`LOWER(col::text)`) chained off `f3b8d5c2a1e4`
+- [x] Wave 2 (`03`): `CameraState`, `CameraLifecycleController`, `CameraLifecycleManager` wired into `TNS`, `AbstractCamera`, `NVR.stop()`, `remove_cameras_endpoint()` + read-only per-camera/attachment health on `/api/v1/system/health`
+- [x] Wave 3 (`04`): Registry-driven recorder clip paths + dynamic `RecordingTypeFilter` + synthetic `0`/`1`/`N` fault-isolation & refcount-swap test suite
+- [x] Wave 4 (`05`): Backpressure contract — bounded drop-aware per-subscriber delivery driven by `ResourceBudget`, backpressure telemetry into health, and request-class Tornado executors (`hls_live` / `media_api` / `config_api`) with a shared `run_background()` fire-and-forget helper
+- [ ] On-site: confirm live-view-freeze relief under real 16-channel load (deferred)
 
 ---
 
@@ -262,7 +263,7 @@ updated: 2026-12-17T14:50:00+05:30
 | 5.8 | ✅ | 3/3 | 100% |
 | 5.9 | ✅ | 4/4 | 100% |
 | 5.10 | ✅ | 6/6 | 100% |
-| 5.15 | 📋 planned | 0/5 | 0% |
+| 5.15 | ✅ executed (on-site load test deferred) | 5/5 | 100% |
 | 5.16 | ⬜ | 0/~3 | 0% |
 | 5.17 | ⬜ | 0/~2 | 0% |
 | 5.18 | ⬜ | 0/~2 | 0% |

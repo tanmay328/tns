@@ -23,6 +23,7 @@ from tns.components.storage.models import Recordings, TriggerTypes
 from tns.components.webserver.api.handlers import BaseAPIHandler
 from tns.components.webserver.auth import Role
 from tns.domains.camera.const import CONFIG_RECORDER
+from tns.domains.events.registry import get_event_type_registry
 from tns.domains.camera.hourly_compactor import (
     _safe_unlink,
     prepare_continuous_download,
@@ -88,6 +89,25 @@ _KIND_TO_FOLDER_ATTR = {
     "people_counter": "snapshots_people_counter_folder",
     "license_plate": "snapshots_license_plate_analytics_folder",
 }
+
+
+def _validate_snapshot_kind(value: object) -> str:
+    """Accept any registered snapshot-capable event type (built-in or custom).
+
+    Keeps ``trespass`` / ``people_counter`` / ``license_plate`` working
+    identically while letting future registered types with
+    ``supports_snapshots=True`` pass without editing this closed set.
+    """
+    registry = get_event_type_registry()
+    raw = value if isinstance(value, str) else None
+    normalized = registry.normalize_event_type(raw)
+    if normalized is not None:
+        spec = registry.get(normalized)
+        if (spec is not None and spec.supports_snapshots) or (
+            normalized in ANALYTICS_SNAPSHOT_KINDS
+        ):
+            return normalized
+    raise vol.Invalid(f"Unknown analytics snapshot kind: {value!r}")
 
 
 def _valid_date_str(value: str) -> str:
@@ -336,7 +356,7 @@ class RecordingsAPIHandler(BaseAPIHandler):
                 {
                     vol.Required("kind"): vol.All(
                         str,
-                        vol.In(sorted(ANALYTICS_SNAPSHOT_KINDS)),
+                        _validate_snapshot_kind,
                     ),
                     vol.Optional("failed", default=False): request_argument_bool,
                     vol.Optional("limit", default=None): vol.Maybe(
@@ -579,7 +599,7 @@ class RecordingsAPIHandler(BaseAPIHandler):
         include_all_detections = bool(
             self.request_arguments.get("include_all_detections", False)
         )
-        folder_attr = _KIND_TO_FOLDER_ATTR[kind]
+        folder_attr = _KIND_TO_FOLDER_ATTR.get(kind, f"snapshots_{kind}_folder")
         folder = getattr(camera, folder_attr, None)
         folders_to_scan: list[tuple[str, bool]] = []
         if isinstance(folder, str) and folder:
@@ -1213,9 +1233,10 @@ class RecordingsAPIHandler(BaseAPIHandler):
                     target_cams,
                 )
 
-        task = asyncio.create_task(_run_background_purge())
-        _PENDING_BACKGROUND_PURGES.add(task)
-        task.add_done_callback(_PENDING_BACKGROUND_PURGES.discard)
+        # Local import avoids a webserver package import cycle at module load.
+        from tns.components.webserver import run_background  # noqa: PLC0415
+
+        run_background(_run_background_purge(), _PENDING_BACKGROUND_PURGES)
         await self.response_success(
             response={
                 "accepted": True,

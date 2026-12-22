@@ -50,9 +50,23 @@ class TNSRequestHandler(tornado.web.RequestHandler):
         # Manually set xsrf cookie
         self.xsrf_token  # pylint: disable=pointless-statement # noqa: B018
 
-    async def run_in_executor(self, func: Callable[..., _T], *args: Any) -> _T:
-        """Run function in executor."""
-        return await self.ioloop.run_in_executor(None, func, *args)
+    async def run_in_executor(
+        self, func: Callable[..., _T], *args: Any, pool: str | None = None
+    ) -> _T:
+        """Run function in an executor.
+
+        ``pool`` selects a named request-class executor owned by the webserver
+        (e.g. ``"hls_live"``, ``"media_api"``, ``"config_api"``) so a slow call
+        in one class cannot starve another. When ``pool`` is omitted or unknown,
+        the shared ioloop default executor is used (unchanged behavior).
+        """
+        executor = None
+        if pool is not None:
+            webserver = getattr(self, "_webserver", None)
+            getter = getattr(webserver, "get_request_pool", None)
+            if callable(getter):
+                executor = getter(pool)
+        return await self.ioloop.run_in_executor(executor, func, *args)
 
     async def prepare(self) -> None:  # pylint: disable=invalid-overridden-method
         """Prepare request handler.

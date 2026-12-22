@@ -20,7 +20,7 @@ from tns.components.storage.models import Base
 from tns.components.webserver import COMPONENT as WEBSERVER, Webserver
 from tns.const import FAILED, LOADED, LOADING
 
-from tests.common import MockCamera
+from tests.common import MockCamera, patch_storage_path
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Iterator
@@ -103,6 +103,19 @@ def patch_tier_check_worker() -> Iterator[None]:
     """Patch TierCheckWorker to prevent real subprocesses from spawning in tests."""
     with patch("tns.components.storage.TierCheckWorker"):
         yield
+
+
+@pytest.fixture(autouse=True)
+def isolate_storage_path() -> Iterator[str]:
+    """Give every test its own .tns store.
+
+    Without this, code that loads persisted settings (recording defaults, camera
+    source metadata, auth) reads and writes the developer machine's real store,
+    making results depend on whoever ran TNS on that box. Tests that patch
+    storage themselves still win because their patch is applied inside this one.
+    """
+    with patch_storage_path() as storage_dir:
+        yield storage_dir
 
 
 @pytest.fixture(scope="session", autouse=True)

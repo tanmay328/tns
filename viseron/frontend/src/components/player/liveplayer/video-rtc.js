@@ -30,7 +30,15 @@ export function isLocalOrPrivateHost(hostname) {
 export const MSE_MAX_BUFFER_SEC = 10;
 export const MSE_KEEP_BUFFER_SEC = 4;
 export const MSE_TRIM_INTERVAL_MS = 3000;
-export const MSE_LIVE_JUMP_GAP_SEC = 4.0;
+// Any live lag beyond this snaps straight to the live edge instead of crawling
+// back with a raised playbackRate. Production VMS (KVMS Pro / iVMS) never sit
+// visibly buffering on a window switch or hiccup — they drop stale buffered
+// video and resume at *now*. A low gap makes TNS behave the same; only sub-gap
+// drift gets the gentle 1.06x catch-up.
+export const MSE_LIVE_JUMP_GAP_SEC = 1.5;
+// Internal snap gate for _mseJumpToLive(): below this the playhead is already
+// close enough to live that a hard seek would be a needless visible hitch.
+export const MSE_LIVE_JUMP_SNAP_SEC = 1.0;
 export const MSE_LIVE_CATCHUP_TARGET_SEC = 0.6;
 export const MSE_MAX_QUEUE_BYTES = 8 * 1024 * 1024;
 export const MSE_COALESCE_LIMIT_BYTES = 1024 * 1024;
@@ -45,6 +53,13 @@ export const LIVE_FEED_TIMEOUT_MS = 8000;
 export const LIVE_FIRST_FRAME_TIMEOUT_MS = 25000;
 export const RECONNECT_MIN_DELAY_MS = 2000;
 export const RECONNECT_MAX_DELAY_MS = 15000;
+// How long a removed player keeps its stream before releasing it. A DOM move
+// (React reordering tiles, drag-swap) fires disconnectedCallback and
+// connectedCallback back-to-back, so any small grace survives it; a real
+// unmount (layout change, single-camera view) never reattaches. Releasing
+// fast stops abandoned tiles from holding NVR substream pulls open, which on
+// a multi-channel recorder stack up into RTSP resets.
+export const LIVE_DETACH_GRACE_MS = 2000;
 
 /**
  * Compute progressive reconnect backoff delay for transient stream disconnects.
@@ -176,7 +191,7 @@ export class VideoRTC extends HTMLElement {
   constructor() {
     super();
 
-    this.DISCONNECT_TIMEOUT = 30000;
+    this.DISCONNECT_TIMEOUT = LIVE_DETACH_GRACE_MS;
     this.RECONNECT_TIMEOUT = RECONNECT_MAX_DELAY_MS;
 
     this.CODECS = [
@@ -331,6 +346,12 @@ export class VideoRTC extends HTMLElement {
     this._lastVideoTime = -1;
     this._recovering = false;
     this._reconnectAttempts = 0;
+    /**
+     * [internal] Timestamp of the one-shot snap-to-live attempted on a stall,
+     * before escalating to a full reconnect. Reset once playback progresses.
+     * @type {number}
+     */
+    this._stallJumpTriedTS = 0;
     /** Whether the page was actively rendering on the previous watchdog tick. */
     this._lastPageActive = true;
     /** Consecutive no-frame recoveries; after threshold force MJPEG (no H.264 HW). */
@@ -516,6 +537,7 @@ export class VideoRTC extends HTMLElement {
     this._lastMediaTS = now;
     this._lastVideoProgressTS = now;
     this._lastVideoTime = this.video ? this.video.currentTime : -1;
+    this._stallJumpTriedTS = 0;
 
     this._lastPageActive = true;
     this._watchdogTID = setInterval(() => {
@@ -626,11 +648,31 @@ export class VideoRTC extends HTMLElement {
       if (Math.abs(curTime - this._lastVideoTime) > 0.01) {
         this._lastVideoTime = curTime;
         this._lastVideoProgressTS = currentNow;
+        this._stallJumpTriedTS = 0;
         return;
       }
 
       const stalledForMs = currentNow - this._lastVideoProgressTS;
       if (stalledForMs > LIVE_STALL_RECOVERY_MS) {
+        // Production VMS never tear down and visibly re-open a stream on a
+        // buffer hiccup — they drop stale video and resume at the live edge.
+        // When the transport is still OPEN and media is still arriving, do the
+        // same: snap to live + play() FIRST, and only escalate to a full
+        // reconnect if that did not unstick playback by the next tick (the
+        // one-shot _stallJumpTriedTS guard). A genuinely dead feed never
+        // reaches here — it trips feed-timeout/connect-timeout/no-frame above.
+        const mediaArriving =
+          this._lastMediaTS > 0 &&
+          currentNow - this._lastMediaTS < LIVE_FEED_TIMEOUT_MS;
+        if (mediaArriving && this._mseJumpToLive && !this._stallJumpTriedTS) {
+          this._stallJumpTriedTS = currentNow;
+          this._mseJumpToLive();
+          if (this.video.paused) {
+            this.play();
+          }
+          return;
+        }
+        this._stallJumpTriedTS = 0;
         this._recoverStream("stalled");
       } else if (
         stalledForMs > LIVE_STALL_RECOVERY_MS / 2 &&
@@ -1168,7 +1210,7 @@ export class VideoRTC extends HTMLElement {
           if (sb.buffered && sb.buffered.length) {
             const start0 = sb.buffered.start(0);
             const end = sb.buffered.end(sb.buffered.length - 1);
-            if (end - this.video.currentTime > 1.2) {
+            if (end - this.video.currentTime > MSE_LIVE_JUMP_SNAP_SEC) {
               this.video.currentTime = Math.max(
                 end - MSE_LIVE_CATCHUP_TARGET_SEC,
                 start0,

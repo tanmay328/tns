@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
@@ -68,7 +68,7 @@ class Filter:
             CONFIG_LABEL_MOTION_OVERLAP_THRESHOLD
         ]
 
-        self._last_stored = utcnow() - self._store_interval
+        self._last_stored: datetime | None = None
 
     def filter_confidence(self, obj: DetectedObject) -> bool:
         """Return if confidence filter is met."""
@@ -102,7 +102,10 @@ class Filter:
     def should_store(self, obj: DetectedObject) -> bool:
         """Return True if object should be stored."""
         # Only store if store interval has passed
-        if self._store and utcnow() - self._last_stored > self._store_interval:
+        if self._store and (
+            self._last_stored is None
+            or utcnow() - self._last_stored > self._store_interval
+        ):
             obj.store = True
             self._last_stored = utcnow()
             return True

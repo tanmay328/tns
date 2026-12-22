@@ -31,6 +31,7 @@ from tns.components.webserver.auth import (
     token_response,
 )
 from tns.components.webserver.config import AuthConfig, SessionExpiry
+from tns.helpers import utcnow
 
 from tests.common import patch_storage_path
 
@@ -559,9 +560,11 @@ class TestAuth:
         )
         old_token = refresh_token.token
 
-        before = time.time()
+        # Same clock as the product: utcnow() is microsecond precise, time.time() is
+        # finer, so on a coarse clock time.time() can land just after the expiry.
+        before = utcnow().timestamp()
         rotated = self.auth.rotate_refresh_token(refresh_token)
-        after = time.time()
+        after = utcnow().timestamp()
         assert rotated is not None
 
         token_hash = Auth._hash_refresh_token(old_token)

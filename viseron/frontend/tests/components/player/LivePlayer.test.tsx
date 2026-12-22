@@ -15,6 +15,7 @@ import {
 import {
   MSE_KEEP_BUFFER_SEC,
   MSE_LIVE_CATCHUP_TARGET_SEC,
+  MSE_LIVE_JUMP_GAP_SEC,
   MSE_MAX_BUFFER_SEC,
   MSE_TRIM_INTERVAL_MS,
   RECONNECT_MAX_DELAY_MS,
@@ -504,7 +505,9 @@ describe("LivePlayer fullscreen and View-First snapshot upload", () => {
     expect(screen.queryByText("Connection failed")).toBeNull();
   });
 
-  it("keeps live MSE playback rate steady with hysteresis instead of 0.1x/4x oscillations", () => {
+  it("snaps to the live edge past the jump gap and only gently catches up below it", () => {
+    expect(MSE_LIVE_JUMP_GAP_SEC).toBe(1.5);
+
     // Small live jitter stays strictly 1.0x (never slows to 0.1x)
     expect(computeLiveMsePlaybackAction(10.0, 5.0, 10.05, false)).toEqual({
       jumpToTime: null,
@@ -515,19 +518,22 @@ describe("LivePlayer fullscreen and View-First snapshot upload", () => {
       computeLiveMsePlaybackAction(10.0, 5.0, 10.9, false).targetPlaybackRate,
     ).toBe(1.0);
 
-    // Gentle catch-up speeds rather than 2x-5x spikes
+    // Sub-gap drift (<=1.5s) gets the gentle 1.06x catch-up, never a jump
     expect(computeLiveMsePlaybackAction(10.0, 5.0, 11.5, false)).toEqual({
       jumpToTime: null,
       targetPlaybackRate: 1.06,
       lagSec: 1.5,
     });
-    expect(computeLiveMsePlaybackAction(10.0, 5.0, 12.5, false)).toEqual({
-      jumpToTime: null,
-      targetPlaybackRate: 1.2,
-      lagSec: 2.5,
-    });
 
-    // Large drift (>4s) jumps cleanly to live edge and resets rate to 1.0x
+    // Anything past the (now low) jump gap snaps straight to the live edge at
+    // 1.0x instead of crawling back — the production "always skip to live"
+    // behavior. 2.5s used to crawl at 1.2x; now it jumps.
+    const jump25 = computeLiveMsePlaybackAction(10.0, 5.0, 12.5, false);
+    expect(jump25.jumpToTime).toBeCloseTo(12.5 - MSE_LIVE_CATCHUP_TARGET_SEC, 5);
+    expect(jump25.targetPlaybackRate).toBe(1.0);
+    expect(jump25.lagSec).toBe(2.5);
+
+    // Large drift also jumps cleanly to the live edge and resets rate to 1.0x
     const jump = computeLiveMsePlaybackAction(10.0, 5.0, 16.0, false);
     expect(jump.jumpToTime).toBeCloseTo(16.0 - MSE_LIVE_CATCHUP_TARGET_SEC, 5);
     expect(jump.targetPlaybackRate).toBe(1.0);

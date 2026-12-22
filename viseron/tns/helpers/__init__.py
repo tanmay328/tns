@@ -51,6 +51,19 @@ def utcnow() -> datetime.datetime:
     return datetime.datetime.now(tz=datetime.timezone.utc)
 
 
+_UTC_EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
+
+
+def utc_from_timestamp(timestamp: float) -> datetime.datetime:
+    """Return an aware UTC datetime for a POSIX timestamp.
+
+    Unlike datetime.fromtimestamp, this does not go through the platform C library,
+    which on Windows rejects negative timestamps and anything past year 3000 that
+    Linux accepts.
+    """
+    return _UTC_EPOCH + datetime.timedelta(seconds=timestamp)
+
+
 def get_utc_offset() -> datetime.timedelta:
     """Return the current UTC offset."""
     return datetime.timedelta(seconds=time.localtime().tm_gmtoff)

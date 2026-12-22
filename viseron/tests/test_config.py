@@ -39,7 +39,7 @@ class TestLoadSecrets:
             with patch("tns.config.SECRETS_PATH", temp_file.name):
                 secrets = load_secrets()
 
-            Path(temp_file.name).unlink()
+        Path(temp_file.name).unlink()
 
         assert secrets == {
             "my_secret": "secret_value",
@@ -63,7 +63,7 @@ class TestLoadSecrets:
             with patch("tns.config.SECRETS_PATH", temp_file.name):
                 secrets = load_secrets()
 
-            Path(temp_file.name).unlink()
+        Path(temp_file.name).unlink()
 
         assert secrets is None
 
@@ -85,7 +85,7 @@ class TestLoadConfig:
             with patch("tns.config.CONFIG_PATH", temp_file.name):
                 config = load_config(create_default=False)
 
-            Path(temp_file.name).unlink()
+        Path(temp_file.name).unlink()
 
         assert config == {
             "component1": {"setting1": "value1"},
@@ -117,8 +117,8 @@ class TestLoadConfig:
             ):
                 config = load_config(create_default=False)
 
-            Path(secrets_file.name).unlink()
-            Path(config_file.name).unlink()
+        Path(secrets_file.name).unlink()
+        Path(config_file.name).unlink()
 
         assert config == {"database": {"password": "supersecret123"}}
 
@@ -151,8 +151,8 @@ class TestLoadConfig:
             ):
                 load_config(create_default=False)
 
-            Path(secrets_file.name).unlink()
-            Path(config_file.name).unlink()
+        Path(secrets_file.name).unlink()
+        Path(config_file.name).unlink()
 
     def test_load_config_secret_without_secrets_file(self):
         """Test loading config with !secret when secrets.yaml doesn't exist."""
@@ -174,7 +174,7 @@ class TestLoadConfig:
             ):
                 load_config(create_default=False)
 
-            Path(config_file.name).unlink()
+        Path(config_file.name).unlink()
 
     def test_load_config_empty_file(self):
         """Test loading an empty config file."""
@@ -186,7 +186,7 @@ class TestLoadConfig:
             with patch("tns.config.CONFIG_PATH", temp_file.name):
                 config = load_config(create_default=False)
 
-            Path(temp_file.name).unlink()
+        Path(temp_file.name).unlink()
 
         assert config == {}
 
@@ -204,7 +204,7 @@ class TestLoadConfig:
             with patch("tns.config.CONFIG_PATH", temp_file.name):
                 config = load_config(create_default=False)
 
-            Path(temp_file.name).unlink()
+        Path(temp_file.name).unlink()
 
         assert config == {
             "component1": {},
@@ -262,7 +262,7 @@ class TestLoadConfig:
             with patch("tns.config.CONFIG_PATH", temp_file.name):
                 config = load_config(create_default=False)
 
-            Path(temp_file.name).unlink()
+        Path(temp_file.name).unlink()
 
         assert config == {
             "component": {

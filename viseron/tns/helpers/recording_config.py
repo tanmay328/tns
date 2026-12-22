@@ -74,6 +74,13 @@ LOGGER = logging.getLogger(__name__)
 RECORDING_SETTINGS_STORAGE_KEY = "recording_settings"
 VALID_MOTION_ENGINES = ("onvif", "mog2", "background_subtractor")
 ALL_MOTION_ENGINES = ("onvif", "mog2", "background_subtractor", "none")
+EDGE_MOTION_ENGINE = "onvif"
+TNS_MOTION_ENGINES = ("mog2", "background_subtractor")
+DEFAULT_TNS_MOTION_ENGINE = "mog2"
+# Operator-facing view over (motion engine, fallback_to_mog2). Never stored on its
+# own, so global, per-camera and mode-preset writes cannot disagree with it.
+DETECTION_SOURCES = ("camera_first", "camera_only", "tns")
+DEFAULT_DETECTION_SOURCE = "camera_first"
 DEFAULT_YOLO_MODEL_PATH = "yolov8n.pt"
 DEFAULT_RETENTION_DAYS = 7
 ALLOWED_PLAYBACK_TABS = ("events", "timeline")
@@ -278,7 +285,11 @@ def _default_global_profile() -> dict[str, Any]:
             "inference_concurrency": DEFAULT_INFERENCE_CONCURRENCY,
             "cpu_threads": DEFAULT_CPU_THREADS,
             "fps": 1.0,
-            "scan_on_motion_only": False,
+            # Motion-gated by default (production VMS do not run the detector on
+            # every frame of every channel). Safe as a default: when no motion
+            # detector is configured the object_detector self-heals this back to
+            # False, and existing saved configs are never rewritten.
+            "scan_on_motion_only": True,
             "labels": copy.deepcopy(DEFAULT_YOLO_LABELS),
         },
         "analytics": {
@@ -989,11 +1000,18 @@ def _read_camera_recording(
         yolo_has_trigger_label=yolo_has_trigger,
     )
     nvr_cfg = _as_dict(data.get("nvr"))
+    edge_available = _camera_has_edge_events(data, camera_id)
+    detection_source = derive_detection_source(motion_info)
     return {
         "identifier": camera_id,
         "name": str(cam_cfg.get("name") or camera_id),
         "mode": mode,
         "mode_label": MODE_LABELS.get(mode, "Custom"),
+        "detection_source": detection_source,
+        "detection_source_available": edge_available,
+        "effective_detection_source": effective_detection_source(
+            detection_source, edge_available=edge_available
+        ),
         "continuous_recording": continuous_recording,
         "effective_continuous_recording": bool(
             continuous_recording and storage_continuous_enabled
@@ -1085,6 +1103,68 @@ def _normalize_recorder_fields(
                 profile[bool_key] = src[bool_key]
 
 
+def _camera_has_edge_events(data: dict[str, Any], camera_id: str) -> bool:
+    """Whether the camera has ONVIF configured, i.e. can supply edge motion."""
+    return camera_id in _as_dict(_as_dict(data.get("onvif")).get("cameras"))
+
+
+def derive_detection_source(motion: dict[str, Any]) -> str | None:
+    """Return the detection source implied by a motion profile (None when off)."""
+    engine = str(motion.get("engine") or "none")
+    if engine == EDGE_MOTION_ENGINE:
+        fallback = motion.get("fallback_to_mog2", DEFAULT_FALLBACK_TO_MOG2)
+        return "camera_first" if fallback else "camera_only"
+    if engine in TNS_MOTION_ENGINES:
+        return "tns"
+    return None
+
+
+def apply_detection_source(motion: dict[str, Any], source: str) -> None:
+    """Translate a detection source onto the stored engine/fallback keys."""
+    if source not in DETECTION_SOURCES:
+        raise ValueError(
+            f"motion_detector.detection_source must be one of {DETECTION_SOURCES}"
+        )
+    if source == "tns":
+        if motion.get("engine") not in TNS_MOTION_ENGINES:
+            motion["engine"] = DEFAULT_TNS_MOTION_ENGINE
+        return
+    motion["engine"] = EDGE_MOTION_ENGINE
+    motion["fallback_to_mog2"] = source == "camera_first"
+
+
+def effective_detection_source(
+    requested: str | None, *, edge_available: bool
+) -> str | None:
+    """Return what actually runs: camera sources degrade to TNS without edge events."""
+    if requested in ("camera_first", "camera_only") and not edge_available:
+        return "tns"
+    return requested
+
+
+def _apply_detection_source_field(
+    md_in: dict[str, Any], md: dict[str, Any]
+) -> None:
+    source = md_in.get("detection_source")
+    if source is None:
+        return
+    if md.get("engine") not in VALID_MOTION_ENGINES:
+        raise ValueError(
+            "motion_detector.detection_source needs motion detection enabled"
+        )
+    apply_detection_source(md, str(source))
+    explicit_engine = md_in.get("engine")
+    explicit_fallback = md_in.get("fallback_to_mog2")
+    if (explicit_engine is not None and explicit_engine != md["engine"]) or (
+        explicit_fallback is not None
+        and md["engine"] == EDGE_MOTION_ENGINE
+        and explicit_fallback != md["fallback_to_mog2"]
+    ):
+        raise ValueError(
+            "motion_detector.detection_source conflicts with engine/fallback_to_mog2"
+        )
+
+
 def _normalize_motion_fields(payload: dict[str, Any], profile: dict[str, Any]) -> None:
     """Validate and apply motion_detector fields onto profile."""
     if "motion_detector" not in payload:
@@ -1093,6 +1173,11 @@ def _normalize_motion_fields(payload: dict[str, Any], profile: dict[str, Any]) -
     if not isinstance(md_in, dict):
         raise TypeError("motion_detector must be an object")
     md = profile["motion_detector"]
+    _apply_motion_scalar_fields(md_in, md)
+    _apply_detection_source_field(md_in, md)
+
+
+def _apply_motion_scalar_fields(md_in: dict[str, Any], md: dict[str, Any]) -> None:
     if "engine" in md_in and md_in["engine"] is not None:
         engine = str(md_in["engine"]).strip()
         if engine not in ALL_MOTION_ENGINES:
@@ -2243,6 +2328,14 @@ def get_recording_settings(vis: TNS | None, config_path: str) -> dict[str, Any]:
             "save_thumbnail": global_profile["save_thumbnail"],
         },
         "motion_detector": global_profile["motion_detector"],
+        "detection_source": derive_detection_source(
+            _as_dict(global_profile["motion_detector"])
+        ),
+        "detection_sources": list(DETECTION_SOURCES),
+        "default_detection_source": DEFAULT_DETECTION_SOURCE,
+        "detection_source_available": any(
+            cam["detection_source_available"] for cam in cameras.values()
+        ),
         "yolo": global_profile["yolo"],
         "analytics": global_profile["analytics"],
         "schedule": global_profile["schedule"],

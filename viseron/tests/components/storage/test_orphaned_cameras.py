@@ -132,12 +132,15 @@ def test_get_configured_tier_paths_default() -> None:
 def test_get_camera_directories() -> None:
     """Test that all per-camera directories of a tier are returned."""
     directories = get_camera_directories({"/tier1"}, "camera_3")
-    assert "/tier1/segments/camera_3" in directories
-    assert "/tier1/event_clips/camera_3" in directories
-    assert "/tier1/thumbnails/camera_3" in directories
-    assert "/tier1/timelapse/camera_3" in directories
-    assert "/tier1/snapshots/object_detector/camera_3" in directories
-    assert "/tier1/snapshots/face_recognition/camera_3" in directories
+    for parts in (
+        ("segments",),
+        ("event_clips",),
+        ("thumbnails",),
+        ("timelapse",),
+        ("snapshots", "object_detector"),
+        ("snapshots", "face_recognition"),
+    ):
+        assert os.path.join("/tier1", *parts, "camera_3") in directories
     assert len(directories) == len(set(directories))
 
 
@@ -171,8 +174,8 @@ class TestGetOrphanedCameras:
         assert orphaned[0].size_bytes == 2560
         assert orphaned[0].database_rows == 1
         assert sorted(orphaned[0].directories) == [
-            os.path.join(tier_path, "event_clips/camera_3"),
-            os.path.join(tier_path, "segments/camera_3"),
+            os.path.join(tier_path, "event_clips", "camera_3"),
+            os.path.join(tier_path, "segments", "camera_3"),
         ]
 
     def test_ignores_configured_cameras(
@@ -232,7 +235,7 @@ class TestGetOrphanedCameras:
             _mock_vis([]), _mock_storage(tier_path, get_db_session)
         )
         assert orphaned[0].directories == [
-            os.path.join(custom_path, "segments/camera_3")
+            os.path.join(custom_path, "segments", "camera_3")
         ]
         assert orphaned[0].size_bytes == 128
 

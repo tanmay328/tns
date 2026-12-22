@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from tns.helpers.child_process_context import CHILD_PROCESS_START_METHOD
 from tns.helpers.logs import (
     NOISY_LOGGERS,
     ChildLogLevels,
@@ -134,7 +135,7 @@ def _report_levels(child_log_levels: ChildLogLevels, result_queue) -> None:
 @pytest.mark.usefixtures("temporary_loggers")
 def test_child_log_levels_reach_a_running_child_process() -> None:
     """A level changed in the parent reaches a running child, without a restart."""
-    mp_context = mp.get_context("forkserver")
+    mp_context = mp.get_context(CHILD_PROCESS_START_METHOD)
     logging.getLogger("test_parent").setLevel(logging.INFO)
     child_log_levels = ChildLogLevels(mp_context, ("test_parent",))
     result_queue = mp_context.Queue()
@@ -172,7 +173,7 @@ def _report_level(child_log_levels: ChildLogLevels, result_queue) -> None:
 @pytest.mark.usefixtures("temporary_loggers")
 def test_child_log_levels_are_current_when_a_child_is_restarted() -> None:
     """The watchdog restarts a child with the arguments it was created with."""
-    mp_context = mp.get_context("forkserver")
+    mp_context = mp.get_context(CHILD_PROCESS_START_METHOD)
     logging.getLogger("test_parent").setLevel(logging.INFO)
     child_log_levels = ChildLogLevels(mp_context, ("test_parent",))
     result_queue = mp_context.Queue()

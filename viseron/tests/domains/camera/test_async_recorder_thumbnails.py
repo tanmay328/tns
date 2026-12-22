@@ -648,6 +648,9 @@ def test_promote_active_recording_analytics_updates_trigger_thumbnail_and_snapsh
         trigger_type=TriggerTypes.TRESPASS,
         hd_frame=ANY,
         objects_in_fov=[trigger_obj],
+        trigger_direction=None,
+        tripwire_line=None,
+        crosser_bbox=None,
     )
     thumb_path = os.path.join(cam.thumbnails_folder, "42.jpg")
     latest_path = os.path.join(cam.thumbnails_folder, "latest_thumbnail.jpg")

@@ -1,5 +1,5 @@
 ---
-updated: 2026-12-21T12:30:00+05:30
+updated: 2026-12-22T00:00:00+05:30
 ---
 
 # Project State
@@ -7,9 +7,9 @@ updated: 2026-12-21T12:30:00+05:30
 ## Current Position
 
 **Milestone:** v1.0-native  
-**Completed Through:** Phase 5.10 (verified) + Post-Phase 5 Items 38–72  
-**Active Phase:** **Phase 5.15** — Camera Lifecycle & Extensible Event Registry (**Planned: 4 plans across 3 waves, ready for `/execute 5.15`**) · Next: **Phase 5.11** Granular Per-User RBAC (`/plan 5.11`)  
-**Sequence:** `Phase 5.10 → Phase 5.15 (planned) → Phase 5.11 (Granular RBAC) → Linux Verification Gate → Phase 6 (Electron Offline Installers)`
+**Completed Through:** Phase 5.10 (verified) + Post-Phase 5 Items 38–72 + **Phase 5.15 (executed, synthetic-verified; real-camera 16ch live-load confirmation deferred to on-site)**  
+**Active Phase:** Step L + Step 1 device tree + Step 1b detection-source selector **DONE (2026-12-22)**; remaining Step 1 hardening (image/OSD/NTP/PTZ reconcile, `control.*` capability gating, service user, mask push, GOP auto-apply) needs on-site hardware validation · then **Phase 5.11** Granular Per-User RBAC  
+**Sequence:** `Phase 5.10 → Phase 5.15 (DONE) → Camera Control Plane hardening (5.16) → Phase 5.11 (Granular RBAC) → Linux Verification Gate → Phase 6 (Electron Offline Installers)`
 
 ## Completed Phases Summary
 
@@ -19,6 +19,13 @@ updated: 2026-12-21T12:30:00+05:30
 - **Phase 5.9 & Items 38–67:** Lazy SQLAlchemy pools, in-process Fragmenter/`frame_reader`, RTSP throttle, Option C View-First Smart Idle, canvas JPEG cache, card unification, virtual fMP4 HLS, MSE watchdog, ONVIF encoder, live auto-retry.
 - **Phase 5.10:** Global FFmpeg hwaccel + all-camera CPU fallback, nokey/GOP/scale guards, retention/download audit, async thumbnails + event coalescing, ONVIF `PullMessages` motion + demand-gated readers, YOLO tiering, health telemetry, 7-mode e2e.
 - **Note (2026-12-19):** Phase folders `.gsd/phases/5.12/`, `5.13/`, and `5.14/` were removed at user request. Uncommitted analytics/tripwire/compute/recordings code remains in `viseron/` untouched unless explicitly reverted.
+
+## This Session Summary (2026-12-22) — Phase 5.15 executed
+
+- Executed all 5 Phase 5.15 plans (4 waves) from `.gsd/phases/5.15/`. New: `lifecycle_contract.py`, `helpers/resource_pool.py`, `domains/events/` registry + migration `a1b2c3d4e5f6` (`VARCHAR(64)` trigger types, single Alembic HEAD off `f3b8d5c2a1e4`), `domains/camera/lifecycle.py` (state machine + manager), read-only `camera_lifecycle` on `/system/health`, registry-driven recorder clip dirs + analytics-snapshot kind, dynamic `RecordingTypeFilter` via `useEventTypes()`, budget-driven bounded drop-aware `SerialDelivery`, webserver request-class executor pools (`hls_live`/`media_api`/`config_api`) + shared `run_background()`.
+- 33 new tests pass; existing camera/nvr/yolo/tripwire/analytics/data_stream/recordings suites remain green (6 pre-existing Windows-path/MagicMock failures in `test_camera.py` and 1 in `test_async_recorder_thumbnails.py` confirmed unrelated via stash). `dist/` rebuilt; tsc clean.
+- Not committed (user must request). Deferred: real-camera live-view-freeze-under-16ch confirmation (needs on-site cameras).
+- **Windows backend suite green (2026-12-22):** 54 failures + 2 errors fixed or `skipif(win32)` (POSIX-only); 5 product bugs fixed (Windows timestamp range in events/queries, analytics snapshot tier-move `KeyError`, mixed-separator `search_file` DB lookup, components-API YAML comment loss, `Filter` first-store clock tie). Full run: 2612 passed / 12 skipped / 0 failed; 2 collection errors need `hailort` (CI-only) + `pytest-alembic` installed. The earlier "pre-existing" `test_camera.py` / `test_async_recorder_thumbnails.py` failures are resolved.
 
 ## Last Session Summary (2026-12-21)
 
@@ -40,7 +47,7 @@ updated: 2026-12-21T12:30:00+05:30
 
 ## In-Progress Work
 
-- **Uncommitted on `win` (coordinated in Phase 5.15 plans):** Working tree contains afternoon `2026-12-19` migrations `e2a7c4b9d1f3` (`trigger_direction`) and `f3b8d5c2a1e4` (`tripwire_events`, current Alembic HEAD), `test_tripwire_events_and_people_counter.py`, plus analytics/compute/tripwire/recordings edits (`c4a91e2b7d10`, `d8f1a2c3e4b5`, `uv.lock`). Phase 5.15 chains directly off `f3b8d5c2a1e4` and preserves all of them.
+- **Uncommitted on `win`:** The afternoon `2026-12-19` migrations `e2a7c4b9d1f3` (`trigger_direction`) and `f3b8d5c2a1e4` (`tripwire_events`) plus analytics/compute/tripwire/recordings edits are preserved; Phase 5.15's migration `a1b2c3d4e5f6` chains directly off `f3b8d5c2a1e4`; `5e3769490133` (widen `files.size` to BIGINT) chains off it and is now the single Alembic HEAD. All Phase 5.15 work is uncommitted (user must request a commit).
 - **Frontend `dist/`:** Rebuild before Tornado-only UI serve after UI changes.
 
 ## Blockers
@@ -71,10 +78,11 @@ updated: 2026-12-21T12:30:00+05:30
 
 ## Next Steps
 
-1. **`/execute 5.15`** — Execute the 4 Phase 5.15 plans across 3 waves (Camera Lifecycle + Extensible Event Registry, coordinated with `f3b8d5c2a1e4` & `trigger_direction`).
-2. **`/plan 5.11`** — Granular Per-User RBAC (`DECISION-010`, `REQ-20`).
-3. **Linux Verification Gate** — `.gsd/LINUX_VERIFICATION.md`.
-4. **Phase 6** — Electron offline installers.
+1. **On-site (probe done 2026-12-22):** NVR is a CP Plus **Uniview OEM**; substream GOP already 2–3.3 s with immediate first keyframe, so no GOP write was made — remaining live-view slowness points at host load (CPU YOLO / concurrent pulls). Still to try by hand: **Credentials / IP** on the NVR panel, and a 30-min live grid soak with motion-gated YOLO.
+2. **Step 1 remainder (re-scoped 5.16)** — capability-gate existing ONVIF tuning via `CameraAttachment.capabilities()`, desired-state/read-back/reconcile for image/OSD/NTP/PTZ, TNS service user, push masks/zones, then GOP auto-apply on add/reconnect. (Device tree + detection-source selector done.)
+3. **`/plan 5.11`** — Granular Per-User RBAC (`DECISION-010`, `REQ-20`).
+4. **Linux Verification Gate** — `.gsd/LINUX_VERIFICATION.md`.
+5. **Phase 6** — Electron offline installers.
 
 ## Active Decisions
 

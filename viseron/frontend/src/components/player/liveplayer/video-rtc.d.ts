@@ -4,6 +4,7 @@ export const MSE_MAX_BUFFER_SEC: number;
 export const MSE_KEEP_BUFFER_SEC: number;
 export const MSE_TRIM_INTERVAL_MS: number;
 export const MSE_LIVE_JUMP_GAP_SEC: number;
+export const MSE_LIVE_JUMP_SNAP_SEC: number;
 export const MSE_LIVE_CATCHUP_TARGET_SEC: number;
 export const MSE_MAX_QUEUE_BYTES: number;
 
@@ -13,6 +14,7 @@ export const LIVE_FEED_TIMEOUT_MS: number;
 export const LIVE_FIRST_FRAME_TIMEOUT_MS: number;
 export const RECONNECT_MIN_DELAY_MS: number;
 export const RECONNECT_MAX_DELAY_MS: number;
+export const LIVE_DETACH_GRACE_MS: number;
 
 export function computeReconnectDelayMs(
   attempt?: number,

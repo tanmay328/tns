@@ -833,11 +833,14 @@ class Storage:
             )
             candidates = session.execute(stmt).all()
 
+        # The handler joins a URL path onto its root, so on Windows the path mixes
+        # separators while relpath() below always returns native ones.
+        norm_path = os.path.normpath(path)
         for candidate, tier_path in candidates:
             # Filenames are only unique per folder, event clips are split by date
             if (
-                candidate != path
-                and path.endswith(os.sep + os.path.relpath(candidate, tier_path))
+                os.path.normpath(candidate) != norm_path
+                and norm_path.endswith(os.sep + os.path.relpath(candidate, tier_path))
                 and os.path.exists(candidate)
             ):
                 LOGGER.debug(f"Found file in database: {candidate}")

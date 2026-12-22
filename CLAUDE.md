@@ -84,7 +84,7 @@ Backend tests. Run from `viseron/` so the `tns` package resolves. `pytest` needs
 - **YOLO on this box is CPU-only** and overloaded: infer spikes to 4-20s/frame under 16-camera load, which starves the shared GIL and Tornado executor → live view stalls, `motion_detector` mass-timeouts, `-10054` RTSP resets. Do **not** auto-bump YOLO fps; the saved fps is honored as-is. The 3-tier runtime (Phase 5.10, CUDA→OpenVINO→bounded CPU) is not selecting the iGPU here.
 - **Long-running endpoints must be fire-and-forget.** `delete_all_recordings` and `reset_people_counter_api` respond immediately and run the purge on `_PURGE_EXECUTOR` (single-worker, serialized) so the UI never freezes. `wait_pending_background_purges()` exists for tests.
 - **Snapshots/tripwire** — one capture per crossing with its own exact-moment frame (ring buffer, smallest `|signed_side|`); `_in.jpg`/`_out.jpg` only, no new `_both.jpg`. Frontend direction filter is strict (IN shows only IN).
-- **Live view** is HLS off the mainstream; camera substream GOP is too long here (9-20s first-keyframe). Full fix = Camera Control Plane (set GOP/fps via ONVIF) — see Phase 5.15+ discussion.
+- **Live view / GOP** — measured on-site 2026-12-22 (LAPI + ffprobe): the NVR substreams already run a 2–3.3 s keyframe interval with the first keyframe ≤0.1 s after connect, so a long source GOP is **not** the live-view stall cause here; look at host load (CPU YOLO, concurrent pulls) first. The site NVR is a CP Plus **Uniview OEM** (LAPI), not Dahua — CP Plus ships both, so never infer a native-API dialect from the brand; `resolve_adapter` probes.
 
 ## Active work
 

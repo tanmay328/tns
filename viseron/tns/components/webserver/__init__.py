@@ -8,6 +8,7 @@ import os
 import secrets
 import shutil
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 
 import tornado.ioloop
@@ -82,6 +83,59 @@ CONFIG_SCHEMA = WebserverRoot
 
 _MIN_PORT = 1
 _MAX_PORT = 65535
+
+# Named request-class executor pools. Splitting these off the shared Tornado
+# default executor keeps live-view HLS and auth responsive when a slow DB/disk
+# call (purge, config save, analytics query) saturates another class. Sizes are
+# derived from the host CPU count (never hardcoded to one machine) with sane
+# floors/caps and an env override per pool.
+_REQUEST_POOL_SPECS: dict[str, tuple[str, int, int]] = {
+    # name: (env override, floor, cap)
+    "hls_live": ("TNS_POOL_HLS_LIVE", 4, 16),
+    "media_api": ("TNS_POOL_MEDIA_API", 2, 8),
+    "config_api": ("TNS_POOL_CONFIG_API", 2, 4),
+}
+
+
+def _resolve_pool_size(env_var: str, floor: int, cap: int) -> int:
+    """Resolve a pool size from an env override or the host CPU count."""
+    override = os.environ.get(env_var, "").strip()
+    if override:
+        try:
+            parsed = int(override)
+            if parsed >= 1:
+                return parsed
+        except ValueError:
+            pass
+    cpu = os.cpu_count() or 4
+    return max(floor, min(cap, cpu))
+
+
+def run_background(
+    coro: Any, registry: set[asyncio.Task]
+) -> asyncio.Task:
+    """Schedule a fire-and-forget coroutine, tracked in ``registry``.
+
+    Generalizes the recordings fire-and-forget precedent so endpoints do not
+    copy-paste the create-task / track / discard dance. The task is added to
+    ``registry`` and removed on completion so callers (and tests) can await all
+    outstanding work.
+    """
+    task = asyncio.create_task(coro)
+    registry.add(task)
+    task.add_done_callback(registry.discard)
+    return task
+
+
+def _create_request_pools() -> dict[str, ThreadPoolExecutor]:
+    """Create the named request-class executor pools."""
+    return {
+        name: ThreadPoolExecutor(
+            max_workers=_resolve_pool_size(env_var, floor, cap),
+            thread_name_prefix=f"tns_{name}",
+        )
+        for name, (env_var, floor, cap) in _REQUEST_POOL_SPECS.items()
+    }
 
 
 def setup(vis: TNS, config: WebserverRoot) -> bool:
@@ -299,6 +353,15 @@ class Webserver(threading.Thread):
         # Schedule periodic cleanup of expired public images (every hour)
         self._cleanup_task: asyncio.Task | None = None
 
+        # Named request-class executor pools (hls_live / media_api / config_api).
+        self._request_pools = _create_request_pools()
+
+    def get_request_pool(self, name: str | None) -> ThreadPoolExecutor | None:
+        """Return a named request-class executor pool, or None for the default."""
+        if not name:
+            return None
+        return self._request_pools.get(name)
+
     def _close_revoked_sessions(self, session_ids: set[str]) -> None:
         """Close WebSocket connections belonging to revoked sessions.
 
@@ -434,6 +497,11 @@ class Webserver(threading.Thread):
         if self._httpserver:
             LOGGER.debug("Stopping HTTPServer")
             self._httpserver.stop()
+
+        # Shut down the request-class pools without blocking on in-flight work
+        # (preserve shutdown hygiene — no per-stage stalls waiting on pools).
+        for pool in self._request_pools.values():
+            pool.shutdown(wait=False, cancel_futures=True)
 
         shutdown_event = threading.Event()
 

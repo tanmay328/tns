@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import logging
 import signal
+import sys
 import threading
 import time
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from tns import __main__ as tns_main
 
@@ -51,6 +54,7 @@ class TestReloadConfigSafe:
         assert "boom" in caplog.text
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no SIGHUP")
 class TestMainSighupWiring:
     """Tests for SIGHUP wiring inside main()."""
 

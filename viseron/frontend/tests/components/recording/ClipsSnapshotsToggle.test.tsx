@@ -405,9 +405,10 @@ describe("AnalyticsSnapshotGrid", () => {
     expect(
       matchesEventRecordingType(recOut, "trespass", "trespass_only", "in"),
     ).toBe(false);
+    // Strict direction filter: a legacy "both" crossing is not shown under IN.
     expect(
       matchesEventRecordingType(recBoth, "trespass", "trespass_only", "in"),
-    ).toBe(true);
+    ).toBe(false);
     expect(
       matchesEventRecordingType(recLegacy, "trespass", "trespass_only", "in"),
     ).toBe(false);
@@ -422,7 +423,7 @@ describe("AnalyticsSnapshotGrid", () => {
         "trespass_only",
         "in",
       ).trespass,
-    ).toBe(2);
+    ).toBe(1);
     expect(
       countRecordingsByType(
         [recIn, recOut, recBoth, recLegacy],
@@ -430,7 +431,7 @@ describe("AnalyticsSnapshotGrid", () => {
         "trespass_only",
         "out",
       ).trespass,
-    ).toBe(2);
+    ).toBe(1);
     expect(
       countRecordingsByType(
         [recIn, recOut, recBoth, recLegacy],
@@ -455,7 +456,7 @@ describe("AnalyticsSnapshotGrid", () => {
         "trespass_only",
         "out",
       ),
-    ).toBe(true);
+    ).toBe(false);
   });
 
   it("renders reset button beside people counter in trespass_only mode and calls handler", () => {

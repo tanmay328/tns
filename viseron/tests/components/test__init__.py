@@ -52,8 +52,16 @@ class ModelRoot(ComponentRoot):
 class TestSetupComponents:
     """Test setup_components function."""
 
-    def test_setup_core_default(self, vis: MockTNS) -> None:
+    def test_setup_core_default(
+        self,
+        vis: MockTNS,
+        monkeypatch: pytest.MonkeyPatch,
+        free_tcp_port: int,
+    ) -> None:
         """Test setup of core and default components."""
+        # The default webserver would bind the production port, which a running
+        # TNS instance on the same machine may already hold.
+        monkeypatch.setenv("TNS_PORT", str(free_tcp_port))
         setup_components(vis, {"logger": {}})
         for component in CORE_COMPONENTS:
             assert component in vis.data[LOADED]

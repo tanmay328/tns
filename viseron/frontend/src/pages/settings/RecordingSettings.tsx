@@ -73,6 +73,7 @@ import {
   AnalyticsConfig,
   CameraRecordingConfig,
   DEFAULT_ANALYTICS_CONFIG,
+  DetectionSource,
   MotionDetectorConfig,
   MotionDetectorEngine,
   PlaybackSettings,
@@ -89,6 +90,8 @@ import {
   YoloConfig,
   YoloLabelConfig,
   YoloWarmupStatus,
+  applyDetectionSource,
+  deriveDetectionSource,
   useBrowseNativeDirectory,
   useRecordingSettings,
   useTriggerYoloWarmup,
@@ -187,8 +190,7 @@ const MOTION_ENGINE_OPTIONS: Array<{
 }> = [
   {
     value: "onvif",
-    label:
-      "ONVIF Camera / NVR Hardware Events (Ultra-Low CPU, Auto-Fallback to MOG2)",
+    label: "ONVIF Camera / NVR Hardware Events (Ultra-Low CPU)",
   },
   {
     value: "mog2",
@@ -751,10 +753,46 @@ function YoloLabelsEditor({
 interface MotionDetectorCardProps {
   motion: MotionDetectorConfig;
   onChange: (next: MotionDetectorConfig) => void;
+  edgeAvailable?: boolean;
+  scope?: "global" | "camera";
 }
 
-function MotionDetectorCard({ motion, onChange }: MotionDetectorCardProps) {
+const DETECTION_SOURCE_OPTIONS: Array<{
+  value: DetectionSource;
+  label: string;
+  edge: boolean;
+}> = [
+  {
+    value: "camera_first",
+    label: "Camera first, TNS fallback (Recommended)",
+    edge: true,
+  },
+  { value: "camera_only", label: "Camera only", edge: true },
+  { value: "tns", label: "TNS only (analyse video on this PC)", edge: false },
+];
+
+function detectionSourceHelp(
+  scope: "global" | "camera",
+  edgeAvailable: boolean,
+): string {
+  if (scope === "camera" && !edgeAvailable) {
+    return "This camera has no ONVIF events configured, so TNS analyses its video. Enable ONVIF for this camera to use its own motion detection.";
+  }
+  if (scope === "global") {
+    return "Applies to cameras that use the default. Cameras without ONVIF events automatically use TNS.";
+  }
+  return "Camera-side detection uses almost no PC CPU. TNS steps in automatically if the camera stops sending events.";
+}
+
+function MotionDetectorCard({
+  motion,
+  onChange,
+  edgeAvailable = true,
+  scope = "global",
+}: MotionDetectorCardProps) {
   const isDisabled = motion.engine === "none";
+  const source = deriveDetectionSource(motion);
+  const cameraLocked = scope === "camera" && !edgeAvailable;
 
   return (
     <Card variant="outlined" sx={{ borderRadius: 2, height: "100%" }}>
@@ -779,11 +817,41 @@ function MotionDetectorCard({ motion, onChange }: MotionDetectorCardProps) {
             />
           </Stack>
 
+          {!isDisabled ? (
+            <TextField
+              select
+              fullWidth
+              size="small"
+              label="Detection Source"
+              data-testid="detection-source-select"
+              value={cameraLocked ? "tns" : (source ?? "camera_first")}
+              helperText={detectionSourceHelp(scope, edgeAvailable)}
+              onChange={(event) =>
+                onChange(
+                  applyDetectionSource(
+                    motion,
+                    event.target.value as DetectionSource,
+                  ),
+                )
+              }
+            >
+              {DETECTION_SOURCE_OPTIONS.map((opt) => (
+                <MenuItem
+                  key={opt.value}
+                  value={opt.value}
+                  disabled={cameraLocked && opt.edge}
+                >
+                  {opt.label}
+                </MenuItem>
+              ))}
+            </TextField>
+          ) : null}
+
           <TextField
             select
             fullWidth
             size="small"
-            label="Motion Engine"
+            label="Motion Engine (advanced)"
             value={motion.engine}
             onChange={(event) => {
               const nextEngine = event.target.value as MotionDetectorEngine;
@@ -1045,11 +1113,16 @@ function RecorderTimingCard({ recorder, onChange }: RecorderTimingCardProps) {
             }
             label="Create Concatenated Event MP4 Clip"
           />
-          <Typography variant="caption" color="text.secondary" sx={{ pl: 6, mt: -1 }}>
+          <Typography
+            variant="caption"
+            color="text.secondary"
+            sx={{ pl: 6, mt: -1 }}
+          >
             When on, each motion/AI event also writes a playable MP4 under{" "}
-            <code>event_clips/&#123;camera&#125;/&#123;date&#125;/</code> (stream-copy from
-            continuous segments). Continuous 24/7 video still lives in{" "}
-            <code>segments/</code>. Keep this on for on-disk event files that match the UI.
+            <code>event_clips/&#123;camera&#125;/&#123;date&#125;/</code>{" "}
+            (stream-copy from continuous segments). Continuous 24/7 video still
+            lives in <code>segments/</code>. Keep this on for on-disk event
+            files that match the UI.
           </Typography>
 
           <FormControlLabel
@@ -1266,7 +1339,9 @@ export default function RecordingSettings() {
   const viseron = useContext(ViseronContext);
 
   const settingsQuery = useRecordingSettings();
-  const yoloWarmupStatusQuery = useYoloWarmupStatus(Boolean(settingsQuery.data));
+  const yoloWarmupStatusQuery = useYoloWarmupStatus(
+    Boolean(settingsQuery.data),
+  );
   const triggerYoloWarmup = useTriggerYoloWarmup();
   const healthQuery = useSystemHealth(false);
   const updateRecordingSettings = useUpdateRecordingSettings();
@@ -2799,8 +2874,7 @@ export default function RecordingSettings() {
                             );
                             setCameraDrafts((prev) => ({
                               ...prev,
-                              [selectedServerCamera.identifier]:
-                                nextCamProfile,
+                              [selectedServerCamera.identifier]: nextCamProfile,
                             }));
                           }}
                           sx={{ flex: 1, minWidth: 0 }}
@@ -2926,6 +3000,10 @@ export default function RecordingSettings() {
                 <Grid container spacing={3}>
                   <Grid size={{ xs: 12, md: 6 }}>
                     <MotionDetectorCard
+                      scope="camera"
+                      edgeAvailable={
+                        selectedServerCamera.detection_source_available ?? true
+                      }
                       motion={activeCameraProfile.motion_detector}
                       onChange={(nextMotion) =>
                         setCameraDrafts((prev) => ({
@@ -2983,10 +3061,10 @@ export default function RecordingSettings() {
                       Boolean(nextAnalytics.people_counter.enabled) ||
                       Boolean(nextAnalytics.lpr.enabled);
                     if (needsYolo) {
-                      triggerWarmupIfNeeded(
-                        activeCameraProfile.yolo.enabled,
-                        { ...activeCameraProfile.yolo, enabled: true },
-                      );
+                      triggerWarmupIfNeeded(activeCameraProfile.yolo.enabled, {
+                        ...activeCameraProfile.yolo,
+                        enabled: true,
+                      });
                     }
                     setCameraDrafts((prev) => ({
                       ...prev,
@@ -3203,9 +3281,7 @@ export default function RecordingSettings() {
                         setPlaybackDraft({
                           ...activePlayback,
                           max_analytics_snapshots:
-                            Number.isFinite(parsed) && parsed >= 1
-                              ? parsed
-                              : 1,
+                            Number.isFinite(parsed) && parsed >= 1 ? parsed : 1,
                         });
                       }}
                       inputProps={{ min: 1, step: 1 }}

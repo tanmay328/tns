@@ -14,6 +14,7 @@ import pytest
 
 from tns.components import storage as storage_module
 from tns.components.storage import Storage, setup as storage_setup
+from tns.components.storage import storage_subprocess as storage_subprocess_module
 from tns.components.storage.config import StorageConfig, StorageRoot
 from tns.components.storage.const import (
     COMPONENT as STORAGE_COMPONENT,
@@ -790,8 +791,7 @@ class TestTierCheckWorkerSubprocess:
         expected_cmd = [
             fake_python,
             "-u",
-            "-m",
-            "tns.components.storage.storage_subprocess",
+            os.path.abspath(storage_subprocess_module.__file__),
             "--manager-port",
             "51234",
             "--manager-authkey",

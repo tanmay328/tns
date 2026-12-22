@@ -678,11 +678,13 @@ def test_camera_decode_mode_transitions(
     camera._woke_from_idle = False
     camera._view_first_idle = False
     camera.temp_segments_folder = str(tmp_path)
-    camera._config = _make_config(substream=True)
+    # Analysis at 2 fps or less decodes in software so Live keeps the GPU, and auto
+    # nokey only applies at 1.5 fps or less, so nokey is forced on for the hw path.
+    camera._config = _make_config(substream=True, skip_non_keyframes=True)
 
     with patch("tns.components.ffmpeg.hwaccel_probe.sp.run", side_effect=_fake_probe):
         camera.stream = Stream(camera._config, camera, "cam1", vis=camera._vis)
-        camera.stream.output_fps = 1
+        camera.stream.output_fps = 5
         reader, _relay = camera._create_frame_reader()
         try:
             reader_cfg = reader._args[0]

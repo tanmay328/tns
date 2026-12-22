@@ -8,12 +8,14 @@ import multiprocessing as mp
 import os
 import pickle
 import subprocess as sp
+import sys
 import time
 from typing import TYPE_CHECKING, Any
 
 import psutil
 import pytest
 
+from tns.helpers.child_process_context import CHILD_PROCESS_START_METHOD
 from tns.helpers.logs import (
     refresh_child_log_levels,
     unregister_child_log_levels,
@@ -164,6 +166,12 @@ def _report_child_setup(queue) -> None:
     )
 
 
+POSIX_FORKSERVER_ONLY = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="needs the forkserver start method and os.setsid/os.getsid",
+)
+
+
 class TestChildProcessTarget:
     """Tests for the picklable wrapper used as the child process entrypoint."""
 
@@ -182,6 +190,7 @@ class TestChildProcessTarget:
         )
         assert process._ctx.get_start_method() == mp.get_start_method()
 
+    @POSIX_FORKSERVER_ONLY
     def test_forkserver_child_is_session_leader_and_frozen(self) -> None:
         """The wrapper calls os.setsid() and gc.freeze() inside the child.
 
@@ -207,6 +216,7 @@ class TestChildProcessTarget:
         assert result["session_leader"] is True
         assert result["frozen_objects"] > 0
 
+    @POSIX_FORKSERVER_ONLY
     def test_create_args_method_restart(self) -> None:
         """A restarted child must not reuse the args the old child was given.
 
@@ -300,14 +310,14 @@ class TestChildLogLevels:
     def test_child_follows_the_levels_of_the_logger_names_it_was_given(self) -> None:
         """A child applies its levels on startup and follows every change."""
         logging.getLogger(CHILD_LOGGER).setLevel(logging.INFO)
-        ctx = mp.get_context("forkserver")
+        ctx = mp.get_context(CHILD_PROCESS_START_METHOD)
         queue = ctx.Queue()
         process = RestartableProcess(
             target=_report_log_levels,
             args=(queue,),
             name="log_levels_child",
             register=False,
-            context="forkserver",
+            context=CHILD_PROCESS_START_METHOD,
             child_logger_names=(CHILD_LOGGER,),
         )
 

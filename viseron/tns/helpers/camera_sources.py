@@ -214,6 +214,13 @@ def _collect_known_camera_hosts(
     return known_hosts
 
 
+def collect_camera_hosts(
+    vis: TNS | None, cameras_dict: Mapping[str, Any] | None = None
+) -> dict[str, str]:
+    """Return ``{camera_id: normalized_host}`` for active and failed cameras."""
+    return _collect_known_camera_hosts(vis, cameras_dict or {})
+
+
 def resolve_camera_source_types(
     vis: TNS | None,
     cameras_dict: Mapping[str, Any] | None,
@@ -250,3 +257,96 @@ def resolve_camera_source_types(
         resolved[cam_id] = "nvr" if is_nvr else "camera"
 
     return resolved
+
+
+ChannelStatus = Literal["online", "idle", "offline", "failed"]
+DeviceStatus = Literal["online", "degraded", "offline"]
+
+
+def _channel_status(cam: Mapping[str, Any], failed: bool) -> ChannelStatus:
+    if failed:
+        return "failed"
+    if cam.get("connected"):
+        return "online"
+    if cam.get("view_first_idle"):
+        return "idle"
+    return "offline"
+
+
+def _device_status(counts: Mapping[str, int]) -> DeviceStatus:
+    healthy = counts["online"] + counts["idle"]
+    if counts["total"] and healthy == counts["total"]:
+        return "online"
+    if healthy == 0:
+        return "offline"
+    return "degraded"
+
+
+def build_device_tree(
+    cameras: Mapping[str, Mapping[str, Any]] | None,
+    failed_cameras: Mapping[str, Mapping[str, Any]] | None,
+    hosts: Mapping[str, str],
+    stored_sources: Mapping[str, Mapping[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Group serialized cameras into physical devices.
+
+    Channels tagged ``source_type == "nvr"`` that share a host become one NVR/DVR
+    device; everything else is a standalone device of one channel. An NVR channel
+    with no known host still gets its own device so it never disappears.
+    """
+    stored_sources = stored_sources or {}
+    entries: list[tuple[str, Mapping[str, Any], bool]] = [
+        (str(cam_id), cam, False) for cam_id, cam in (cameras or {}).items()
+    ]
+    entries += [
+        (str(cam_id), cam, True) for cam_id, cam in (failed_cameras or {}).items()
+    ]
+
+    devices: dict[str, dict[str, Any]] = {}
+    for cam_id, cam, is_failed in sorted(entries, key=lambda item: item[0]):
+        host = hosts.get(cam_id, "")
+        is_nvr = cam.get("source_type") == "nvr"
+        if is_nvr and host:
+            device_id = f"nvr:{host}"
+        else:
+            device_id = f"{'nvr' if is_nvr else 'camera'}:{cam_id}"
+        device = devices.get(device_id)
+        if device is None:
+            stored = stored_sources.get(cam_id) or {}
+            nvr_name = stored.get("nvr_name") if isinstance(stored, dict) else None
+            device = {
+                "id": device_id,
+                "role": "nvr" if is_nvr else "standalone",
+                "host": host,
+                "name": (
+                    str(nvr_name).strip()
+                    if is_nvr and isinstance(nvr_name, str) and nvr_name.strip()
+                    else (host if is_nvr and host else str(cam.get("name") or cam_id))
+                ),
+                "channels": [],
+                "counts": {
+                    "total": 0,
+                    "online": 0,
+                    "idle": 0,
+                    "offline": 0,
+                    "failed": 0,
+                },
+            }
+            devices[device_id] = device
+        status = _channel_status(cam, is_failed)
+        device["channels"].append(
+            {
+                "identifier": cam_id,
+                "name": str(cam.get("name") or cam_id),
+                "status": status,
+            }
+        )
+        device["counts"]["total"] += 1
+        device["counts"][status] += 1
+
+    result = []
+    for device in devices.values():
+        device["status"] = _device_status(device["counts"])
+        result.append(device)
+    result.sort(key=lambda dev: (dev["role"] != "nvr", dev["name"].lower(), dev["id"]))
+    return result

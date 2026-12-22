@@ -190,7 +190,13 @@ class PendingMove:
 
 
 class TriggerTypes(Enum):
-    """Trigger types for recordings."""
+    """Built-in trigger types for recordings.
+
+    Kept as a backward-compatible constant namespace: existing callers compare
+    ``rec.trigger_type == TriggerTypes.PEOPLE_COUNTER`` and many modules import
+    these members. Custom/plugin event types are stored as plain strings via
+    :class:`FlexibleTriggerType` and never need an entry here.
+    """
 
     MOTION = "motion"
     OBJECT = "object"
@@ -198,6 +204,47 @@ class TriggerTypes(Enum):
     TRESPASS = "trespass"
     PEOPLE_COUNTER = "people_counter"
     LICENSE_PLATE = "license_plate"
+
+
+class FlexibleTriggerType(types.TypeDecorator):
+    """String(64)-backed trigger type accepting enum members or custom slugs.
+
+    Stores a lowercase string. On load, returns the matching :class:`TriggerTypes`
+    member for built-in values (so existing enum comparisons keep working) and a
+    plain ``str`` for custom future event types (e.g. ``"fighting"``).
+    """
+
+    impl = String(64)
+    cache_ok = True
+
+    _MAX_LEN = 64
+
+    def process_bind_param(self, value, _dialect):
+        """Accept a TriggerTypes member or any non-empty slug; store lowercase."""
+        if value is None:
+            return None
+        if isinstance(value, TriggerTypes):
+            return value.value
+        if isinstance(value, str):
+            cleaned = value.strip().lower()
+            if not cleaned:
+                raise ValueError("Trigger type must be a non-empty string")
+            if len(cleaned) > self._MAX_LEN:
+                raise ValueError(
+                    f"Trigger type exceeds {self._MAX_LEN} characters: {value!r}"
+                )
+            return cleaned
+        raise ValueError(f"Unsupported trigger type value: {value!r}")
+
+    def process_result_value(self, value, _dialect):
+        """Return a TriggerTypes member for built-ins, else the plain string."""
+        if value is None:
+            return None
+        normalized = value.strip().lower() if isinstance(value, str) else value
+        try:
+            return TriggerTypes(normalized)
+        except ValueError:
+            return normalized
 
 
 class Recordings(Base):
@@ -211,6 +258,7 @@ class Recordings(Base):
         ),
         Index("idx_recordings_thumbnail", "thumbnail_path"),
         Index("idx_recordings_clip", "clip_path"),
+        Index("idx_recordings_trigger_type", "trigger_type"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -226,8 +274,12 @@ class Recordings(Base):
         UTCDateTime(timezone=False), onupdate=UTCNow(), nullable=True
     )
 
-    trigger_type: Mapped[TriggerTypes | None] = mapped_column(nullable=True)
-    initial_trigger_type: Mapped[TriggerTypes | None] = mapped_column(nullable=True)
+    trigger_type: Mapped[TriggerTypes | str | None] = mapped_column(
+        FlexibleTriggerType(), nullable=True
+    )
+    initial_trigger_type: Mapped[TriggerTypes | str | None] = mapped_column(
+        FlexibleTriggerType(), nullable=True
+    )
     trigger_direction: Mapped[str | None] = mapped_column(String(8), nullable=True)
     trigger_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     thumbnail_path: Mapped[str] = mapped_column(String, nullable=True)
@@ -375,7 +427,9 @@ class TripwireEvents(Base):
         nullable=True,
     )
     direction: Mapped[str] = mapped_column(String(8), nullable=False)
-    label: Mapped[str] = mapped_column(String(64), nullable=False, default="person")
+    label: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="person", server_default="person"
+    )
     crossed_at: Mapped[datetime.datetime] = mapped_column(
         UTCDateTime(timezone=False), nullable=False
     )

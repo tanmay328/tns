@@ -135,6 +135,25 @@ class EventCameraStillImageAvailable(EventData):
 EVENT_FRAME_BYTES_TOPIC = "{camera_identifier}/camera/frame_bytes"
 
 
+def _reflect_lifecycle_state(camera: Any, state_name: str) -> None:
+    """Reflect a lifecycle state on the manager, if one is available.
+
+    Module-level (not an instance method) so partial unit-test stubs that borrow
+    ``AbstractCamera.start_camera`` / ``stop_camera`` as bare functions keep
+    working. Safe no-op when ``vis`` is a bare mock without ``camera_lifecycle``.
+    """
+    vis = getattr(camera, "_vis", None)
+    manager = getattr(vis, "camera_lifecycle", None)
+    if manager is None or not hasattr(manager, "set_state"):
+        return
+    try:
+        from tns.domains.camera.lifecycle import CameraState  # noqa: PLC0415
+
+        manager.set_state(camera.identifier, CameraState[state_name])
+    except Exception:  # noqa: BLE001
+        pass
+
+
 class AbstractCamera(AbstractDomain):
     """Represent a camera."""
 
@@ -415,6 +434,15 @@ class AbstractCamera(AbstractDomain):
         highest_fps = max(scanner.scan_fps for scanner in scanners)
         self.output_fps = highest_fps
 
+    @property
+    def lifecycle_state(self) -> str | None:
+        """Return the camera's current lifecycle state name, if tracked."""
+        manager = getattr(self._vis, "camera_lifecycle", None)
+        if manager is None:
+            return None
+        controller = manager.get(self.identifier)
+        return controller.state.name if controller is not None else None
+
     def start_camera(self) -> None:
         """Start camera streaming."""
         if getattr(self, "_recording_writers_paused", False):
@@ -427,6 +455,7 @@ class AbstractCamera(AbstractDomain):
         self.stopped.clear()
         self.fragmenter.start()
         self._start_camera()
+        _reflect_lifecycle_state(self, "RUNNING")
         self._vis.dispatch_event(
             EVENT_CAMERA_STARTED.format(camera_identifier=self.identifier),
             EventEmptyData(),
@@ -449,6 +478,7 @@ class AbstractCamera(AbstractDomain):
         )
         self.stopped.set()
         self.fragmenter.stop()
+        _reflect_lifecycle_state(self, "STOPPED")
         self._vis.dispatch_event(
             EVENT_CAMERA_STOPPED.format(camera_identifier=self.identifier),
             EventEmptyData(),
@@ -465,6 +495,7 @@ class AbstractCamera(AbstractDomain):
             cached_snapshot and os.path.isfile(cached_snapshot)
         ):
             self.still_image_available = True
+        _reflect_lifecycle_state(self, "IDLE")
         self._vis.dispatch_event(
             EVENT_CAMERA_STARTED.format(camera_identifier=self.identifier),
             EventEmptyData(),

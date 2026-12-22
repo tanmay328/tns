@@ -427,9 +427,12 @@ describe("RecordingSettings page", () => {
     expect(await screen.findByText("(camera1)")).toBeInTheDocument();
     expect(screen.getByText("Zero-restart hot reload")).toBeInTheDocument();
 
-    // Pick "AI Object Detection (YOLO)" quick camera mode preset
+    // Pick "AI Object Detection (YOLO)" from the camera's mode preset select
+    fireEvent.mouseDown(screen.getByLabelText("Recording Mode Preset"));
     fireEvent.click(
-      screen.getByRole("button", { name: "AI Object Detection (YOLO)" }),
+      within(screen.getByRole("listbox")).getByText(
+        "AI Object Detection (YOLO)",
+      ),
     );
     fireEvent.click(
       screen.getByRole("button", { name: "Save Camera Override" }),
@@ -449,9 +452,11 @@ describe("RecordingSettings page", () => {
       );
     });
 
-    expect(
-      await screen.findByText("Camera 1: AI Object Detection (YOLO)"),
-    ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByLabelText("Select Camera")).toHaveTextContent(
+        "Camera 1 (AI Object Detection (YOLO))",
+      );
+    });
 
     // Reset camera back to global defaults
     fireEvent.click(
@@ -464,9 +469,11 @@ describe("RecordingSettings page", () => {
       });
     });
 
-    expect(
-      await screen.findByText("Camera 1: Motion Only"),
-    ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByLabelText("Select Camera")).toHaveTextContent(
+        "Camera 1 (Motion Only)",
+      );
+    });
   });
 
   test("saves Playback Window settings via PUT /api/v1/recording/playback", async () => {
@@ -615,11 +622,19 @@ describe("RecordingSettings page", () => {
 
     // Selecting ONVIF in Motion Engine and saving Motion + AI Hybrid submits engine="onvif" & scan_on_motion_only=true
     const putSpy = vi.spyOn(viseronAPI, "put");
-    fireEvent.mouseDown(screen.getByLabelText("Motion Engine"));
+    fireEvent.mouseDown(screen.getByLabelText("Motion Engine (advanced)"));
     fireEvent.click(
       within(screen.getByRole("listbox")).getByText(
         /ONVIF Camera \/ NVR Hardware Events/i,
       ),
+    );
+    // The detection-source view follows the engine and can narrow it.
+    expect(screen.getByLabelText("Detection Source")).toHaveTextContent(
+      /Camera first, TNS fallback/i,
+    );
+    fireEvent.mouseDown(screen.getByLabelText("Detection Source"));
+    fireEvent.click(
+      within(screen.getByRole("listbox")).getByText(/^Camera only$/i),
     );
     fireEvent.click(
       screen.getByRole("button", { name: "Save Recording Settings" }),
@@ -629,7 +644,10 @@ describe("RecordingSettings page", () => {
         "/recording/settings",
         expect.objectContaining({
           mode: "motion_ai_hybrid",
-          motion_detector: expect.objectContaining({ engine: "onvif" }),
+          motion_detector: expect.objectContaining({
+            engine: "onvif",
+            fallback_to_mog2: false,
+          }),
           yolo: expect.objectContaining({
             enabled: true,
             scan_on_motion_only: true,

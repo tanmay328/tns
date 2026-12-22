@@ -19,7 +19,7 @@ from tns.components.storage.const import (
     TIER_SUBCATEGORY_TIMELAPSE,
 )
 from tns.components.storage.models import Files, Recordings, UTCDateTime
-from tns.helpers import utcnow
+from tns.helpers import utc_from_timestamp, utcnow
 
 LOGGER = logging.getLogger(__name__)
 
@@ -107,9 +107,9 @@ def get_time_period_fragments(
     now=None,
 ):
     """Return a list of files for the requested time period."""
-    start = datetime.datetime.fromtimestamp(start_timestamp, tz=datetime.timezone.utc)
+    start = utc_from_timestamp(start_timestamp)
     if end_timestamp:
-        end = datetime.datetime.fromtimestamp(end_timestamp, tz=datetime.timezone.utc)
+        end = utc_from_timestamp(end_timestamp)
     else:
         end = now if now else utcnow()
 
@@ -217,8 +217,8 @@ def get_timelapse_frames(
     in_range = (
         *_timelapse_filter([camera_identifier]),
         Files.orig_ctime.between(
-            datetime.datetime.fromtimestamp(start_timestamp, tz=datetime.timezone.utc),
-            datetime.datetime.fromtimestamp(end_timestamp, tz=datetime.timezone.utc),
+            utc_from_timestamp(start_timestamp),
+            utc_from_timestamp(end_timestamp),
         ),
     )
     with get_session() as session:

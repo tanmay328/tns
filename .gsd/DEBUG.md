@@ -5,6 +5,70 @@ created: 2026-12-09T13:07:36+05:30
 updated: 2026-12-09T13:14:00+05:30
 ---
 
+# Debug Session: WINDOWS-BACKEND-SUITE-54-FAILURES (2026-12-22)
+
+## Symptoms
+- **Expected:** the backend pytest suite passes (or correctly skips) on Windows, as on Linux.
+- **Actual:** 54 failed + 2 errors on Windows (2549 passed).
+
+## Evidence
+1. POSIX-only mechanics: `forkserver` context / `os.getsid` / `/proc/self/fd` / `pass_fds` / `signal.SIGHUP`; legacy `ChildProcessWorker` pickles itself (`threading.Lock`) under `spawn`.
+2. Path asserts hard-coded `/` where product uses `os.path.join`; `NamedTemporaryFile` unlinked while open (WinError 32); NTFS can't create a `"`/CR/LF filename.
+3. Windows clock: 99.98% of back-to-back `datetime.now()` calls are identical → `Filter` first-store tie and `time.time()` vs µs-truncated `utcnow().timestamp()` bracket failure.
+4. `datetime.fromtimestamp(1e11, tz=utc)` → `OSError: [Errno 22]` on Windows only (events API 500).
+5. `SNAPSHOT_REFERENCE_MODELS[...]` `KeyError` for analytics snapshot subcategories reproduced via a new two-tier move test.
+6. `TieredFileHandler` joins a URL path (`/`) onto a native root → mixed separators; `relpath()` is native → DB lookup in `search_file` never matched on Windows.
+7. Components API: compute-pref injection did `_sanitize_yaml_with_secrets` → `_restore_secret_tags` for every component, discarding ruamel comments.
+8. `test_setup_core_default` bound the real `:8888` held by a running dev instance (WinError 10048).
+
+## Resolution
+- **Root cause:** mix of POSIX-only tests without skips, non-portable test asserts, stale expectations after intended product changes, and five genuine product bugs (Windows timestamp range, analytics tier-move KeyError, mixed-separator DB lookup, YAML comment loss, clock-resolution first-store).
+- **Fix:** see WINDOWS_GUIDE §7 2026-12-22 `Test hygiene`. New helper `tns.helpers.utc_from_timestamp`; guarded `_follow_move`; `normpath` in `search_file`; injection only rebuilds the section when it changed; `Filter._last_stored=None` sentinel.
+- **Verification:** all previously failing tests pass or are skipped with a reason on win32; new tests for `utc_from_timestamp`, analytics snapshot moves, reload removed-component skip; full suite on Windows: **2612 passed, 12 skipped, 0 failed**; the only 2 errors are collection errors for optional packages absent from this venv (`hailort` → `test_hailo_process.py`, `pytest-alembic` → `test_migrations.py`).
+
+---
+
+# Debug Session: ON-SITE-NVR-PROBE-CORRECTS-GOP-DIAGNOSIS + TEST-ISOLATION (2026-12-22)
+
+## Symptoms
+- **Expected:** "Optimize All Substreams" reaches the site NVR through its native API; the backend and frontend test suites pass on any machine.
+- **Actual:** The native path returned "unsupported" for the site NVR. Two `test_cameras_add.py` tests, `test_onvif_api.py::test_discover_endpoint_returns_devices_and_validates_input` and a `RecordingSettings.test.tsx` per-camera test failed on this dev box.
+
+## Evidence
+1. Read-only probe of the NVR: every Dahua CGI (`/cgi-bin/*`) and Hikvision ISAPI path returns 404; `/LAPI/V1.0/System/DeviceInfo` answers (`CP-VNR-3216`, Uniview serial format). The recorder is a **Uniview OEM**, not Dahua — CP Plus ships both. Its RTSP paths (`/unicast/c<N>/s0/live`) are Uniview's format too.
+2. `resolve_adapter()` returned the Dahua adapter for brand hint "CPPLUS" **without probing**, so on this NVR every read would have failed and Uniview could never be tried.
+3. LAPI `GET /LAPI/V1.0/Channels/<ch>/Media/Video/Streams` reports substream (StreamType 1) GOP of 2.0–3.3 s on all 16 channels; `ffprobe` on the live substreams confirms keyframes every 2.0 s (ch1) / 3.33 s (ch4, ch11) with the **first keyframe ≤0.1 s** after connect. The earlier "9–20 s substream GOP" diagnosis does not hold for this site any more.
+4. `_add_camera_to_config` applies saved recording defaults from the `.tns` store; tests did not isolate `STORAGE_PATH`, so they read (and wrote camera-source metadata into) the developer machine's real store. The discover handler merges hosts from the real `CONFIG_PATH` into `hint_hosts`.
+5. The per-camera mode presets became a "Recording Mode Preset" select; the test still clicked a removed button and looked for removed "Camera 1: <mode>" text.
+
+## Resolution
+- **Root cause:** wrong-dialect assumption plus a brand hint trusted without probing; test leakage into machine state; a stale UI test.
+- **Fix:** new `tns/helpers/camera_control/uniview.py` (LAPI read/write, recorder channels or standalone channel 0, PUT mirrors the read body with only substream fields changed, LAPI `StatusCode` checked); `resolve_adapter` now only *orders* probes by brand hint. Global autouse `isolate_storage_path` fixture in `tests/conftest.py` (reuses `patch_storage_path`); `test_onvif_api.py` points `onvif.CONFIG_PATH` at a temp path; `RecordingSettings.test.tsx` drives the preset select and asserts the camera selector's mode label. `ClipsSnapshotsToggle.test.tsx` aligned with the intentional strict IN/OUT direction filter.
+- **Not done (deliberate):** no GOP was written to the site NVR — measured GOP is already 2–3.3 s with an immediate first keyframe, so a write would buy little at a higher bitrate. Remaining live-view slowness here points at host load (CPU YOLO, concurrent pulls), not the source GOP.
+- **Verification:** real-device read-only check selects `uniview` with hint "CPPLUS" and reads all 16 channels matching ffprobe; 5 new/updated synthetic adapter tests; previously failing tests pass.
+
+---
+
+# Debug Session: LIVE-VIEW-STILL-FREEZES-AFTER-5.15 (2026-12-22)
+
+## Symptoms
+- **Expected:** Live view behaves like a vendor VMS — never sits buffering; on a hiccup or window switch it resumes at *now*; tiles open in about a second.
+- **Actual:** Tiles still froze/buffered after Phase 5.15; on a stall the tile visibly reloaded ("cameras start coming again"); the box slowed down progressively.
+
+## Evidence
+1. Live `config.yaml`: all 16 cameras are channels of one NVR (one host, channel-templated paths), every channel `continuous_recording: true`, `yolo` `scan_on_motion_only: false` → ~16 mainstream + 16 substream RTSP pulls from one NVR plus always-on 16-ch CPU YOLO.
+2. `video-rtc.js`: lag of 1–4 s crawled back via `playbackRate` 1.06–1.2x (`MSE_LIVE_JUMP_GAP_SEC = 4.0`), which reads as buffering; a ≥4 s stall called `_recoverStream("stalled")` → full WS teardown + reconnect (the visible reload) instead of a snap to live.
+3. Removed tiles kept their WS (and therefore their go2rtc consumer + NVR substream pull) for `DISCONNECT_TIMEOUT = 30000` ms; layout flips stacked abandoned pulls on the NVR.
+4. NVR substream GOP is 9–20 s and the NVR rejects ONVIF encoder writes (read-only), so the source-side fix needed the vendor's native HTTP API.
+5. Phase 5.15 budgets bind only subscribers that declare one; none do in production, so 5.15 alone could not change live behaviour.
+
+## Resolution
+- **Root cause:** client recovery reconnected instead of skipping to live; abandoned tiles held NVR pulls for 30 s; long-GOP substreams with an ONVIF-read-only NVR; analytics running on every frame.
+- **Fix (Step L):** jump-first stall handling with one-shot escalation; lower jump gap; 2 s release grace; motion-gated default for the custom fallback; native Dahua/CP-Plus CGI + Hikvision ISAPI short-GOP writer (GOP-only, skip-if-optimal, read-back verified) behind the existing one-click optimizer with automatic ONVIF→native fallback; topology tag on devices.
+- **Verification:** synthetic tests (watchdog jump/escalate/guard-reset/dead-feed; detach vs DOM move; 23 adapter/topology cases incl. read-only, not-persisted, unknown fps, per-channel isolation); frontend tsc/eslint clean; `dist/` rebuilt. **Pending on-site:** run "Optimize All Substreams" against the real NVR and confirm first frame ≈1 s and a 30-min grid without buffering.
+
+---
+
 # Debug Session: STARTUP-DEADLOCK-AND-DOUBLE-LAUNCH-COLLISION (2026-12-21)
 
 ## Symptoms

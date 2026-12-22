@@ -963,7 +963,9 @@ class TestRecordingAPI(TestAppBaseAuth):
             assert fresh_data["motion_detector"]["engine"] == "none"
             assert fresh_data["motion_detector"]["trigger_event_recording"] is False
             assert fresh_data["yolo"]["enabled"] is False
-            assert fresh_data["yolo"]["scan_on_motion_only"] is False
+            # Motion-gated by default; inert while YOLO is off, and every named
+            # mode preset still sets its own value.
+            assert fresh_data["yolo"]["scan_on_motion_only"] is True
 
             cam_resp = self.fetch_with_auth(
                 "/api/v1/cameras",

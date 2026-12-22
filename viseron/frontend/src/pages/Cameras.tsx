@@ -25,12 +25,18 @@ import { CameraCard } from "components/camera/CameraCard";
 import { FailedCameraCard } from "components/camera/FailedCameraCard";
 import { NoCamerasConfigured } from "components/camera/NoCamerasConfigured";
 import { AllCamerasNotificationsButton } from "components/camera/NotificationsPause";
+import {
+  NvrDeviceTree,
+  groupChannelsByDevice,
+} from "components/camera/NvrDeviceTree";
 import { SourceFilterToggle } from "components/camera/SourceFilterToggle";
 import { Loading } from "components/loading/Loading";
 import { useAuthContext } from "context/AuthContext";
 import { useHasCamerasConfigured } from "hooks/UseHasCamerasConfigured";
 import { useTitle } from "hooks/UseTitle";
 import {
+  CameraDevice,
+  useCameraDevices,
   useCameras,
   useCamerasFailed,
   useRemoveCameras,
@@ -73,6 +79,19 @@ function Cameras() {
   const filteredFailedCameras = useMemo(
     () => filterCamerasBySource(failedCameras.data, sourceFilter),
     [failedCameras.data, sourceFilter],
+  );
+  const [removeDeviceTarget, setRemoveDeviceTarget] = useState<{
+    device: CameraDevice;
+    channelIds: string[];
+  } | null>(null);
+  const devices = useCameraDevices(sourceFilter === "nvr");
+  const deviceGroups = useMemo(
+    () =>
+      groupChannelsByDevice(devices.data, [
+        ...Object.keys(filteredFailedCameras).sort(),
+        ...Object.keys(filteredCameras).sort(),
+      ]),
+    [devices.data, filteredCameras, filteredFailedCameras],
   );
 
   if (cameras.isPending || failedCameras.isPending) {
@@ -203,42 +222,61 @@ function Cameras() {
       </Box>
       {hasVisibleCameras ? (
         <>
-          <Grid container direction="row" spacing={1}>
-            {filteredFailedCameraIds.map((camera_identifier) => (
-              <Grow in appear key={camera_identifier}>
-                <Grid
-                  key={camera_identifier}
-                  size={{
-                    xs: 12,
-                    sm: 12,
-                    md: 6,
-                    lg: 6,
-                    xl: 4,
-                  }}
-                >
+          {isNvrSection ? (
+            <NvrDeviceTree
+              groups={deviceGroups}
+              canManage={canManageCameras}
+              renderChannel={(identifier) =>
+                filteredFailedCameras[identifier] ? (
                   <FailedCameraCard
-                    failedCamera={filteredFailedCameras[camera_identifier]}
+                    failedCamera={filteredFailedCameras[identifier]}
                   />
-                </Grid>
-              </Grow>
-            ))}
-            {filteredCameraIds.map((camera_identifier) => (
-              <Grow in appear key={camera_identifier}>
-                <Grid
-                  key={camera_identifier}
-                  size={{
-                    xs: 12,
-                    sm: 12,
-                    md: 6,
-                    lg: 6,
-                    xl: 4,
-                  }}
-                >
-                  <CameraCard camera_identifier={camera_identifier} />
-                </Grid>
-              </Grow>
-            ))}
-          </Grid>
+                ) : (
+                  <CameraCard camera_identifier={identifier} />
+                )
+              }
+              onRemoveDevice={(device, channelIds) =>
+                setRemoveDeviceTarget({ device, channelIds })
+              }
+            />
+          ) : (
+            <Grid container direction="row" spacing={1}>
+              {filteredFailedCameraIds.map((camera_identifier) => (
+                <Grow in appear key={camera_identifier}>
+                  <Grid
+                    key={camera_identifier}
+                    size={{
+                      xs: 12,
+                      sm: 12,
+                      md: 6,
+                      lg: 6,
+                      xl: 4,
+                    }}
+                  >
+                    <FailedCameraCard
+                      failedCamera={filteredFailedCameras[camera_identifier]}
+                    />
+                  </Grid>
+                </Grow>
+              ))}
+              {filteredCameraIds.map((camera_identifier) => (
+                <Grow in appear key={camera_identifier}>
+                  <Grid
+                    key={camera_identifier}
+                    size={{
+                      xs: 12,
+                      sm: 12,
+                      md: 6,
+                      lg: 6,
+                      xl: 4,
+                    }}
+                  >
+                    <CameraCard camera_identifier={camera_identifier} />
+                  </Grid>
+                </Grow>
+              ))}
+            </Grid>
+          )}
           {canManageCameras ? (
             <Box
               sx={{
@@ -296,6 +334,41 @@ function Cameras() {
                 {removeCameras.isPending
                   ? "Removing..."
                   : `Remove All (${sectionCameraIds.length})`}
+              </Button>
+            </DialogActions>
+          </Dialog>
+          <Dialog
+            open={removeDeviceTarget !== null}
+            onClose={() => setRemoveDeviceTarget(null)}
+            maxWidth="xs"
+            fullWidth
+          >
+            <DialogTitle>Remove {removeDeviceTarget?.device.name}</DialogTitle>
+            <DialogContent>
+              <DialogContentText>
+                Remove all{" "}
+                <strong>{removeDeviceTarget?.channelIds.length ?? 0}</strong>{" "}
+                channels of this NVR / DVR from TNS? Their stream configurations
+                will be deleted. Existing recordings stay on disk.
+              </DialogContentText>
+            </DialogContent>
+            <DialogActions>
+              <Button onClick={() => setRemoveDeviceTarget(null)}>
+                Cancel
+              </Button>
+              <Button
+                color="error"
+                variant="contained"
+                disabled={removeCameras.isPending}
+                data-testid="confirm-remove-device"
+                onClick={() =>
+                  removeDeviceTarget &&
+                  removeCameras.mutate(removeDeviceTarget.channelIds, {
+                    onSuccess: () => setRemoveDeviceTarget(null),
+                  })
+                }
+              >
+                {removeCameras.isPending ? "Removing..." : "Remove"}
               </Button>
             </DialogActions>
           </Dialog>

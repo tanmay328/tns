@@ -331,6 +331,9 @@ def test_defaults() -> None:
             "object_detector": None,
             "license_plate_recognition": None,
             "motion_detector": None,
+            "trespass": None,
+            "people_counter": None,
+            "license_plate": None,
         },
         "timelapse": None,
     }

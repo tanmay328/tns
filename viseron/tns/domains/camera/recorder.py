@@ -49,6 +49,7 @@ from tns.const import (
 from tns.domains.camera.fragmenter import Fragment
 from tns.domains.camera.hourly_compactor import HOURLY_FILENAME_RE, SEGMENT_FILE_LOCK
 from tns.domains.camera.schedule import resolve_timezone
+from tns.domains.events.registry import get_event_type_registry
 from tns.domains.object_detector.tripwire import (
     VALID_CROSS_DIRECTIONS,
     merge_trigger_directions,
@@ -1441,6 +1442,36 @@ class AbstractRecorder(ABC, RecorderBase):
             return f"{recording_id}_{base}.{self._camera.extension}"
         return f"{base}.{self._camera.extension}"
 
+    def _resolve_event_clips_root(self, trigger: Any) -> str:
+        """Resolve the clip root folder for a trigger via the event registry.
+
+        Built-in analytics types keep their existing configured tier folders
+        (``event_clips_<subdir>_folder``); any future/custom registered type with
+        a ``storage_subdir`` resolves to ``<event_clips>/<subdir>/<camera>/`` with
+        no code change. Unknown/plain triggers use the base event-clips folder.
+        """
+        clips_root = self._camera.event_clips_folder
+        trigger_val = getattr(trigger, "value", trigger)
+        registry = get_event_type_registry()
+        normalized = registry.normalize_event_type(trigger_val)
+        if normalized == "license_plate_recognition":
+            normalized = "license_plate"
+        if normalized is None:
+            return clips_root
+        spec = registry.get(normalized)
+        if spec is None or not spec.storage_subdir:
+            return clips_root
+        configured = getattr(
+            self._camera, f"event_clips_{spec.storage_subdir}_folder", None
+        )
+        if configured:
+            return configured
+        fallback = os.path.join(
+            clips_root, spec.storage_subdir, self._camera.identifier
+        )
+        create_directory(fallback)
+        return fallback
+
     def _concatenate_fragments(self, recording: Recording) -> int | None:
         sleep(CAMERA_SEGMENT_DURATION * 2)  # include segments still being written to
         files = recording.get_fragments(
@@ -1468,21 +1499,9 @@ class AbstractRecorder(ABC, RecorderBase):
 
         # Create foldername using server-local date (consistent with filename).
         # Analytics triggers land under event_clips/<kind>/<camera>/.
-        clips_root = self._camera.event_clips_folder
-        trigger = getattr(recording, "trigger_type", None)
-        trigger_val = getattr(trigger, "value", trigger)
-        if trigger_val == "trespass":
-            clips_root = getattr(
-                self._camera, "event_clips_trespass_folder", clips_root
-            )
-        elif trigger_val == "people_counter":
-            clips_root = getattr(
-                self._camera, "event_clips_people_counter_folder", clips_root
-            )
-        elif trigger_val in ("license_plate", "license_plate_recognition"):
-            clips_root = getattr(
-                self._camera, "event_clips_license_plate_folder", clips_root
-            )
+        clips_root = self._resolve_event_clips_root(
+            getattr(recording, "trigger_type", None)
+        )
         full_path = os.path.join(
             clips_root,
             (recording.start_time + get_utc_offset()).date().isoformat(),

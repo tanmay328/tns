@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import os
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
@@ -118,7 +119,7 @@ def test_fragmenter_follows_camera_lifecycle(
     It starts before the stream so segments are picked up right away, and stops
     after the stream so no new segments are written without a fragmenter.
     """
-    stub = MagicMock()
+    stub = MagicMock(_recording_writers_paused=False)
 
     method(stub)
 
@@ -179,7 +180,9 @@ class TestBuildSnapshotFrame:
         with patch("tns.domains.camera.draw_objects") as mock_draw_objects:
             result = _build_snapshot_frame(frame, detected_object=detected_object)
 
-        mock_draw_objects.assert_called_once_with(frame, [detected_object])
+        mock_draw_objects.assert_called_once_with(
+            frame, [detected_object], show_filter=False
+        )
         assert result is frame
 
     def test_bbox_is_annotated_with_absolute_coords(self) -> None:
@@ -252,17 +255,17 @@ class TestWriteSnapshot:
         [
             pytest.param(
                 {"filename": "snapshot.jpg"},
-                f"{SNAPSHOTS_FOLDER}/snapshot.jpg",
+                os.path.join(SNAPSHOTS_FOLDER, "snapshot.jpg"),
                 id="fixed_filename",
             ),
             pytest.param(
                 {"subfolder": "alice", "filename": "snapshot.jpg"},
-                f"{SNAPSHOTS_FOLDER}/alice/snapshot.jpg",
+                os.path.join(SNAPSHOTS_FOLDER, "alice", "snapshot.jpg"),
                 id="subfolder",
             ),
             pytest.param(
                 {"filename": "latest_snapshot.jpg"},
-                f"{SNAPSHOTS_FOLDER}/latest_snapshot.jpg",
+                os.path.join(SNAPSHOTS_FOLDER, "latest_snapshot.jpg"),
                 id="latest_snapshot_stays_in_domain_root",
             ),
         ],
@@ -285,7 +288,7 @@ class TestWriteSnapshot:
         first, _ = _write_snapshot(frame)
         second, _ = _write_snapshot(frame)
 
-        assert first.startswith(f"{SNAPSHOTS_FOLDER}/")
+        assert first.startswith(os.path.join(SNAPSHOTS_FOLDER, ""))
         assert first.endswith(".jpg")
         assert first != second
 

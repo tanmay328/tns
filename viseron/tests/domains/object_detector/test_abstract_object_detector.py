@@ -1004,16 +1004,16 @@ def test_filter_fov_store_interval_prevents_consecutive_stores(
 ) -> None:
     """The store_interval prevents back-to-back database writes for the same label.
 
-    The Filter initialises _last_stored = utcnow() - store_interval, so the
-    very first detection always stores. Immediately calling filter_fov a second
-    time is within the interval and must NOT store again.
+    A Filter that has never stored anything stores the very first detection.
+    Immediately calling filter_fov a second time is within the interval and must
+    NOT store again.
     """
     add_label_config(base_config, "person", store=True, store_interval=1000)
     detector = ConcreteObjectDetector(vis, base_config, CAMERA_IDENTIFIER)
 
     obj1 = create_detected_object("person", confidence=0.9)
     detector.filter_fov(mock_shared_frame, [obj1])
-    assert obj1.store is True  # first detection: interval has passed since init
+    assert obj1.store is True  # first detection: nothing stored yet
 
     obj2 = create_detected_object("person", confidence=0.9)
     detector.filter_fov(mock_shared_frame, [obj2])

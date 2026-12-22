@@ -648,3 +648,34 @@ export async function downloadContinuousRecording({
   window.URL.revokeObjectURL(url);
   return filename;
 }
+
+export interface EventTypeInfo {
+  event_type: string;
+  display_name: string;
+  category: "core" | "analytics" | "custom" | string;
+  storage_subdir: string | null;
+  source_component: string;
+  supports_snapshots: boolean;
+  supports_direction: boolean;
+  default_enabled: boolean;
+}
+
+async function eventTypes(): Promise<EventTypeInfo[]> {
+  const response = await viseronAPI.get<{ event_types: EventTypeInfo[] }>(
+    "events/types",
+  );
+  return response.data.event_types ?? [];
+}
+
+export const useEventTypes = (
+  configOptions?: Omit<
+    UseQueryOptions<EventTypeInfo[], types.APIErrorResponse>,
+    "queryKey" | "queryFn"
+  >,
+) =>
+  useQuery({
+    queryKey: ["event_types"],
+    queryFn: eventTypes,
+    staleTime: 5 * 60 * 1000,
+    ...configOptions,
+  });

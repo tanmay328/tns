@@ -450,7 +450,10 @@ class ComponentsAPIHandler(BaseAPIHandler):
                                 yolo_info.get("openvino_available")
                             ),
                         )
-                        section_for_disk = _restore_secret_tags(injected)
+                        # Rebuilding from plain data drops the YAML comments, so
+                        # only do it when a pref was actually applied.
+                        if injected != plain_section:
+                            section_for_disk = _restore_secret_tags(injected)
                 except Exception:  # noqa: BLE001
                     LOGGER.debug(
                         "Compute pref inject skipped for %s",

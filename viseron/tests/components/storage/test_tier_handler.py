@@ -23,6 +23,7 @@ from tns.components.storage import TIER_CATEGORIES, Storage
 from tns.components.storage.config import RecorderTier, Tier
 from tns.components.storage.const import (
     ANALYTICS_EVENT_CLIP_KINDS,
+    ANALYTICS_SNAPSHOT_KINDS,
     COMPONENT as STORAGE_COMPONENT,
     CONFIG_PATH,
     CONFIG_RECORDER,
@@ -1289,11 +1290,41 @@ def _snapshot_paths(storage: Mock, model: SnapshotModel) -> list[str]:
 
 
 def test_snapshot_reference_models_cover_all_snapshot_subcategories() -> None:
-    """Test that every snapshot subcategory has a model to re-point on a move."""
-    assert set(SNAPSHOT_REFERENCE_MODELS) == {
+    """Test that every snapshot subcategory has a model to re-point on a move.
+
+    Analytics stills are listed from their folder, no detector row points at them.
+    """
+    assert set(SNAPSHOT_REFERENCE_MODELS).isdisjoint(ANALYTICS_SNAPSHOT_KINDS)
+    assert set(SNAPSHOT_REFERENCE_MODELS) | set(ANALYTICS_SNAPSHOT_KINDS) == {
         subcategory["subcategory"]
         for subcategory in TIER_CATEGORIES[TIER_CATEGORY_SNAPSHOTS]
     }
+
+
+@pytest.mark.parametrize("observer_order", OBSERVER_ORDERS)
+@pytest.mark.parametrize("subcategory", ANALYTICS_SNAPSHOT_KINDS)
+def test_analytics_snapshot_follows_move(
+    vis: MockTNS,
+    db_storage: Mock,
+    tmp_path: Path,
+    subcategory: str,
+    observer_order: tuple[str, str],
+) -> None:
+    """Test that an analytics still without a detector row can move tier."""
+    tier0, tier1 = _two_tiers(
+        SnapshotTierHandler,
+        vis,
+        db_storage,
+        tmp_path,
+        TIER_CATEGORY_SNAPSHOTS,
+        subcategory,
+    )
+    src = _create_file(_tier_file(tier0, "1.jpg"))
+    tier0._on_created(FileCreatedEvent(src))
+
+    _simulate_move(vis, db_storage, tier0, tier1, "1.jpg", observer_order)
+
+    assert list(_file_keys(db_storage)) == [_tier_file(tier1, "1.jpg")]
 
 
 @pytest.mark.parametrize("observer_order", OBSERVER_ORDERS)
