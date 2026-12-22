@@ -379,6 +379,10 @@ describe("3-Tier Roles, Access Requests, and Playback RBAC Guards", () => {
     expect(screen.queryByRole("link", { name: "Timeline" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Timelapse" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Components" })).toBeNull();
+    expect(
+      screen.queryByRole("link", { name: "Recording & Storage" }),
+    ).toBeNull();
+    expect(screen.queryByRole("link", { name: "Configuration" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Settings" })).toBeNull();
     unmountRead();
 
@@ -400,10 +404,14 @@ describe("3-Tier Roles, Access Requests, and Playback RBAC Guards", () => {
     expect(screen.getByRole("link", { name: "Events" })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Timeline" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Components" })).toBeNull();
+    expect(
+      screen.queryByRole("link", { name: "Recording & Storage" }),
+    ).toBeNull();
+    expect(screen.queryByRole("link", { name: "Configuration" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Settings" })).toBeNull();
     unmountWrite();
 
-    // 3. auth.enabled === false preserves unrestricted navigation (including Components & Settings)
+    // 3. auth.enabled === false preserves unrestricted navigation (including admin drawer sections)
     renderWithContext(<AppDrawer drawerOpen setDrawerOpen={() => {}} />, {
       auth: { enabled: false, onboarding_complete: false },
       user: null,
@@ -420,7 +428,13 @@ describe("3-Tier Roles, Access Requests, and Playback RBAC Guards", () => {
     expect(
       screen.getByRole("link", { name: "Components" }),
     ).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Settings" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "Recording & Storage" }),
+    ).toHaveAttribute("href", "/settings/recording");
+    expect(
+      screen.getByRole("link", { name: "Configuration" }),
+    ).toHaveAttribute("href", "/settings/configuration");
+    expect(screen.queryByRole("link", { name: "Settings" })).toBeNull();
   });
 
   test("App.tsx wraps /recordings, /events, and /timelapse in RequireRole(['admin', 'write']) while preserving auth.enabled === false", async () => {

@@ -388,4 +388,103 @@ describe("CameraCard", () => {
     expect(screen.getByTestId("remove-camera-button")).toBeInTheDocument();
     expect(screen.queryByText(/Edit Config/i)).not.toBeInTheDocument();
   });
+
+  test("renders TNS compact card immediately with initialCamera fallback and safe 16:9 ratio when dimensions are 0x0", () => {
+    const unprobedCamera: types.Camera = {
+      identifier: "camera_zero",
+      name: "Zero Dimension Cam",
+      width: 0,
+      height: 0,
+      access_token: "tok",
+      mainstream: { width: 0, height: 0 },
+      still_image: {
+        refresh_interval: 0,
+        available: false,
+        width: 0,
+        height: 0,
+      },
+      failed: false,
+      is_on: true,
+      connected: true,
+      view_first_idle: true,
+      live_stream_available: true,
+      is_recording: false,
+      is_manual_recording: false,
+      timelapse: false,
+      notifications_configured: false,
+      notifications_paused: false,
+      notifications_paused_until: null,
+    };
+
+    const { container } = renderWithContext(
+      <CameraCard
+        camera_identifier="camera_zero"
+        initialCamera={unprobedCamera}
+        buttons
+      />,
+      {
+        user: adminUser,
+        queryClient,
+        viseronOverrides: { connected: false },
+      },
+    );
+
+    expect(screen.getByTestId("camera-mode-badge")).toHaveTextContent(
+      "Live Only",
+    );
+    expect(
+      screen.getByTestId("camera-view-first-placeholder"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("remove-camera-button")).toBeInTheDocument();
+    expect(container.querySelector(".MuiCardContent-root")).toBeNull();
+  });
+
+  test("locks 704x576 PAL substream camera cards to uniform 16:9 widescreen aspect ratio", async () => {
+    const palSubstreamCamera: types.Camera = {
+      identifier: "pal_sub_cam",
+      name: "PAL Substream Cam",
+      width: 704,
+      height: 576,
+      access_token: "tok",
+      mainstream: { width: 1920, height: 1080 },
+      still_image: {
+        refresh_interval: 0,
+        available: true,
+        width: 704,
+        height: 576,
+      },
+      failed: false,
+      is_on: true,
+      connected: true,
+      view_first_idle: false,
+      live_stream_available: true,
+      is_recording: false,
+      is_manual_recording: false,
+      timelapse: false,
+      notifications_configured: false,
+      notifications_paused: false,
+      notifications_paused_until: null,
+    };
+
+    const { container } = renderWithContext(
+      <CameraCard
+        camera_identifier="pal_sub_cam"
+        initialCamera={palSubstreamCamera}
+        buttons
+      />,
+      {
+        user: adminUser,
+        queryClient,
+        viseronOverrides: { connected: true },
+      },
+    );
+
+    act(() => onScreenStore.set(true));
+
+    const img = await screen.findByRole("img");
+    expect(img).toHaveStyle({ objectFit: "fill" });
+    const imageWrapper = img.parentElement as HTMLElement;
+    expect(imageWrapper.style.paddingTop).toBe("calc(56.25%)");
+    expect(container.querySelector(".MuiCardContent-root")).toBeNull();
+  });
 });

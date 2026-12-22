@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime
 import logging
+import threading
 import time
 from dataclasses import dataclass
 from enum import Enum
@@ -20,16 +21,19 @@ from tns.components.nvr.const import COMPONENT
 from tns.components.nvr.sensor import OperationStateSensor
 from tns.components.nvr.toggle import ManualRecordingToggle
 from tns.components.storage.models import TriggerTypes
-from tns.const import TNS_SIGNAL_SHUTDOWN
+from tns.const import EVENT_STATE_CHANGED, TNS_SIGNAL_SHUTDOWN
 from tns.domains.camera.const import (
+    CONFIG_CONTINUOUS_RECORDING,
     CONFIG_RECORDER,
     CONFIG_SCHEDULE,
     CONFIG_SCHEDULE_EVENTS,
+    DEFAULT_MAX_RECORDING_TIME,
     DOMAIN as CAMERA_DOMAIN,
 )
 from tns.domains.camera.schedule import resolve_timezone, schedule_active
 from tns.domains.motion_detector import AbstractMotionDetectorScanner
 from tns.domains.motion_detector.const import (
+    EVENT_MOTION_DETECTED,
     EVENT_MOTION_DETECTOR_RESULT,
     EVENT_MOTION_DETECTOR_SCAN,
 )
@@ -38,6 +42,7 @@ from tns.domains.object_detector.const import (
     EVENT_OBJECT_DETECTOR_RESULT,
     EVENT_OBJECT_DETECTOR_SCAN,
 )
+from tns.domains.object_detector.tripwire import merge_trigger_directions
 from tns.events import EventData
 from tns.exceptions import DomainNotRegisteredError
 from tns.helpers import object_motion_overlap, utcnow
@@ -60,7 +65,7 @@ if TYPE_CHECKING:
 
     from tns import TNS
     from tns.domains.camera import AbstractCamera, EventFrameBytesData
-    from tns.domains.camera.recorder import ManualRecording
+    from tns.domains.camera.recorder import ManualRecording, Recording
     from tns.domains.camera.shared_frames import SharedFrame
     from tns.domains.motion_detector import AbstractMotionDetector, Contours
     from tns.domains.object_detector import AbstractObjectDetector
@@ -70,6 +75,39 @@ if TYPE_CHECKING:
     from tns.helpers.filter import Filter
 
 LOGGER = logging.getLogger(__name__)
+CONTINUOUS_EVENT_IDLE_FLOOR_SECONDS = 20
+CONTINUOUS_EVENT_REOPEN_WINDOW_SECONDS = 15
+_MOTION_OBJECT_SCAN_LEASE = "nvr_motion_object_scan"
+# Keep YOLO scanning after motion clears when tripwire analytics are active so a
+# fast walk across the line still produces detections.
+TRIPWIRE_OBJECT_SCAN_WARM_WINDOW_SEC = 5.0
+_FRAME_READER_COOLDOWN_SECONDS = 15.0
+_EMPTY_QUEUE_WAIT_SECONDS = 0.5
+_MAX_TRIPWIRE_REQUESTS_PER_DRAIN = 1024
+
+
+class _WakeableFrameQueue(Queue["Event[EventFrameBytesData]"]):
+    """Bounded frame queue that wakes NVR._run immediately on put."""
+
+    def __init__(self, maxsize: int, wake_event: threading.Event) -> None:
+        super().__init__(maxsize=maxsize)
+        self._wake_event = wake_event
+
+    def put(
+        self,
+        item: Event[EventFrameBytesData],
+        block: bool = True,
+        timeout: float | None = None,
+    ) -> None:
+        super().put(item, block=block, timeout=timeout)
+        self._wake_event.set()
+
+
+def _ensure_utc(value: datetime.datetime) -> datetime.datetime:
+    """Normalize a naive or aware datetime into UTC."""
+    if value.tzinfo is None:
+        return value.replace(tzinfo=datetime.timezone.utc)
+    return value.astimezone(datetime.timezone.utc)
 
 
 def setup(vis: TNS, config: dict[str, Any], identifier: str) -> bool:
@@ -172,11 +210,21 @@ class FrameIntervalCalculator:
 
         self.calculate_scan_interval(output_fps)
 
+    def _drain_stale_results(self) -> None:
+        """Discard any unread late scan results before starting a fresh scan."""
+        while not self.result_queue.empty():
+            try:
+                self.result_queue.get_nowait()
+            except Empty:
+                break
+
     def check_scan_interval(self, shared_frame: SharedFrame) -> bool:
         """Check if frame should be marked for scanning."""
         if self.scan:
             if self._frame_number % self._scan_interval == 0:
                 self._frame_number = 1
+                if self.scan_error:
+                    self._drain_stale_results()
                 self._vis.dispatch_event(
                     self._topic_scan,
                     EventFrameToScan(
@@ -275,13 +323,22 @@ class NVR(AbstractNVR):
 
         self._trigger_type: TriggerTypes | None = None
         self._start_recorder = False
+        self._recording_purge_active = False
         self._stop_recorder_at: datetime.datetime | None = None
         self._seconds_left = 0
         self._manual_recording: ManualRecording | None = None
         self._start_manual_recording = False
         self._woke_for_manual_recording = False
+        self._woke_for_event_recording = False
         self._kill_received = False
         self._operation_state: OperationState | None = None
+        self._last_closed_recording: Recording | None = None
+        self._last_closed_at: datetime.datetime | None = None
+        self._tripwire_od_warm_until: float = 0.0
+        self._analytics_snapshot_kinds: list[str] = []
+        self._analytics_trigger_direction: str | None = None
+        self._analytics_trigger_objects: list[DetectedObject] = []
+        self._analytics_trigger_frame: SharedFrame | None = None
 
         self._frame_scanners: dict[str, FrameIntervalCalculator] = {}
         self._current_frame_scanners: dict[str, FrameIntervalCalculator] = {}
@@ -301,7 +358,7 @@ class NVR(AbstractNVR):
                 self._camera.identifier,
                 MOTION_DETECTOR,
                 self._logger,
-                self._camera.output_fps,
+                self._scanner_fps_ceiling(),
                 self._motion_detector.fps,
                 EVENT_MOTION_DETECTOR_SCAN.format(
                     camera_identifier=self._camera.identifier
@@ -323,7 +380,7 @@ class NVR(AbstractNVR):
                 self._camera.identifier,
                 OBJECT_DETECTOR,
                 self._logger,
-                self._camera.output_fps,
+                self._scanner_fps_ceiling(),
                 self._object_detector.fps,
                 EVENT_OBJECT_DETECTOR_SCAN.format(
                     camera_identifier=self._camera.identifier
@@ -380,12 +437,43 @@ class NVR(AbstractNVR):
         self._post_processors: dict[Domain, AbstractPostProcessor] = {}
         self.set_post_processors()
 
-        self._frame_queue: Queue[Event[EventFrameBytesData]] = Queue(maxsize=100)
+        self._wake_event = threading.Event()
+        self._external_event_pending = threading.Event()
+        self._frame_queue: Queue[Event[EventFrameBytesData]] = _WakeableFrameQueue(
+            maxsize=100,
+            wake_event=self._wake_event,
+        )
         self._listeners: list[Callable] = []
         self._listeners.append(
             self._vis.listen_event(self._camera.frame_bytes_topic, self._frame_queue)
         )
+        if self._motion_detector:
+            self._listeners.append(
+                self._vis.listen_event(
+                    EVENT_MOTION_DETECTED.format(
+                        camera_identifier=self._camera.identifier
+                    ),
+                    self._on_external_motion_event,
+                )
+            )
+            self._listeners.append(
+                self._vis.listen_event(
+                    EVENT_STATE_CHANGED,
+                    self._on_state_changed_event,
+                )
+            )
+            if isinstance(
+                getattr(self._motion_detector, "_motion_callbacks", None), list
+            ) and callable(
+                getattr(self._motion_detector, "register_state_listener", None)
+            ):
+                self._listeners.append(
+                    self._motion_detector.register_state_listener(
+                        self._on_direct_motion_state
+                    )
+                )
         self._first_frame_log = True
+        self._operation_state_sensor: OperationStateSensor | None = None
         self._nvr_thread = RestartableThread(
             name=str(self),
             target=self.run,
@@ -397,8 +485,9 @@ class NVR(AbstractNVR):
 
         self.calculate_output_fps(list(self._frame_scanners.values()))
 
+        self._operation_state_sensor = OperationStateSensor(vis, self)
         vis.add_entity(
-            COMPONENT, OperationStateSensor(vis, self), DOMAIN, self._camera.identifier
+            COMPONENT, self._operation_state_sensor, DOMAIN, self._camera.identifier
         )
         vis.add_entity(
             COMPONENT, ManualRecordingToggle(vis, self), DOMAIN, self._camera.identifier
@@ -407,8 +496,16 @@ class NVR(AbstractNVR):
             vis.register_signal_handler(TNS_SIGNAL_SHUTDOWN, self.stop)
         )
 
-        if bool(self._frame_scanners) or camera_requires_ffmpeg_pipeline(
-            vis, self._camera.identifier, self._camera.config
+        has_active_scanner = any(
+            scanner.scan for scanner in self._frame_scanners.values()
+        )
+        has_active_lease = self._camera_has_active_frame_reader_lease()
+        if (
+            has_active_scanner
+            or has_active_lease
+            or camera_requires_ffmpeg_pipeline(
+                vis, self._camera.identifier, self._camera.config
+            )
         ):
             self._camera.start_camera()
         elif hasattr(self._camera, "enter_view_first_idle"):
@@ -431,6 +528,14 @@ class NVR(AbstractNVR):
             except DomainNotRegisteredError:
                 continue
             self._post_processors[domain] = post_processor
+
+    def _scanner_fps_ceiling(self) -> float:
+        """Max scanner fps: the camera's source fps, else its output fps."""
+        source = getattr(self._camera, "source_fps", None)
+        if isinstance(source, (int, float)) and not isinstance(source, bool):
+            if source > 0:
+                return source
+        return self._camera.output_fps
 
     def calculate_output_fps(self, scanners: list[FrameIntervalCalculator]) -> None:
         """Calculate output fps based on fps of all scanners."""
@@ -474,7 +579,13 @@ class NVR(AbstractNVR):
         ):
             operation_state = OperationState.SCANNING_FOR_MOTION
 
+        previous_state = self._operation_state
         self.operation_state = operation_state
+        if (
+            previous_state == operation_state
+            and isinstance(self._operation_state_sensor, OperationStateSensor)
+        ):
+            self._operation_state_sensor.flush_if_due()
 
     def check_intervals(self, shared_frame: SharedFrame) -> None:
         """Check all registered frame intervals."""
@@ -489,6 +600,7 @@ class NVR(AbstractNVR):
         self._frame_scanner_errors = []
         for name, frame_scanner in self._current_frame_scanners.items():
             frame_scanner.scan_error = False
+            wait_started = time.monotonic()
             retry_count = 0
             while retry_count < SCANNER_RESULT_RETRIES and not self._kill_received:
                 try:
@@ -500,13 +612,28 @@ class NVR(AbstractNVR):
                 except Empty:  # Make sure we dont wait forever
                     retry_count += 1
                     if retry_count == SCANNER_RESULT_RETRIES:
-                        self._logger.error(f"Failed to retrieve result for {name}")
+                        wait_elapsed = time.monotonic() - wait_started
+                        diag = ""
+                        domain = frame_scanner.domain_instance
+                        diag_fn = (
+                            getattr(domain, "scan_diagnostics", None)
+                            if domain
+                            else None
+                        )
+                        if callable(diag_fn):
+                            diag = f" ({diag_fn()})"
+                        try:
+                            frame_q = self._frame_queue.qsize()
+                        except Exception:  # noqa: BLE001
+                            frame_q = -1
+                        self._logger.error(
+                            f"Failed to retrieve result for {name} after "
+                            f"{wait_elapsed:.2f}s (frame_q={frame_q}){diag}"
+                        )
                         frame_scanner.scan_error = True
                         self._frame_scanner_errors.append(name)
-                        if frame_scanner.domain_instance and hasattr(
-                            frame_scanner.domain_instance, "result_failed_callback"
-                        ):
-                            frame_scanner.domain_instance.result_failed_callback()
+                        if domain and hasattr(domain, "result_failed_callback"):
+                            domain.result_failed_callback()
 
     def _event_recording_scheduled(self) -> bool:
         """Return if event recording is currently allowed by the schedule."""
@@ -517,13 +644,48 @@ class NVR(AbstractNVR):
             schedule[CONFIG_SCHEDULE_EVENTS], resolve_timezone(schedule)
         )
 
+    def _camera_has_active_frame_reader_lease(self) -> bool:
+        """Return True if the camera currently holds any frame_reader lease."""
+        leases = getattr(self._camera, "_frame_reader_leases", None)
+        return isinstance(leases, set) and len(leases) > 0
+
+    def _wake_external_event(self) -> None:
+        """Wake NVR._run immediately for external motion or manual recording."""
+        self._external_event_pending.set()
+        self._wake_event.set()
+
+    def _on_external_motion_event(self, _event: Event[Any]) -> None:
+        """Handle EVENT_MOTION_DETECTED for this camera."""
+        self._wake_external_event()
+
+    def _on_direct_motion_state(self, _detected: bool) -> None:
+        """Handle direct motion detector state listener callback."""
+        self._wake_external_event()
+
+    def _on_state_changed_event(self, event: Event[Any]) -> None:
+        """Handle EVENT_STATE_CHANGED when it concerns this camera's motion sensor."""
+        entity_id = getattr(getattr(event, "data", None), "entity_id", None)
+        if not isinstance(entity_id, str):
+            return
+        expected_prefix = f"binary_sensor.{self._camera.identifier}"
+        if entity_id.startswith(expected_prefix) and "motion" in entity_id:
+            self._wake_external_event()
+
     def _return_to_view_first_idle(self) -> None:
         """Stop FFmpeg pipeline and return camera to View-First Smart Idle."""
-        if not self._woke_for_manual_recording:
+        if not self._woke_for_manual_recording and not self._woke_for_event_recording:
             return
         self._woke_for_manual_recording = False
+        self._woke_for_event_recording = False
+        shutdown_ev = getattr(self._vis, "shutdown_event", None)
+        if shutdown_ev is not None and shutdown_ev.is_set():
+            return
+        has_active_scanner = any(
+            scanner.scan for scanner in self._frame_scanners.values()
+        )
         if (
-            not self._frame_scanners
+            not has_active_scanner
+            and not self._camera_has_active_frame_reader_lease()
             and not camera_requires_ffmpeg_pipeline(
                 self._vis, self._camera.identifier, self._camera.config
             )
@@ -555,6 +717,7 @@ class NVR(AbstractNVR):
                 if hasattr(self._camera, "enter_view_first_idle"):
                     self._camera.enter_view_first_idle()
                 raise
+        self._wake_external_event()
 
     def stop_manual_recording(self) -> None:
         """Stop manual recording."""
@@ -563,6 +726,7 @@ class NVR(AbstractNVR):
         if self._woke_for_manual_recording and not self._camera.is_recording:
             self._start_manual_recording = False
             self._return_to_view_first_idle()
+        self._wake_external_event()
 
     def process_manual_recording(self) -> None:
         """Process manual recording."""
@@ -580,7 +744,7 @@ class NVR(AbstractNVR):
 
         self._start_manual_recording = False
         self._trigger_type = TriggerTypes.MANUAL
-        self._start_recorder = True
+        self._request_start_recorder()
         if self._manual_recording.duration:
             self._stop_recorder_at = utcnow() + datetime.timedelta(
                 seconds=self._manual_recording.duration
@@ -732,40 +896,205 @@ class NVR(AbstractNVR):
 
         return obj.trigger_event_recording
 
-    def process_object_event(self) -> None:
+    @staticmethod
+    def _resolve_analytics_trigger(
+        recording_kinds: list[str], snapshot_kinds: list[str]
+    ) -> tuple[TriggerTypes, list[str]]:
+        """Map analytics kind names to primary TriggerTypes and snapshot kinds."""
+        primary_kind = recording_kinds[0] if recording_kinds else (
+            snapshot_kinds[0] if snapshot_kinds else ""
+        )
+        if primary_kind == "trespass":
+            return TriggerTypes.TRESPASS, list(snapshot_kinds)
+        if primary_kind == "people_counter":
+            return TriggerTypes.PEOPLE_COUNTER, list(snapshot_kinds)
+        if primary_kind == "license_plate":
+            return TriggerTypes.LICENSE_PLATE, list(snapshot_kinds)
+        return TriggerTypes.OBJECT, []
+
+    def _drain_tripwire_requests(self) -> list[Any]:
+        """Take every queued tripwire recording request (thread-safe queue)."""
+        source = getattr(self._object_detector, "tripwire_recording_requests", None)
+        get_nowait = getattr(source, "get_nowait", None)
+        requests: list[Any] = []
+        if not callable(get_nowait):
+            return requests
+        for _ in range(_MAX_TRIPWIRE_REQUESTS_PER_DRAIN):
+            try:
+                requests.append(get_nowait())
+            except Empty:
+                break
+        return requests
+
+    def _handle_tripwire_requests(
+        self, requests: list[Any], *, allow_recording: bool
+    ) -> bool:
+        """Start or extend a clip for tripwire crossings.
+
+        Snapshots and event rows were already written by the object detector at
+        the crossing moment; this only links a recording. A request arriving
+        while a tripwire start is already queued is merged into it, never
+        overwriting it.
+        """
+        if not requests or not allow_recording:
+            return False
+        kinds = list(
+            dict.fromkeys(
+                str(kind)
+                for request in requests
+                for kind in (getattr(request, "kinds", None) or [])
+                if kind
+            )
+        )
+        if not kinds:
+            return False
+        trigger_type, _kinds = self._resolve_analytics_trigger(kinds, kinds)
+        direction: str | None = None
+        for request in requests:
+            direction = merge_trigger_directions(
+                direction, getattr(request, "direction", None)
+            )
+
+        if self._camera.is_recording:
+            promoter = getattr(
+                self._camera.recorder, "promote_active_recording_analytics", None
+            )
+            if callable(promoter):
+                promoter(
+                    trigger_type=trigger_type,
+                    shared_frame=None,
+                    objects_in_fov=[],
+                    snapshot_kinds=[],
+                    trigger_direction=direction,
+                )
+            self._stop_recorder_at = None
+            self._seconds_left = 0
+            return True
+
+        tripwire_triggers = (TriggerTypes.TRESPASS, TriggerTypes.PEOPLE_COUNTER)
+        if self._start_recorder and self._trigger_type in tripwire_triggers:
+            self._analytics_trigger_direction = merge_trigger_directions(
+                self._analytics_trigger_direction, direction
+            )
+            if trigger_type == TriggerTypes.TRESPASS:
+                self._trigger_type = trigger_type
+            return True
+
+        primary = requests[0]
+        self._trigger_type = trigger_type
+        self._analytics_snapshot_kinds = []
+        self._analytics_trigger_direction = direction
+        self._analytics_trigger_objects = list(getattr(primary, "objects", None) or [])
+        self._analytics_trigger_frame = getattr(primary, "shared_frame", None)
+        self._request_start_recorder()
+        return True
+
+    def process_object_event(
+        self, shared_frame: SharedFrame | None = None
+    ) -> None:
         """Process any detected objects to see if recorder should start."""
         # Only process objects if object detection is enabled
         if not self._object_detector:
             return
 
-        # Only process objects if we are not already recording
-        if self._camera.is_recording:
-            return
+        schedule_allows_recording = self._event_recording_scheduled()
+        scanner = self._frame_scanners[OBJECT_DETECTOR]
 
-        # Only process objects if event recording is currently allowed
-        if not self._event_recording_scheduled():
-            return
-
-        # Only process objects if we are actively scanning for objects and the last
-        # scan did not return an error
-        if self._object_detector and (
-            not self._frame_scanners[OBJECT_DETECTOR].scan
-            or self._frame_scanners[OBJECT_DETECTOR].scan_error
-        ):
-            return
-
-        for obj in self._object_detector.objects_in_fov:
-            if self.trigger_event_recording(obj, self._object_detector.object_filters):
-                self._trigger_type = TriggerTypes.OBJECT
-                self._start_recorder = True
+        # Drain tripwire recording requests every frame, even off-schedule or
+        # after a scan timeout, so the queue never grows. Crossing evidence was
+        # already saved by the object detector; this only links recordings.
+        tripwire_requests = self._drain_tripwire_requests()
+        if tripwire_requests:
+            if self._handle_tripwire_requests(
+                tripwire_requests, allow_recording=schedule_allows_recording
+            ):
+                return
+            if not schedule_allows_recording or not scanner.scan or scanner.scan_error:
                 return
 
-        for zone in self._object_detector.zones:
-            for obj in zone.objects_in_zone:
-                if self.trigger_event_recording(obj, zone.object_filters):
-                    self._trigger_type = TriggerTypes.OBJECT
-                    self._start_recorder = True
-                    return
+        pending_cam = getattr(self._camera, "pending_analytics_triggers", None)
+        cam_triggers: list[str] = []
+        if isinstance(pending_cam, list) and pending_cam:
+            cam_triggers = [str(k) for k in pending_cam if k]
+            pending_cam.clear()
+
+        # Only process non-crossing objects if event recording is currently allowed
+        if not schedule_allows_recording:
+            return
+
+        # Only process non-crossing objects if actively scanning without error
+        if not scanner.scan or scanner.scan_error:
+            return
+
+        pending = list(dict.fromkeys(cam_triggers))
+        if pending:
+            # Camera-side analytics (e.g. license plates): one recording, with
+            # annotated stills fanned out to every pending kind folder.
+            analytics_trigger, kinds = self._resolve_analytics_trigger(
+                pending, pending
+            )
+            snap_objects = list(self._object_detector.objects_in_fov)
+            snap_frame = shared_frame
+
+            if self._camera.is_recording:
+                promoter = getattr(
+                    self._camera.recorder,
+                    "promote_active_recording_analytics",
+                    None,
+                )
+                if callable(promoter):
+                    promoter(
+                        trigger_type=analytics_trigger,
+                        shared_frame=snap_frame,
+                        objects_in_fov=snap_objects,
+                        snapshot_kinds=kinds,
+                    )
+                self._stop_recorder_at = None
+                self._seconds_left = 0
+                return
+
+            self._analytics_snapshot_kinds = kinds
+            self._analytics_trigger_direction = None
+            self._trigger_type = analytics_trigger
+            self._analytics_trigger_objects = snap_objects
+            self._analytics_trigger_frame = snap_frame
+            self._request_start_recorder()
+            return
+
+        # Collect triggering objects even while recording so Motion-started clips
+        # with empty initial boxes capture the person + bbox once YOLO detects them.
+        trigger_objects: list[Any] = [
+            obj
+            for obj in self._object_detector.objects_in_fov
+            if self.trigger_event_recording(obj, self._object_detector.object_filters)
+        ]
+        if not trigger_objects:
+            for zone in self._object_detector.zones:
+                for obj in zone.objects_in_zone:
+                    if self.trigger_event_recording(obj, zone.object_filters):
+                        trigger_objects.append(obj)
+
+        if self._camera.is_recording:
+            if trigger_objects and shared_frame is not None:
+                active_rec = getattr(self._camera.recorder, "active_recording", None)
+                if active_rec is not None and not getattr(active_rec, "objects", None):
+                    updater = getattr(
+                        self._camera.recorder,
+                        "update_active_recording_objects_thumbnail",
+                        None,
+                    )
+                    if callable(updater):
+                        snap_objs = (
+                            list(self._object_detector.objects_in_fov)
+                            or trigger_objects
+                        )
+                        updater(shared_frame=shared_frame, objects_in_fov=snap_objs)
+            return
+
+        if trigger_objects:
+            self._trigger_type = TriggerTypes.OBJECT
+            self._request_start_recorder()
+            return
 
     def process_motion_event(self) -> None:
         """Process motion to see if it has started or stopped."""
@@ -791,46 +1120,192 @@ class NVR(AbstractNVR):
             return
 
         if self._motion_detector and self._motion_detector.motion_detected:
-            if (
-                self._object_detector
-                and self._object_detector.scan_on_motion_only
-                and not self._frame_scanners[OBJECT_DETECTOR].scan
+            if self._object_detector and self._object_detector.scan_on_motion_only:
+                if not self._frame_scanners[OBJECT_DETECTOR].scan:
+                    self._frame_scanners[OBJECT_DETECTOR].scan = True
+                    self._logger.debug("Starting object detector")
+                if getattr(self._object_detector, "tripwire", None) is not None:
+                    self._tripwire_od_warm_until = (
+                        time.time() + TRIPWIRE_OBJECT_SCAN_WARM_WINDOW_SEC
+                    )
+                if not self._motion_is_scanner:
+                    acquire = getattr(self._camera, "acquire_frame_reader", None)
+                    if callable(acquire):
+                        acquire(_MOTION_OBJECT_SCAN_LEASE)
+            elif (
+                not self._motion_is_scanner
+                and self._motion_detector.trigger_event_recording
+                and getattr(self._camera, "view_first_idle", False) is True
+                and self._event_recording_scheduled()
             ):
-                self._frame_scanners[OBJECT_DETECTOR].scan = True
-                self._logger.debug("Starting object detector")
+                wake_ev = getattr(self._camera, "wake_for_event_recording", None)
+                if callable(wake_ev):
+                    self._woke_for_event_recording = True
+                    wake_ev()
 
             if (
                 self._motion_detector.trigger_event_recording
                 and not self._camera.is_recording
+                and not self._start_recorder
                 and self._event_recording_scheduled()
             ):
                 self._trigger_type = TriggerTypes.MOTION
-                self._start_recorder = True
+                self._request_start_recorder()
                 self._motion_only_frames = 0
                 self._motion_recorder_keepalive_reached = False
 
-        elif (
-            self._object_detector
-            and self._frame_scanners[OBJECT_DETECTOR].scan
-            and not self._start_recorder
-            and not self._camera.is_recording
-            and self._object_detector.scan_on_motion_only
-        ):
-            self._logger.debug("Not recording, pausing object detector")
-            self._frame_scanners[OBJECT_DETECTOR].scan = False
+        else:
+            if (
+                self._object_detector
+                and self._frame_scanners[OBJECT_DETECTOR].scan
+                and not self._start_recorder
+                and not self._camera.is_recording
+                and self._object_detector.scan_on_motion_only
+            ):
+                warm_active = (
+                    getattr(self._object_detector, "tripwire", None) is not None
+                    and time.time() < self._tripwire_od_warm_until
+                )
+                if warm_active:
+                    self._logger.debug(
+                        "Motion cleared; keeping object detector warm for tripwire"
+                    )
+                else:
+                    self._logger.debug("Not recording, pausing object detector")
+                    self._frame_scanners[OBJECT_DETECTOR].scan = False
+            if (
+                not self._motion_is_scanner
+                and not self._start_recorder
+                and not self._camera.is_recording
+            ):
+                release = getattr(self._camera, "release_frame_reader", None)
+                if callable(release):
+                    release(
+                        _MOTION_OBJECT_SCAN_LEASE,
+                        cooldown_sec=_FRAME_READER_COOLDOWN_SECONDS,
+                    )
+                if self._woke_for_event_recording:
+                    self._return_to_view_first_idle()
+
+    def _continuous_event_coalescing_enabled(self) -> bool:
+        """Return True when continuous recording merges nearby event windows.
+
+        Coalescing still applies when ``create_event_clip`` is on so each
+        concatenated MP4 under ``event_clips/`` covers a longer motion window
+        instead of one tiny file per flicker.
+        """
+        camera_config = getattr(self._camera, "config", None)
+        if not isinstance(camera_config, dict):
+            return False
+        recorder_cfg = camera_config.get(CONFIG_RECORDER, {})
+        if not isinstance(recorder_cfg, dict):
+            return False
+        return bool(recorder_cfg.get(CONFIG_CONTINUOUS_RECORDING))
 
     def start_recorder(
-        self, shared_frame: SharedFrame, trigger_type: TriggerTypes
+        self, shared_frame: SharedFrame | None, trigger_type: TriggerTypes
     ) -> None:
         """Start recorder."""
-        if self._stop_recorder_at and self._stop_recorder_at < utcnow():
+        now = utcnow()
+        if self._stop_recorder_at and self._stop_recorder_at < now:
             self._stop_recorder_at = None
 
-        self._camera.start_recorder(
-            shared_frame,
-            self._object_detector.objects_in_fov if self._object_detector else None,
-            trigger_type,
+        reopened = False
+        if (
+            self._continuous_event_coalescing_enabled()
+            and trigger_type in (TriggerTypes.MOTION, TriggerTypes.OBJECT)
+            and self._last_closed_recording is not None
+            and self._last_closed_at is not None
+        ):
+            closed_rec = self._last_closed_recording
+            closed_rec_id = getattr(closed_rec, "id", None)
+            if isinstance(closed_rec_id, int) and not isinstance(closed_rec_id, bool):
+                since_closed = (
+                    _ensure_utc(now) - _ensure_utc(self._last_closed_at)
+                ).total_seconds()
+                total_duration = (
+                    _ensure_utc(now) - _ensure_utc(closed_rec.start_time)
+                ).total_seconds()
+                raw_max_time = getattr(
+                    self._camera.recorder,
+                    "max_recording_time",
+                    DEFAULT_MAX_RECORDING_TIME,
+                )
+                max_rec_time = (
+                    float(raw_max_time)
+                    if isinstance(raw_max_time, (int, float))
+                    and not isinstance(raw_max_time, bool)
+                    else float(DEFAULT_MAX_RECORDING_TIME)
+                )
+                if (
+                    0 <= since_closed <= CONTINUOUS_EVENT_REOPEN_WINDOW_SECONDS
+                    and closed_rec.trigger_type == trigger_type
+                    and total_duration < max_rec_time
+                    and hasattr(self._camera.recorder, "extend_or_reopen_recording")
+                ):
+                    reopened = bool(
+                        self._camera.recorder.extend_or_reopen_recording(closed_rec_id)
+                    )
+
+        self._last_closed_recording = None
+        self._last_closed_at = None
+
+        objects_for_start = (
+            self._object_detector.objects_in_fov if self._object_detector else None
         )
+        frame_for_start = shared_frame
+        if (
+            trigger_type
+            in (
+                TriggerTypes.TRESPASS,
+                TriggerTypes.PEOPLE_COUNTER,
+                TriggerTypes.LICENSE_PLATE,
+            )
+            and self._analytics_trigger_objects
+        ):
+            objects_for_start = list(self._analytics_trigger_objects)
+            if self._analytics_trigger_frame is not None:
+                frame_for_start = self._analytics_trigger_frame
+
+        if reopened:
+            active_rec = getattr(self._camera.recorder, "active_recording", None)
+            if (
+                active_rec is not None
+                and not getattr(active_rec, "objects", None)
+                and objects_for_start
+                and frame_for_start is not None
+            ):
+                updater = getattr(
+                    self._camera.recorder,
+                    "update_active_recording_objects_thumbnail",
+                    None,
+                )
+                if callable(updater):
+                    updater(
+                        shared_frame=frame_for_start,
+                        objects_in_fov=list(objects_for_start),
+                    )
+        else:
+            # Recorder reads this for multi-kind still fan-out, then clears it.
+            setattr(
+                self._camera,
+                "_analytics_snapshot_kinds",
+                list(self._analytics_snapshot_kinds),
+            )
+            setattr(
+                self._camera,
+                "_analytics_trigger_direction",
+                self._analytics_trigger_direction,
+            )
+            self._camera.start_recorder(
+                frame_for_start,
+                objects_for_start,
+                trigger_type,
+            )
+        self._analytics_snapshot_kinds = []
+        self._analytics_trigger_direction = None
+        self._analytics_trigger_objects = []
+        self._analytics_trigger_frame = None
 
         if (
             self._motion_detector
@@ -841,15 +1316,72 @@ class NVR(AbstractNVR):
             self._frame_scanners[MOTION_DETECTOR].scan = True
             self._logger.info("Starting motion detector")
 
+    def _request_start_recorder(self) -> None:
+        """Queue recorder start unless a recording purge is in progress."""
+        if self._recording_purge_active:
+            self._logger.debug(
+                "Ignoring recorder start request during recording purge"
+            )
+            return
+        self._start_recorder = True
+
+    def begin_recording_purge(self) -> None:
+        """Stop active recording and block new starts until purge completes."""
+        self._recording_purge_active = True
+        self._start_recorder = False
+        self._start_manual_recording = False
+        if self._camera.is_recording:
+            self.stop_recorder(force=True)
+
+    def end_recording_purge(self) -> None:
+        """Allow recorders to start again after a purge."""
+        self._recording_purge_active = False
+
     def stop_recorder(self, *, force: bool = False) -> None:
         """Stop recorder."""
 
         def _stop() -> None:
             self._stop_recorder_at = None
             self._seconds_left = 0
+            closing_recording = self._camera.recorder.active_recording
             self._camera.stop_recorder()
-            if self._woke_for_manual_recording and not self._start_manual_recording:
-                self._manual_recording = None
+            if (
+                not force
+                and self._continuous_event_coalescing_enabled()
+                and closing_recording is not None
+                and getattr(closing_recording, "trigger_type", None)
+                in (TriggerTypes.MOTION, TriggerTypes.OBJECT)
+            ):
+                self._last_closed_recording = closing_recording
+                self._last_closed_at = utcnow()
+            else:
+                self._last_closed_recording = None
+                self._last_closed_at = None
+            if (
+                not self._motion_is_scanner
+                and (
+                    not self._motion_detector
+                    or not self._motion_detector.motion_detected
+                )
+            ):
+                if (
+                    self._object_detector
+                    and self._object_detector.scan_on_motion_only
+                    and self._frame_scanners[OBJECT_DETECTOR].scan
+                ):
+                    self._frame_scanners[OBJECT_DETECTOR].scan = False
+                release = getattr(self._camera, "release_frame_reader", None)
+                if callable(release):
+                    release(
+                        _MOTION_OBJECT_SCAN_LEASE,
+                        cooldown_sec=_FRAME_READER_COOLDOWN_SECONDS,
+                    )
+
+            if (
+                self._woke_for_manual_recording and not self._start_manual_recording
+            ) or self._woke_for_event_recording:
+                if self._woke_for_manual_recording and not self._start_manual_recording:
+                    self._manual_recording = None
                 self._return_to_view_first_idle()
 
         if force:
@@ -857,8 +1389,11 @@ class NVR(AbstractNVR):
             return
 
         if not self._stop_recorder_at:
+            idle_timeout = self._camera.recorder.idle_timeout
+            if self._continuous_event_coalescing_enabled():
+                idle_timeout = max(idle_timeout, CONTINUOUS_EVENT_IDLE_FLOOR_SECONDS)
             self._stop_recorder_at = utcnow() + datetime.timedelta(
-                seconds=self._camera.recorder.idle_timeout
+                seconds=idle_timeout
             )
 
         if self._stop_recorder_at:
@@ -866,7 +1401,7 @@ class NVR(AbstractNVR):
                 round((self._stop_recorder_at - utcnow()).total_seconds()), 0
             )
             if seconds_left != self._seconds_left:
-                self._logger.info(f"Stopping recording in: {seconds_left}s")
+                self._logger.debug(f"Stopping recording in: {seconds_left}s")
                 self._seconds_left = seconds_left
 
         if utcnow() >= self._stop_recorder_at:
@@ -886,12 +1421,15 @@ class NVR(AbstractNVR):
         """Process frame."""
         self.check_intervals(shared_frame)
         self.scanner_results()
-        self.process_object_event()
+        self.process_object_event(shared_frame)
         self.process_motion_event()
         self.process_manual_recording()
 
-    def process_recorder(self, shared_frame: SharedFrame) -> None:
+    def process_recorder(self, shared_frame: SharedFrame | None) -> None:
         """Check if we should start or stop the recorder."""
+        if self._recording_purge_active:
+            self._start_recorder = False
+            return
         if self._start_recorder and self._trigger_type:
             self.start_recorder(shared_frame, self._trigger_type)
             self._trigger_type = None
@@ -931,11 +1469,46 @@ class NVR(AbstractNVR):
         self._logger.debug("NVR thread stopped")
 
     def _run(self) -> None:
-        """Process frames from camera."""
+        """Process frames or external motion/manual-recording events."""
         self.update_operation_state()
+        self._wake_event.clear()
+        frame: Event[EventFrameBytesData] | None
         try:
-            frame = self._frame_queue.get(timeout=1)
+            frame = self._frame_queue.get_nowait()
         except Empty:
+            if not self._external_event_pending.is_set():
+                self._wake_event.wait(timeout=_EMPTY_QUEUE_WAIT_SECONDS)
+                self._wake_event.clear()
+            try:
+                frame = self._frame_queue.get_nowait()
+            except Empty:
+                frame = None
+
+        if frame is None:
+            if (
+                self._external_event_pending.is_set()
+                or self._camera.is_recording
+                or self._start_manual_recording
+                or self._manual_recording is not None
+                or self._start_recorder
+                or self._woke_for_event_recording
+                or (
+                    self._motion_detector
+                    and not self._motion_is_scanner
+                    and (
+                        self._motion_detector.motion_detected
+                        or (
+                            self._object_detector
+                            and self._object_detector.scan_on_motion_only
+                            and self._frame_scanners[OBJECT_DETECTOR].scan
+                        )
+                    )
+                )
+            ):
+                self._external_event_pending.clear()
+                self.process_motion_event()
+                self.process_manual_recording()
+                self.process_recorder(shared_frame=None)
             return
 
         if self._first_frame_log:
@@ -974,18 +1547,40 @@ class NVR(AbstractNVR):
         self._nvr_thread.stop()  # indirectly calls self.stop thru stop_target
 
     def stop(self) -> None:
-        """Stop processing of events."""
+        """Stop NVR loop, active recordings first, then camera and fragmenter."""
         self._logger.info("Stopping NVR thread")
         self._kill_received = True
+        self._wake_event.set()
 
-        # Stop frame grabber
-        self._camera.stop_camera()
+        # Reflect teardown intent before the recording-first stop order runs;
+        # stop_camera() below finalizes the controller to STOPPED.
+        manager = getattr(self._vis, "camera_lifecycle", None)
+        if manager is not None:
+            try:
+                from tns.domains.camera.lifecycle import CameraState  # noqa: PLC0415
 
-        self._nvr_thread.join()
+                manager.set_state(self._camera.identifier, CameraState.STOPPING)
+            except Exception as err:  # noqa: BLE001
+                self._logger.debug("lifecycle STOPPING reflect failed: %s", err)
 
-        # Stop potential recording
+        # Stop NVR loop first so no new event/manual recordings can start.
+        if (
+            self._nvr_thread.is_alive()
+            and threading.current_thread() is not self._nvr_thread
+        ):
+            self._nvr_thread.join(timeout=5)
+
+        # Finalize any active recording (event, manual, analytics, coalesced)
+        # while camera streams, fragmenter, data_stream, and DB are still alive.
+        self._start_recorder = False
+        self._start_manual_recording = False
+        self._stop_recorder_at = None
         if self._camera.is_recording:
-            self._camera.stop_recorder()
+            self.stop_recorder(force=True)
+        self._manual_recording = None
+
+        # Now stop camera FFmpeg pipelines and drain fragmenter.
+        self._camera.stop_camera()
 
     @property
     def camera(self) -> AbstractCamera:

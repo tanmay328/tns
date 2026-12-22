@@ -14,6 +14,7 @@ from voluptuous.humanize import humanize_error
 from tns.components.webserver.api.handlers import BaseAPIHandler
 from tns.components.webserver.auth import Role
 from tns.const import CONFIG_PATH
+from tns.helpers.camera_control import apply_short_gop_native, detect_topology
 from tns.helpers.onvif_discovery import (
     OnvifAuthError,
     OnvifConnectionError,
@@ -28,7 +29,6 @@ from tns.helpers.onvif_discovery import (
 from tns.helpers.onvif_encoder import (
     apply_onvif_encoder_updates,
     get_onvif_encoder_configs,
-    list_onvif_devices_from_config,
     optimize_onvif_substreams,
     resolve_device_credentials_from_config,
 )
@@ -167,6 +167,35 @@ ONVIF_OPTIMIZE_SUBSTREAMS_SCHEMA = vol.Schema(
     }
 )
 
+NATIVE_OPTIMIZE_SUBSTREAMS_SCHEMA = vol.Schema(
+    {
+        vol.Required("host"): vol.All(str, str.strip, vol.Length(min=1, max=255)),
+        # Omit to cover every channel the device reports.
+        vol.Optional("channels"): vol.Maybe(
+            vol.All(
+                [vol.All(int, vol.Range(min=1, max=1024))],
+                vol.Length(min=1, max=1024),
+            )
+        ),
+        # Native vendor APIs live on the device HTTP port, not RTSP/ONVIF.
+        vol.Optional("http_port", default=80): vol.All(
+            int, vol.Range(min=1, max=65535)
+        ),
+        vol.Optional("username", default=""): vol.Maybe(str),
+        vol.Optional("password", default=""): vol.Maybe(str),
+        vol.Optional("use_https"): vol.Maybe(bool),
+        vol.Optional("brand"): vol.Maybe(str),
+        vol.Optional("timeout", default=8.0): _timeout_validator(
+            _MIN_TIMEOUT, _MAX_PROFILES_TIMEOUT
+        ),
+        vol.Optional("target_gop_seconds", default=1.0): _timeout_validator(0.5, 5.0),
+        vol.Optional("include_bitrate", default=False): bool,
+        vol.Optional("max_bitrate_kbps", default=384): vol.All(
+            int, vol.Range(min=64, max=4096)
+        ),
+    }
+)
+
 
 class OnvifAPIHandler(BaseAPIHandler):
     """Handler for ONVIF LAN discovery, profile probing, and bulk enablement."""
@@ -217,6 +246,13 @@ class OnvifAPIHandler(BaseAPIHandler):
             "method": "optimize_substreams",
             "requires_role": [Role.ADMIN],
             "json_body_schema": ONVIF_OPTIMIZE_SUBSTREAMS_SCHEMA,
+        },
+        {
+            "path_pattern": r"/onvif/encoders/optimize-substreams-native",
+            "supported_methods": ["POST"],
+            "method": "optimize_substreams_native",
+            "requires_role": [Role.ADMIN],
+            "json_body_schema": NATIVE_OPTIMIZE_SUBSTREAMS_SCHEMA,
         },
     ]
 
@@ -465,10 +501,12 @@ class OnvifAPIHandler(BaseAPIHandler):
         return host, port_arg, username, password, use_https
 
     async def list_devices(self) -> None:
-        """Return unique ONVIF-capable hosts grouped from configured cameras."""
-        devices = await self.run_in_executor(
-            list_onvif_devices_from_config, CONFIG_PATH
-        )
+        """Return configured devices grouped by host, each tagged with its role.
+
+        ``role`` is ``nvr`` for a host serving several channels and
+        ``standalone`` for a lone camera (topology auto-detect).
+        """
+        devices = await self.run_in_executor(detect_topology, CONFIG_PATH)
         await self.response_success(
             response={"devices": devices, "count": len(devices)}
         )
@@ -629,6 +667,50 @@ class OnvifAPIHandler(BaseAPIHandler):
             await self._send_error_payload(
                 HTTPStatus.BAD_GATEWAY,
                 "onvif_encoder_failed",
+                str(error),
+            )
+            return
+
+        await self.response_success(response=payload)
+
+    async def optimize_substreams_native(self) -> None:
+        """Set a short substream GOP through the device's native vendor API.
+
+        For NVRs whose ONVIF encoder surface is read-only. Reuses the username
+        and password already stored for the device; nothing new is asked of the
+        operator. Unsupported devices get ``supported: false`` plus the one-time
+        menu guidance instead of an error.
+        """
+        body = self.json_body
+        try:
+            host, _port, username, password, use_https = await self.run_in_executor(
+                self._resolve_encoder_connection_args, body
+            )
+        except (ValueError, TypeError) as error:
+            self.response_error(HTTPStatus.BAD_REQUEST, reason=str(error))
+            return
+
+        try:
+            payload = await self.run_in_executor(
+                lambda: apply_short_gop_native(
+                    host=host,
+                    channels=body.get("channels"),
+                    username=username,
+                    password=password,
+                    http_port=int(body.get("http_port", 80)),
+                    use_https=use_https,
+                    brand=body.get("brand"),
+                    target_gop_seconds=float(body.get("target_gop_seconds", 1.0)),
+                    include_bitrate=bool(body.get("include_bitrate", False)),
+                    max_bitrate_kbps=int(body.get("max_bitrate_kbps", 384)),
+                    timeout=float(body.get("timeout", 8.0)),
+                )
+            )
+        except Exception as error:  # noqa: BLE001 - never 500 on a device fault
+            LOGGER.warning("Native substream optimize failed for %s: %s", host, error)
+            await self._send_error_payload(
+                HTTPStatus.BAD_GATEWAY,
+                "native_control_failed",
                 str(error),
             )
             return

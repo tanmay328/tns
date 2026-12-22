@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import os
 import shutil
+import socket
 import subprocess as sp
 import sys
 import threading
@@ -18,7 +20,7 @@ from pydantic import Field
 from ruamel.yaml import YAML
 
 import tns
-from tns.const import CONFIG_DIR, TNS_SIGNAL_SHUTDOWN
+from tns.const import CONFIG_DIR, TNS_SIGNAL_LAST_WRITE
 from tns.exceptions import ComponentNotReady, DataStreamNotLoaded
 from tns.helpers.config_model import ComponentRoot
 from tns.helpers.platform import is_windows
@@ -26,14 +28,17 @@ from tns.watchdog.subprocess_watchdog import RestartablePopen
 
 from .const import (
     COMPONENT,
+    DEFAULT_GO2RTC_NETWORK_WATCH_SEC,
     DEFAULT_GO2RTC_RTSP_PORT,
     DESC_COMPONENT,
     ENV_GO2RTC_BIN,
+    ENV_GO2RTC_NETWORK_WATCH_SEC,
     ENV_GO2RTC_RESTREAM,
     ENV_GO2RTC_RTSP_PORT,
     GO2RTC_API_URL,
     GO2RTC_CONFIG,
     GO2RTC_LOG_PATH,
+    GO2RTC_NETWORK_CHANGE_CONFIRMATIONS,
 )
 
 if TYPE_CHECKING:
@@ -136,12 +141,70 @@ def find_go2rtc_binary() -> str | None:
     return shutil.which("go2rtc")
 
 
+def local_webrtc_addresses() -> frozenset[str]:
+    """Return the host IPv4 addresses go2rtc binds WebRTC UDP sockets to.
+
+    go2rtc enumerates interface IPs once at startup and binds one UDP socket per
+    IP when its WebRTC listen address has no host, so a DHCP/wifi address change
+    leaves it on the old IP until it restarts. IPv6 is left out on purpose:
+    privacy addresses rotate on their own and would cause needless restarts.
+    """
+    try:
+        stats = psutil.net_if_stats()
+        interfaces = psutil.net_if_addrs()
+    except (OSError, RuntimeError):
+        return frozenset()
+    addresses: set[str] = set()
+    for name, entries in interfaces.items():
+        stat = stats.get(name)
+        if stat is None or not stat.isup:
+            continue
+        for entry in entries:
+            if entry.family != socket.AF_INET:
+                continue
+            try:
+                ip = ipaddress.ip_address(entry.address)
+            except ValueError:
+                continue
+            if ip.is_loopback or ip.is_link_local or ip.is_unspecified:
+                continue
+            addresses.add(str(ip))
+    return frozenset(addresses)
+
+
+def network_watch_interval() -> float:
+    """Return the host-address watch interval in seconds (0 disables it)."""
+    raw = (os.getenv(ENV_GO2RTC_NETWORK_WATCH_SEC) or "").strip()
+    if not raw:
+        return DEFAULT_GO2RTC_NETWORK_WATCH_SEC
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        LOGGER.warning(
+            "Ignoring invalid %s=%r; using %.0fs",
+            ENV_GO2RTC_NETWORK_WATCH_SEC,
+            raw,
+            DEFAULT_GO2RTC_NETWORK_WATCH_SEC,
+        )
+        return DEFAULT_GO2RTC_NETWORK_WATCH_SEC
+
+
+def webrtc_binds_per_interface(go2rtc_config: dict[str, Any]) -> bool:
+    """Return whether go2rtc picks WebRTC bind IPs itself (no explicit host)."""
+    webrtc = go2rtc_config.get("webrtc") if isinstance(go2rtc_config, dict) else None
+    listen = webrtc.get("listen") if isinstance(webrtc, dict) else None
+    if listen is None:
+        return True
+    host = str(listen).strip().split("/", 1)[0].rsplit(":", 1)[0]
+    return host == ""
+
+
 def setup(vis: TNS, config: Go2RTCRoot) -> bool:
     """Set up the go2rtc component."""
     go2rtc = Go2RTC(vis, {COMPONENT: config.go2rtc})
     vis.data[COMPONENT] = go2rtc
     try:
-        unsubscribe = vis.register_signal_handler(TNS_SIGNAL_SHUTDOWN, go2rtc.stop)
+        unsubscribe = vis.register_signal_handler(TNS_SIGNAL_LAST_WRITE, go2rtc.stop)
         go2rtc.set_shutdown_unsubscribe(unsubscribe)
     except DataStreamNotLoaded:
         LOGGER.debug(
@@ -170,6 +233,11 @@ class Go2RTC:
         self._log_file: TextIO | None = None
         self._stopping = False
         self._unsubscribe_shutdown: Callable[[], None] | None = None
+        self._network_baseline: frozenset[str] = frozenset()
+        self._network_candidate: frozenset[str] | None = None
+        self._network_candidate_hits = 0
+        self._network_watch_stop = threading.Event()
+        self._network_watch_thread: threading.Thread | None = None
 
         self._create_config()
         self.restart()
@@ -258,7 +326,7 @@ class Go2RTC:
             try:
                 popen_kwargs: dict[str, Any] = {
                     "name": "tns_go2rtc",
-                    "stage": TNS_SIGNAL_SHUTDOWN,
+                    "stage": TNS_SIGNAL_LAST_WRITE,
                     "stdout": log_file,
                     "stderr": sp.STDOUT,
                 }
@@ -276,16 +344,31 @@ class Go2RTC:
 
             self._log_file = log_file
             self._process = proc
+            self._network_baseline = local_webrtc_addresses()
+            self._network_candidate = None
+            self._network_candidate_hits = 0
 
         self._wait_for_ready(proc)
+        self._start_network_watch()
 
     def configured_cameras(self) -> list[str]:
-        """Return a list of configured cameras."""
+        """Return a list of configured cameras.
+
+        During shutdown (or when go2rtc is already dead) skip the HTTP call so
+        Ctrl+C does not spam ConnectionRefused ERROR tracebacks while the UI
+        still polls ``/api/v1/camera/...``.
+        """
+        with self._lock:
+            stopping = self._stopping
+            proc = self._process
+        if stopping or proc is None or proc.poll() is not None:
+            return []
+
         try:
-            response = requests.get(f"{GO2RTC_API_URL}/api/streams", timeout=5)
+            response = requests.get(f"{GO2RTC_API_URL}/api/streams", timeout=2)
             response.raise_for_status()
-        except requests.RequestException:
-            LOGGER.exception("Failed to fetch cameras from go2rtc")
+        except requests.RequestException as err:
+            LOGGER.warning("Failed to fetch cameras from go2rtc: %s", err)
             return []
 
         cameras = response.json()
@@ -425,6 +508,70 @@ class Go2RTC:
 
         return True
 
+    def _start_network_watch(self) -> None:
+        """Start the host-address watcher once, when it applies."""
+        interval = network_watch_interval()
+        with self._lock:
+            if (
+                self._stopping
+                or interval <= 0
+                or self._network_watch_thread is not None
+                or not webrtc_binds_per_interface(self._config.get(COMPONENT) or {})
+            ):
+                return
+            thread = threading.Thread(
+                target=self._network_watch_loop,
+                args=(interval,),
+                name="tns_go2rtc_network_watch",
+                daemon=True,
+            )
+            self._network_watch_thread = thread
+        thread.start()
+
+    def _network_watch_loop(self, interval: float) -> None:
+        while not self._network_watch_stop.wait(interval):
+            try:
+                self.check_network_change()
+            except Exception:  # pylint: disable=broad-except
+                LOGGER.debug("go2rtc network watch check failed", exc_info=True)
+
+    def check_network_change(self, current: frozenset[str] | None = None) -> bool:
+        """Restart go2rtc once a changed host address set has persisted.
+
+        Returns True when a restart was triggered. A set seen with no usable
+        address (every adapter down) never triggers a restart, and a blip that
+        returns to the original addresses resets the pending change.
+        """
+        if current is None:
+            current = local_webrtc_addresses()
+        with self._lock:
+            if self._stopping or self._process is None:
+                return False
+            if not current or current == self._network_baseline:
+                self._network_candidate = None
+                self._network_candidate_hits = 0
+                return False
+            if current != self._network_candidate:
+                self._network_candidate = current
+                self._network_candidate_hits = 1
+            else:
+                self._network_candidate_hits += 1
+            if self._network_candidate_hits < GO2RTC_NETWORK_CHANGE_CONFIRMATIONS:
+                return False
+            previous = self._network_baseline
+            self._network_baseline = current
+            self._network_candidate = None
+            self._network_candidate_hits = 0
+
+        LOGGER.warning(
+            "Host network addresses changed (%s -> %s); restarting go2rtc so "
+            "WebRTC live view binds to the current addresses",
+            ", ".join(sorted(previous)) or "none",
+            ", ".join(sorted(current)),
+        )
+        self.restart()
+        return True
+
     def restart(self) -> None:
         """Start go2rtc if stopped, otherwise reload via HTTP API or subprocess."""
         with self._lock:
@@ -462,6 +609,7 @@ class Go2RTC:
 
     def stop(self) -> None:
         """Stop go2rtc cleanly and release log file handles."""
+        self._network_watch_stop.set()
         with self._lock:
             self._stopping = True
             unsubscribe = self._unsubscribe_shutdown

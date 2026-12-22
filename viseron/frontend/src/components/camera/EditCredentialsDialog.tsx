@@ -274,13 +274,15 @@ export function EditCredentialsButton({
     <>
       <Tooltip title="Edit Credentials">
         <IconButton
+          size="small"
+          sx={{ p: 0.5 }}
           data-testid="camera-edit-credentials-button"
           onClick={() => setOpen(true)}
         >
           <Password
             style={{
-              width: "clamp(16px, 3vw, 20px)",
-              height: "clamp(16px, 3vw, 20px)",
+              width: "clamp(15px, 2.2vw, 18px)",
+              height: "clamp(15px, 2.2vw, 18px)",
             }}
           />
         </IconButton>

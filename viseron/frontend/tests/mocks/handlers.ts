@@ -119,27 +119,28 @@ const MOCK_RECORDING_FORMATS: RecordingFormatOption[] = [
     id: "copy",
     label: "Stream Copy (Original)",
     description:
-      "Save the camera stream directly with zero re-encoding CPU overhead.",
+      "Recommended: remux the main (HD) camera stream with zero re-encoding. Does not change resolution. Live multi-grid stays on the SD substream.",
     codec: null,
   },
   {
     id: "mp4",
     label: "MP4 (H.264)",
     description:
-      "Re-encode recordings to H.264 MP4 for maximum browser compatibility.",
+      "Re-encode the main stream to H.264 MP4 for browser compatibility. Same resolution as the main stream; higher CPU than Stream Copy.",
     codec: "libx264",
   },
   {
     id: "h265",
     label: "H.265 (HEVC)",
-    description: "Re-encode recordings to H.265/HEVC for smaller file sizes.",
+    description:
+      "Re-encode the main stream to H.265/HEVC for smaller files. Same resolution as the main stream; higher CPU than Stream Copy.",
     codec: "libx265",
   },
   {
     id: "h265_plus",
     label: "H.265+ (High Compression)",
     description:
-      "Long-GOP H.265/HEVC compression tuned for maximum storage savings.",
+      "Long-GOP H.265 re-encode of the main stream for maximum storage savings. Same resolution as the main stream; highest CPU cost.",
     codec: "libx265",
   },
 ];
@@ -156,7 +157,9 @@ function createMockRecordingState() {
     yoloEnabled: boolean,
   ): { mode: RecordingModeId; mode_label: string } => {
     const effMotion =
-      (motionEngine === "background_subtractor" || motionEngine === "mog2") &&
+      (motionEngine === "onvif" ||
+        motionEngine === "background_subtractor" ||
+        motionEngine === "mog2") &&
       motionTrigger;
     const matched = MOCK_RECORDING_MODES.find(
       (preset) =>
@@ -1522,6 +1525,41 @@ export const createHandlers = (
       HttpResponse.json(recordingState.settings, { status: 200 }),
     ),
 
+    http.get(`${API_BASE_URL}/recording/yolo/status`, () =>
+      HttpResponse.json(
+        {
+          status: recordingState.settings.yolo.enabled ? "ready" : "idle",
+          model_path: recordingState.settings.yolo.model_path,
+          device: recordingState.settings.yolo.device ?? "cpu",
+          accelerator_tier: "cpu",
+          half_precision: false,
+          error: null,
+          active_models: [],
+        },
+        { status: 200 },
+      ),
+    ),
+
+    http.post(`${API_BASE_URL}/recording/yolo/warmup`, async ({ request }) => {
+      const body = (await request.json().catch(() => ({}))) as {
+        model_path?: string | null;
+        device?: string | null;
+      };
+      return HttpResponse.json(
+        {
+          status: "warming_up",
+          model_path:
+            body?.model_path || recordingState.settings.yolo.model_path,
+          device: body?.device || recordingState.settings.yolo.device || "cpu",
+          accelerator_tier: "cpu",
+          half_precision: false,
+          error: null,
+          active_models: [],
+        },
+        { status: 200 },
+      );
+    }),
+
     http.put(`${API_BASE_URL}/recording/settings`, async ({ request }) => {
       const body = (await request.json()) as UpdateRecordingSettingsPayload;
       const { settings, modeById, inferMode } = recordingState;
@@ -1545,13 +1583,18 @@ export const createHandlers = (
         settings.recorder.continuous_recording = preset.continuous_recording;
         settings.motion_detector.trigger_event_recording =
           preset.motion_trigger;
-        if (
-          preset.motion_trigger &&
-          settings.motion_detector.engine === "none"
-        ) {
-          settings.motion_detector.engine = "background_subtractor";
+        if (preset.motion_trigger) {
+          if (settings.motion_detector.engine === "none") {
+            settings.motion_detector.engine = "onvif";
+          }
+        } else {
+          settings.motion_detector.engine = "none";
+          settings.yolo.scan_on_motion_only = false;
         }
         settings.yolo.enabled = preset.yolo_enabled;
+        if (body.mode === "motion_ai_hybrid") {
+          settings.yolo.scan_on_motion_only = true;
+        }
       }
 
       if (body.recorder) {
@@ -1752,7 +1795,7 @@ export const createHandlers = (
               preset.motion_trigger &&
               cam.motion_detector.engine === "none"
             ) {
-              cam.motion_detector.engine = "background_subtractor";
+              cam.motion_detector.engine = "onvif";
             }
             cam.yolo.enabled = preset.yolo_enabled;
           }
@@ -2045,5 +2088,64 @@ export const createHandlers = (
         { status: 200 },
       );
     }),
+
+    http.get(`${API_BASE_URL}/system/health`, () =>
+      HttpResponse.json(
+        {
+          status: "healthy",
+          host: {
+            cpu_percent: 12.0,
+            cpu_count: 8,
+            memory: {
+              total_gb: 16.0,
+              used_gb: 6.0,
+              available_gb: 10.0,
+              free_gb: 10.0,
+              percent: 37.5,
+            },
+            uptime_seconds: 3600,
+            process_uptime_seconds: 300,
+          },
+          storage: {
+            path: "D:\\TNS-Recordings",
+            drive: "D:",
+            total_gb: 1000,
+            used_gb: 250,
+            free_gb: 750,
+            percent: 25,
+            status: "healthy",
+          },
+          services: {
+            webserver: {
+              name: "TNS Web Server",
+              host: "127.0.0.1",
+              port: 8888,
+              status: "online",
+              online: true,
+              configured: true,
+              latency_ms: 1.0,
+            },
+          },
+          hardware: {
+            hwaccel_backend: "d3d11va",
+            global_hwaccel_fallback: false,
+            global_hwaccel_fallback_reason: null,
+            ai_accelerator: "cpu",
+            cuda_available: false,
+            openvino_available: false,
+            active_frame_readers: 0,
+          },
+          cameras: [],
+          camera_summary: {
+            total: 0,
+            online: 0,
+            offline: 0,
+            degraded: 0,
+          },
+          timestamp: 1733200000,
+        },
+        { status: 200 },
+      ),
+    ),
   ];
 };

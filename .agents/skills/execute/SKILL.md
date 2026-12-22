@@ -190,7 +190,7 @@ plan_path: .gsd/phases/{phase}/{n}-PLAN.md
 phase: {N}
 completed_tasks: {only on continuation, from a prior checkpoint}
 
-Read .gsd/STATE.md and PROJECT_RULES.md first.
+Read .gsd/STATE.md and CLAUDE.md first.
 Execute this plan only. Commit per task. Write your SUMMARY.md.
 Return the compact block from your Return Contract — nothing else.
 ```

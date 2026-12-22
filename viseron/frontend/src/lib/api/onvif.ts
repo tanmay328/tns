@@ -123,6 +123,8 @@ export interface OnvifConfiguredDevice {
   camera_names: string[];
   has_credentials: boolean;
   has_onvif_config: boolean;
+  /** Detected topology: a host serving several channels is an NVR/DVR. */
+  role?: "nvr" | "standalone";
 }
 
 export interface OnvifConfiguredDevicesResponse {
@@ -255,6 +257,59 @@ export interface OnvifOptimizeSubstreamsResponse {
   aborted?: boolean;
   abort_reason?: string | null;
   results: OnvifEncoderResultItem[];
+}
+
+export interface NativeOptimizeSubstreamsRequest {
+  host: string;
+  /** Omit to cover every channel the device reports. */
+  channels?: number[];
+  http_port?: number;
+  username?: string;
+  password?: string;
+  use_https?: boolean;
+  brand?: string;
+  timeout?: number;
+  target_gop_seconds?: number;
+  include_bitrate?: boolean;
+  max_bitrate_kbps?: number;
+}
+
+export interface NativeEncoderState {
+  gov_length: number | null;
+  fps: number | null;
+  bitrate_kbps: number | null;
+  width: number | null;
+  height: number | null;
+}
+
+export interface NativeOptimizeResultItem {
+  ok: boolean;
+  channel: number | null;
+  outcome:
+    | "applied"
+    | "already_optimal"
+    | "write_rejected"
+    | "not_persisted"
+    | "read_failed"
+    | "insufficient_state"
+    | "error";
+  error_code: string | null;
+  error: string | null;
+  before: NativeEncoderState | null;
+  after: NativeEncoderState | null;
+  applied: Record<string, number>;
+  verified: boolean | null;
+}
+
+export interface NativeOptimizeSubstreamsResponse {
+  host: string;
+  supported: boolean;
+  adapter: string | null;
+  guidance: string | null;
+  updated_count: number;
+  skipped_count: number;
+  failed_count: number;
+  results: NativeOptimizeResultItem[];
 }
 
 export type OnvifAPIErrorResponse = AxiosError<{
@@ -534,5 +589,34 @@ export const useOptimizeOnvifSubstreams = (
     OnvifOptimizeSubstreamsRequest
   >({
     mutationFn: optimizeOnvifSubstreams,
+    ...mutationOptions,
+  });
+
+export async function optimizeNativeSubstreams(
+  payload: NativeOptimizeSubstreamsRequest,
+): Promise<NativeOptimizeSubstreamsResponse> {
+  const response = await viseronAPI.post<NativeOptimizeSubstreamsResponse>(
+    "/onvif/encoders/optimize-substreams-native",
+    payload,
+  );
+  return response.data;
+}
+
+export const useOptimizeNativeSubstreams = (
+  mutationOptions?: Omit<
+    UseMutationOptions<
+      NativeOptimizeSubstreamsResponse,
+      OnvifAPIErrorResponse,
+      NativeOptimizeSubstreamsRequest
+    >,
+    "mutationFn"
+  >,
+) =>
+  useMutation<
+    NativeOptimizeSubstreamsResponse,
+    OnvifAPIErrorResponse,
+    NativeOptimizeSubstreamsRequest
+  >({
+    mutationFn: optimizeNativeSubstreams,
     ...mutationOptions,
   });

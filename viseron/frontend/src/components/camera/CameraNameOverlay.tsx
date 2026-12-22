@@ -15,6 +15,8 @@ type CameraNameOverlayProps = {
   camera_identifier: string;
   extraStatusText?: string;
   notificationsPause?: boolean;
+  /** When true, omit Recording label and red rec dot (Live grid). */
+  hideRecordingStatus?: boolean;
 };
 
 const overlayStyles: SxProps<Theme> = {
@@ -33,16 +35,19 @@ const cameraNameStyles: SxProps<Theme> = {
   color: "white",
 };
 
-function StatusIcon({ camera }: { camera: types.Camera }) {
+function StatusIcon({
+  camera,
+  hideRecordingStatus,
+}: {
+  camera: types.Camera;
+  hideRecordingStatus: boolean;
+}) {
+  const showRec = !hideRecordingStatus && camera.is_recording;
   return camera.is_on ? (
     <CircleFill
       size={12}
       style={{
-        color: camera.is_recording
-          ? "red"
-          : camera.connected
-            ? "green"
-            : "gray",
+        color: showRec ? "red" : camera.connected ? "green" : "gray",
         marginLeft: "4px",
       }}
     />
@@ -61,6 +66,7 @@ export function CameraNameOverlay({
   camera_identifier,
   extraStatusText,
   notificationsPause = false,
+  hideRecordingStatus = false,
 }: CameraNameOverlayProps) {
   const { auth, user } = useAuthContext();
   const cameraQuery = useCamera(camera_identifier);
@@ -72,7 +78,7 @@ export function CameraNameOverlay({
   let statusText = null;
   if (camera.failed) {
     statusText = "Camera error";
-  } else if (camera.is_recording) {
+  } else if (!hideRecordingStatus && camera.is_recording) {
     statusText = "Recording";
   } else if (!camera.is_on) {
     statusText = "Camera is off";
@@ -94,7 +100,12 @@ export function CameraNameOverlay({
         <Typography variant="uppercase" sx={cameraNameStyles}>
           {camera.name}
         </Typography>
-        {!camera.failed && <StatusIcon camera={camera as types.Camera} />}
+        {!camera.failed && (
+          <StatusIcon
+            camera={camera as types.Camera}
+            hideRecordingStatus={hideRecordingStatus}
+          />
+        )}
       </Box>
       {statusText && (
         <Typography

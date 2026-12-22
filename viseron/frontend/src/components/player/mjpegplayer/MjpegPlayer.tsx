@@ -268,7 +268,7 @@ export function MjpegPlayer({
           style={{
             width: "100%",
             height: "100%",
-            objectFit: "contain",
+            objectFit: "cover",
             backgroundColor: theme.palette.background.default,
             userSelect: "none",
             pointerEvents: "none",
@@ -342,6 +342,7 @@ export function MjpegPlayer({
       </div>
       <CameraNameOverlay
         camera_identifier={camera.identifier}
+        hideRecordingStatus
         extraStatusText={
           isPictureInPicture
             ? "Picture-in-Picture Mode"

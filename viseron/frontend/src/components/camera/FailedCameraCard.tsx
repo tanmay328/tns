@@ -36,8 +36,12 @@ interface FailedCameraCardProps {
 }
 
 const actionIconStyle = {
-  width: "clamp(16px, 3vw, 20px)",
-  height: "clamp(16px, 3vw, 20px)",
+  width: "clamp(15px, 2.2vw, 18px)",
+  height: "clamp(15px, 2.2vw, 18px)",
+};
+
+const compactIconButtonSx = {
+  p: 0.5,
 };
 
 export function FailedCameraCard({
@@ -174,19 +178,19 @@ export function FailedCameraCard({
         </CardActionArea>
       </Box>
       {buttons && (
-        <CardActions>
+        <CardActions sx={{ px: 1, py: 0.75 }}>
           <Stack
             direction="row"
-            spacing={1}
-            sx={{ width: "100%", alignItems: "center" }}
+            spacing={0.5}
+            sx={{ width: "100%", alignItems: "center", minWidth: 0 }}
           >
             <Chip
               data-testid="failed-camera-status-chip"
               icon={
                 <Error
                   style={{
-                    width: "clamp(16px, 3vw, 18px)",
-                    height: "clamp(16px, 3vw, 18px)",
+                    width: "clamp(15px, 2.2vw, 17px)",
+                    height: "clamp(15px, 2.2vw, 17px)",
                   }}
                 />
               }
@@ -195,16 +199,22 @@ export function FailedCameraCard({
               color={failedCamera.retrying ? "warning" : "error"}
               sx={{
                 fontSize: "0.75rem",
-                height: 30,
+                height: 28,
                 borderRadius: 1.2,
                 px: 0.5,
                 py: 1,
               }}
             />
-            <Box sx={{ flexGrow: 1 }} />
-            <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+            <Box sx={{ flexGrow: 1, minWidth: 4 }} />
+            <Stack
+              direction="row"
+              spacing={0.25}
+              sx={{ alignItems: "center", flexShrink: 0 }}
+            >
               <Tooltip title="Recordings">
                 <IconButton
+                  size="small"
+                  sx={compactIconButtonSx}
                   component={Link}
                   to={`/recordings/${failedCamera.identifier}`}
                   aria-label={`Recordings for ${failedCamera.name}`}
@@ -216,6 +226,8 @@ export function FailedCameraCard({
                 <Tooltip title="Open recordings folder in File Explorer">
                   <span>
                     <IconButton
+                      size="small"
+                      sx={compactIconButtonSx}
                       data-testid="open-file-explorer-button"
                       disabled={openNativeDirectory.isPending}
                       aria-label={`Open recordings folder for ${failedCamera.name} in File Explorer`}
@@ -234,6 +246,8 @@ export function FailedCameraCard({
               {canManageCameras && (
                 <Tooltip title="Retry Connection">
                   <IconButton
+                    size="small"
+                    sx={compactIconButtonSx}
                     data-testid="camera-retry-button"
                     disabled={retryCamera.isPending}
                     aria-label={`Retry ${failedCamera.name}`}
@@ -250,6 +264,8 @@ export function FailedCameraCard({
               {canManageCameras && (
                 <Tooltip title="Edit Config">
                   <IconButton
+                    size="small"
+                    sx={compactIconButtonSx}
                     component={Link}
                     to="/settings/configuration"
                     aria-label={`Edit Config for ${failedCamera.name}`}
@@ -258,12 +274,12 @@ export function FailedCameraCard({
                   </IconButton>
                 </Tooltip>
               )}
+              <RemoveCameraButton
+                cameraIdentifier={failedCamera.identifier}
+                cameraName={failedCamera.name}
+                sourceType={failedCamera.source_type}
+              />
             </Stack>
-            <RemoveCameraButton
-              cameraIdentifier={failedCamera.identifier}
-              cameraName={failedCamera.name}
-              sourceType={failedCamera.source_type}
-            />
           </Stack>
         </CardActions>
       )}

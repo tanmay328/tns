@@ -496,21 +496,20 @@ export function AddNvrDialog({
     setDiscoverError(null);
     setSelectedDiscoveredDevice(null);
     discoverOnvif.mutate(buildOnvifDiscoverPayload(scanSubnets, host), {
-        onSuccess: (data) => {
-          setDiscoveredDevices(data.devices || []);
-          setHasScannedOnvif(true);
-        },
-        onError: (error) => {
-          setHasScannedOnvif(false);
-          setDiscoverError(
-            extractOnvifErrorMessage(
-              error,
-              "Unable to scan the LAN for ONVIF devices.",
-            ),
-          );
-        },
+      onSuccess: (data) => {
+        setDiscoveredDevices(data.devices || []);
+        setHasScannedOnvif(true);
       },
-    );
+      onError: (error) => {
+        setHasScannedOnvif(false);
+        setDiscoverError(
+          extractOnvifErrorMessage(
+            error,
+            "Unable to scan the LAN for ONVIF devices.",
+          ),
+        );
+      },
+    });
   };
 
   const handleSelectDiscoveredDevice = (device: OnvifDiscoveredDevice) => {
@@ -1725,10 +1724,16 @@ export function AddNvrDialog({
                           fullWidth
                           size="small"
                         >
-                          <MenuItem value="background_subtractor">
-                            Background Subtractor
+                          <MenuItem value="onvif">
+                            ONVIF Camera / NVR Hardware Events (Ultra-Low CPU,
+                            Auto-Fallback to MOG2)
                           </MenuItem>
-                          <MenuItem value="mog2">MOG2</MenuItem>
+                          <MenuItem value="mog2">
+                            MOG2 (Local Hardware-Accelerated Video Analysis)
+                          </MenuItem>
+                          <MenuItem value="background_subtractor">
+                            Background Subtractor (Local Video Analysis)
+                          </MenuItem>
                           <MenuItem value="none">None</MenuItem>
                         </TextField>
                       </Grid>

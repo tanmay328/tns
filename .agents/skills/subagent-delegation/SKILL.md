@@ -9,7 +9,7 @@ description: Canonical protocol for delegating GSD work to native Antigravity su
 You are an orchestrator. Your context is a budget, and the work you do yourself spends it.
 
 Delegation is not an optimization in GSD — it is the mechanism that makes the quality
-thresholds in PROJECT_RULES.md achievable. An orchestrator that reads twenty files to plan a
+thresholds in CLAUDE.md achievable. An orchestrator that reads twenty files to plan a
 phase has already spent the context the phase needed.
 </role>
 

@@ -26,6 +26,9 @@ from tns.components.webserver.api.handlers import BaseAPIHandler
 from tns.components.webserver.auth import Role
 from tns.const import CONFIG_PATH
 from tns.helpers.camera_sources import (
+    build_device_tree,
+    collect_camera_hosts,
+    load_camera_sources,
     record_camera_sources_safe,
     remove_camera_sources_safe,
     resolve_camera_source_types,
@@ -71,7 +74,7 @@ ADD_CAMERA_SCHEMA = vol.Schema(
         vol.Optional("substream_path", default=""): str,
         vol.Optional("enable_go2rtc", default=True): bool,
         vol.Optional("motion_detector", default="none"): vol.In(
-            ["none", "background_subtractor", "mog2"]
+            ["none", "background_subtractor", "mog2", "onvif"]
         ),
         vol.Optional("enable_yolo", default=False): bool,
         vol.Optional("trigger_motion_recording", default=False): vol.Maybe(bool),
@@ -250,6 +253,38 @@ def _update_camera_credentials(
 ) -> dict[str, Any]:
     """Update camera connection details in config.yaml (comments preserved)."""
     yaml_rt, data = _load_config(config_path)
+    result = _apply_camera_credentials(data, identifier, payload)
+    with open(config_path, "w", encoding="utf-8") as cfg_file:
+        yaml_rt.dump(data, cfg_file)
+    return result
+
+
+def _update_device_credentials(
+    config_path: str, identifiers: list[str], payload: dict[str, Any]
+) -> dict[str, Any]:
+    """Apply one connection change to every channel of a device in one write.
+
+    Channels missing from config are reported, never fatal, so one stale channel
+    cannot block the change for the rest.
+    """
+    yaml_rt, data = _load_config(config_path)
+    updated: list[dict[str, Any]] = []
+    missing: list[str] = []
+    for identifier in identifiers:
+        try:
+            updated.append(_apply_camera_credentials(data, identifier, payload))
+        except KeyError:
+            missing.append(identifier)
+    if updated:
+        with open(config_path, "w", encoding="utf-8") as cfg_file:
+            yaml_rt.dump(data, cfg_file)
+    return {"updated": updated, "missing": missing}
+
+
+def _apply_camera_credentials(
+    data: CommentedMap, identifier: str, payload: dict[str, Any]
+) -> dict[str, Any]:
+    """Mutate loaded config ``data`` with new connection details for one camera."""
     cam = (data.get("ffmpeg") or {}).get("camera", {}).get(identifier)
     if not isinstance(cam, dict):
         raise KeyError(identifier)
@@ -365,13 +400,46 @@ def _update_camera_credentials(
             "config": dict(data[GO2RTC_COMPONENT]),
         }
 
-    with open(config_path, "w", encoding="utf-8") as cfg_file:
-        yaml_rt.dump(data, cfg_file)
     return {
         "identifier": identifier,
         "name": str(cam.get("name", identifier)),
         "go2rtc": go2rtc_cfg,
     }
+
+
+def _push_go2rtc_stream(info: dict[str, Any]) -> None:
+    """Hot-replace one camera's go2rtc stream (and substream) via its API."""
+    requests.put(
+        f"{GO2RTC_API_URL}/api/streams",
+        params={"name": info["identifier"], "src": info["url"]},
+        timeout=5,
+    )
+    sub_id = info.get("sub_identifier")
+    sub_url = info.get("sub_url")
+    if sub_id and sub_url:
+        requests.put(
+            f"{GO2RTC_API_URL}/api/streams",
+            params={"name": sub_id, "src": sub_url},
+            timeout=5,
+        )
+    elif sub_id:
+        requests.delete(
+            f"{GO2RTC_API_URL}/api/streams",
+            params={"src": sub_id},
+            timeout=5,
+        )
+
+
+UPDATE_DEVICE_CREDENTIALS_SCHEMA = vol.Schema(
+    {
+        vol.Required("host"): vol.All(str, vol.Length(min=1, max=255)),
+        vol.Optional("new_host"): vol.All(str, vol.Length(min=1, max=255)),
+        vol.Optional("port"): vol.All(vol.Coerce(int), vol.Range(min=1, max=65535)),
+        vol.Optional("username"): str,
+        # Empty/missing password keeps each channel's stored one.
+        vol.Optional("password", default=""): str,
+    }
+)
 
 
 def _ensure_map(parent: CommentedMap, key: str) -> CommentedMap:
@@ -455,9 +523,14 @@ def _add_camera_to_config(
     nvr_cfg[identifier] = CommentedMap()
 
     motion_detector = payload.get("motion_detector", "none")
+    effective_motion = (
+        "mog2"
+        if (motion_detector == "onvif" and not enable_onvif)
+        else motion_detector
+    )
     md_cam = None
-    if motion_detector in ("background_subtractor", "mog2"):
-        md_root = _ensure_map(data, motion_detector)
+    if effective_motion in ("background_subtractor", "mog2", "onvif"):
+        md_root = _ensure_map(data, effective_motion)
         md_domain = _ensure_map(md_root, "motion_detector")
         md_cams = _ensure_map(md_domain, "cameras")
         md_cam = CommentedMap()
@@ -477,7 +550,7 @@ def _add_camera_to_config(
         vis=vis,
         payload=payload,
         cam_entry=cam_entry,
-        motion_detector=motion_detector,
+        motion_detector=effective_motion,
         enable_yolo=enable_yolo,
         md_cam=md_cam,
         yolo_domain=yolo_domain,
@@ -583,6 +656,20 @@ class CamerasAPIHandler(BaseAPIHandler):
             "method": "post_cameras_endpoint",
             "requires_role": [Role.ADMIN],
             "json_body_schema": ADD_CAMERA_SCHEMA,
+        },
+        # Device routes must precede /cameras/<id>/credentials, which would
+        # otherwise capture "devices" as a camera identifier.
+        {
+            "path_pattern": r"/cameras/devices",
+            "supported_methods": ["GET"],
+            "method": "get_devices_endpoint",
+        },
+        {
+            "path_pattern": r"/cameras/devices/credentials",
+            "supported_methods": ["PUT"],
+            "method": "put_device_credentials_endpoint",
+            "requires_role": [Role.ADMIN],
+            "json_body_schema": UPDATE_DEVICE_CREDENTIALS_SCHEMA,
         },
         {
             "path_pattern": (
@@ -747,37 +834,35 @@ class CamerasAPIHandler(BaseAPIHandler):
             )
             return
 
-        go2rtc_info = result.get("go2rtc")
-        if go2rtc_info is not None:
+        await self._apply_saved_credentials([result])
+
+        await self.response_success(
+            response={
+                "identifier": result["identifier"],
+                "name": result["name"],
+                "message": f"Credentials for '{result['name']}' updated",
+            }
+        )
+
+    async def _apply_saved_credentials(self, results: list[dict[str, Any]]) -> None:
+        """Hot-replace go2rtc streams for saved cameras, then reload config once."""
+        infos = [res["go2rtc"] for res in results if res.get("go2rtc") is not None]
+        if infos:
             go2rtc = self._vis.data.get(GO2RTC_COMPONENT)
+            final_config = infos[-1]["config"]
 
             def _refresh_go2rtc() -> None:
-                # Hot-replace only this stream (and its substream); no go2rtc restart.
+                # Hot-replace only these streams (and substreams); no go2rtc restart.
                 if go2rtc is not None and hasattr(go2rtc, "_config"):
-                    go2rtc._config[GO2RTC_COMPONENT] = go2rtc_info["config"]
+                    go2rtc._config[GO2RTC_COMPONENT] = final_config
                     go2rtc._create_config()
-                requests.put(
-                    f"{GO2RTC_API_URL}/api/streams",
-                    params={
-                        "name": go2rtc_info["identifier"],
-                        "src": go2rtc_info["url"],
-                    },
-                    timeout=5,
-                )
-                sub_id = go2rtc_info.get("sub_identifier")
-                sub_url = go2rtc_info.get("sub_url")
-                if sub_id and sub_url:
-                    requests.put(
-                        f"{GO2RTC_API_URL}/api/streams",
-                        params={"name": sub_id, "src": sub_url},
-                        timeout=5,
-                    )
-                elif sub_id:
-                    requests.delete(
-                        f"{GO2RTC_API_URL}/api/streams",
-                        params={"src": sub_id},
-                        timeout=5,
-                    )
+                for info in infos:
+                    try:
+                        _push_go2rtc_stream(info)
+                    except requests.RequestException as error:
+                        LOGGER.warning(
+                            "go2rtc update failed for %s: %s", info["identifier"], error
+                        )
 
             try:
                 await self.run_in_executor(_refresh_go2rtc)
@@ -789,11 +874,64 @@ class CamerasAPIHandler(BaseAPIHandler):
         except Exception as error:  # pylint: disable=broad-except
             LOGGER.warning("Credentials saved, but config reload failed: %s", error)
 
+    async def get_devices_endpoint(self) -> None:
+        """Return cameras grouped into physical devices (NVR/DVR -> channels)."""
+        cameras = self._get_cameras() or {}
+        failed = self._get_failed_cameras() or {}
+        serialized = await self._attach_source_types(cameras)
+        serialized_failed = await self._attach_source_types(failed)
+
+        def _build() -> list[dict[str, Any]]:
+            return build_device_tree(
+                serialized,
+                serialized_failed,
+                collect_camera_hosts(self._vis, cameras),
+                load_camera_sources(self._vis),
+            )
+
+        devices = await self.run_in_executor(_build)
+        await self.response_success(response={"devices": devices})
+
+    async def put_device_credentials_endpoint(self) -> None:
+        """Apply one credential/address change to every channel of an NVR/DVR."""
+        body = dict(self.json_body)
+        host = body.pop("host").strip().lower()
+        if "new_host" in body:
+            body["host"] = body.pop("new_host")
+
+        cameras = self._get_cameras() or {}
+        hosts = await self.run_in_executor(collect_camera_hosts, self._vis, cameras)
+        identifiers = sorted(
+            cam_id for cam_id, cam_host in hosts.items() if cam_host == host
+        )
+        if not identifiers:
+            self.response_error(
+                HTTPStatus.NOT_FOUND, reason=f"No channels found for device '{host}'"
+            )
+            return
+
+        try:
+            result = await self.run_in_executor(
+                _update_device_credentials, CONFIG_PATH, identifiers, body
+            )
+        except OSError as error:
+            LOGGER.error("Failed saving device config: %s", error, exc_info=True)
+            self.response_error(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                reason="Failed writing camera configuration",
+            )
+            return
+
+        if result["updated"]:
+            await self._apply_saved_credentials(result["updated"])
+
+        updated_ids = [res["identifier"] for res in result["updated"]]
         await self.response_success(
             response={
-                "identifier": result["identifier"],
-                "name": result["name"],
-                "message": f"Credentials for '{result['name']}' updated",
+                "host": host,
+                "updated": updated_ids,
+                "missing": result["missing"],
+                "message": f"Updated {len(updated_ids)} channel(s) on {host}",
             }
         )
 
@@ -906,6 +1044,19 @@ class CamerasAPIHandler(BaseAPIHandler):
             return
 
         await self.run_in_executor(remove_camera_sources_safe, self._vis, identifiers)
+
+        # Drop any lifecycle controllers for the removed cameras so no stale
+        # state leaks after a hot-remove (missing controllers are ignored).
+        manager = getattr(self._vis, "camera_lifecycle", None)
+        if manager is not None:
+            for identifier in identifiers:
+                try:
+                    manager.remove(identifier)
+                except Exception as error:  # pylint: disable=broad-except
+                    LOGGER.debug(
+                        "Lifecycle remove for %s failed: %s", identifier, error
+                    )
+
         try:
             await self.run_in_executor(reload_config, self._vis)
         except Exception as error:  # pylint: disable=broad-except

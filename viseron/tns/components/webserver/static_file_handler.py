@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from http import HTTPStatus
 from typing import TYPE_CHECKING
 
@@ -29,6 +30,24 @@ class AccessTokenStaticFileHandler(tornado.web.StaticFileHandler, TNSRequestHand
         TNSRequestHandler.initialize(self, vis)
         self._camera_identifier = camera_identifier
         self._failed = failed
+
+    @classmethod
+    def get_content_version(cls, abspath: str) -> str:
+        """Version large recordings without hashing the whole file.
+
+        Tornado 6.6+ ``StaticFileHandler.get_content_version`` raises when the
+        file exceeds ``MAX_VERSION_CONTENT_SIZE`` (64 MiB). Hourly continuous
+        MP4s often exceed that; hashing them also blocks the IOLoop. Use a
+        mtime+size token instead so ``/files`` view/download still works.
+        """
+        try:
+            stat_result = os.stat(abspath)
+        except OSError:
+            return super().get_content_version(abspath)
+
+        if stat_result.st_size > cls.MAX_VERSION_CONTENT_SIZE:
+            return f"{int(stat_result.st_mtime)}-{stat_result.st_size}"
+        return super().get_content_version(abspath)
 
     async def prepare(self) -> None:
         """Validate access token."""

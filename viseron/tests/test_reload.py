@@ -1190,7 +1190,10 @@ class TestApplySetupPlan:
     ) -> None:
         """Test that components, domain components, and domains are set up in order."""
         vis = MagicMock()
-        new_config: dict[str, dict[str, dict]] = {"ffmpeg": {"camera": {}}}
+        new_config: dict[str, dict[str, dict]] = {
+            "ffmpeg": {"camera": {}},
+            "darknet": {},
+        }
         plan = SetupPlan(
             components={"ffmpeg", "mqtt"},
             domain_components={"darknet"},
@@ -1217,6 +1220,27 @@ class TestApplySetupPlan:
             ]
         )
         mock_unload_dependents.assert_called_once_with(vis, plan)
+        mock_setup_domains.assert_called_once_with(vis)
+
+    @patch("tns.reload._unload_dependents_of_pending_domains")
+    @patch("tns.reload.setup_domains")
+    @patch("tns.reload.setup_components")
+    def test_skips_domain_components_removed_from_config(
+        self,
+        mock_setup_components: MagicMock,
+        mock_setup_domains: MagicMock,
+        mock_unload_dependents: MagicMock,
+    ) -> None:
+        """A component removed in the same reload must not be set up again."""
+        vis = MagicMock()
+        new_config: dict[str, dict[str, dict]] = {"ffmpeg": {"camera": {}}}
+        plan = SetupPlan(components={"ffmpeg"}, domain_components={"darknet"})
+
+        _apply_setup_plan(vis, new_config, plan)
+
+        mock_setup_components.assert_called_once_with(
+            vis, new_config, reloading=True, components={"ffmpeg"}
+        )
         mock_setup_domains.assert_called_once_with(vis)
 
     @patch("tns.reload._unload_dependents_of_pending_domains")

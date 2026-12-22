@@ -14,7 +14,9 @@ import {
 } from "components/player/liveplayer/LivePlayer";
 import {
   MSE_KEEP_BUFFER_SEC,
-  MSE_LIVE_CATCHUP_TARGET_SEC,
+  MSE_LIVE_EDGE_TARGET_SEC,
+  MSE_LIVE_FORCE_JUMP_GAP_SEC,
+  MSE_LIVE_JUMP_GAP_SEC,
   MSE_MAX_BUFFER_SEC,
   MSE_TRIM_INTERVAL_MS,
   RECONNECT_MAX_DELAY_MS,
@@ -26,6 +28,7 @@ import {
 } from "components/player/liveplayer/video-rtc.js";
 import {
   computeGridConnectDelayMs,
+  resolveLiveStreamMedia,
   resolveLiveStreamMode,
 } from "lib/streamUtils";
 import * as types from "lib/types";
@@ -437,19 +440,32 @@ describe("LivePlayer fullscreen and View-First snapshot upload", () => {
   it("computes grid stagger delays, multi-cam MSE mode, and local LAN host detection", () => {
     expect(computeGridConnectDelayMs(0, 4)).toBe(0);
     expect(computeGridConnectDelayMs(3, 16)).toBe(0);
-    expect(computeGridConnectDelayMs(4, 16)).toBe(200);
-    expect(computeGridConnectDelayMs(8, 16)).toBe(400);
-    expect(computeGridConnectDelayMs(15, 16)).toBe(600);
-    expect(computeGridConnectDelayMs(60, 64)).toBe(2000);
+    expect(computeGridConnectDelayMs(4, 16)).toBe(400);
+    expect(computeGridConnectDelayMs(8, 16)).toBe(800);
+    expect(computeGridConnectDelayMs(15, 16)).toBe(1200);
+    expect(computeGridConnectDelayMs(60, 64)).toBe(4000);
 
-    expect(resolveLiveStreamMode({ totalTiles: 4, isFullscreen: false })).toBe(
-      "webrtc,mse,hls,mjpeg",
-    );
-    expect(resolveLiveStreamMode({ totalTiles: 16, isFullscreen: false })).toBe(
-      "mse,hls,mjpeg",
-    );
+    // WebRTC-first at every grid size; MSE is the in-socket fallback.
+    for (const totalTiles of [0, 1, 4, 16, 64]) {
+      expect(resolveLiveStreamMode({ totalTiles, isFullscreen: false })).toBe(
+        "webrtc,mse,hls",
+      );
+    }
+    expect(
+      resolveLiveStreamMode({
+        totalTiles: 16,
+        isFullscreen: false,
+        slotIndex: 8,
+      }),
+    ).toBe("webrtc,mse,hls");
     expect(resolveLiveStreamMode({ totalTiles: 16, isFullscreen: true })).toBe(
-      "webrtc,mse,hls,mjpeg",
+      "webrtc,mse,hls",
+    );
+    // Muted grid tiles skip audio; single view / fullscreen keep it.
+    expect(resolveLiveStreamMedia({ totalTiles: 16 })).toBe("video");
+    expect(resolveLiveStreamMedia({ totalTiles: 4 })).toBe("video,audio");
+    expect(resolveLiveStreamMedia({ totalTiles: 16, isFullscreen: true })).toBe(
+      "video,audio",
     );
 
     expect(isLocalOrPrivateHost("localhost")).toBe(true);
@@ -497,41 +513,53 @@ describe("LivePlayer fullscreen and View-First snapshot upload", () => {
     expect(screen.queryByText("Connection failed")).toBeNull();
   });
 
-  it("keeps live MSE playback rate steady with hysteresis instead of 0.1x/4x oscillations", () => {
-    // Small live jitter stays strictly 1.0x (never slows to 0.1x)
-    expect(computeLiveMsePlaybackAction(10.0, 5.0, 10.05, false)).toEqual({
-      jumpToTime: null,
-      targetPlaybackRate: 1.0,
-      lagSec: expect.any(Number),
-    });
-    expect(
-      computeLiveMsePlaybackAction(10.0, 5.0, 10.9, false).targetPlaybackRate,
-    ).toBe(1.0);
+  it("only ever skips to the live edge and never changes playback speed", () => {
+    expect(MSE_LIVE_EDGE_TARGET_SEC).toBeLessThan(MSE_LIVE_FORCE_JUMP_GAP_SEC);
+    expect(MSE_LIVE_FORCE_JUMP_GAP_SEC).toBeLessThan(MSE_LIVE_JUMP_GAP_SEC);
 
-    // Gentle catch-up speeds rather than 2x-5x spikes
-    expect(computeLiveMsePlaybackAction(10.0, 5.0, 11.5, false)).toEqual({
-      jumpToTime: null,
-      targetPlaybackRate: 1.06,
-      lagSec: 1.5,
-    });
-    expect(computeLiveMsePlaybackAction(10.0, 5.0, 12.5, false)).toEqual({
-      jumpToTime: null,
-      targetPlaybackRate: 1.2,
-      lagSec: 2.5,
-    });
+    // Within the gap: leave playback alone (no slow-down, no speed-up).
+    for (const end of [10.05, 10.5, 10.0 + MSE_LIVE_JUMP_GAP_SEC]) {
+      const action = computeLiveMsePlaybackAction(10.0, 5.0, end, false);
+      expect(action.jumpToTime).toBeNull();
+      expect(action).not.toHaveProperty("targetPlaybackRate");
+    }
 
-    // Large drift (>4s) jumps cleanly to live edge and resets rate to 1.0x
-    const jump = computeLiveMsePlaybackAction(10.0, 5.0, 16.0, false);
-    expect(jump.jumpToTime).toBeCloseTo(16.0 - MSE_LIVE_CATCHUP_TARGET_SEC, 5);
-    expect(jump.targetPlaybackRate).toBe(1.0);
+    // Any lag past the gap skips to just behind the newest frame.
+    for (const end of [11.5, 12.5, 16.0]) {
+      const action = computeLiveMsePlaybackAction(10.0, 5.0, end, false);
+      expect(action.jumpToTime).toBeCloseTo(end - MSE_LIVE_EDGE_TARGET_SEC, 5);
+      expect(action.lagSec).toBeCloseTo(end - 10.0, 5);
+      expect(action).not.toHaveProperty("targetPlaybackRate");
+    }
 
-    // Playhead behind buffered start jumps forward cleanly
+    // Playhead before the buffered start skips forward.
     const behindStart = computeLiveMsePlaybackAction(2.0, 8.0, 12.0, false);
     expect(behindStart.jumpToTime).toBeCloseTo(
-      12.0 - MSE_LIVE_CATCHUP_TARGET_SEC,
+      12.0 - MSE_LIVE_EDGE_TARGET_SEC,
       5,
     );
-    expect(behindStart.targetPlaybackRate).toBe(1.0);
+
+    // The skip target never lands before the buffer on a short buffer.
+    const shortBuffer = computeLiveMsePlaybackAction(1.0, 9.9, 10.1, false);
+    expect(shortBuffer.jumpToTime).toBeCloseTo(9.9, 5);
+
+    // Explicit skips (tab return / stall) use the smaller force gap.
+    expect(
+      computeLiveMsePlaybackAction(10.0, 5.0, 10.9, false).jumpToTime,
+    ).toBeNull();
+    expect(
+      computeLiveMsePlaybackAction(
+        10.0,
+        5.0,
+        10.9,
+        false,
+        MSE_LIVE_FORCE_JUMP_GAP_SEC,
+      ).jumpToTime,
+    ).toBeCloseTo(10.9 - MSE_LIVE_EDGE_TARGET_SEC, 5);
+
+    // Paused or empty buffers are left alone.
+    expect(computeLiveMsePlaybackAction(10, 5, 16, true).jumpToTime).toBeNull();
+    expect(computeLiveMsePlaybackAction(10, 5, 5, false).jumpToTime).toBeNull();
   });
 
   it("throttles MSE buffer trimming and preserves playhead safety margin", () => {
@@ -576,6 +604,13 @@ describe("LivePlayer fullscreen and View-First snapshot upload", () => {
       removeStart: 0,
       removeEnd: 5.0,
       seekRangeStart: 5.0,
+    });
+
+    // Force trim may proceed even when playhead lag blocked normal trim
+    expect(computeMseTrimRange(0, 20.0, 0.5, 0, now, true)).toEqual({
+      removeStart: 0,
+      removeEnd: 19.0,
+      seekRangeStart: 0.3,
     });
   });
 

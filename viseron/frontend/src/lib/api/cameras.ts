@@ -207,7 +207,7 @@ export interface AddCameraPayload {
   password?: string;
   substream_path?: string;
   enable_go2rtc: boolean;
-  motion_detector: "background_subtractor" | "mog2" | "none";
+  motion_detector: "onvif" | "mog2" | "background_subtractor" | "none";
   enable_yolo: boolean;
   trigger_motion_recording?: boolean;
   continuous_recording?: boolean;
@@ -371,6 +371,95 @@ interface RemoveCamerasResponse {
   removed: string[];
   requested: string[];
 }
+
+export type DeviceChannelStatus = "online" | "idle" | "offline" | "failed";
+export type DeviceStatus = "online" | "degraded" | "offline";
+
+export interface CameraDeviceChannel {
+  identifier: string;
+  name: string;
+  status: DeviceChannelStatus;
+}
+
+export interface CameraDevice {
+  id: string;
+  role: "nvr" | "standalone";
+  host: string;
+  name: string;
+  status: DeviceStatus;
+  channels: CameraDeviceChannel[];
+  counts: Record<"total" | DeviceChannelStatus, number>;
+}
+
+export const useCameraDevices = (enabled = true) => {
+  useInvalidateQueryOnEvent([
+    { event: "domain/registered/camera", queryKey: ["cameras", "devices"] },
+    {
+      event: "domain/setup/failed/camera/*",
+      queryKey: ["cameras", "devices"],
+    },
+    {
+      event: "domain/setup/loaded/camera/*",
+      queryKey: ["cameras", "devices"],
+    },
+  ]);
+  return useQuery<CameraDevice[], types.APIErrorResponse>({
+    queryKey: ["cameras", "devices"],
+    queryFn: async () => {
+      const response = await viseronAPI.get<{ devices: CameraDevice[] }>(
+        "/cameras/devices",
+      );
+      return response.data.devices;
+    },
+    enabled,
+  });
+};
+
+export interface UpdateDeviceCredentialsPayload {
+  host: string;
+  new_host?: string;
+  port?: number;
+  username?: string;
+  password?: string;
+}
+
+export interface UpdateDeviceCredentialsResponse {
+  host: string;
+  updated: string[];
+  missing: string[];
+  message: string;
+}
+
+export const useUpdateDeviceCredentials = () => {
+  const toast = useToast();
+  return useMutation<
+    UpdateDeviceCredentialsResponse,
+    types.APIErrorResponse,
+    UpdateDeviceCredentialsPayload
+  >({
+    mutationFn: async (body) => {
+      const response = await viseronAPI.put<UpdateDeviceCredentialsResponse>(
+        "/cameras/devices/credentials",
+        body,
+      );
+      return response.data;
+    },
+    onSuccess: async (data) => {
+      toast.success(data.message || "Device updated");
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["cameras"] }),
+        queryClient.invalidateQueries({ queryKey: ["config"] }),
+      ]);
+    },
+    onError: (error) => {
+      toast.error(
+        error.response && error.response.data.error
+          ? `Failed to update device: ${error.response.data.error}`
+          : `Failed to update device: ${error.message}`,
+      );
+    },
+  });
+};
 
 export const useRemoveCameras = () => {
   const toast = useToast();

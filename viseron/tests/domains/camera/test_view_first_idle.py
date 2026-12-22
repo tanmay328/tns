@@ -400,7 +400,10 @@ def test_atomic_cache_latest_snapshot_writes_and_persists_across_idle(
     with patch("tns.domains.camera.os.replace", side_effect=_spy_replace):
         written_path = camera.cache_latest_snapshot(jpeg_bytes)
 
-    expected_path = os.path.join(snap_obj_dir, LATEST_SNAPSHOT_FILENAME)
+    # Clean idle/Home cache lives under temp segments — never YOLO object_detector.
+    expected_path = os.path.join(
+        camera.temp_segments_folder, LATEST_SNAPSHOT_FILENAME
+    )
     assert written_path == expected_path
     assert os.path.isfile(expected_path)
     with open(expected_path, "rb") as cached_file:
@@ -413,13 +416,10 @@ def test_atomic_cache_latest_snapshot_writes_and_persists_across_idle(
     assert camera.still_image_width == 320
     assert camera.still_image_height == 180
 
-    # Fallback to temp_segments_folder when snapshots folders are unavailable.
-    camera.snapshots_object_folder = ""  # type: ignore[misc]
-    assert camera.get_cached_snapshot_path() == os.path.join(
-        camera.temp_segments_folder, LATEST_SNAPSHOT_FILENAME
-    )
+    # Object-detector folder must not be selected for the clean cache path.
+    assert camera.get_cached_snapshot_path() == expected_path
+    assert snap_obj_dir not in (camera.get_cached_snapshot_path() or "")
 
     # New instance sees cached snapshot on disk and immediately marks available.
-    camera.snapshots_object_folder = snap_obj_dir
     camera_restarted = Camera(vis, cfg, "idle_cam", attempt=1)
     assert camera_restarted.still_image_available is True

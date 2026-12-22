@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import os
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
@@ -118,7 +119,7 @@ def test_fragmenter_follows_camera_lifecycle(
     It starts before the stream so segments are picked up right away, and stops
     after the stream so no new segments are written without a fragmenter.
     """
-    stub = MagicMock()
+    stub = MagicMock(_recording_writers_paused=False)
 
     method(stub)
 
@@ -179,7 +180,9 @@ class TestBuildSnapshotFrame:
         with patch("tns.domains.camera.draw_objects") as mock_draw_objects:
             result = _build_snapshot_frame(frame, detected_object=detected_object)
 
-        mock_draw_objects.assert_called_once_with(frame, [detected_object])
+        mock_draw_objects.assert_called_once_with(
+            frame, [detected_object], show_filter=False
+        )
         assert result is frame
 
     def test_bbox_is_annotated_with_absolute_coords(self) -> None:
@@ -203,6 +206,47 @@ class TestBuildSnapshotFrame:
         assert result.shape == (300, 300, 3)
 
 
+class TestGrabMainstreamStill:
+    """Tests for AbstractCamera.grab_mainstream_still HD snapshot source."""
+
+    def test_prefers_segment_frame_over_go2rtc(self) -> None:
+        """Newest mainstream segment is used before go2rtc JPEG."""
+        hd = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        stub = SimpleNamespace(
+            identifier="cam_1",
+            _logger=MagicMock(),
+            _newest_mainstream_segment_path=lambda: "/segments/cam_1/chunk.mp4",
+            _ffmpeg_still_from_source=MagicMock(return_value=hd),
+            _still_from_go2rtc_jpeg=MagicMock(return_value=None),
+            _still_from_go2rtc_restream=MagicMock(return_value=None),
+        )
+
+        result = AbstractCamera.grab_mainstream_still(stub)  # type: ignore[arg-type]
+
+        assert result is hd
+        stub._ffmpeg_still_from_source.assert_called_once_with(
+            "/segments/cam_1/chunk.mp4", from_file=True
+        )
+        stub._still_from_go2rtc_jpeg.assert_not_called()
+
+    def test_falls_back_to_go2rtc_when_no_segment(self) -> None:
+        """go2rtc JPEG is used when no segment file is available."""
+        hd = np.zeros((720, 1280, 3), dtype=np.uint8)
+        stub = SimpleNamespace(
+            identifier="cam_1",
+            _logger=MagicMock(),
+            _newest_mainstream_segment_path=lambda: None,
+            _ffmpeg_still_from_source=MagicMock(return_value=None),
+            _still_from_go2rtc_jpeg=MagicMock(return_value=hd),
+            _still_from_go2rtc_restream=MagicMock(return_value=None),
+        )
+
+        result = AbstractCamera.grab_mainstream_still(stub)  # type: ignore[arg-type]
+
+        assert result is hd
+        stub._still_from_go2rtc_jpeg.assert_called_once()
+
+
 class TestWriteSnapshot:
     """Tests for AbstractCamera.write_snapshot."""
 
@@ -211,17 +255,17 @@ class TestWriteSnapshot:
         [
             pytest.param(
                 {"filename": "snapshot.jpg"},
-                f"{SNAPSHOTS_FOLDER}/snapshot.jpg",
+                os.path.join(SNAPSHOTS_FOLDER, "snapshot.jpg"),
                 id="fixed_filename",
             ),
             pytest.param(
                 {"subfolder": "alice", "filename": "snapshot.jpg"},
-                f"{SNAPSHOTS_FOLDER}/alice/snapshot.jpg",
+                os.path.join(SNAPSHOTS_FOLDER, "alice", "snapshot.jpg"),
                 id="subfolder",
             ),
             pytest.param(
                 {"filename": "latest_snapshot.jpg"},
-                f"{SNAPSHOTS_FOLDER}/latest_snapshot.jpg",
+                os.path.join(SNAPSHOTS_FOLDER, "latest_snapshot.jpg"),
                 id="latest_snapshot_stays_in_domain_root",
             ),
         ],
@@ -244,7 +288,7 @@ class TestWriteSnapshot:
         first, _ = _write_snapshot(frame)
         second, _ = _write_snapshot(frame)
 
-        assert first.startswith(f"{SNAPSHOTS_FOLDER}/")
+        assert first.startswith(os.path.join(SNAPSHOTS_FOLDER, ""))
         assert first.endswith(".jpg")
         assert first != second
 
@@ -464,3 +508,24 @@ class TestConnectedSince:
 
         payload = AbstractCamera.as_dict(stub)
         assert payload["connected_since"] == NOW.timestamp()
+
+    def test_stop_camera_stops_recording_before_stream_and_fragmenter(self) -> None:
+        """stop_camera() stops active recordings before FFmpeg and fragmenter."""
+        camera = _ConnectionStub()
+        camera.is_recording = True
+        order: list[str] = []
+
+        def _stop_recorder() -> None:
+            order.append("stop_recorder")
+            camera.is_recording = False
+
+        def _stop_stream() -> None:
+            order.append("_stop_camera")
+
+        camera.stop_recorder = _stop_recorder  # type: ignore[method-assign]
+        camera._stop_camera = _stop_stream  # type: ignore[method-assign]
+        camera.fragmenter.stop.side_effect = lambda: order.append("fragmenter_stop")
+
+        camera.stop_camera()
+
+        assert order == ["stop_recorder", "_stop_camera", "fragmenter_stop"]

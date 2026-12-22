@@ -49,18 +49,31 @@ import TextField from "@mui/material/TextField";
 import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
 import { alpha, useTheme } from "@mui/material/styles";
-import { ReactNode, useContext, useMemo, useState } from "react";
+import {
+  ReactNode,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Link } from "react-router-dom";
 
 import { ErrorMessage } from "components/error/ErrorMessage";
 import { Loading } from "components/loading/Loading";
+import AnalyticsConfigCard from "components/recording/AnalyticsConfigCard";
+import ComputeAcceleratorsPanel from "components/recording/ComputeAcceleratorsPanel";
 import { DirectoryPickerDialog } from "components/recording/DirectoryPickerDialog";
 import { RecordingScheduleSection } from "components/recording/RecordingScheduleSection";
 import { ViseronContext } from "context/ViseronContext";
 import { useTitle } from "hooks/UseTitle";
-import { useToast } from "hooks/UseToast";
+import { toastIds, useToast } from "hooks/UseToast";
+import { useSystemHealth } from "lib/api/health";
 import {
+  AnalyticsConfig,
   CameraRecordingConfig,
+  DEFAULT_ANALYTICS_CONFIG,
+  DetectionSource,
   MotionDetectorConfig,
   MotionDetectorEngine,
   PlaybackSettings,
@@ -76,11 +89,16 @@ import {
   StorageRetentionConfig,
   YoloConfig,
   YoloLabelConfig,
+  YoloWarmupStatus,
+  applyDetectionSource,
+  deriveDetectionSource,
   useBrowseNativeDirectory,
   useRecordingSettings,
+  useTriggerYoloWarmup,
   useUpdateCameraRecording,
   useUpdatePlaybackSettings,
   useUpdateRecordingSettings,
+  useYoloWarmupStatus,
 } from "lib/api/recording";
 import { commandErrorMessage, restartTns } from "lib/commands";
 
@@ -170,8 +188,18 @@ const MOTION_ENGINE_OPTIONS: Array<{
   value: MotionDetectorEngine;
   label: string;
 }> = [
-  { value: "background_subtractor", label: "Background Subtractor" },
-  { value: "mog2", label: "MOG2" },
+  {
+    value: "onvif",
+    label: "ONVIF Camera / NVR Hardware Events (Ultra-Low CPU)",
+  },
+  {
+    value: "mog2",
+    label: "MOG2 (Local Hardware-Accelerated Video Analysis)",
+  },
+  {
+    value: "background_subtractor",
+    label: "Background Subtractor (Local Video Analysis)",
+  },
   { value: "none", label: "None (Disabled)" },
 ];
 
@@ -186,29 +214,30 @@ const PLAYBACK_SPEED_OPTIONS: Array<{ value: PlaybackSpeed; label: string }> = [
 const FALLBACK_RECORDING_FORMATS: RecordingFormatOption[] = [
   {
     id: "copy",
-    label: "Original / Camera Native (Copy)",
+    label: "Stream Copy (Original)",
     description:
-      "Save the camera stream directly with zero re-encoding CPU overhead.",
+      "Recommended: remux the main (HD) camera stream with zero re-encoding. Does not change resolution. Live multi-grid stays on the SD substream.",
     codec: null,
   },
   {
     id: "mp4",
     label: "MP4 (H.264)",
     description:
-      "Re-encode recordings to H.264 MP4 for maximum browser compatibility.",
+      "Re-encode the main stream to H.264 MP4 for browser compatibility. Same resolution as the main stream; higher CPU than Stream Copy.",
     codec: "libx264",
   },
   {
     id: "h265",
     label: "H.265 (HEVC)",
-    description: "Re-encode recordings to H.265/HEVC for smaller file sizes.",
+    description:
+      "Re-encode the main stream to H.265/HEVC for smaller files. Same resolution as the main stream; higher CPU than Stream Copy.",
     codec: "libx265",
   },
   {
     id: "h265_plus",
-    label: "H.265+ (High-Compression HEVC)",
+    label: "H.265+ (High Compression)",
     description:
-      "Long-GOP H.265/HEVC compression tuned for maximum storage savings.",
+      "Long-GOP H.265 re-encode of the main stream for maximum storage savings. Same resolution as the main stream; highest CPU cost.",
     codec: "libx265",
   },
 ];
@@ -217,7 +246,25 @@ interface ProfileDraft {
   recorder: RecorderSettingsConfig;
   motion_detector: MotionDetectorConfig;
   yolo: YoloConfig;
+  analytics: AnalyticsConfig;
   schedule: RecordingScheduleConfig;
+}
+
+function cloneAnalytics(analytics?: AnalyticsConfig | null): AnalyticsConfig {
+  const src = analytics ?? DEFAULT_ANALYTICS_CONFIG;
+  const direction =
+    src.trespass.direction === "in" || src.trespass.direction === "out"
+      ? src.trespass.direction
+      : "both";
+  return {
+    trespass: {
+      ...src.trespass,
+      direction,
+      line: (src.trespass.line || []).map((pt) => ({ ...pt })),
+    },
+    people_counter: { ...src.people_counter },
+    lpr: { ...src.lpr },
+  };
 }
 
 const yoloLabelKeyMap = new WeakMap<YoloLabelConfig, string>();
@@ -251,6 +298,7 @@ function cloneProfileFromSettings(
       ...settings.yolo,
       labels: settings.yolo.labels.map((lbl) => ({ ...lbl })),
     },
+    analytics: cloneAnalytics(settings.analytics),
     schedule: {
       ...settings.schedule,
       events: settings.schedule.events.map((ev) => ({ ...ev })),
@@ -274,6 +322,7 @@ function cloneProfileFromCamera(camera: CameraRecordingConfig): ProfileDraft {
       ...camera.yolo,
       labels: camera.yolo.labels.map((lbl) => ({ ...lbl })),
     },
+    analytics: cloneAnalytics(camera.analytics),
     schedule: {
       ...camera.schedule,
       events: camera.schedule.events.map((ev) => ({ ...ev })),
@@ -359,16 +408,19 @@ function applyPresetToProfile(
       trigger_event_recording: preset.motion_trigger,
       engine: preset.motion_trigger
         ? current.motion_detector.engine === "none"
-          ? "background_subtractor"
+          ? "onvif"
           : current.motion_detector.engine
         : "none",
     },
     yolo: {
       ...current.yolo,
       enabled: preset.yolo_enabled,
-      scan_on_motion_only: preset.motion_trigger
-        ? current.yolo.scan_on_motion_only
-        : false,
+      scan_on_motion_only:
+        preset.id === "motion_ai_hybrid"
+          ? true
+          : preset.motion_trigger
+            ? current.yolo.scan_on_motion_only
+            : false,
       labels: nextLabels,
     },
   };
@@ -701,10 +753,46 @@ function YoloLabelsEditor({
 interface MotionDetectorCardProps {
   motion: MotionDetectorConfig;
   onChange: (next: MotionDetectorConfig) => void;
+  edgeAvailable?: boolean;
+  scope?: "global" | "camera";
 }
 
-function MotionDetectorCard({ motion, onChange }: MotionDetectorCardProps) {
+const DETECTION_SOURCE_OPTIONS: Array<{
+  value: DetectionSource;
+  label: string;
+  edge: boolean;
+}> = [
+  {
+    value: "camera_first",
+    label: "Camera first, TNS fallback (Recommended)",
+    edge: true,
+  },
+  { value: "camera_only", label: "Camera only", edge: true },
+  { value: "tns", label: "TNS only (analyse video on this PC)", edge: false },
+];
+
+function detectionSourceHelp(
+  scope: "global" | "camera",
+  edgeAvailable: boolean,
+): string {
+  if (scope === "camera" && !edgeAvailable) {
+    return "This camera has no ONVIF events configured, so TNS analyses its video. Enable ONVIF for this camera to use its own motion detection.";
+  }
+  if (scope === "global") {
+    return "Applies to cameras that use the default. Cameras without ONVIF events automatically use TNS.";
+  }
+  return "Camera-side detection uses almost no PC CPU. TNS steps in automatically if the camera stops sending events.";
+}
+
+function MotionDetectorCard({
+  motion,
+  onChange,
+  edgeAvailable = true,
+  scope = "global",
+}: MotionDetectorCardProps) {
   const isDisabled = motion.engine === "none";
+  const source = deriveDetectionSource(motion);
+  const cameraLocked = scope === "camera" && !edgeAvailable;
 
   return (
     <Card variant="outlined" sx={{ borderRadius: 2, height: "100%" }}>
@@ -729,11 +817,41 @@ function MotionDetectorCard({ motion, onChange }: MotionDetectorCardProps) {
             />
           </Stack>
 
+          {!isDisabled ? (
+            <TextField
+              select
+              fullWidth
+              size="small"
+              label="Detection Source"
+              data-testid="detection-source-select"
+              value={cameraLocked ? "tns" : (source ?? "camera_first")}
+              helperText={detectionSourceHelp(scope, edgeAvailable)}
+              onChange={(event) =>
+                onChange(
+                  applyDetectionSource(
+                    motion,
+                    event.target.value as DetectionSource,
+                  ),
+                )
+              }
+            >
+              {DETECTION_SOURCE_OPTIONS.map((opt) => (
+                <MenuItem
+                  key={opt.value}
+                  value={opt.value}
+                  disabled={cameraLocked && opt.edge}
+                >
+                  {opt.label}
+                </MenuItem>
+              ))}
+            </TextField>
+          ) : null}
+
           <TextField
             select
             fullWidth
             size="small"
-            label="Motion Engine"
+            label="Motion Engine (advanced)"
             value={motion.engine}
             onChange={(event) => {
               const nextEngine = event.target.value as MotionDetectorEngine;
@@ -995,6 +1113,17 @@ function RecorderTimingCard({ recorder, onChange }: RecorderTimingCardProps) {
             }
             label="Create Concatenated Event MP4 Clip"
           />
+          <Typography
+            variant="caption"
+            color="text.secondary"
+            sx={{ pl: 6, mt: -1 }}
+          >
+            When on, each motion/AI event also writes a playable MP4 under{" "}
+            <code>event_clips/&#123;camera&#125;/&#123;date&#125;/</code>{" "}
+            (stream-copy from continuous segments). Continuous 24/7 video still
+            lives in <code>segments/</code>. Keep this on for on-disk event
+            files that match the UI.
+          </Typography>
 
           <FormControlLabel
             control={
@@ -1030,18 +1159,12 @@ function YoloConfigCard({
   onChange,
 }: YoloConfigCardProps) {
   const [customModelOpen, setCustomModelOpen] = useState(false);
-  const [customDeviceOpen, setCustomDeviceOpen] = useState(false);
 
   const isPresetModel = YOLO_MODEL_PRESETS.includes(yolo.model_path);
   const showCustomModelInput = customModelOpen || !isPresetModel;
   const modelSelectValue = showCustomModelInput
     ? "__custom__"
     : yolo.model_path;
-
-  const deviceVal = yolo.device ?? "";
-  const isPresetDevice = deviceVal === "" || deviceVal === "cuda:0";
-  const showCustomDeviceInput = customDeviceOpen || !isPresetDevice;
-  const deviceSelectValue = showCustomDeviceInput ? "__custom__" : deviceVal;
 
   return (
     <Card variant="outlined" sx={{ borderRadius: 2 }}>
@@ -1053,7 +1176,13 @@ function YoloConfigCard({
             alignItems={{ xs: "flex-start", sm: "center" }}
             spacing={1}
           >
-            <Stack direction="row" spacing={1} alignItems="center">
+            <Stack
+              direction="row"
+              spacing={1}
+              alignItems="center"
+              flexWrap="wrap"
+              useFlexGap
+            >
               <MachineLearning size={20} />
               <Typography variant="h6" sx={{ fontWeight: 700 }}>
                 AI Object Detection (YOLO)
@@ -1124,48 +1253,12 @@ function YoloConfigCard({
                   </Grid>
                 )}
 
-                <Grid size={{ xs: 12, sm: 6, md: 3 }}>
-                  <TextField
-                    select
-                    fullWidth
-                    size="small"
-                    label="Inference Device"
-                    disabled={!yolo.enabled}
-                    value={deviceSelectValue}
-                    onChange={(event) => {
-                      const val = event.target.value;
-                      if (val === "__custom__") {
-                        setCustomDeviceOpen(true);
-                      } else {
-                        setCustomDeviceOpen(false);
-                        onChange({ ...yolo, device: val || null });
-                      }
-                    }}
-                  >
-                    <MenuItem value="">Auto / CPU</MenuItem>
-                    <MenuItem value="cuda:0">NVIDIA GPU (cuda:0)</MenuItem>
-                    <MenuItem value="__custom__">Custom Device...</MenuItem>
-                  </TextField>
+                <Grid size={{ xs: 12 }}>
+                  <Typography variant="caption" color="text.secondary">
+                    Inference device is configured under the{" "}
+                    <strong>Compute &amp; Accelerators</strong> tab.
+                  </Typography>
                 </Grid>
-
-                {showCustomDeviceInput && (
-                  <Grid size={{ xs: 12, sm: 6, md: 3 }}>
-                    <TextField
-                      fullWidth
-                      size="small"
-                      label="Custom Device"
-                      placeholder="cuda:1 or mps"
-                      disabled={!yolo.enabled}
-                      value={yolo.device ?? ""}
-                      onChange={(event) =>
-                        onChange({
-                          ...yolo,
-                          device: event.target.value.trim() || null,
-                        })
-                      }
-                    />
-                  </Grid>
-                )}
               </>
             )}
 
@@ -1246,13 +1339,18 @@ export default function RecordingSettings() {
   const viseron = useContext(ViseronContext);
 
   const settingsQuery = useRecordingSettings();
+  const yoloWarmupStatusQuery = useYoloWarmupStatus(
+    Boolean(settingsQuery.data),
+  );
+  const triggerYoloWarmup = useTriggerYoloWarmup();
+  const healthQuery = useSystemHealth(false);
   const updateRecordingSettings = useUpdateRecordingSettings();
   const updatePlaybackSettings = useUpdatePlaybackSettings();
   const browseNativeDirectory = useBrowseNativeDirectory();
 
   const [activeTab, setActiveTab] = useState(0);
   const [selectedCameraId, setSelectedCameraId] = useState("");
-  const [applyToAllCameras, setApplyToAllCameras] = useState(true);
+  const [applyToAllCameras, setApplyToAllCameras] = useState(false);
   const [restartRequired, setRestartRequired] = useState(false);
   const [restartPending, setRestartPending] = useState(false);
 
@@ -1274,6 +1372,65 @@ export default function RecordingSettings() {
   const [pickerOpen, setPickerOpen] = useState(false);
 
   const settings = settingsQuery.data;
+  const yoloWarmupStatus = yoloWarmupStatusQuery.data ?? settings?.yolo_status;
+  const prevYoloWarmupStatusRef = useRef<YoloWarmupStatus["status"] | null>(
+    null,
+  );
+
+  useEffect(() => {
+    const nextStatus = yoloWarmupStatus?.status;
+    if (!nextStatus) return;
+    const prevStatus = prevYoloWarmupStatusRef.current;
+    prevYoloWarmupStatusRef.current = nextStatus;
+
+    if (nextStatus === "warming_up" && prevStatus !== "warming_up") {
+      toast.info("Warming up YOLO model...", {
+        toastId: toastIds.yoloWarmup,
+        autoClose: false,
+      });
+    } else if (prevStatus === "warming_up" && nextStatus === "ready") {
+      toast.dismiss(toastIds.yoloWarmup);
+      toast.success("YOLO model ready.", {
+        toastId: `${toastIds.yoloWarmup}-ready`,
+        autoClose: 4000,
+      });
+    } else if (prevStatus === "warming_up" && nextStatus === "failed") {
+      toast.dismiss(toastIds.yoloWarmup);
+      toast.error(
+        yoloWarmupStatus.error
+          ? `YOLO warmup failed: ${yoloWarmupStatus.error}`
+          : "YOLO warmup failed.",
+        {
+          toastId: `${toastIds.yoloWarmup}-failed`,
+          autoClose: 6000,
+        },
+      );
+    }
+  }, [toast, yoloWarmupStatus?.error, yoloWarmupStatus?.status]);
+
+  const triggerWarmupIfNeeded = (
+    prevEnabled: boolean,
+    nextYolo: YoloConfig,
+    prevModelPath?: string,
+  ) => {
+    const turnedOn = !prevEnabled && nextYolo.enabled;
+    const modelChangedWhileOn =
+      prevEnabled &&
+      nextYolo.enabled &&
+      typeof prevModelPath === "string" &&
+      nextYolo.model_path.trim() !== "" &&
+      nextYolo.model_path.trim() !== prevModelPath.trim();
+    if (!turnedOn && !modelChangedWhileOn) return;
+    prevYoloWarmupStatusRef.current = "warming_up";
+    toast.info("Warming up YOLO model...", {
+      toastId: toastIds.yoloWarmup,
+      autoClose: false,
+    });
+    triggerYoloWarmup.mutate({
+      model_path: nextYolo.model_path || settings?.yolo.model_path || null,
+      device: nextYolo.device ?? settings?.yolo.device ?? null,
+    });
+  };
   const modes = useMemo(
     () =>
       settings?.modes && settings.modes.length > 0
@@ -1345,6 +1502,26 @@ export default function RecordingSettings() {
   const liveCameraMode = activeCameraProfile
     ? inferProfileMode(activeCameraProfile, modes)
     : null;
+  const health = healthQuery.data;
+  const isNonCudaHost =
+    health !== undefined && !health.hardware?.cuda_available;
+  const isGlobalNonstopAi =
+    liveGlobalMode.id === "ai_yolo" ||
+    liveGlobalMode.id === "continuous_ai" ||
+    (activeProfile.yolo.enabled && !activeProfile.yolo.scan_on_motion_only);
+  const showGlobalCpuYoloGuardrail =
+    isNonCudaHost && cameraList.length > 4 && isGlobalNonstopAi;
+  const isCameraNonstopAi = activeCameraProfile
+    ? liveCameraMode?.id === "ai_yolo" ||
+      liveCameraMode?.id === "continuous_ai" ||
+      (activeCameraProfile.yolo.enabled &&
+        !activeCameraProfile.yolo.scan_on_motion_only)
+    : false;
+  const showCameraCpuYoloGuardrail =
+    isNonCudaHost && cameraList.length > 4 && isCameraNonstopAi;
+  const motionAiHybridPreset = modes.find(
+    (preset) => preset.id === "motion_ai_hybrid",
+  );
 
   const handleRestartNow = async () => {
     if (!viseron.connection) {
@@ -1377,6 +1554,7 @@ export default function RecordingSettings() {
         recorder: activeProfile.recorder,
         motion_detector: activeProfile.motion_detector,
         yolo: activeProfile.yolo,
+        analytics: activeProfile.analytics,
         schedule: activeProfile.schedule,
         apply_to_all_cameras: applyToAllCameras,
       });
@@ -1437,7 +1615,9 @@ export default function RecordingSettings() {
     }
     try {
       const response = await updateRecordingSettings.mutateAsync({
-        recording_format: activeRecordingFormat,
+        ...(recordingFormatDraft !== null
+          ? { recording_format: activeRecordingFormat }
+          : {}),
         storage: {
           recorder_path: trimmedRecorderPath,
           snapshots_path: trimmedRecorderPath,
@@ -1476,6 +1656,7 @@ export default function RecordingSettings() {
           scan_on_motion_only: activeCameraProfile.yolo.scan_on_motion_only,
           labels: activeCameraProfile.yolo.labels,
         },
+        analytics: activeCameraProfile.analytics,
         schedule: activeCameraProfile.schedule,
       });
       setCameraDrafts((prev) => {
@@ -1501,6 +1682,23 @@ export default function RecordingSettings() {
       });
     } catch {
       // Error toast handled by useUpdateCameraRecording
+    }
+  };
+
+  const handleSaveComputeSettings = async (
+    payload: import("lib/api/recording").UpdateComputePayload,
+  ) => {
+    try {
+      const response = await updateRecordingSettings.mutateAsync({
+        compute: payload,
+      });
+      toast.success(
+        response.restart_required
+          ? "Compute settings saved. Restart may be required for some AI components."
+          : "Compute settings saved.",
+      );
+    } catch {
+      // Error toast handled by useUpdateRecordingSettings
     }
   };
 
@@ -1676,6 +1874,13 @@ export default function RecordingSettings() {
                 : "Playback Window Settings"
             }
           />
+          <Tab
+            id="recording-tab-4"
+            aria-controls="recording-tabpanel-4"
+            icon={<MachineLearning size={18} />}
+            iconPosition="start"
+            label="Compute & Accelerators"
+          />
         </Tabs>
       </Box>
 
@@ -1745,11 +1950,17 @@ export default function RecordingSettings() {
                         }}
                       >
                         <CardActionArea
-                          onClick={() =>
-                            setProfileDraft(
-                              applyPresetToProfile(activeProfile, preset),
-                            )
-                          }
+                          onClick={() => {
+                            const nextProfile = applyPresetToProfile(
+                              activeProfile,
+                              preset,
+                            );
+                            triggerWarmupIfNeeded(
+                              activeProfile.yolo.enabled,
+                              nextProfile.yolo,
+                            );
+                            setProfileDraft(nextProfile);
+                          }}
                           sx={{
                             height: "100%",
                             display: "flex",
@@ -1842,6 +2053,43 @@ export default function RecordingSettings() {
               </Grid>
             </Box>
 
+            {showGlobalCpuYoloGuardrail && (
+              <Alert
+                severity="warning"
+                data-testid="cpu-yolo-capacity-guardrail"
+                action={
+                  motionAiHybridPreset ? (
+                    <Button
+                      color="warning"
+                      variant="outlined"
+                      size="small"
+                      onClick={() =>
+                        setProfileDraft(
+                          applyPresetToProfile(
+                            activeProfile,
+                            motionAiHybridPreset,
+                          ),
+                        )
+                      }
+                      sx={{ whiteSpace: "nowrap", fontWeight: 700 }}
+                    >
+                      Use Motion + AI Hybrid
+                    </Button>
+                  ) : undefined
+                }
+              >
+                <AlertTitle sx={{ fontWeight: 700 }}>
+                  CPU / iGPU AI Capacity Guardrail ({cameraList.length} Cameras)
+                </AlertTitle>
+                No NVIDIA CUDA GPU was detected on this host. Running nonstop
+                un-gated YOLO across more than 4 cameras can saturate CPU cores
+                and degrade Live View. Select{" "}
+                <strong>Motion + AI Hybrid</strong> (
+                <code>scan_on_motion_only: true</code>) with ONVIF hardware
+                motion events for smooth 24/7 Live View on CPU/iGPU systems.
+              </Alert>
+            )}
+
             {/* Motion Detector & Recorder Timing Cards */}
             <Grid container spacing={3}>
               <Grid size={{ xs: 12, md: 6 }}>
@@ -1872,12 +2120,17 @@ export default function RecordingSettings() {
             <YoloConfigCard
               yolo={activeProfile.yolo}
               motionEngine={activeProfile.motion_detector.engine}
-              onChange={(nextYolo) =>
+              onChange={(nextYolo) => {
+                triggerWarmupIfNeeded(
+                  activeProfile.yolo.enabled,
+                  nextYolo,
+                  activeProfile.yolo.model_path,
+                );
                 setProfileDraft({
                   ...activeProfile,
                   yolo: nextYolo,
-                })
-              }
+                });
+              }}
             />
 
             {/* Recording Schedule */}
@@ -1921,6 +2174,27 @@ export default function RecordingSettings() {
                     }
                     label="Apply mode & triggers to all existing cameras"
                   />
+                  {applyToAllCameras ? (
+                    <Typography
+                      variant="caption"
+                      color="warning.main"
+                      sx={{ display: "block", ml: 4 }}
+                    >
+                      Warning: Saving will overwrite per-camera mode, motion,
+                      and YOLO settings on every camera. Existing per-camera
+                      analytics (tripwire / trespass / people counter / LPR)
+                      overrides are preserved.
+                    </Typography>
+                  ) : (
+                    <Typography
+                      variant="caption"
+                      color="text.secondary"
+                      sx={{ display: "block", ml: 4 }}
+                    >
+                      Only updates Global defaults. Existing per-camera YOLO and
+                      analytics overrides remain unchanged.
+                    </Typography>
+                  )}
                   {activeProfile.recorder.continuous_recording &&
                     !settings.storage.continuous.enabled && (
                       <Typography
@@ -2161,7 +2435,7 @@ export default function RecordingSettings() {
                           event.target.value as RecordingFormat,
                         )
                       }
-                      helperText={`${selectedFormatOption?.description ?? ""} Completed hours are automatically merged into a single 1-hour playable .mp4 file in the selected codec (only the current live hour keeps temporary rolling segments).`}
+                      helperText={`${selectedFormatOption?.description ?? ""} Format picks codec only (not Live quality). Keep Stream Copy for HD disk recordings and smooth Live. Completed hours merge into one 1-hour .mp4 (the current hour keeps rolling segments).`}
                     >
                       {recordingFormats.map((option) => (
                         <MenuItem key={option.id} value={option.id}>
@@ -2552,59 +2826,71 @@ export default function RecordingSettings() {
                 <Card variant="outlined" sx={{ borderRadius: 2 }}>
                   <CardContent sx={{ p: 2.5 }}>
                     <Stack spacing={2}>
-                      <Grid container spacing={2} alignItems="center">
-                        <Grid size={{ xs: 12, md: 5 }}>
-                          <TextField
-                            select
-                            fullWidth
-                            size="small"
-                            label="Select Camera"
-                            value={effectiveCameraId}
-                            onChange={(event) =>
-                              setSelectedCameraId(event.target.value)
+                      <Stack
+                        direction={{ xs: "column", sm: "row" }}
+                        spacing={2}
+                        alignItems={{ xs: "stretch", sm: "flex-start" }}
+                      >
+                        <TextField
+                          select
+                          fullWidth
+                          size="small"
+                          label="Select Camera"
+                          value={effectiveCameraId}
+                          onChange={(event) =>
+                            setSelectedCameraId(event.target.value)
+                          }
+                          sx={{ flex: 1, minWidth: 0 }}
+                        >
+                          {cameraList.map((cam) => (
+                            <MenuItem
+                              key={cam.identifier}
+                              value={cam.identifier}
+                            >
+                              {cam.name} ({cam.mode_label})
+                            </MenuItem>
+                          ))}
+                        </TextField>
+                        <TextField
+                          select
+                          fullWidth
+                          size="small"
+                          label="Recording Mode Preset"
+                          value={liveCameraMode?.id ?? ""}
+                          onChange={(event) => {
+                            const preset = modes.find(
+                              (mode) => mode.id === event.target.value,
+                            );
+                            if (!preset) {
+                              return;
                             }
-                          >
-                            {cameraList.map((cam) => (
-                              <MenuItem
-                                key={cam.identifier}
-                                value={cam.identifier}
-                              >
-                                {cam.name} ({cam.mode_label})
-                              </MenuItem>
-                            ))}
-                          </TextField>
-                        </Grid>
-                        <Grid size={{ xs: 12, md: 7 }}>
-                          <Stack
-                            direction="row"
-                            spacing={1}
-                            flexWrap="wrap"
-                            useFlexGap
-                          >
-                            {cameraList.map((cam) => {
-                              const isCurrent =
-                                cam.identifier === effectiveCameraId;
-                              return (
-                                <Chip
-                                  key={cam.identifier}
-                                  clickable
-                                  size="small"
-                                  color={
-                                    isCurrent
-                                      ? "primary"
-                                      : getModeChipColor(cam.mode)
-                                  }
-                                  variant={isCurrent ? "filled" : "outlined"}
-                                  label={`${cam.name}: ${cam.mode_label}`}
-                                  onClick={() =>
-                                    setSelectedCameraId(cam.identifier)
-                                  }
-                                />
-                              );
-                            })}
-                          </Stack>
-                        </Grid>
-                      </Grid>
+                            const nextCamProfile = applyPresetToProfile(
+                              activeCameraProfile,
+                              preset,
+                            );
+                            triggerWarmupIfNeeded(
+                              activeCameraProfile.yolo.enabled,
+                              nextCamProfile.yolo,
+                            );
+                            setCameraDrafts((prev) => ({
+                              ...prev,
+                              [selectedServerCamera.identifier]: nextCamProfile,
+                            }));
+                          }}
+                          sx={{ flex: 1, minWidth: 0 }}
+                        >
+                          {liveCameraMode?.id === "custom" && (
+                            <MenuItem value="custom" disabled>
+                              Custom
+                            </MenuItem>
+                          )}
+                          {modes.map((preset) => (
+                            <MenuItem key={preset.id} value={preset.id}>
+                              {preset.label}
+                            </MenuItem>
+                          ))}
+                        </TextField>
+                      </Stack>
 
                       <Divider />
 
@@ -2653,47 +2939,6 @@ export default function RecordingSettings() {
                         />
                       </Stack>
 
-                      {/* Quick Mode Presets for Camera */}
-                      <Box>
-                        <Typography
-                          variant="caption"
-                          color="text.secondary"
-                          sx={{ display: "block", mb: 1 }}
-                        >
-                          Quick Camera Mode Preset:
-                        </Typography>
-                        <Stack
-                          direction="row"
-                          spacing={1}
-                          flexWrap="wrap"
-                          useFlexGap
-                        >
-                          {modes.map((preset) => {
-                            const selected = liveCameraMode?.id === preset.id;
-                            return (
-                              <Chip
-                                key={preset.id}
-                                clickable
-                                size="small"
-                                color={selected ? "primary" : "default"}
-                                variant={selected ? "filled" : "outlined"}
-                                label={preset.label}
-                                onClick={() =>
-                                  setCameraDrafts((prev) => ({
-                                    ...prev,
-                                    [selectedServerCamera.identifier]:
-                                      applyPresetToProfile(
-                                        activeCameraProfile,
-                                        preset,
-                                      ),
-                                  }))
-                                }
-                              />
-                            );
-                          })}
-                        </Stack>
-                      </Box>
-
                       {activeCameraProfile.recorder.continuous_recording &&
                         !settings.storage.continuous.enabled && (
                           <Alert severity="info">
@@ -2703,6 +2948,50 @@ export default function RecordingSettings() {
                             restart TNS) for 24/7 segments to persist on disk.
                           </Alert>
                         )}
+                      {showCameraCpuYoloGuardrail && (
+                        <Alert
+                          severity="warning"
+                          data-testid="camera-cpu-yolo-capacity-guardrail"
+                          action={
+                            motionAiHybridPreset ? (
+                              <Button
+                                color="warning"
+                                variant="outlined"
+                                size="small"
+                                onClick={() => {
+                                  const nextCamProfile = applyPresetToProfile(
+                                    activeCameraProfile,
+                                    motionAiHybridPreset,
+                                  );
+                                  triggerWarmupIfNeeded(
+                                    activeCameraProfile.yolo.enabled,
+                                    nextCamProfile.yolo,
+                                  );
+                                  setCameraDrafts((prev) => ({
+                                    ...prev,
+                                    [selectedServerCamera.identifier]:
+                                      nextCamProfile,
+                                  }));
+                                }}
+                                sx={{ whiteSpace: "nowrap", fontWeight: 700 }}
+                              >
+                                Use Motion + AI Hybrid
+                              </Button>
+                            ) : undefined
+                          }
+                        >
+                          <AlertTitle sx={{ fontWeight: 700 }}>
+                            CPU / iGPU AI Capacity Guardrail (
+                            {cameraList.length} Cameras)
+                          </AlertTitle>
+                          No NVIDIA CUDA GPU was detected on this host. Running
+                          nonstop un-gated YOLO across more than 4 cameras can
+                          saturate CPU cores. Switch to{" "}
+                          <strong>Motion + AI Hybrid</strong> (
+                          <code>scan_on_motion_only: true</code>) for smooth
+                          24/7 Live View on CPU/iGPU systems.
+                        </Alert>
+                      )}
                     </Stack>
                   </CardContent>
                 </Card>
@@ -2711,6 +3000,10 @@ export default function RecordingSettings() {
                 <Grid container spacing={3}>
                   <Grid size={{ xs: 12, md: 6 }}>
                     <MotionDetectorCard
+                      scope="camera"
+                      edgeAvailable={
+                        selectedServerCamera.detection_source_available ?? true
+                      }
                       motion={activeCameraProfile.motion_detector}
                       onChange={(nextMotion) =>
                         setCameraDrafts((prev) => ({
@@ -2744,15 +3037,48 @@ export default function RecordingSettings() {
                   yolo={activeCameraProfile.yolo}
                   motionEngine={activeCameraProfile.motion_detector.engine}
                   showModelAndDevice={false}
-                  onChange={(nextYolo) =>
+                  onChange={(nextYolo) => {
+                    triggerWarmupIfNeeded(
+                      activeCameraProfile.yolo.enabled,
+                      nextYolo,
+                    );
                     setCameraDrafts((prev) => ({
                       ...prev,
                       [selectedServerCamera.identifier]: {
                         ...activeCameraProfile,
                         yolo: nextYolo,
                       },
-                    }))
+                    }));
+                  }}
+                />
+
+                <AnalyticsConfigCard
+                  analytics={activeCameraProfile.analytics}
+                  cameraIdentifier={selectedServerCamera.identifier}
+                  detectionFps={
+                    activeCameraProfile.yolo.enabled
+                      ? activeCameraProfile.yolo.fps
+                      : null
                   }
+                  onChange={(nextAnalytics) => {
+                    const needsYolo =
+                      Boolean(nextAnalytics.trespass.enabled) ||
+                      Boolean(nextAnalytics.people_counter.enabled) ||
+                      Boolean(nextAnalytics.lpr.enabled);
+                    if (needsYolo) {
+                      triggerWarmupIfNeeded(activeCameraProfile.yolo.enabled, {
+                        ...activeCameraProfile.yolo,
+                        enabled: true,
+                      });
+                    }
+                    setCameraDrafts((prev) => ({
+                      ...prev,
+                      [selectedServerCamera.identifier]: {
+                        ...activeCameraProfile,
+                        analytics: nextAnalytics,
+                      },
+                    }));
+                  }}
                 />
 
                 {/* Camera Schedule Override */}
@@ -2949,6 +3275,26 @@ export default function RecordingSettings() {
                       label="Show Active Mode & Retention Banner on Playback Pages"
                     />
 
+                    <TextField
+                      type="number"
+                      size="small"
+                      label="Max analytics snapshots per view"
+                      value={activePlayback.max_analytics_snapshots ?? 500}
+                      onChange={(event) => {
+                        const raw = event.target.value;
+                        const parsed = Number.parseInt(raw, 10);
+                        setPlaybackDraft({
+                          ...activePlayback,
+                          max_analytics_snapshots:
+                            Number.isFinite(parsed) && parsed >= 1 ? parsed : 1,
+                        });
+                      }}
+                      inputProps={{ min: 1, step: 1 }}
+                      helperText="Maximum annotated snapshots loaded in Recordings → Snapshots (positive integer, no fixed cap)."
+                      sx={{ maxWidth: 320 }}
+                      data-testid="max-analytics-snapshots-input"
+                    />
+
                     <Stack
                       direction={{ xs: "column", sm: "row" }}
                       justifyContent="flex-end"
@@ -3020,6 +3366,21 @@ export default function RecordingSettings() {
               </Card>
             </Grid>
           </Grid>
+        </Box>
+      )}
+
+      {/* TAB 4: COMPUTE & ACCELERATORS */}
+      {activeTab === 4 && (
+        <Box
+          id="recording-tabpanel-4"
+          role="tabpanel"
+          aria-labelledby="recording-tab-4"
+        >
+          <ComputeAcceleratorsPanel
+            inventory={settings.compute}
+            saving={updateRecordingSettings.isPending}
+            onSave={handleSaveComputeSettings}
+          />
         </Box>
       )}
 

@@ -49,6 +49,21 @@ def mock_storage_for_onvif_api() -> Iterator[None]:
         yield
 
 
+@pytest.fixture(autouse=True)
+def isolate_onvif_config_path(tmp_path) -> Iterator[None]:
+    """Keep handlers off the developer machine's real config.yaml.
+
+    Discovery merges configured camera hosts into its hint list, so a box with
+    cameras configured would otherwise change what discover_onvif_devices sees.
+    Tests that need a config patch CONFIG_PATH themselves, which overrides this.
+    """
+    with patch(
+        "tns.components.webserver.api.v1.onvif.CONFIG_PATH",
+        str(tmp_path / "config.yaml"),
+    ):
+        yield
+
+
 class TestOnvifAPI(TestAppBaseAuth):
     """Tornado API and RBAC tests for /api/v1/onvif/*."""
 
@@ -434,3 +449,94 @@ class TestOnvifAPI(TestAppBaseAuth):
                 assert second_body["skipped"] == ["cam_existing", "cam_missing"]
                 assert second_body["reloaded"] is False
                 mock_reload.assert_not_called()
+
+    def test_native_optimize_endpoint_rbac_and_validation(self) -> None:
+        """Native optimize is admin-only and rejects bad channel numbers."""
+        path = "/api/v1/onvif/encoders/optimize-substreams-native"
+        body = json.dumps({"host": "10.0.0.5"})
+        assert self.fetch(path, method="POST", body=body).code == (
+            HTTPStatus.UNAUTHORIZED
+        )
+        for non_admin in (Role.READ, Role.WRITE):
+            resp = self._fetch_as_role(non_admin, path, method="POST", body=body)
+            assert resp.code == HTTPStatus.FORBIDDEN
+
+        bad = self.fetch_with_auth(
+            path,
+            method="POST",
+            body=json.dumps({"host": "10.0.0.5", "channels": [0]}),
+        )
+        assert bad.code == HTTPStatus.BAD_REQUEST
+
+    def test_native_optimize_endpoint_reuses_stored_credentials(self) -> None:
+        """Credentials come from the stored config; channels pass through."""
+        fake_result = {
+            "host": "10.0.0.5",
+            "supported": True,
+            "adapter": "dahua",
+            "guidance": None,
+            "updated_count": 2,
+            "skipped_count": 0,
+            "failed_count": 0,
+            "results": [],
+        }
+        with (
+            patch(
+                "tns.components.webserver.api.v1.onvif."
+                "resolve_device_credentials_from_config",
+                return_value=("stored_user", "stored_pw", None, False),
+            ),
+            patch(
+                "tns.components.webserver.api.v1.onvif.apply_short_gop_native",
+                return_value=fake_result,
+            ) as mock_apply,
+        ):
+            resp = self.fetch_with_auth(
+                "/api/v1/onvif/encoders/optimize-substreams-native",
+                method="POST",
+                body=json.dumps({"host": "10.0.0.5", "channels": [1, 2]}),
+            )
+        assert resp.code == HTTPStatus.OK
+        assert json.loads(resp.body) == fake_result
+        kwargs = mock_apply.call_args.kwargs
+        assert kwargs["username"] == "stored_user"
+        assert kwargs["password"] == "stored_pw"
+        assert kwargs["channels"] == [1, 2]
+        assert kwargs["http_port"] == 80
+        assert kwargs["include_bitrate"] is False
+
+    def test_native_optimize_endpoint_never_500s_on_device_fault(self) -> None:
+        """A device exception maps to a structured 502, not a server error."""
+        with (
+            patch(
+                "tns.components.webserver.api.v1.onvif."
+                "resolve_device_credentials_from_config",
+                return_value=("", "", None, False),
+            ),
+            patch(
+                "tns.components.webserver.api.v1.onvif.apply_short_gop_native",
+                side_effect=RuntimeError("boom"),
+            ),
+        ):
+            resp = self.fetch_with_auth(
+                "/api/v1/onvif/encoders/optimize-substreams-native",
+                method="POST",
+                body=json.dumps({"host": "10.0.0.5"}),
+            )
+        assert resp.code == HTTPStatus.BAD_GATEWAY
+        assert json.loads(resp.body)["error"] == "native_control_failed"
+
+    def test_devices_endpoint_tags_topology_role(self) -> None:
+        """/onvif/devices tags each grouped host as nvr or standalone."""
+        with patch(
+            "tns.components.webserver.api.v1.onvif.detect_topology",
+            return_value=[
+                {"host": "10.0.0.5", "camera_count": 4, "role": "nvr"},
+                {"host": "10.0.0.9", "camera_count": 1, "role": "standalone"},
+            ],
+        ):
+            resp = self.fetch_with_auth("/api/v1/onvif/devices", method="GET")
+        assert resp.code == HTTPStatus.OK
+        data = json.loads(resp.body)
+        assert data["count"] == 2
+        assert [d["role"] for d in data["devices"]] == ["nvr", "standalone"]

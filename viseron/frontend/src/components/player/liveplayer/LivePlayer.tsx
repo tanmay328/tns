@@ -20,7 +20,12 @@ import { VideoRTC } from "components/player/liveplayer/video-rtc.js";
 import "components/player/liveplayer/video-stream.js";
 import { BASE_PATH } from "lib/api/client";
 import { useCanHover } from "lib/hooks/useCanHover";
-import type { LiveStreamQualityMode, LiveStreamTier } from "lib/streamUtils";
+import {
+  type LiveStreamQualityMode,
+  type LiveStreamTier,
+  exceedsHdDecoderBudget,
+  resolveLiveStreamMedia,
+} from "lib/streamUtils";
 import * as types from "lib/types";
 
 export function findLiveVideoElement(
@@ -194,10 +199,18 @@ const usePlayerStatus = (
       const statusValue = customEvent.detail?.value || "";
       const statusLower = statusValue.toLowerCase();
 
-      // Clear prior error while reconnecting and show spinner until frames arrive
+      // Clear prior error while reconnecting. Keep the last decoded frame visible
+      // on Reconnecting so tiles do not flash a full-screen Loading spinner on
+      // every stall recovery. Only the initial Loading state clears loadedSrc.
+      if (statusLower === "reconnecting") {
+        setErrorSrc((prev) => (prev === effectiveSrc ? null : prev));
+        setStatusEntry({ src: effectiveSrc, value: statusValue });
+        return;
+      }
       if (statusLower === "loading") {
         setErrorSrc((prev) => (prev === effectiveSrc ? null : prev));
         setLoadedSrc((prev) => (prev === effectiveSrc ? null : prev));
+        setStatusEntry({ src: effectiveSrc, value: statusValue });
         return;
       }
 
@@ -207,7 +220,8 @@ const usePlayerStatus = (
       const isError =
         statusLower.includes("error") ||
         statusLower.includes("failed") ||
-        statusLower.includes("disconnect");
+        (statusLower.includes("disconnect") &&
+          !statusLower.includes("reconnecting"));
       if (isError) {
         setErrorSrc(effectiveSrc);
         setLoadedSrc(effectiveSrc);
@@ -296,6 +310,8 @@ interface LivePlayerProps extends React.HTMLAttributes<HTMLElement> {
   subSrc?: string;
   preferredTier?: LiveStreamTier;
   streamQualityMode?: LiveStreamQualityMode;
+  /** Visible tile count for multi-grid SD hard-guard (>4 forces sub). */
+  totalTiles?: number;
   showTierBadge?: boolean;
   connectDelayMs?: number;
   streamMode?: string;
@@ -310,7 +326,14 @@ interface LivePlayerProps extends React.HTMLAttributes<HTMLElement> {
   retrying?: boolean;
 }
 
-const TRANSPORT_STATUS_BADGES = new Set(["rtc", "mse", "hls", "mp4", "mjpeg"]);
+const TRANSPORT_STATUS_BADGES = new Set([
+  "rtc",
+  "mse",
+  "hls",
+  "mp4",
+  "mjpeg",
+  "reconnecting",
+]);
 
 function reconnectStreamTarget(target: VideoRTC | null): boolean {
   const reconnectable = target as
@@ -328,6 +351,7 @@ export function LivePlayer({
   subSrc,
   preferredTier = "main",
   streamQualityMode = "auto",
+  totalTiles = 1,
   showTierBadge = false,
   connectDelayMs = 0,
   streamMode,
@@ -379,19 +403,45 @@ export function LivePlayer({
     currentSubKey && failedSubKey === currentSubKey,
   );
 
+  // In AUTO, multi-grid (>4) stays on sub to avoid Chrome HW-decoder / NVR
+  // overload.
+  const forceMultiGridSub =
+    streamQualityMode === "auto" &&
+    totalTiles > 4 &&
+    !isFullscreen &&
+    !zoomUpgraded &&
+    Boolean(subSrc);
+
+  // Past the browser's decoder budget HD cannot play on every tile, so SD is
+  // used even when the operator chose HD. A single enlarged tile (fullscreen /
+  // digital-zoom) is exempt and still gets the main stream.
+  const forceHighDensitySub =
+    exceedsHdDecoderBudget(totalTiles) &&
+    !isFullscreen &&
+    !zoomUpgraded &&
+    Boolean(subSrc);
+
   let activeTier: LiveStreamTier = "main";
   if (subSrc && !substreamFailed) {
-    if (streamQualityMode === "main") {
+    // Fullscreen (and digital-zoom) always show HD main, regardless of the
+    // selected quality mode — a single large view has the decoder headroom and
+    // the operator wants full resolution. This overrides explicit SD too.
+    if (isFullscreen || zoomUpgraded) {
+      activeTier = "main";
+    } else if (forceHighDensitySub || forceMultiGridSub) {
+      activeTier = "sub";
+    } else if (streamQualityMode === "main") {
       activeTier = "main";
     } else if (streamQualityMode === "sub") {
       activeTier = "sub";
     } else {
-      activeTier = isFullscreen || zoomUpgraded ? "main" : preferredTier;
+      activeTier = preferredTier;
     }
   }
 
   const effectiveSrc = activeTier === "sub" && subSrc ? subSrc : src;
   const resolvedStreamMode = isFullscreen ? "webrtc,mse,hls,mjpeg" : streamMode;
+  const streamMedia = resolveLiveStreamMedia({ totalTiles, isFullscreen });
 
   const {
     status: playerStatus,
@@ -538,9 +588,13 @@ export function LivePlayer({
       if (!target) {
         return;
       }
+      // Keep WS/MSE alive when the browser tab is minimized or switched away.
+      // Do not set background=true — that also skips disconnect on unmount.
+      target.visibilityCheck = false;
       if (resolvedStreamMode) {
         target.mode = resolvedStreamMode;
       }
+      target.media = streamMedia;
       target.src = effectiveSrc;
       target.controls = false; // Always hide native controls
       hasConnectedOnceRef.current = true;
@@ -553,7 +607,13 @@ export function LivePlayer({
 
     applyStream();
     return undefined;
-  }, [elementRef, effectiveSrc, resolvedStreamMode, connectDelayMs]);
+  }, [
+    elementRef,
+    effectiveSrc,
+    resolvedStreamMode,
+    streamMedia,
+    connectDelayMs,
+  ]);
 
   const canCaptureSnapshot = Boolean(
     cameraConnected && !hasError && !isLoading,
@@ -787,6 +847,7 @@ export function LivePlayer({
       </div>
       <CameraNameOverlay
         camera_identifier={camera.identifier}
+        hideRecordingStatus
         extraStatusText={
           isPictureInPicture
             ? "Picture-in-Picture Mode"

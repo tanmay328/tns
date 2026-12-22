@@ -3,21 +3,27 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import datetime
 from functools import partial
 import logging
 import os
 import re
+import time
 from http import HTTPStatus
 from typing import cast
 
+from sqlalchemy import select
 from tornado import iostream
 from tornado.web import StaticFileHandler
 import voluptuous as vol
 
+from tns.components.storage.const import LATEST_SNAPSHOT_FILENAME
+from tns.components.storage.models import Recordings, TriggerTypes
 from tns.components.webserver.api.handlers import BaseAPIHandler
 from tns.components.webserver.auth import Role
-from tns.domains.camera.const import CONFIG_RECORDER
+from tns.domains.camera.const import CONFIG_RECORDER, EVENT_RECORDINGS_PURGED
+from tns.domains.events.registry import get_event_type_registry
 from tns.domains.camera.hourly_compactor import (
     _safe_unlink,
     prepare_continuous_download,
@@ -25,21 +31,95 @@ from tns.domains.camera.hourly_compactor import (
 from tns.domains.camera.recorder import (
     delete_all_recordings,
     delete_camera_recordings_with_counts,
+    delete_camera_snapshots,
     delete_continuous_segments,
     get_continuous_recordings,
+    get_continuous_thumbnail,
+    get_people_counter_counts,
+    pending_file_removals,
+    reset_people_counter,
+    retry_pending_file_removals,
+    wipe_camera_media_directories,
 )
+from tns.events import EventEmptyData
+from tns.exceptions import DomainNotRegisteredError
+from tns.helpers.platform import to_files_url
 from tns.helpers.recording_config import (
     DEFAULT_RECORDING_FORMAT,
     VALID_RECORDING_FORMATS,
     detect_recording_format,
+    get_max_analytics_snapshots,
 )
 from tns.helpers.validators import request_argument_bool, request_argument_no_value
+from tns.tns_types import Domain
 
 LOGGER = logging.getLogger(__name__)
+
+# Give Windows time to release a just-closed event clip before it is deleted.
+_PURGE_SETTLE_SECONDS = 0.75
+# Files a reader still held during a purge are retried after these delays.
+PENDING_REMOVAL_RETRY_DELAYS = (10.0, 60.0, 300.0)
+# Dedicated single-worker executor so multi-GB purges serialize safely and never
+# starve Tornado's shared default ThreadPoolExecutor (auth/API/UI requests).
+_PURGE_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tns_purge")
+# Bounds FFmpeg spawns when a 24/7 page requests many block thumbnails at once.
+_CONTINUOUS_THUMBNAIL_EXECUTOR = ThreadPoolExecutor(
+    max_workers=2, thread_name_prefix="tns_continuous_thumb"
+)
+# Tracks fire-and-forget purge coroutines created by delete_all_recordings so
+# callers (notably tests) can await their completion without reaching into
+# handler internals.
+_PENDING_BACKGROUND_PURGES: set[asyncio.Task] = set()
+
+
+async def wait_pending_background_purges() -> None:
+    """Await every outstanding fire-and-forget purge task (for tests)."""
+    while _PENDING_BACKGROUND_PURGES:
+        await asyncio.gather(*list(_PENDING_BACKGROUND_PURGES), return_exceptions=True)
+
 
 LATEST_DAILY_GROUP = "latest_daily"
 LATEST_DAILY_MSG = "'daily' must be used together with 'latest'"
 DATE_REGEX = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+ANALYTICS_SNAPSHOT_KINDS = frozenset({"trespass", "people_counter", "license_plate"})
+_PEOPLE_COUNTER_DIRECTIONS = frozenset({"both", "in", "out"})
+_ANALYTICS_SNAPSHOT_FILENAME_RE = re.compile(
+    r"^(?P<recording_id>\d+)_\d{2}-\d{2}-\d{2}"
+    r"(?:_(?:\d+_\d+)(?:_(?P<direction>in|out|both))?"
+    r"|_(?P<direction_short>in|out|both)"
+    r"|_[\w-]+)?\.jpe?g$",
+    re.IGNORECASE,
+)
+# Crossing snapshots written at the exact crossing moment by tripwire_capture:
+# tw_<epoch_ms>_<seq>_<in|out>.jpg (not tied to a recording).
+_TRIPWIRE_SNAPSHOT_FILENAME_RE = re.compile(
+    r"^tw_(?P<captured_ms>\d+)_\d+_(?P<direction>in|out)\.jpe?g$",
+    re.IGNORECASE,
+)
+_KIND_TO_FOLDER_ATTR = {
+    "trespass": "snapshots_trespass_folder",
+    "people_counter": "snapshots_people_counter_folder",
+    "license_plate": "snapshots_license_plate_analytics_folder",
+}
+
+
+def _validate_snapshot_kind(value: object) -> str:
+    """Accept any registered snapshot-capable event type (built-in or custom).
+
+    Keeps ``trespass`` / ``people_counter`` / ``license_plate`` working
+    identically while letting future registered types with
+    ``supports_snapshots=True`` pass without editing this closed set.
+    """
+    registry = get_event_type_registry()
+    raw = value if isinstance(value, str) else None
+    normalized = registry.normalize_event_type(raw)
+    if normalized is not None:
+        spec = registry.get(normalized)
+        if (spec is not None and spec.supports_snapshots) or (
+            normalized in ANALYTICS_SNAPSHOT_KINDS
+        ):
+            return normalized
+    raise vol.Invalid(f"Unknown analytics snapshot kind: {value!r}")
 
 
 def _valid_date_str(value: str) -> str:
@@ -53,6 +133,74 @@ def _valid_date_str(value: str) -> str:
     return value
 
 
+def _normalize_trigger_value(value: object) -> str | None:
+    """Serialize TriggerTypes enum or string trigger name to lowercase string."""
+    if isinstance(value, TriggerTypes):
+        return str(value.value)
+    if isinstance(value, str) and value:
+        return value.lower()
+    return None
+
+
+def _attach_recording_triggers(
+    get_session: object, entries: list[dict[str, object]]
+) -> None:
+    """Batch-attach recording trigger_type and initial_trigger_type onto snapshots."""
+    if not entries or not callable(get_session):
+        return
+    rec_ids = sorted(
+        {
+            rec_id
+            for entry in entries
+            if isinstance((rec_id := entry.get("recording_id")), int)
+            and not isinstance(rec_id, bool)
+        }
+    )
+    if not rec_ids:
+        return
+
+    trigger_map: dict[int, tuple[str | None, str | None, str | None]] = {}
+    try:
+        with get_session() as session:
+            stmt = select(
+                Recordings.id,
+                Recordings.trigger_type,
+                Recordings.initial_trigger_type,
+                Recordings.trigger_direction,
+            ).where(Recordings.id.in_(rec_ids))
+            rows = session.execute(stmt).all()
+            for row in rows:
+                row_id = row[0]
+                if isinstance(row_id, int) and not isinstance(row_id, bool):
+                    raw_dir = row[3] if len(row) > 3 else None
+                    norm_dir = (
+                        raw_dir.lower()
+                        if isinstance(raw_dir, str)
+                        and raw_dir.lower() in ("in", "out", "both")
+                        else None
+                    )
+                    trigger_map[row_id] = (
+                        _normalize_trigger_value(row[1]),
+                        _normalize_trigger_value(row[2]),
+                        norm_dir,
+                    )
+    except Exception:  # pylint: disable=broad-except
+        LOGGER.debug(
+            "Unable to batch-load recording triggers for analytics snapshots",
+            exc_info=True,
+        )
+        return
+
+    for entry in entries:
+        rec_id = entry.get("recording_id")
+        if isinstance(rec_id, int) and rec_id in trigger_map:
+            trig, init_trig, rec_dir = trigger_map[rec_id]
+            entry["trigger_type"] = trig
+            entry["initial_trigger_type"] = init_trig
+            if entry.get("direction") is None and rec_dir is not None:
+                entry["direction"] = rec_dir
+
+
 def _camera_recording_format(camera: object) -> str:
     """Detect the active recording_format preset for a camera."""
     cam_config = getattr(camera, "config", None)
@@ -61,6 +209,27 @@ def _camera_recording_format(camera: object) -> str:
         if isinstance(rec_cfg, dict):
             return detect_recording_format(rec_cfg)
     return DEFAULT_RECORDING_FORMAT
+
+
+def _schedule_pending_removal_retries(
+    loop: asyncio.AbstractEventLoop,
+    delays: tuple[float, ...] = PENDING_REMOVAL_RETRY_DELAYS,
+) -> None:
+    """Retry deleting files that were locked during a purge, off the loop."""
+
+    def _attempt(remaining: tuple[float, ...]) -> None:
+        future = loop.run_in_executor(_PURGE_EXECUTOR, retry_pending_file_removals)
+
+        def _after(fut) -> None:
+            if not fut.cancelled() and fut.exception() is not None:
+                LOGGER.debug("Locked-file retry failed", exc_info=fut.exception())
+            if remaining and pending_file_removals():
+                loop.call_later(remaining[0], _attempt, remaining[1:])
+
+        future.add_done_callback(_after)
+
+    if delays:
+        loop.call_later(delays[0], _attempt, delays[1:])
 
 
 class RecordingsAPIHandler(BaseAPIHandler):
@@ -143,6 +312,22 @@ class RecordingsAPIHandler(BaseAPIHandler):
             ),
         },
         {
+            # Loaded by <img> tags: camera-token/cookie auth like /camera/<id>/snapshot.
+            "requires_auth": False,
+            "requires_camera_token": True,
+            "path_pattern": (
+                r"/recordings/continuous/(?P<camera_identifier>[A-Za-z0-9_]+)/thumbnail"
+            ),
+            "supported_methods": ["GET"],
+            "method": "get_continuous_thumbnail",
+            "request_arguments_schema": vol.Schema(
+                {
+                    vol.Required("timestamp"): vol.Coerce(int),
+                    vol.Optional("access_token", default=None): vol.Maybe(str),
+                },
+            ),
+        },
+        {
             "requires_role": [Role.ADMIN, Role.WRITE],
             "path_pattern": (
                 r"/recordings/continuous/(?P<camera_identifier>[A-Za-z0-9_]+)"
@@ -165,24 +350,6 @@ class RecordingsAPIHandler(BaseAPIHandler):
             "method": "get_continuous_recordings_camera",
             "request_arguments_schema": vol.Schema(
                 {
-                    vol.Optional("failed", default=False): request_argument_bool,
-                },
-            ),
-        },
-        {
-            "requires_role": [Role.ADMIN, Role.WRITE],
-            "path_pattern": (
-                r"/recordings/continuous/(?P<camera_identifier>[A-Za-z0-9_]+)/download"
-            ),
-            "supported_methods": ["GET"],
-            "method": "download_continuous_recording",
-            "request_arguments_schema": vol.Schema(
-                {
-                    vol.Required("start_timestamp"): vol.Coerce(int),
-                    vol.Required("end_timestamp"): vol.Coerce(int),
-                    vol.Optional("format", default=DEFAULT_RECORDING_FORMAT): vol.In(
-                        VALID_RECORDING_FORMATS
-                    ),
                     vol.Optional("failed", default=False): request_argument_bool,
                 },
             ),
@@ -222,6 +389,71 @@ class RecordingsAPIHandler(BaseAPIHandler):
                     vol.Optional("end_timestamp", default=None): vol.Maybe(
                         vol.Coerce(int)
                     ),
+                    vol.Optional("failed", default=False): request_argument_bool,
+                },
+            ),
+        },
+        {
+            "requires_role": [Role.ADMIN, Role.WRITE, Role.READ],
+            "path_pattern": (
+                r"/recordings/(?P<camera_identifier>[A-Za-z0-9_]+)"
+                r"/analytics-snapshots"
+            ),
+            "supported_methods": ["GET"],
+            "method": "get_analytics_snapshots",
+            "request_arguments_schema": vol.Schema(
+                {
+                    vol.Required("kind"): vol.All(
+                        str,
+                        _validate_snapshot_kind,
+                    ),
+                    vol.Optional("failed", default=False): request_argument_bool,
+                    vol.Optional("limit", default=None): vol.Maybe(
+                        vol.All(
+                            vol.Coerce(int),
+                            vol.Range(min=1),
+                        )
+                    ),
+                    vol.Optional("date", default=None): vol.Maybe(_valid_date_str),
+                    vol.Optional(
+                        "include_all_detections", default=False
+                    ): request_argument_bool,
+                },
+            ),
+        },
+        {
+            "requires_role": [Role.ADMIN, Role.WRITE, Role.READ],
+            "path_pattern": (
+                r"/recordings/(?P<camera_identifier>[A-Za-z0-9_]+)"
+                r"/people-counter"
+            ),
+            "supported_methods": ["GET"],
+            "method": "get_people_counter",
+            "request_arguments_schema": vol.Schema(
+                {
+                    vol.Optional("failed", default=False): request_argument_bool,
+                    vol.Optional("start_date", default=None): vol.Maybe(
+                        _valid_date_str
+                    ),
+                    vol.Optional("end_date", default=None): vol.Maybe(_valid_date_str),
+                    vol.Optional("direction", default="both"): vol.All(
+                        str,
+                        lambda v: v.strip().lower(),
+                        vol.In(sorted(_PEOPLE_COUNTER_DIRECTIONS)),
+                    ),
+                },
+            ),
+        },
+        {
+            "requires_role": [Role.ADMIN, Role.WRITE],
+            "path_pattern": (
+                r"/recordings/(?P<camera_identifier>[A-Za-z0-9_]+)"
+                r"/people-counter/reset"
+            ),
+            "supported_methods": ["POST"],
+            "method": "reset_people_counter_api",
+            "request_arguments_schema": vol.Schema(
+                {
                     vol.Optional("failed", default=False): request_argument_bool,
                 },
             ),
@@ -393,6 +625,231 @@ class RecordingsAPIHandler(BaseAPIHandler):
         )
         return
 
+    async def get_analytics_snapshots(self, camera_identifier: str) -> None:
+        """List annotated HD analytics stills for a camera (Recordings Snapshots UI)."""
+        camera = self._get_camera(
+            camera_identifier, failed=cast(bool, self.request_arguments["failed"])
+        )
+        if not camera:
+            self.response_error(
+                HTTPStatus.NOT_FOUND,
+                reason=f"Camera {camera_identifier} not found",
+            )
+            return
+
+        kind = cast(str, self.request_arguments["kind"])
+        raw_limit = self.request_arguments.get("limit")
+        limit = (
+            int(raw_limit)
+            if isinstance(raw_limit, int) and not isinstance(raw_limit, bool)
+            else get_max_analytics_snapshots(getattr(self, "_vis", None))
+        )
+        date_filter = cast("str | None", self.request_arguments.get("date"))
+        include_all_detections = bool(
+            self.request_arguments.get("include_all_detections", False)
+        )
+        folder_attr = _KIND_TO_FOLDER_ATTR.get(kind, f"snapshots_{kind}_folder")
+        folder = getattr(camera, folder_attr, None)
+        folders_to_scan: list[tuple[str, bool]] = []
+        if isinstance(folder, str) and folder:
+            folders_to_scan.append((folder, False))
+        if kind == "trespass" and include_all_detections:
+            od_folder = getattr(camera, "snapshots_object_folder", None)
+            if isinstance(od_folder, str) and od_folder and od_folder != folder:
+                folders_to_scan.append((od_folder, True))
+
+        if not folders_to_scan:
+            await self.response_success(response=[])
+            return
+
+        subpath = self.get_subpath()
+
+        def _list_snapshots() -> list[dict[str, object]]:
+            entries: list[tuple[float, dict[str, object]]] = []
+            for scan_folder, is_od_folder in folders_to_scan:
+                if not os.path.isdir(scan_folder):
+                    continue
+                try:
+                    names = os.listdir(scan_folder)
+                except OSError:
+                    continue
+                for name in names:
+                    if not name.lower().endswith((".jpg", ".jpeg")):
+                        continue
+                    if is_od_folder and name == LATEST_SNAPSHOT_FILENAME:
+                        continue
+                    path = os.path.join(scan_folder, name)
+                    try:
+                        st = os.stat(path)
+                    except OSError:
+                        continue
+                    if not os.path.isfile(path):
+                        continue
+                    recording_id: int | None = None
+                    parsed_direction: str | None = None
+                    captured_at: float | None = None
+                    tw_match = (
+                        None
+                        if is_od_folder
+                        else _TRIPWIRE_SNAPSHOT_FILENAME_RE.match(name)
+                    )
+                    if tw_match:
+                        captured_at = int(tw_match.group("captured_ms")) / 1000.0
+                        parsed_direction = tw_match.group("direction").lower()
+                    snap_ts = captured_at if captured_at is not None else st.st_mtime
+                    if date_filter is not None:
+                        try:
+                            snap_date = datetime.datetime.fromtimestamp(
+                                snap_ts
+                            ).strftime("%Y-%m-%d")
+                        except (OSError, OverflowError, ValueError):
+                            continue
+                        if snap_date != date_filter:
+                            continue
+                    if not is_od_folder and tw_match is None:
+                        match = _ANALYTICS_SNAPSHOT_FILENAME_RE.match(name)
+                        if match:
+                            try:
+                                recording_id = int(match.group("recording_id"))
+                            except (TypeError, ValueError):
+                                recording_id = None
+                            raw_parsed_dir = match.group("direction") or match.group(
+                                "direction_short"
+                            )
+                            if raw_parsed_dir:
+                                parsed_direction = raw_parsed_dir.lower()
+                    entry: dict[str, object] = {
+                        "path": path,
+                        "url": to_files_url(subpath, path),
+                        "mtime": snap_ts,
+                        "captured_at": captured_at,
+                        "size": st.st_size,
+                        "recording_id": recording_id,
+                        "filename": name,
+                        "kind": kind,
+                        "direction": parsed_direction,
+                    }
+                    if is_od_folder:
+                        entry["trigger_type"] = "object"
+                        entry["initial_trigger_type"] = "object"
+                    else:
+                        entry["trigger_type"] = kind
+                    entries.append((snap_ts, entry))
+            entries.sort(
+                key=lambda item: (item[0], str(item[1].get("filename", ""))),
+                reverse=True,
+            )
+            results = [item[1] for item in entries[:limit]]
+            _attach_recording_triggers(self._get_session, results)
+            return results
+
+        await self.response_success(
+            response=await self.run_in_executor(_list_snapshots)
+        )
+        return
+
+    async def get_people_counter(self, camera_identifier: str) -> None:
+        """Return persistent tripwire_events people-counter counts for a camera."""
+        camera = self._get_camera(
+            camera_identifier, failed=cast(bool, self.request_arguments["failed"])
+        )
+        if not camera:
+            self.response_error(
+                HTTPStatus.NOT_FOUND,
+                reason=f"Camera {camera_identifier} not found",
+            )
+            return
+
+        start_date = cast("str | None", self.request_arguments.get("start_date"))
+        end_date = cast("str | None", self.request_arguments.get("end_date"))
+        direction = cast(str, self.request_arguments.get("direction") or "both")
+        counts = await self.run_in_executor(
+            partial(
+                get_people_counter_counts,
+                self._get_session,
+                camera_identifier,
+                self.utc_offset,
+                start_date=start_date,
+                end_date=end_date,
+            )
+        )
+        await self.response_success(
+            response={
+                "camera_identifier": camera_identifier,
+                "total": counts["total"],
+                "in_count": counts["in_count"],
+                "out_count": counts["out_count"],
+                "direction": direction,
+            }
+        )
+        return
+
+    async def reset_people_counter_api(self, camera_identifier: str) -> None:
+        """Reset the live people counter to 0 for one camera, instantly.
+
+        The in-memory counter is zeroed synchronously so the UI sees the
+        change at once, and the ``tripwire_events`` DB purge is submitted to
+        the dedicated ``_PURGE_EXECUTOR`` as fire-and-forget. This keeps the
+        Reset button snappy even when the backend is busy (YOLO contention
+        on CPU-only hosts can otherwise make a blocking endpoint feel
+        frozen for seconds).
+        """
+        if (
+            self.current_user
+            and self.current_user.assigned_cameras is not None
+            and self.current_user.role != Role.ADMIN
+            and camera_identifier not in self.current_user.assigned_cameras
+        ):
+            self.response_error(
+                HTTPStatus.FORBIDDEN,
+                reason="Insufficient permissions for requested camera",
+            )
+            return
+
+        camera = self._get_camera(
+            camera_identifier, failed=cast(bool, self.request_arguments["failed"])
+        )
+        if not camera:
+            self.response_error(
+                HTTPStatus.NOT_FOUND,
+                reason=f"Camera {camera_identifier} not found",
+            )
+            return
+
+        target_id = getattr(camera, "identifier", camera_identifier)
+        # Zero the live counter in-memory synchronously — this is what the
+        # user sees immediately in the chip.
+        self._reset_in_memory_people_counters([target_id])
+        # Purge persisted tripwire_events in the background on the serial
+        # purge executor. Failure here is logged but does not fail the UI.
+        get_session = self._get_session
+
+        def _background_purge() -> None:
+            try:
+                reset_people_counter(get_session, target_id)
+            except Exception:  # pylint: disable=broad-except
+                LOGGER.exception(
+                    "Background reset_people_counter DB purge failed for %s",
+                    target_id,
+                )
+
+        try:
+            _PURGE_EXECUTOR.submit(_background_purge)
+        except RuntimeError:
+            # Executor shutting down — fall back to inline best-effort.
+            _background_purge()
+
+        await self.response_success(
+            response={
+                "camera_identifier": target_id,
+                "deleted_events": 0,
+                "total": 0,
+                "in_count": 0,
+                "out_count": 0,
+            }
+        )
+        return
+
     async def get_continuous_recordings(self) -> None:
         """Get continuous 24/7 recordings for all cameras."""
         cameras = dict(self._get_cameras() or {})
@@ -456,6 +913,41 @@ class RecordingsAPIHandler(BaseAPIHandler):
             )
         )
         return
+
+    async def get_continuous_thumbnail(self, camera_identifier: str) -> None:
+        """Return the HD thumbnail of a continuous block from its recorded segment."""
+        camera = self._get_camera(camera_identifier)
+        if not camera:
+            self.response_error(
+                HTTPStatus.NOT_FOUND,
+                reason=f"Camera {camera_identifier} not found",
+            )
+            return
+
+        segments_folder = str(getattr(camera, "segments_folder", "") or "") or None
+        jpg = await asyncio.get_running_loop().run_in_executor(
+            _CONTINUOUS_THUMBNAIL_EXECUTOR,
+            partial(
+                get_continuous_thumbnail,
+                self._get_session,
+                camera.identifier,
+                cast("int", self.request_arguments["timestamp"]),
+                segments_folder,
+            ),
+        )
+        if jpg is None:
+            # No readable segment (e.g. just rotated out): show the live still.
+            self.redirect(
+                f"{self.get_subpath()}/api/v1/camera/{camera.identifier}/snapshot"
+            )
+            return
+        await self.response_success(
+            response=jpg,
+            headers={
+                "Content-Type": "image/jpeg",
+                "Cache-Control": "private, max-age=86400",
+            },
+        )
 
     async def download_continuous_recording(self, camera_identifier: str) -> None:
         """Download a continuous recording block in the requested format."""
@@ -562,6 +1054,173 @@ class RecordingsAPIHandler(BaseAPIHandler):
                 _safe_unlink(artifact.file_path)
         return
 
+    def _resolve_purge_camera_ids(
+        self, camera_identifiers: list[str] | None
+    ) -> list[str]:
+        """Resolve which cameras should pause writers for a purge."""
+        if camera_identifiers:
+            return list(camera_identifiers)
+        cameras = self._get_cameras() or {}
+        failed = self._get_failed_cameras() or {}
+        return list({*cameras.keys(), *failed.keys()})
+
+    def _begin_recording_purge(self, camera_identifiers: list[str]) -> list:
+        """Close in-progress event clips and hold new ones until the purge ends.
+
+        Camera pipelines (live, analysis, continuous segment writers) are never
+        stopped: like a production VMS, a purge only removes closed media.
+        Stopping and restarting every camera turned a delete into a fleet-wide
+        restart and is what exposed the Windows hang this replaced.
+        """
+        paused_nvrs: list = []
+        for camera_id in camera_identifiers:
+            try:
+                nvr = self._vis.get_registered_domain(Domain.NVR, camera_id)
+            except DomainNotRegisteredError:
+                continue
+            try:
+                nvr.begin_recording_purge()
+                paused_nvrs.append(nvr)
+            except Exception:  # pylint: disable=broad-except
+                LOGGER.exception(
+                    "Failed to begin recording purge for NVR %s", camera_id
+                )
+        return paused_nvrs
+
+    def _end_recording_purge(self, paused_nvrs: list) -> None:
+        """Allow event recorders to start again after a purge."""
+        for nvr in paused_nvrs:
+            try:
+                nvr.end_recording_purge()
+            except Exception:  # pylint: disable=broad-except
+                LOGGER.exception(
+                    "Failed to end recording purge for NVR %s",
+                    getattr(getattr(nvr, "camera", None), "identifier", nvr),
+                )
+
+    def _reset_in_memory_people_counters(self, camera_identifiers: list[str]) -> None:
+        """Reset in-memory TripwireTracker people counters for purged cameras."""
+        for camera_id in camera_identifiers:
+            try:
+                detector = self._vis.get_registered_domain(
+                    Domain.OBJECT_DETECTOR, camera_id
+                )
+            except DomainNotRegisteredError:
+                continue
+            tripwire = getattr(detector, "tripwire", None)
+            people = getattr(tripwire, "people", None)
+            if people is not None:
+                people.in_count = 0
+                people.out_count = 0
+
+    def _notify_recordings_purged(self, camera_identifiers: list[str]) -> None:
+        """Tell open UIs a purge finished so lists and counters re-fetch.
+
+        Delete All answers before its background purge ends; without this the
+        UI's last refresh can land before the rows are gone and stay stale.
+        """
+        for camera_id in camera_identifiers:
+            try:
+                self._vis.dispatch_event(
+                    EVENT_RECORDINGS_PURGED.format(camera_identifier=camera_id),
+                    EventEmptyData(),
+                    store=False,
+                )
+            except Exception:  # pylint: disable=broad-except
+                LOGGER.debug("Purge notice failed for %s", camera_id, exc_info=True)
+
+    def _sweep_camera_media_dirs(
+        self, camera_identifiers: list[str], before: float | None = None
+    ) -> int:
+        """Remove leftover closed media even when DB rows are already gone.
+
+        Live writer working folders are left alone and only files last written
+        before ``before`` are removed, so segments the running pipelines write
+        during the purge survive with their rows.
+        """
+        removed = 0
+        for camera_id in camera_identifiers:
+            camera = self._get_camera(camera_id) or self._get_camera(
+                camera_id, failed=True
+            )
+            if camera is None:
+                continue
+            try:
+                removed += wipe_camera_media_directories(
+                    camera, before=before, include_live_writer_dirs=False
+                )
+            except Exception:  # pylint: disable=broad-except
+                LOGGER.exception(
+                    "Failed to wipe media directories for camera %s", camera_id
+                )
+        return removed
+
+    async def _run_recording_purge(
+        self,
+        camera_identifiers: list[str] | None,
+        delete_callable,
+        *,
+        include_snapshots: bool = True,
+        wipe_leftover_dirs: bool = False,
+    ) -> dict:
+        """Delete recordings/snapshots while every camera keeps running.
+
+        Only in-progress event clips are closed (and new ones held) for the
+        duration; continuous writers, live and analysis are untouched. Rows go
+        first, then leftover closed files older than the purge cutoff, so media
+        written during the purge stays consistent with its rows.
+        """
+        loop = asyncio.get_running_loop()
+        purge_ids = self._resolve_purge_camera_ids(camera_identifiers)
+        paused_nvrs = await loop.run_in_executor(
+            _PURGE_EXECUTOR, self._begin_recording_purge, purge_ids
+        )
+        if paused_nvrs:
+            await asyncio.sleep(_PURGE_SETTLE_SECONDS)
+        try:
+            cutoff = time.time()
+            result = await loop.run_in_executor(_PURGE_EXECUTOR, delete_callable)
+            if not isinstance(result, dict):
+                result = {"deleted": bool(result)}
+            # delete_all_recordings already clears snapshots when asked; only run
+            # the dedicated helper when the primary delete did not.
+            if include_snapshots and "deleted_snapshots" not in result:
+                snapshot_result = await loop.run_in_executor(
+                    _PURGE_EXECUTOR,
+                    delete_camera_snapshots,
+                    self._get_session,
+                    camera_identifiers,
+                )
+                result["deleted_snapshots"] = snapshot_result.get(
+                    "deleted_snapshots", 0
+                )
+                result["deleted_files_on_disk"] = int(
+                    result.get("deleted_files_on_disk", 0)
+                ) + int(snapshot_result.get("deleted_files_on_disk", 0))
+            if "deleted_tripwire_events" in result:
+                self._reset_in_memory_people_counters(purge_ids)
+            if wipe_leftover_dirs:
+                swept = await loop.run_in_executor(
+                    _PURGE_EXECUTOR,
+                    self._sweep_camera_media_dirs,
+                    purge_ids,
+                    cutoff,
+                )
+                result["wiped_leftover_files"] = swept
+                result["deleted_files_on_disk"] = int(
+                    result.get("deleted_files_on_disk", 0)
+                ) + int(swept)
+            self._notify_recordings_purged(purge_ids)
+            pending = pending_file_removals()
+            if pending:
+                result["pending_locked_files"] = pending
+                _schedule_pending_removal_retries(loop)
+            return result
+        finally:
+            await loop.run_in_executor(
+                _PURGE_EXECUTOR, self._end_recording_purge, paused_nvrs
+            )
+
     async def delete_continuous_recordings_camera(
         self, camera_identifier: str, date: str | None = None
     ) -> None:
@@ -584,9 +1243,7 @@ class RecordingsAPIHandler(BaseAPIHandler):
             )
             return
 
-        start_timestamp = cast(
-            "int | None", self.request_arguments["start_timestamp"]
-        )
+        start_timestamp = cast("int | None", self.request_arguments["start_timestamp"])
         end_timestamp = cast("int | None", self.request_arguments["end_timestamp"])
         if (
             start_timestamp is not None
@@ -599,14 +1256,18 @@ class RecordingsAPIHandler(BaseAPIHandler):
             )
             return
 
-        result = await self.run_in_executor(
-            delete_continuous_segments,
-            self._get_session,
-            camera.identifier,
-            self.utc_offset,
-            date,
-            start_timestamp,
-            end_timestamp,
+        result = await self._run_recording_purge(
+            [camera.identifier],
+            partial(
+                delete_continuous_segments,
+                self._get_session,
+                camera.identifier,
+                self.utc_offset,
+                date,
+                start_timestamp,
+                end_timestamp,
+            ),
+            include_snapshots=False,
         )
         await self.response_success(response=result)
         return
@@ -638,17 +1299,49 @@ class RecordingsAPIHandler(BaseAPIHandler):
                     )
                     return
 
-        include_continuous = cast(
-            "bool", self.request_arguments["include_continuous"]
-        )
-        result = await self.run_in_executor(
-            delete_all_recordings,
-            self._get_session,
-            self.utc_offset,
+        include_continuous = cast("bool", self.request_arguments["include_continuous"])
+        # Fire-and-forget: pausing writers, deleting GBs of fragments, and
+        # staggered-resuming 16 cameras can take 20-60s on a busy install.
+        # Keeping the HTTP response open that long makes the UI feel frozen
+        # even though work is progressing. Schedule the purge as a
+        # background task on the event loop and respond immediately with
+        # ``accepted: true``; the frontend invalidates its queries and the
+        # recordings list will refresh once the backend task completes.
+        purge_coro = self._run_recording_purge(
             target_cams,
-            include_continuous,
+            partial(
+                delete_all_recordings,
+                self._get_session,
+                self.utc_offset,
+                target_cams,
+                include_continuous,
+                True,  # include_snapshots
+                True,  # include_detection_rows
+            ),
+            include_snapshots=True,
+            wipe_leftover_dirs=True,
         )
-        await self.response_success(response=result)
+
+        async def _run_background_purge() -> None:
+            try:
+                await purge_coro
+            except Exception:  # pylint: disable=broad-except
+                LOGGER.exception(
+                    "Background delete_all_recordings purge failed for %s",
+                    target_cams,
+                )
+
+        # Local import avoids a webserver package import cycle at module load.
+        from tns.components.webserver import run_background  # noqa: PLC0415
+
+        run_background(_run_background_purge(), _PENDING_BACKGROUND_PURGES)
+        await self.response_success(
+            response={
+                "accepted": True,
+                "camera_identifiers": target_cams,
+                "include_continuous": include_continuous,
+            }
+        )
         return
 
     async def delete_recording(
@@ -680,17 +1373,41 @@ class RecordingsAPIHandler(BaseAPIHandler):
                     self.response_error(HTTPStatus.BAD_REQUEST, reason=str(err))
                     return
 
-            result = await self.run_in_executor(
-                delete_camera_recordings_with_counts,
-                self._get_session,
-                camera.identifier,
-                self.utc_offset,
-                date,
+            # Full camera purge (no date): same thorough cleanup as Delete All.
+            if date is None:
+                result = await self._run_recording_purge(
+                    [camera.identifier],
+                    partial(
+                        delete_all_recordings,
+                        self._get_session,
+                        self.utc_offset,
+                        [camera.identifier],
+                        True,
+                        True,
+                        True,
+                    ),
+                    include_snapshots=True,
+                    wipe_leftover_dirs=True,
+                )
+                await self.response_success(response=result)
+                return
+
+            result = await self._run_recording_purge(
+                [camera.identifier],
+                partial(
+                    delete_camera_recordings_with_counts,
+                    self._get_session,
+                    camera.identifier,
+                    self.utc_offset,
+                    date,
+                ),
+                include_snapshots=False,
+                wipe_leftover_dirs=False,
             )
             await self.response_success(response=result)
             return
 
-        # Try to delete recording
+        # Single recording delete does not need a full writer pause.
         if await self.run_in_executor(
             camera.recorder.delete_recording, self.utc_offset, date, recording_id
         ):

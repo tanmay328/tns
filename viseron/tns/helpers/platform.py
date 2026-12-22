@@ -37,7 +37,7 @@ def get_default_config_dir() -> str:
     if env_dir:
         return env_dir
 
-    if is_container() or (not is_windows() and os.path.isdir("/config")):
+    if is_container():
         return "/config"
 
     if is_windows():
@@ -76,7 +76,7 @@ def get_default_data_dir() -> str:
 
 def get_default_tier_path() -> str:
     """Return the default storage tier root path."""
-    if is_container() or (not is_windows() and os.path.isdir("/segments")):
+    if is_container():
         return "/"
     return get_default_data_dir()
 

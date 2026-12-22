@@ -181,4 +181,4 @@ This skill supports GSD's context management:
 
 ---
 
-*Part of GSD methodology. See PROJECT_RULES.md for search-first discipline rules.*
+*Part of GSD methodology. See CLAUDE.md for search-first discipline rules.*

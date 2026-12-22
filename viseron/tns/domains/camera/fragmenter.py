@@ -5,9 +5,11 @@ from __future__ import annotations
 import datetime
 import logging
 import os
+import re
 import subprocess as sp
 import threading
 import uuid
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from math import ceil
@@ -15,6 +17,7 @@ from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
 from apscheduler.jobstores.base import JobLookupError
 
+from tns.components.data_stream import COMPONENT as DATA_STREAM_COMPONENT
 from tns.components.storage.const import (
     COMPONENT as STORAGE_COMPONENT,
     EVENT_CHECK_TIER,
@@ -24,7 +27,12 @@ from tns.components.storage.const import (
 )
 from tns.components.storage.models import FilesMeta
 from tns.components.storage.queries import get_time_period_fragments
-from tns.const import CAMERA_SEGMENT_DURATION, TEMP_DIR, TNS_SIGNAL_SHUTDOWN
+from tns.const import (
+    CAMERA_SEGMENT_DURATION,
+    TEMP_DIR,
+    TNS_SIGNAL_LAST_WRITE,
+    TNS_SIGNAL_SHUTDOWN,
+)
 from tns.domains.camera.const import (
     CHUNKS_DIR_NAME,
     CONFIG_FFMPEG_LOGLEVEL,
@@ -47,6 +55,37 @@ if TYPE_CHECKING:
 
 LOGGER = logging.getLogger(__name__)
 FRAGMENTER_DRAIN_TIMEOUT = CAMERA_SEGMENT_DURATION * 2
+_HOURLY_FILENAME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}_\d{2}-00\.mp4$")
+_SUBCLIP_EPSILON_SECONDS = 0.5
+_DEFAULT_LOOKBACK_SECONDS = 15.0
+
+
+def _ensure_utc(dt_value: datetime.datetime) -> datetime.datetime:
+    """Normalize a naive or aware datetime into UTC."""
+    if dt_value.tzinfo is None:
+        return dt_value.replace(tzinfo=datetime.timezone.utc)
+    return dt_value.astimezone(datetime.timezone.utc)
+
+
+def _safe_unlink(path: str) -> None:
+    """Remove a temporary file if it exists, ignoring OS errors."""
+    if not path:
+        return
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def _is_progressive_fragment(frag: Fragment) -> bool:
+    """Return True if fragment is a compacted hourly or multi-segment MP4."""
+    return bool(
+        _HOURLY_FILENAME_RE.match(frag.filename or "")
+        or (
+            frag.duration is not None
+            and float(frag.duration) > CAMERA_SEGMENT_DURATION * 4
+        )
+    )
 
 _EXECUTOR_LOCK = threading.Lock()
 _FRAGMENTER_EXECUTOR: ThreadPoolExecutor | None = None
@@ -73,6 +112,14 @@ def shutdown_fragmenter_executor(wait: bool = True) -> None:
         _FRAGMENTER_EXECUTOR = None
     if executor is not None:
         executor.shutdown(wait=wait)
+
+
+_SHUTDOWN_HOOK_VIS: weakref.WeakSet[Any] = weakref.WeakSet()
+
+
+def _shutdown_fragmenter_pool() -> None:
+    """Shut down the shared fragmenter executor after all fragmenters stop."""
+    shutdown_fragmenter_executor(wait=True)
 
 
 class _OutputCollectorQueue:
@@ -258,6 +305,14 @@ class Fragmenter:
         self._event_listeners.append(
             vis.register_signal_handler(TNS_SIGNAL_SHUTDOWN, self._shutdown)
         )
+        if (
+            DATA_STREAM_COMPONENT in getattr(vis, "data", {})
+            and vis not in _SHUTDOWN_HOOK_VIS
+        ):
+            _SHUTDOWN_HOOK_VIS.add(vis)
+            vis.register_signal_handler(
+                TNS_SIGNAL_LAST_WRITE, _shutdown_fragmenter_pool
+            )
 
     @property
     def _log_pipe_ffmpeg(self) -> LogPipe:
@@ -345,7 +400,7 @@ class Fragmenter:
         """Handle shutdown event."""
         self._logger.debug("Shutting down fragment thread")
         if not self._camera.stopped.is_set():
-            self._camera.stopped.wait(timeout=5)
+            self._camera.stopped.wait(timeout=10)
         self.stop()
         self._close_log_pipe_ffmpeg()
 
@@ -356,10 +411,185 @@ class Fragmenter:
         for unsubscribe in self._event_listeners:
             unsubscribe()
 
+    def _prepare_concat_inputs(
+        self,
+        *,
+        fragments: list[Fragment],
+        file_uuid: str,
+        ffmpeg_bin: str,
+        loglevel: str,
+        log_pipe: LogPipe,
+        init_path: str,
+        has_init: bool,
+        clip_start: datetime.datetime | None,
+        clip_end: datetime.datetime | None,
+        temp_parts: list[str],
+    ) -> list[str]:
+        """Build local MP4 paths for concat demuxer, sub-clipping compacted MP4s."""
+        recorder_obj = getattr(self._camera, "recorder", None)
+        raw_lookback = getattr(recorder_obj, "lookback", _DEFAULT_LOOKBACK_SECONDS)
+        lookback = (
+            float(raw_lookback)
+            if isinstance(raw_lookback, (int, float))
+            and not isinstance(raw_lookback, bool)
+            else _DEFAULT_LOOKBACK_SECONDS
+        )
+
+        concat_inputs: list[str] = []
+        for idx, frag in enumerate(fragments):
+            if _is_progressive_fragment(frag):
+                frag_start = _ensure_utc(frag.creation_time)
+                frag_dur = (
+                    float(frag.duration)
+                    if frag.duration is not None and frag.duration > 0
+                    else float(CAMERA_SEGMENT_DURATION)
+                )
+                frag_end = frag_start + datetime.timedelta(seconds=frag_dur)
+
+                if clip_start is not None or clip_end is not None:
+                    bound_start = (
+                        _ensure_utc(clip_start)
+                        if clip_start is not None
+                        else frag_start
+                    )
+                    bound_end = (
+                        _ensure_utc(clip_end) if clip_end is not None else frag_end
+                    )
+                    sub_start = max(frag_start, bound_start)
+                    sub_end = min(frag_end, bound_end)
+                elif len(fragments) > 1:
+                    if idx < len(fragments) - 1:
+                        next_start = _ensure_utc(fragments[idx + 1].creation_time)
+                        sub_end = (
+                            min(frag_end, next_start)
+                            if next_start > frag_start
+                            else frag_end
+                        )
+                        tail_secs = min(
+                            frag_dur, lookback + CAMERA_SEGMENT_DURATION * 2
+                        )
+                        sub_start = max(
+                            frag_start,
+                            sub_end - datetime.timedelta(seconds=tail_secs),
+                        )
+                    else:
+                        prev_frag = fragments[idx - 1]
+                        prev_dur = (
+                            float(prev_frag.duration)
+                            if prev_frag.duration is not None
+                            and prev_frag.duration > 0
+                            else float(CAMERA_SEGMENT_DURATION)
+                        )
+                        prev_end = _ensure_utc(
+                            prev_frag.creation_time
+                        ) + datetime.timedelta(seconds=prev_dur)
+                        sub_start = (
+                            max(frag_start, prev_end)
+                            if prev_end < frag_end
+                            else frag_start
+                        )
+                        head_secs = min(
+                            frag_dur, lookback + CAMERA_SEGMENT_DURATION * 4
+                        )
+                        sub_end = min(
+                            frag_end,
+                            sub_start + datetime.timedelta(seconds=head_secs),
+                        )
+                else:
+                    sub_start, sub_end = frag_start, frag_end
+
+                offset = max(0.0, (sub_start - frag_start).total_seconds())
+                span_sec = (sub_end - sub_start).total_seconds()
+                if span_sec <= 0:
+                    continue
+
+                if (
+                    offset > _SUBCLIP_EPSILON_SECONDS
+                    or span_sec < frag_dur - _SUBCLIP_EPSILON_SECONDS
+                ):
+                    tmp_part = os.path.join(
+                        TEMP_DIR, f"{file_uuid}_part_{idx}.mp4"
+                    )
+                    temp_parts.append(tmp_part)
+                    extracted = False
+                    for sub_audio_codec in ("copy", "aac"):
+                        sub_cmd = [
+                            ffmpeg_bin,
+                            "-hide_banner",
+                            "-loglevel",
+                            loglevel,
+                            "-fflags",
+                            "+genpts",
+                            "-ss",
+                            f"{offset:.3f}",
+                            "-i",
+                            frag.path,
+                            "-t",
+                            f"{span_sec:.3f}",
+                            "-c:v",
+                            "copy",
+                            "-c:a",
+                            sub_audio_codec,
+                            "-avoid_negative_ts",
+                            "make_zero",
+                            "-movflags",
+                            "+faststart",
+                            "-y",
+                            tmp_part,
+                        ]
+                        try:
+                            sp.run(  # type: ignore[call-overload]
+                                sub_cmd,
+                                stdout=log_pipe,
+                                stderr=log_pipe,
+                                check=True,
+                            )
+                            extracted = True
+                            break
+                        except (sp.CalledProcessError, OSError) as err:
+                            _safe_unlink(tmp_part)
+                            if sub_audio_codec == "aac":
+                                self._logger.error(err)
+                    if not extracted:
+                        return []
+                    concat_inputs.append(tmp_part)
+                    continue
+
+            if (
+                has_init
+                and frag.path.lower().endswith(".m4s")
+                and os.path.isfile(frag.path)
+            ):
+                tmp_m4s_mp4 = os.path.join(
+                    TEMP_DIR, f"{file_uuid}_m4s_{idx}.mp4"
+                )
+                temp_parts.append(tmp_m4s_mp4)
+                with (
+                    open(init_path, "rb") as init_f,
+                    open(frag.path, "rb") as seg_f,
+                    open(tmp_m4s_mp4, "wb") as out_f,
+                ):
+                    out_f.write(init_f.read())
+                    out_f.write(seg_f.read())
+                concat_inputs.append(tmp_m4s_mp4)
+                continue
+
+            concat_inputs.append(frag.path)
+
+        return concat_inputs
+
     def concatenate_fragments(
-        self, fragments: list[Fragment], media_sequence: int = 0
+        self,
+        fragments: list[Fragment],
+        media_sequence: int = 0,
+        clip_start: datetime.datetime | None = None,
+        clip_end: datetime.datetime | None = None,
     ) -> str | Literal[False]:
         """Concatenate fragments into a single mp4 file."""
+        if not fragments:
+            return False
+
+        os.makedirs(TEMP_DIR, exist_ok=True)
         file_uuid = str(uuid.uuid4())
         filename = os.path.join(TEMP_DIR, f"{file_uuid}.mp4")
 
@@ -371,48 +601,141 @@ class Fragmenter:
             if os.path.isfile(chunks_init)
             else os.path.join(self._camera.segments_folder, "init.mp4")
         )
-        playlist = generate_playlist(
-            fragments,
-            init_path,
-            media_sequence=media_sequence,
-            end=True,
-            file_directive=True,
-        )
-        self._logger.debug(f"HLS Playlist for concatenation: {playlist}")
+        has_init = os.path.isfile(init_path)
+        has_progressive = any(_is_progressive_fragment(frag) for frag in fragments)
+
         ffmpeg_bin = find_ffmpeg_binary() or "ffmpeg"
-        ffmpeg_cmd = [
-            ffmpeg_bin,
-            "-hide_banner",
-            "-loglevel",
-            self._camera.config[CONFIG_RECORDER][CONFIG_FFMPEG_LOGLEVEL],
-            "-f",
-            "hls",
-            "-protocol_whitelist",
-            "file,pipe,fd",
-            "-i",
-            "-",
-            "-c:v",
-            "copy",
-            "-c:a",
-            "copy",
-            "-movflags",
-            "+faststart",
-            filename,
-        ]
-        self._logger.debug(f"Concatenation command: {' '.join(ffmpeg_cmd)}")
+        loglevel = self._camera.config[CONFIG_RECORDER][CONFIG_FFMPEG_LOGLEVEL]
         log_pipe = self._log_pipe_ffmpeg
-        try:
-            sp.run(  # type: ignore[call-overload]
-                ffmpeg_cmd,
-                input=playlist.encode("utf-8"),
-                stdout=log_pipe,
-                stderr=log_pipe,
-                check=True,
+
+        if has_init and not has_progressive:
+            playlist = generate_playlist(
+                fragments,
+                init_path,
+                media_sequence=media_sequence,
+                end=True,
+                file_directive=True,
             )
-        except (sp.CalledProcessError, OSError) as err:
+            self._logger.debug(f"HLS Playlist for concatenation: {playlist}")
+            ffmpeg_cmd = [
+                ffmpeg_bin,
+                "-hide_banner",
+                "-loglevel",
+                loglevel,
+                "-fflags",
+                "+genpts",
+                "-f",
+                "hls",
+                "-protocol_whitelist",
+                "file,pipe,fd",
+                "-i",
+                "-",
+                "-c:v",
+                "copy",
+                "-c:a",
+                "copy",
+                "-avoid_negative_ts",
+                "make_zero",
+                "-movflags",
+                "+faststart",
+                filename,
+            ]
+            self._logger.debug(f"Concatenation command: {' '.join(ffmpeg_cmd)}")
+            try:
+                sp.run(  # type: ignore[call-overload]
+                    ffmpeg_cmd,
+                    input=playlist.encode("utf-8"),
+                    stdout=log_pipe,
+                    stderr=log_pipe,
+                    check=True,
+                )
+            except (sp.CalledProcessError, OSError) as err:
+                _safe_unlink(filename)
+                self._logger.debug(
+                    "HLS concatenation failed, falling back to concat demuxer: %s",
+                    err,
+                )
+            else:
+                return filename
+
+        temp_parts: list[str] = []
+        concat_list_path = os.path.join(TEMP_DIR, f"{file_uuid}.concat.txt")
+        try:
+            concat_inputs = self._prepare_concat_inputs(
+                fragments=fragments,
+                file_uuid=file_uuid,
+                ffmpeg_bin=ffmpeg_bin,
+                loglevel=loglevel,
+                log_pipe=log_pipe,
+                init_path=init_path,
+                has_init=has_init,
+                clip_start=clip_start,
+                clip_end=clip_end,
+                temp_parts=temp_parts,
+            )
+            if not concat_inputs:
+                return False
+
+            with open(concat_list_path, "w", encoding="utf-8") as list_file:
+                for input_path in concat_inputs:
+                    escaped = input_path.replace("\\", "/").replace("'", "'\\''")
+                    list_file.write(f"file '{escaped}'\n")
+
+            for audio_codec in ("copy", "aac"):
+                concat_cmd = [
+                    ffmpeg_bin,
+                    "-hide_banner",
+                    "-loglevel",
+                    loglevel,
+                    "-fflags",
+                    "+genpts",
+                    "-f",
+                    "concat",
+                    "-safe",
+                    "0",
+                    "-i",
+                    concat_list_path,
+                    "-c:v",
+                    "copy",
+                    "-c:a",
+                    audio_codec,
+                    "-avoid_negative_ts",
+                    "make_zero",
+                    "-movflags",
+                    "+faststart",
+                    "-y",
+                    filename,
+                ]
+                self._logger.debug(
+                    f"Concat fallback command: {' '.join(concat_cmd)}"
+                )
+                try:
+                    sp.run(  # type: ignore[call-overload]
+                        concat_cmd,
+                        stdout=log_pipe,
+                        stderr=log_pipe,
+                        check=True,
+                    )
+                except (sp.CalledProcessError, OSError) as err:
+                    _safe_unlink(filename)
+                    if audio_codec == "aac":
+                        self._logger.error(err)
+                        return False
+                    self._logger.debug(
+                        "Concat fallback with -c:a copy failed, retrying with aac: %s",
+                        err,
+                    )
+                else:
+                    return filename
+        except Exception as err:  # pylint: disable=broad-except
+            _safe_unlink(filename)
             self._logger.error(err)
             return False
-        return filename
+        finally:
+            _safe_unlink(concat_list_path)
+            for tmp_part in temp_parts:
+                _safe_unlink(tmp_part)
+        return False
 
 
 def _get_file_path(
@@ -422,9 +745,13 @@ def _get_file_path(
     """Prepend 'file:' directive to file path if file_directive is True.
 
     'file:' Needed when ffmpeg reads a playlist from stdin.
+
+    Windows backslash paths that contain spaces fail inside FFmpeg's HLS demuxer
+    with ``Error when loading first segment`` / ``No such file or directory`` even
+    when the file exists. Forward slashes work (see hourly_compactor._ffmpeg_path).
     """
     if file_directive:
-        return f"file:{file}"
+        return f"file:{file.replace('\\', '/')}"
     return file
 
 

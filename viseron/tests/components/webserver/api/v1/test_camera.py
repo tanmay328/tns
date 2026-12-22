@@ -921,6 +921,39 @@ class TestCameraAPIHandlerViewFirstSnapshotCache(TestAppBaseAuth):
             )
             assert resp_404.code == 404
 
+    def test_get_snapshot_hd_uses_mainstream_still(self):
+        """hd=1 returns a fresh mainstream JPEG and skips SD memory frames."""
+        frame = np.full((720, 1280, 3), 90, dtype=np.uint8)
+
+        camera = MagicMock()
+        camera.identifier = "hd_cam"
+        camera.view_first_idle = False
+        camera.is_recording_only = False
+        camera.still_image_configured = False
+        camera.still_image = {"use_last_snapshot_on_error": False}
+        camera.access_tokens = ["test_access_token"]
+        camera.grab_mainstream_still.return_value = frame
+
+        with (
+            patch(GET_CAMERA, return_value=camera),
+            patch.object(
+                CameraAPIHandler,
+                "_snapshot_from_memory",
+                side_effect=AssertionError("SD memory snapshot forbidden for hd=1"),
+            ),
+        ):
+            resp = self.fetch(
+                "/api/v1/camera/hd_cam/snapshot?hd=1&access_token=test_access_token",
+                method="GET",
+            )
+
+        assert resp.code == 200
+        assert resp.headers["Content-Type"] == "image/jpeg"
+        assert "no-store" in resp.headers.get("Cache-Control", "")
+        assert resp.body[:2] == b"\xff\xd8"
+        assert len(resp.body) > 1000
+        camera.grab_mainstream_still.assert_called_once()
+
     def test_get_snapshot_recording_only_falls_back_to_cached_snapshot(self):
         """Recording-only cameras serve cached snapshots and 404 when cold."""
         ok, encoded = cv2.imencode(".jpg", np.zeros((120, 160, 3), dtype=np.uint8))

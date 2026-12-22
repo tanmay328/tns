@@ -208,6 +208,7 @@ class HlsAPIHandler(BaseAPIHandler):
             recording_id,
             subpath,
             self.request_arguments["_HLS_skip"] is not None,
+            pool="hls_live",
         )
         if not playlist:
             self.response_error(
@@ -246,6 +247,7 @@ class HlsAPIHandler(BaseAPIHandler):
             self.request_arguments["date"],
             subpath,
             self.request_arguments["_HLS_skip"] is not None,
+            pool="hls_live",
         )
         if not playlist:
             self.response_error(
@@ -288,6 +290,7 @@ class HlsAPIHandler(BaseAPIHandler):
             [camera.identifier],
             time_from,
             time_to,
+            pool="hls_live",
         )
         await self.response_success(response={"timespans": timespans})
 
@@ -306,6 +309,7 @@ class HlsAPIHandler(BaseAPIHandler):
             self._get_session,
             camera.identifier,
             file_key,
+            pool="hls_live",
         )
         if init_bytes is None:
             self.response_error(
@@ -340,6 +344,7 @@ class HlsAPIHandler(BaseAPIHandler):
             camera.identifier,
             file_key,
             int(segment_index),
+            pool="hls_live",
         )
         if segment_bytes is None:
             self.response_error(

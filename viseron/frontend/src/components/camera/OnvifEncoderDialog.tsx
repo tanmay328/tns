@@ -31,16 +31,72 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useToast } from "hooks/UseToast";
 import {
+  type NativeOptimizeSubstreamsResponse,
   type OnvifConfiguredDevice,
   type OnvifEncoderRecord,
   type OnvifEncoderUpdateItem,
   type OnvifEncodersResponse,
+  type OnvifOptimizeSubstreamsResponse,
   extractOnvifErrorMessage,
   useFetchOnvifEncoders,
   useOnvifConfiguredDevices,
+  useOptimizeNativeSubstreams,
   useOptimizeOnvifSubstreams,
   useUpdateOnvifEncoders,
 } from "lib/api/onvif";
+
+type FeedbackSeverity = "success" | "warning" | "error" | "info";
+
+interface Feedback {
+  severity: FeedbackSeverity;
+  text: string;
+}
+
+/**
+ * True when ONVIF could not shorten anything on the device (it errored, or
+ * every write was refused) — the cue to retry through the device's own API.
+ * "Nothing to do" (all already optimal) is not a failure.
+ */
+export function onvifOptimizeFullyFailed(
+  res: OnvifOptimizeSubstreamsResponse | null,
+): boolean {
+  return res === null || (res.failed_count > 0 && res.optimized_count === 0);
+}
+
+/** Operator-facing summary of a native-API optimize result. */
+export function describeNativeOptimizeResult(
+  res: NativeOptimizeSubstreamsResponse,
+): Feedback {
+  if (!res.supported) {
+    return {
+      severity: "warning",
+      text:
+        res.guidance ??
+        "This device does not accept encoder changes from TNS. Set its Sub-Stream keyframe interval to about 1 second in the device menu.",
+    };
+  }
+  if (res.failed_count > 0) {
+    const firstErr =
+      res.results.find((r) => !r.ok)?.error ?? "Rejected by device";
+    if (res.updated_count > 0) {
+      return {
+        severity: "warning",
+        text: `Set a ~1s keyframe on ${res.updated_count} channel(s) through the device's own API; ${res.failed_count} failed. ${firstErr}`,
+      };
+    }
+    return { severity: "error", text: firstErr };
+  }
+  if (res.updated_count > 0) {
+    return {
+      severity: "success",
+      text: `Set a ~1s keyframe on ${res.updated_count} channel(s) through the device's own API (${res.skipped_count} already optimal). Live view will now open in about a second.`,
+    };
+  }
+  return {
+    severity: "info",
+    text: `All ${res.skipped_count} channel(s) already have a short keyframe interval.`,
+  };
+}
 
 interface RowDraft {
   gov_length: string;
@@ -133,6 +189,7 @@ export function OnvifEncoderPanel({
   const { mutateAsync: fetchEncodersAsync } = fetchEncoders;
   const updateEncoders = useUpdateOnvifEncoders();
   const optimizeSubstreams = useOptimizeOnvifSubstreams();
+  const optimizeNative = useOptimizeNativeSubstreams();
   const autoLoadedKeyRef = useRef<string | null>(null);
 
   const [selectedDeviceKey, setSelectedDeviceKey] = useState("");
@@ -148,10 +205,15 @@ export function OnvifEncoderPanel({
     null,
   );
   const [drafts, setDrafts] = useState<Record<string, RowDraft>>({});
-  const [feedback, setFeedback] = useState<{
-    severity: "success" | "warning" | "error" | "info";
-    text: string;
-  } | null>(null);
+  const [feedback, setFeedback] = useState<Feedback | null>(null);
+
+  const notify = useCallback(
+    (next: Feedback) => {
+      setFeedback(next);
+      toast[next.severity](next.text);
+    },
+    [toast],
+  );
 
   const devices: OnvifConfiguredDevice[] = useMemo(
     () => devicesQuery.data?.devices ?? [],
@@ -313,13 +375,43 @@ export function OnvifEncoderPanel({
     }
   };
 
+  // Many NVRs expose ONVIF encoder settings read-only while their own HTTP
+  // API (the one the vendor app uses) is writable. Retry there with the same
+  // stored login so one click works on either kind of device.
+  const runNativeOptimize = async (onvifReason: string | null) => {
+    try {
+      const res = await optimizeNative.mutateAsync({
+        host: effectiveHost,
+        username: overrideUser.trim() || undefined,
+        password: overridePass || undefined,
+        brand: encoderData?.device_info?.manufacturer || undefined,
+        target_gop_seconds: targetGopSec,
+      });
+      notify(describeNativeOptimizeResult(res));
+      if (res.updated_count > 0) {
+        onApplied?.();
+        await loadEncoders(effectiveHost, effectivePort, true);
+      }
+    } catch (err) {
+      notify({
+        severity: "error",
+        text: extractOnvifErrorMessage(
+          err,
+          onvifReason ?? "Failed to optimize substreams",
+        ),
+      });
+    }
+  };
+
   const handleOptimizeAll = async () => {
     if (!effectiveHost) {
       return;
     }
     setFeedback(null);
+    let res: OnvifOptimizeSubstreamsResponse | null = null;
+    let onvifReason: string | null = null;
     try {
-      const res = await optimizeSubstreams.mutateAsync({
+      res = await optimizeSubstreams.mutateAsync({
         host: effectiveHost,
         port:
           overridePort.trim() || encoderData?.resolved_port || effectivePort,
@@ -329,47 +421,51 @@ export function OnvifEncoderPanel({
         max_bitrate_kbps: maxBitrateKbps,
         max_width: 720,
       });
-      if (res.optimized_count > 0 && res.failed_count === 0) {
-        const msg = `Optimized ${res.optimized_count} substream(s) for faster Live View (${res.skipped_count} already optimal).`;
-        setFeedback({ severity: "success", text: msg });
-        toast.success(msg);
-      } else if (res.optimized_count > 0 && res.failed_count > 0) {
-        const detail = res.abort_reason ? ` ${res.abort_reason}` : "";
-        const msg = `Optimized ${res.optimized_count} substream(s), ${res.failed_count} failed, ${res.skipped_count} already optimal.${detail}`;
-        setFeedback({ severity: "warning", text: msg });
-        toast.warning(msg);
-      } else if (res.failed_count > 0) {
-        const firstErr =
-          res.abort_reason ||
-          res.results.find((r) => !r.ok)?.error ||
-          "Rejected by device";
-        setFeedback({ severity: "error", text: firstErr });
-        toast.error(firstErr);
-      } else {
-        const msg = `All ${res.skipped_count} substream(s) are already optimized.`;
-        setFeedback({ severity: "info", text: msg });
-        toast.info(msg);
-      }
-      if (res.optimized_count > 0) {
-        onApplied?.();
-        if (!res.aborted) {
-          await loadEncoders(effectiveHost, effectivePort, true);
-        }
-      }
     } catch (err) {
-      const msg = extractOnvifErrorMessage(
+      onvifReason = extractOnvifErrorMessage(
         err,
         "Failed to optimize substreams",
       );
-      setFeedback({ severity: "error", text: msg });
-      toast.error(msg);
+    }
+
+    if (res === null || onvifOptimizeFullyFailed(res)) {
+      await runNativeOptimize(
+        onvifReason ??
+          res?.abort_reason ??
+          res?.results.find((r) => !r.ok)?.error ??
+          null,
+      );
+      return;
+    }
+
+    if (res.optimized_count > 0 && res.failed_count === 0) {
+      notify({
+        severity: "success",
+        text: `Optimized ${res.optimized_count} substream(s) for faster Live View (${res.skipped_count} already optimal).`,
+      });
+    } else if (res.optimized_count > 0 && res.failed_count > 0) {
+      const detail = res.abort_reason ? ` ${res.abort_reason}` : "";
+      notify({
+        severity: "warning",
+        text: `Optimized ${res.optimized_count} substream(s), ${res.failed_count} failed, ${res.skipped_count} already optimal.${detail}`,
+      });
+    } else {
+      notify({
+        severity: "info",
+        text: `All ${res.skipped_count} substream(s) are already optimized.`,
+      });
+    }
+    if (res.optimized_count > 0) {
+      onApplied?.();
+      if (!res.aborted) {
+        await loadEncoders(effectiveHost, effectivePort, true);
+      }
     }
   };
 
+  const isOptimizing = optimizeSubstreams.isPending || optimizeNative.isPending;
   const isBusy =
-    fetchEncoders.isPending ||
-    updateEncoders.isPending ||
-    optimizeSubstreams.isPending;
+    fetchEncoders.isPending || updateEncoders.isPending || isOptimizing;
 
   return (
     <Stack spacing={2}>
@@ -400,6 +496,7 @@ export function OnvifEncoderPanel({
                   {dev.host}
                   {portSuffix} ({dev.camera_count} camera
                   {dev.camera_count === 1 ? "" : "s"})
+                  {dev.role === "nvr" ? " · NVR/DVR" : ""}
                 </MenuItem>
               );
             })}
@@ -495,7 +592,7 @@ export function OnvifEncoderPanel({
               <Typography variant="caption" color="text.secondary">
                 {encoderData
                   ? `${encoderData.substream_count} substream(s) detected on ${encoderData.host}:${encoderData.resolved_port} · ${encoderData.optimizable_count} can be tightened for faster keyframe lock-on`
-                  : "Lowers substream I-frame interval (GOP) and caps excess bitrate within device-supported ranges."}
+                  : "Lowers substream I-frame interval (GOP) and caps excess bitrate within device-supported ranges. Uses ONVIF, or the device's own API when its ONVIF settings are read-only."}
               </Typography>
             </Box>
 
@@ -539,7 +636,7 @@ export function OnvifEncoderPanel({
                 size="small"
                 data-testid="optimize-substreams-button"
                 startIcon={
-                  optimizeSubstreams.isPending ? (
+                  isOptimizing ? (
                     <CircularProgress size={14} color="inherit" />
                   ) : (
                     <Flash size={16} />
@@ -550,9 +647,7 @@ export function OnvifEncoderPanel({
                   handleOptimizeAll();
                 }}
               >
-                {optimizeSubstreams.isPending
-                  ? "Optimizing..."
-                  : "Optimize All Substreams"}
+                {isOptimizing ? "Optimizing..." : "Optimize All Substreams"}
               </Button>
             </Stack>
           </Paper>

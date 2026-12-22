@@ -57,6 +57,7 @@ export const toastIds = {
   websocketSubscriptionResultError: "websocketSubscriptionResultError",
   sessionExpired: "sessionExpired",
   userLoadError: "userLoadError",
+  yoloWarmup: "yoloWarmup",
 };
 
 export const useToast = (): Toast => {

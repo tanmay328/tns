@@ -407,6 +407,60 @@ class ComponentsAPIHandler(BaseAPIHandler):
                         else _restore_secret_tags(raw_cfg)
                     )
 
+                # Apply stashed Compute & Accelerators prefs when enabling.
+                try:
+                    from tns.helpers.compute_config import (  # noqa: PLC0415
+                        default_compute_config,
+                        inject_compute_prefs_into_component_config,
+                        normalize_compute_payload,
+                        read_compute_from_data,
+                    )
+                    from tns.helpers.recording_config import (  # noqa: PLC0415
+                        _load_recording_store,
+                    )
+                    from tns.components.yolo.object_detector import (  # noqa: PLC0415
+                        get_yolo_accelerator_info,
+                    )
+
+                    store_compute = (_load_recording_store(self._vis) or {}).get(
+                        "compute"
+                    )
+                    if isinstance(store_compute, dict) and store_compute:
+                        compute_prefs = normalize_compute_payload(
+                            store_compute, default_compute_config()
+                        )
+                    else:
+                        yaml_rt = _new_rt_yaml()
+                        full_doc: dict = {}
+                        if os.path.isfile(CONFIG_PATH):
+                            with open(CONFIG_PATH, encoding="utf-8") as cfg_file:
+                                loaded_doc = yaml_rt.load(cfg_file) or {}
+                                if isinstance(loaded_doc, dict):
+                                    full_doc = loaded_doc
+                        compute_prefs = read_compute_from_data(full_doc)
+                    yolo_info = get_yolo_accelerator_info()
+                    plain_section = _sanitize_yaml_with_secrets(section_for_disk)
+                    if isinstance(plain_section, dict):
+                        injected = inject_compute_prefs_into_component_config(
+                            component_name,
+                            plain_section,
+                            compute_prefs,
+                            cuda_available=bool(yolo_info.get("cuda_available")),
+                            openvino_available=bool(
+                                yolo_info.get("openvino_available")
+                            ),
+                        )
+                        # Rebuilding from plain data drops the YAML comments, so
+                        # only do it when a pref was actually applied.
+                        if injected != plain_section:
+                            section_for_disk = _restore_secret_tags(injected)
+                except Exception:  # noqa: BLE001
+                    LOGGER.debug(
+                        "Compute pref inject skipped for %s",
+                        component_name,
+                        exc_info=True,
+                    )
+
                 secrets = _load_secrets_near_config(CONFIG_PATH)
                 unresolved_secrets = _find_unresolved_secrets(section_for_disk, secrets)
                 if unresolved_secrets:

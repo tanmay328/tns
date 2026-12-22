@@ -798,9 +798,14 @@ describe("Cameras Add NVR / DVR button and dialog", () => {
     });
 
     fireEvent.mouseDown(within(accordion).getByLabelText(/motion detector/i));
-    fireEvent.click(
-      within(screen.getByRole("listbox")).getByText(/background subtractor/i),
-    );
+    const motionListbox = screen.getByRole("listbox");
+    expect(
+      within(motionListbox).getByText(/onvif camera \/ nvr hardware events/i),
+    ).toBeInTheDocument();
+    expect(
+      within(motionListbox).getByText(/^mog2 \(local hardware/i),
+    ).toBeInTheDocument();
+    fireEvent.click(within(motionListbox).getByText(/background subtractor/i));
     fireEvent.click(within(accordion).getByLabelText(/record on motion/i));
     fireEvent.click(
       within(accordion).getByLabelText(/enable ai detection \(yolo\)/i),

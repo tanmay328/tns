@@ -1,8 +1,8 @@
 ---
 created: 2026-12-05T10:10:00+05:30
-updated: 2026-12-10T17:20:00+05:30
+updated: 2026-12-14T20:10:00+05:30
 baseline_commit: e03da07
-synced_through: Post-Phase 5 Item 43 (b90270b)
+synced_through: Phase 5.10
 baseline_windows_result: "47 failed, 2183 passed, 1196 warnings, 5 errors in 1086.70s (0:18:06)"
 ---
 
@@ -54,10 +54,36 @@ pytest tests/components/storage/test_migrations.py -v
 pytest tests/components/hailo/test_hailo_process.py -v
 ```
 
-### 2. Phase 5.6–5.9 & Post-Phase 5 Item 33–43 Core Linux Native Checks
+### 2. Phase 5.6–5.10 & Post-Phase 5 Core Linux Native Checks
 
 ```bash
 cd viseron
+# Phase 5.10 KVMS performance, VA-API/CUDA global fallback, ONVIF PullMessages motion,
+# compacted hourly retention/downloads, async thumbnails, YOLO tiering & 7-mode e2e matrix:
+pytest \
+  tests/components/ffmpeg/test_hwaccel_and_nokey.py \
+  tests/components/storage/test_check_tier.py \
+  tests/components/storage/test_check_tier_compacted.py \
+  tests/domains/camera/test_compactor_and_concat_audit.py \
+  tests/domains/camera/test_hourly_compactor.py \
+  tests/domains/camera/test_async_recorder_thumbnails.py \
+  tests/components/nvr/test_continuous_event_coalescing.py \
+  tests/components/onvif/test_onvif_motion.py \
+  tests/components/yolo/test_runtime_tiering.py \
+  tests/helpers/test_recording_7modes_e2e.py \
+  tests/components/webserver/api/v1/test_system.py \
+  tests/domains/camera/test_view_first_idle.py \
+  tests/components/webserver/api/v1/test_recording_api.py \
+  tests/helpers/test_recording_config.py \
+  tests/components/nvr/test_nvr.py \
+  -v
+
+# Live Ubuntu VA-API (/dev/dri/renderD128) & CPU global fallback check:
+# Ensure user is in `video,render` groups and verify:
+#   ffmpeg -hide_banner -hwaccel vaapi -hwaccel_output_format vaapi -vaapi_device /dev/dri/renderD128 -f lavfi -i color=c=black:s=64x64:d=0.1 -frames:v 1 -f null -
+# Or force software fallback explicitly via TNS_HWACCEL_BACKEND=cpu
+
+# Phase 5.6–5.9 & Post-Phase 5 Items 33–67 core Linux native checks:
 pytest \
   tests/helpers/test_recording_config.py \
   tests/helpers/test_onvif_discovery.py \

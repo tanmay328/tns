@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING, Any
 
 from tornado.queues import Queue as TornadoQueue
 
+from tns.lifecycle_contract import ResourceBudget
+
 if TYPE_CHECKING:
     import uuid
     from collections.abc import Callable
@@ -45,6 +47,7 @@ class Subscriber:
     stage: str | None
     kind: SubscriberKind
     thread_name: str | None = None
+    budget: ResourceBudget | None = None
     delivery: SerialDelivery | None = field(default=None, repr=False)
 
 
@@ -90,6 +93,7 @@ def create_subscriber(
     callback: Callable | Queue | TornadoQueue,
     ioloop: IOLoop | None,
     stage: str | None,
+    budget: ResourceBudget | None = None,
 ) -> Subscriber:
     """Build a Subscriber, validating that it can be delivered to."""
     kind = resolve_kind(callback, ioloop, stage)
@@ -105,6 +109,7 @@ def create_subscriber(
         stage=stage,
         kind=kind,
         thread_name=thread_name,
+        budget=budget,
     )
 
 

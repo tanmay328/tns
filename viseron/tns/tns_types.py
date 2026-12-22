@@ -127,6 +127,10 @@ class SnapshotDomain(enum.Enum):
     LICENSE_PLATE_RECOGNITION = "license_plate_recognition"
     MOTION_DETECTOR = "motion_detector"
     OBJECT_DETECTOR = "object_detector"
+    # Analytics event stills (distinct from LICENSE_PLATE_RECOGNITION plate crops).
+    TRESPASS = "trespass"
+    PEOPLE_COUNTER = "people_counter"
+    LICENSE_PLATE = "license_plate"
 
 
 DatabaseOperations = Literal["insert", "update", "delete"]

@@ -18,6 +18,7 @@ const RAW_TRANSPORT_STATUSES = new Set([
   "mp4",
   "mjpeg",
   "loading",
+  "reconnecting",
 ]);
 
 export function formatUnavailableStatusLabel({

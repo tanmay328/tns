@@ -513,7 +513,7 @@ describe("Continuous 24/7 recordings and delete workflows", () => {
     });
   });
 
-  test("RecordingTypeFilter filters All, 24/7 Continuous, Motion Events, AI Object Detection, and Motion + AI on CameraRecordings with empty state reset", async () => {
+  test("RecordingTypeFilter filters All, 24/7 Continuous, Motion Events, AI Detection, and Motion + AI on CameraRecordings with empty state reset", async () => {
     server.use(
       http.get(`${API_BASE_URL}/recordings/camera3`, () =>
         HttpResponse.json(
@@ -557,8 +557,12 @@ describe("Continuous 24/7 recordings and delete workflows", () => {
       within(filterGroup).getByText("Motion Events (1)"),
     ).toBeInTheDocument();
     expect(
-      within(filterGroup).getByText("AI Object Detection (1)"),
+      within(filterGroup).getByText("AI Detection (1)"),
     ).toBeInTheDocument();
+    expect(
+      within(filterGroup).queryByTestId("recording-type-filter-people_counter"),
+    ).toBeNull();
+    expect(within(filterGroup).queryByText(/People Counter/i)).toBeNull();
     expect(
       within(filterGroup).getByText("Motion + AI (2)"),
     ).toBeInTheDocument();
@@ -587,7 +591,7 @@ describe("Continuous 24/7 recordings and delete workflows", () => {
       screen.queryByTestId("recordings-date-section-2026-04-09"),
     ).toBeNull();
 
-    // Filter to AI Object Detection only (only 2026-04-09 has object)
+    // Filter to AI Detection only (only 2026-04-09 has object)
     fireEvent.click(screen.getByTestId("recording-type-filter-ai"));
     expect(
       screen.getByTestId("event-recordings-section-2026-04-09"),
@@ -647,7 +651,7 @@ describe("Continuous 24/7 recordings and delete workflows", () => {
       "recording-type-filter-empty-state",
     );
     expect(
-      within(emptyState).getByText("No AI Object Detection recordings found"),
+      within(emptyState).getByText("No AI Detection recordings found"),
     ).toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId("show-all-recordings-button"));
@@ -905,7 +909,7 @@ describe("Continuous 24/7 recordings and delete workflows", () => {
       "recording-type-filter-empty-state",
     );
     expect(
-      within(emptyState).getByText("No AI Object Detection recordings found"),
+      within(emptyState).getByText("No AI Detection recordings found"),
     ).toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId("show-all-recordings-button"));
@@ -913,5 +917,162 @@ describe("Continuous 24/7 recordings and delete workflows", () => {
       await screen.findByTestId("continuous-recordings-section"),
     ).toBeInTheDocument();
     expect(screen.getByTestId("event-recordings-section")).toBeInTheDocument();
+  });
+
+  test("All and Motion + AI tabs render separate subsections for Motion Events, AI Detection, and Trespassing", async () => {
+    const aiRecDay1: types.Recording = {
+      ...EVENT_REC_DAY1,
+      id: 102,
+      start_time: "2026-04-10T16:10:00+00:00",
+      start_timestamp: 1775837400,
+      end_time: "2026-04-10T16:11:00+00:00",
+      end_timestamp: 1775837460,
+      trigger_type: "object",
+    };
+    const trespassRecDay1: types.Recording = {
+      ...EVENT_REC_DAY1,
+      id: 103,
+      start_time: "2026-04-10T16:15:00+00:00",
+      start_timestamp: 1775837700,
+      end_time: "2026-04-10T16:16:00+00:00",
+      end_timestamp: 1775837760,
+      trigger_type: "trespass",
+    };
+
+    server.use(
+      http.get(`${API_BASE_URL}/recordings/camera3`, () =>
+        HttpResponse.json(
+          {
+            "2026-04-10": {
+              "101": EVENT_REC_DAY1,
+              "102": aiRecDay1,
+              "103": trespassRecDay1,
+            },
+          } as types.RecordingsCamera,
+          { status: 200 },
+        ),
+      ),
+      http.get(`${API_BASE_URL}/recordings/continuous/camera3`, () =>
+        HttpResponse.json(
+          {
+            "2026-04-10": [BLOCK_14],
+          } as types.ContinuousRecordingsByDate,
+          { status: 200 },
+        ),
+      ),
+      http.get(`${API_BASE_URL}/recordings/camera3/2026-04-10`, () =>
+        HttpResponse.json(
+          {
+            "2026-04-10": {
+              "101": EVENT_REC_DAY1,
+              "102": aiRecDay1,
+              "103": trespassRecDay1,
+            },
+          } as types.RecordingsCamera,
+          { status: 200 },
+        ),
+      ),
+      http.get(
+        `${API_BASE_URL}/recordings/continuous/camera3/2026-04-10`,
+        () =>
+          HttpResponse.json(
+            {
+              "2026-04-10": [BLOCK_14],
+            } as types.ContinuousRecordingsByDate,
+            { status: 200 },
+          ),
+      ),
+    );
+
+    const { unmount } = renderWithContext(
+      <Routes>
+        <Route
+          path="/recordings/:camera_identifier"
+          element={<CameraRecordings />}
+        />
+      </Routes>,
+      {
+        user: adminUser,
+        queryClient,
+        initialEntries: ["/recordings/camera3"],
+      },
+    );
+
+    const continuousSection = await screen.findByTestId(
+      "continuous-recordings-section-2026-04-10",
+    );
+    expect(
+      within(continuousSection).getByText("24/7 Continuous Recordings (1)"),
+    ).toBeInTheDocument();
+
+    const motionSectionAll = screen.getByTestId(
+      "event-recordings-2026-04-10-motion",
+    );
+    const aiSectionAll = screen.getByTestId("event-recordings-2026-04-10-ai");
+    const trespassSectionAll = screen.getByTestId(
+      "event-recordings-2026-04-10-trespass",
+    );
+    expect(
+      within(motionSectionAll).getByText("Motion Events (1)"),
+    ).toBeInTheDocument();
+    expect(
+      within(aiSectionAll).getByText("AI Detection (1)"),
+    ).toBeInTheDocument();
+    expect(
+      within(trespassSectionAll).getByText("Trespassing (1)"),
+    ).toBeInTheDocument();
+
+    // Switch to Motion + AI -> Motion Events first, then AI Detection, no continuous or trespass
+    fireEvent.click(screen.getByTestId("recording-type-filter-motion_ai"));
+    expect(
+      screen.queryByTestId("continuous-recordings-section-2026-04-10"),
+    ).toBeNull();
+    expect(screen.queryByTestId("event-recordings-2026-04-10-trespass")).toBeNull();
+
+    const motionSectionHybrid = screen.getByTestId(
+      "event-recordings-2026-04-10-motion",
+    );
+    const aiSectionHybrid = screen.getByTestId(
+      "event-recordings-2026-04-10-ai",
+    );
+    expect(
+      within(motionSectionHybrid).getByText("Motion Events (1)"),
+    ).toBeInTheDocument();
+    expect(
+      within(aiSectionHybrid).getByText("AI Detection (1)"),
+    ).toBeInTheDocument();
+    const orderedSections = Array.from(
+      screen.getByTestId("event-recordings-section-2026-04-10").children,
+    );
+    expect(orderedSections).toEqual([motionSectionHybrid, aiSectionHybrid]);
+
+    unmount();
+    useRecordingTypeFilterStore.getState().resetRecordingTypeFilter();
+
+    // Daily view also separates under All and Motion + AI
+    renderWithContext(
+      <Routes>
+        <Route
+          path="/recordings/:camera_identifier/:date"
+          element={<CameraRecordingsDaily />}
+        />
+      </Routes>,
+      {
+        user: adminUser,
+        queryClient,
+        initialEntries: ["/recordings/camera3/2026-04-10"],
+      },
+    );
+
+    expect(
+      await screen.findByTestId("event-recordings-motion"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("event-recordings-ai")).toBeInTheDocument();
+    expect(screen.getByTestId("event-recordings-trespass")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("recording-type-filter-motion_ai"));
+    expect(screen.getByTestId("event-recordings-motion")).toBeInTheDocument();
+    expect(screen.getByTestId("event-recordings-ai")).toBeInTheDocument();
+    expect(screen.queryByTestId("event-recordings-trespass")).toBeNull();
   });
 });

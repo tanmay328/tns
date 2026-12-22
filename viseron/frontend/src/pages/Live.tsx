@@ -78,6 +78,7 @@ import { useAuthContext } from "context/AuthContext";
 import { useFullscreen } from "context/FullscreenContext";
 import { useHasCamerasConfigured } from "hooks/UseHasCamerasConfigured";
 import { useTitle } from "hooks/UseTitle";
+import { useToast } from "hooks/UseToast";
 import { useCameras, useRetryCamera } from "lib/api/cameras";
 import { BASE_PATH } from "lib/api/client";
 import { objHasValues, removeURLParameter } from "lib/helpers";
@@ -85,6 +86,7 @@ import {
   type LiveStreamQualityMode,
   type LiveStreamTier,
   computeGridConnectDelayMs,
+  exceedsHdDecoderBudget,
   makeSubstreamId,
   resolveAutoLiveStreamTier,
   resolveLiveStreamMode,
@@ -702,12 +704,14 @@ const CameraPlayer = memo(
     camera,
     playerRef,
     preferredTier = "main",
+    totalTiles = 1,
     connectDelayMs = 0,
     streamMode,
   }: {
     camera: types.Camera | types.FailedCamera;
     playerRef: React.RefObject<VideoRTC | null>;
     preferredTier?: LiveStreamTier;
+    totalTiles?: number;
     connectDelayMs?: number;
     streamMode?: string;
   }) => {
@@ -849,7 +853,7 @@ const CameraPlayer = memo(
           style={{
             width: "100%",
             height: "100%",
-            objectFit: "contain",
+            objectFit: "cover",
             backgroundColor: theme.palette.background.default,
           }}
           drawObjects={drawObjects}
@@ -884,13 +888,14 @@ const CameraPlayer = memo(
           subSrc={subStreamSrc}
           preferredTier={preferredTier}
           streamQualityMode={streamQualityMode}
+          totalTiles={totalTiles}
           showTierBadge
           connectDelayMs={connectDelayMs}
           streamMode={streamMode}
           style={{
             width: "100%",
             height: "100%",
-            objectFit: "contain",
+            objectFit: "cover",
             backgroundColor: theme.palette.background.default,
           }}
           flipView={flipView}
@@ -946,12 +951,14 @@ export function PlayerCard({
       const streamMode = resolveLiveStreamMode({
         totalTiles,
         isFullscreen: false,
+        slotIndex,
       });
       return (
         <CameraPlayer
           camera={camera}
           playerRef={playerRef}
           preferredTier={preferredTier}
+          totalTiles={totalTiles}
           connectDelayMs={connectDelayMs}
           streamMode={streamMode}
         />
@@ -1079,12 +1086,13 @@ const STREAM_QUALITY_PRESETS: ReadonlyArray<{
     value: "auto",
     label: "AUTO",
     tooltip:
-      "Auto (Default): SD Substream in 8–64 multi-camera grids; HD Main Stream in 1–4 view, Fullscreen, or Digital Zoom",
+      "Auto (Default): SD Substream in multi-camera grids (5+); HD Main Stream in 1–4 view, Fullscreen, or Digital Zoom",
   },
   {
     value: "main",
     label: "HD",
-    tooltip: "Main Stream (HD): Full resolution on all tiles",
+    tooltip:
+      "Main Stream (HD): Full resolution on every tile in 1–4 views (including side slots); larger grids use SD because the browser runs out of video decoders. Fullscreen or Digital Zoom always gives HD",
   },
   {
     value: "sub",
@@ -1107,6 +1115,7 @@ function Live() {
       })),
     );
   const { isFullscreen } = useFullscreen();
+  const toast = useToast();
   const cameras = useCameras({});
   const hasCamerasConfigured = useHasCamerasConfigured();
   const sourceFilter = useSourceFilterStore((state) => state.sourceFilter);
@@ -1121,6 +1130,30 @@ function Live() {
     () => filterCamerasBySource(cameras.data, sourceFilter),
     [cameras.data, sourceFilter],
   );
+  const toolbarSlotCount = getNumericGridSlotCount(currentLayout);
+  const toolbarVisibleCount = useMemo(
+    () => Object.keys(sourceFilteredCameras).length,
+    [sourceFilteredCameras],
+  );
+  const activeTileCount =
+    toolbarSlotCount !== null
+      ? Math.min(toolbarSlotCount, toolbarVisibleCount)
+      : toolbarVisibleCount;
+  const hdCappedToSd = exceedsHdDecoderBudget(activeTileCount);
+
+  const notifyHdCappedToSd = useCallback(() => {
+    toast.info(
+      "HD plays on up to 4 tiles. Larger grids show SD so every tile stays live; open a tile fullscreen or zoom in for HD.",
+      { toastId: "live-hd-capped-sd" },
+    );
+  }, [toast]);
+
+  useEffect(() => {
+    if (globalStreamQuality === "main" && hdCappedToSd) {
+      notifyHdCappedToSd();
+    }
+  }, [hdCappedToSd, globalStreamQuality, notifyHdCappedToSd]);
+
   const containerRef = useRef<HTMLDivElement>(null);
   const [cameraDialogOpen, setCameraDialogOpen] = useState(false);
   const [gridLayoutDialogOpen, setGridLayoutDialogOpen] = useState(false);
@@ -1271,9 +1304,10 @@ function Live() {
                   _event,
                   nextQuality: LiveStreamQualityMode | null,
                 ) => {
-                  if (nextQuality !== null) {
-                    setGlobalStreamQuality(nextQuality);
+                  if (nextQuality === null) {
+                    return;
                   }
+                  setGlobalStreamQuality(nextQuality);
                 }}
                 aria-label="Live stream quality mode"
               >

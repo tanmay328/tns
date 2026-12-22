@@ -14,6 +14,7 @@ import logging
 import os
 import re
 import subprocess as sp
+import threading
 from typing import TYPE_CHECKING
 import uuid
 
@@ -41,6 +42,9 @@ LOGGER = logging.getLogger(__name__)
 HOURLY_FILENAME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}_\d{2}-00\.mp4$")
 INIT_SEGMENT_FILENAME = "init.mp4"
 FFMPEG_COMPACT_TIMEOUT = 600
+# Serialize hourly FFmpeg merges with continuous-segment deletes so Windows
+# does not hit WinError 32 on .chunks files held open by concat/HLS demuxers.
+SEGMENT_FILE_LOCK = threading.Lock()
 
 
 def _resolve_utc_offset(utc_offset: datetime.timedelta | None) -> datetime.timedelta:
@@ -491,70 +495,75 @@ def compact_completed_hours(
         tmp_path = os.path.join(target_dir, f".{target_filename}.tmp")
 
         os.makedirs(target_dir, exist_ok=True)
-        if not _merge_bucket_to_tmp(
-            existing_rows, target_dir, segments_folder, target_filename, tmp_path
-        ):
-            LOGGER.warning(
-                "Skipping hourly compaction for %s %s %02d:00; originals preserved",
+        with SEGMENT_FILE_LOCK:
+            if not _merge_bucket_to_tmp(
+                existing_rows, target_dir, segments_folder, target_filename, tmp_path
+            ):
+                LOGGER.warning(
+                    "Skipping hourly compaction for %s %s %02d:00; originals preserved",
+                    camera_identifier,
+                    date_str,
+                    hour,
+                )
+                continue
+
+            earliest_orig_ctime, total_duration = _bucket_start_and_duration(
+                existing_rows
+            )
+            if temporary_files_meta is not None:
+                temporary_files_meta[target_path] = FilesMeta(
+                    orig_ctime=earliest_orig_ctime,
+                    duration=total_duration,
+                )
+
+            try:
+                os.replace(tmp_path, target_path)
+                file_size = os.path.getsize(target_path)
+            except OSError as err:
+                LOGGER.error(
+                    "Failed staging compacted hourly recording %s: %s",
+                    target_path,
+                    err,
+                )
+                _safe_unlink(tmp_path)
+                if temporary_files_meta is not None:
+                    temporary_files_meta.pop(target_path, None)
+                continue
+
+            _commit_compacted_row(
+                get_session,
+                bucket_rows=bucket_rows,
+                first_row=first_row,
+                camera_identifier=camera_identifier,
+                target_dir=target_dir,
+                target_filename=target_filename,
+                target_path=target_path,
+                file_size=file_size,
+                earliest_orig_ctime=earliest_orig_ctime,
+                total_duration=total_duration,
+            )
+
+            norm_target = os.path.normcase(os.path.normpath(target_path))
+            removed_paths: set[str] = set()
+            for row in bucket_rows:
+                norm_path = os.path.normcase(os.path.normpath(row.path))
+                if norm_path == norm_target or norm_path in removed_paths:
+                    continue
+                removed_paths.add(norm_path)
+                if _safe_unlink(row.path):
+                    files_removed += 1
+
+            hours_compacted += 1
+            segments_merged += len(existing_rows)
+            LOGGER.info(
+                "Compacted %s %s %02d:00: merged %d segments into %s (%d bytes)",
                 camera_identifier,
                 date_str,
                 hour,
+                len(existing_rows),
+                target_filename,
+                file_size,
             )
-            continue
-
-        earliest_orig_ctime, total_duration = _bucket_start_and_duration(existing_rows)
-        if temporary_files_meta is not None:
-            temporary_files_meta[target_path] = FilesMeta(
-                orig_ctime=earliest_orig_ctime,
-                duration=total_duration,
-            )
-
-        try:
-            os.replace(tmp_path, target_path)
-            file_size = os.path.getsize(target_path)
-        except OSError as err:
-            LOGGER.error(
-                "Failed staging compacted hourly recording %s: %s", target_path, err
-            )
-            _safe_unlink(tmp_path)
-            if temporary_files_meta is not None:
-                temporary_files_meta.pop(target_path, None)
-            continue
-
-        _commit_compacted_row(
-            get_session,
-            bucket_rows=bucket_rows,
-            first_row=first_row,
-            camera_identifier=camera_identifier,
-            target_dir=target_dir,
-            target_filename=target_filename,
-            target_path=target_path,
-            file_size=file_size,
-            earliest_orig_ctime=earliest_orig_ctime,
-            total_duration=total_duration,
-        )
-
-        norm_target = os.path.normcase(os.path.normpath(target_path))
-        removed_paths: set[str] = set()
-        for row in bucket_rows:
-            norm_path = os.path.normcase(os.path.normpath(row.path))
-            if norm_path == norm_target or norm_path in removed_paths:
-                continue
-            removed_paths.add(norm_path)
-            if _safe_unlink(row.path):
-                files_removed += 1
-
-        hours_compacted += 1
-        segments_merged += len(existing_rows)
-        LOGGER.info(
-            "Compacted %s %s %02d:00: merged %d segments into %s (%d bytes)",
-            camera_identifier,
-            date_str,
-            hour,
-            len(existing_rows),
-            target_filename,
-            file_size,
-        )
 
     return {
         "hours_compacted": hours_compacted,
@@ -611,10 +620,20 @@ def _build_download_filename(
     rows: list[Files],
     utc_offset: datetime.timedelta,
     requested_format: str,
+    *,
+    req_start: datetime.datetime | None = None,
+    is_subrange: bool = False,
 ) -> str:
     """Build a descriptive attachment filename for a downloaded continuous block."""
-    if len(rows) == 1 and HOURLY_FILENAME_RE.match(rows[0].filename):
+    if (
+        not is_subrange
+        and len(rows) == 1
+        and HOURLY_FILENAME_RE.match(rows[0].filename)
+    ):
         stem = os.path.splitext(rows[0].filename)[0]
+    elif is_subrange and req_start is not None:
+        local_dt = req_start + utc_offset
+        stem = local_dt.strftime("%Y-%m-%d_%H-%M")
     else:
         earliest_utc = min(_ensure_utc(row.orig_ctime) for row in rows)
         local_dt = earliest_utc + utc_offset
@@ -661,16 +680,28 @@ def _transcode_single_file(
     source_path: str,
     video_args: list[str],
     output_path: str,
+    *,
+    seek_offset: float | None = None,
+    clip_duration: float | None = None,
 ) -> bool:
-    """Transcode a single MP4 recording into output_path using video_args."""
+    """Transcode or trim a single MP4 recording into output_path using video_args."""
+    input_args: list[str] = []
+    if seek_offset is not None and seek_offset > 0:
+        input_args.extend(["-ss", f"{seek_offset:.3f}"])
+    trim_args: list[str] = []
+    if clip_duration is not None and clip_duration > 0:
+        trim_args.extend(["-t", f"{clip_duration:.3f}"])
+
     for audio_codec in ("copy", "aac"):
         cmd = [
             ffmpeg_bin,
             "-hide_banner",
             "-loglevel",
             "error",
+            *input_args,
             "-i",
             source_path,
+            *trim_args,
             *video_args,
             "-c:a",
             audio_codec,
@@ -686,6 +717,14 @@ def _transcode_single_file(
     return False
 
 
+def _is_compacted_or_multi_segment(row: Files) -> bool:
+    """Return True if a Files row spans multiple segments or is an hourly MP4."""
+    dur = float(row.duration or 0.0)
+    return bool(
+        HOURLY_FILENAME_RE.match(row.filename) or dur > CAMERA_SEGMENT_DURATION * 4
+    )
+
+
 def _merge_and_encode_multiple(
     ffmpeg_bin: str,
     rows: list[Files],
@@ -693,11 +732,15 @@ def _merge_and_encode_multiple(
     video_args: list[str],
     temp_dir: str,
     output_path: str,
+    *,
+    req_start: datetime.datetime | None = None,
+    req_end: datetime.datetime | None = None,
 ) -> bool:
     """Merge multiple continuous segments into output_path with video_args."""
+    has_compacted = any(_is_compacted_or_multi_segment(row) for row in rows)
     first_dir = rows[0].directory or segments_folder
     init_path = _find_init_file(first_dir, segments_folder)
-    if init_path:
+    if init_path and not has_compacted:
         fragments = [
             Fragment(
                 filename=row.filename,
@@ -745,10 +788,53 @@ def _merge_and_encode_multiple(
     concat_list_path = os.path.join(
         temp_dir, f"tns_download_{uuid.uuid4().hex}.concat.txt"
     )
+    temp_parts: list[str] = []
     try:
+        input_paths: list[str] = []
+        for row in rows:
+            if (
+                req_start is not None
+                and req_end is not None
+                and _is_compacted_or_multi_segment(row)
+            ):
+                row_start = _ensure_utc(row.orig_ctime)
+                row_dur = max(
+                    float(row.duration or CAMERA_SEGMENT_DURATION),
+                    float(CAMERA_SEGMENT_DURATION),
+                )
+                row_end = row_start + datetime.timedelta(seconds=row_dur)
+                trim_start = (req_start - row_start).total_seconds()
+                trim_end = (row_end - req_end).total_seconds()
+                if (
+                    trim_start > CAMERA_SEGMENT_DURATION * 2
+                    or trim_end > CAMERA_SEGMENT_DURATION * 2
+                ):
+                    seek_offset = max(0.0, trim_start)
+                    overlap_start = max(req_start, row_start)
+                    overlap_end = min(req_end, row_end)
+                    clip_duration = max(
+                        1.0, (overlap_end - overlap_start).total_seconds()
+                    )
+                    tmp_part = os.path.join(
+                        temp_dir, f"tns_dl_part_{uuid.uuid4().hex}.mp4"
+                    )
+                    temp_parts.append(tmp_part)
+                    if not _transcode_single_file(
+                        ffmpeg_bin,
+                        row.path,
+                        ["-c:v", "copy"],
+                        tmp_part,
+                        seek_offset=seek_offset if seek_offset > 0 else None,
+                        clip_duration=clip_duration,
+                    ):
+                        return False
+                    input_paths.append(tmp_part)
+                    continue
+            input_paths.append(row.path)
+
         with open(concat_list_path, "w", encoding="utf-8") as list_file:
-            for row in rows:
-                escaped = _ffmpeg_path(row.path).replace("'", "'\\''")
+            for input_path in input_paths:
+                escaped = _ffmpeg_path(input_path).replace("'", "'\\''")
                 list_file.write(f"file '{escaped}'\n")
         for audio_codec in ("copy", "aac"):
             concat_cmd = [
@@ -776,6 +862,8 @@ def _merge_and_encode_multiple(
                 return True
     finally:
         _safe_unlink(concat_list_path)
+        for tmp_part in temp_parts:
+            _safe_unlink(tmp_part)
     return False
 
 
@@ -816,10 +904,14 @@ def prepare_continuous_download(
         RuntimeError: If FFmpeg fails to produce the requested output file.
     """
     resolved_offset = _resolve_utc_offset(utc_offset)
-    start_dt = datetime.datetime.fromtimestamp(
+    req_start = datetime.datetime.fromtimestamp(
         start_timestamp, tz=datetime.timezone.utc
-    ) - datetime.timedelta(seconds=1)
-    end_dt = datetime.datetime.fromtimestamp(end_timestamp, tz=datetime.timezone.utc)
+    )
+    req_end = datetime.datetime.fromtimestamp(
+        end_timestamp, tz=datetime.timezone.utc
+    )
+    lookback_start_dt = req_start - datetime.timedelta(hours=2)
+    end_dt = req_end
 
     stmt = (
         select(Files)
@@ -827,23 +919,72 @@ def prepare_continuous_download(
         .where(Files.category == TIER_CATEGORY_RECORDER)
         .where(Files.subcategory == TIER_SUBCATEGORY_SEGMENTS)
         .where(Files.filename != INIT_SEGMENT_FILENAME)
-        .where(Files.orig_ctime >= start_dt)
+        .where(Files.orig_ctime >= lookback_start_dt)
         .where(Files.orig_ctime <= end_dt)
         .order_by(Files.orig_ctime.asc(), Files.tier_id.asc())
     )
     with get_session() as session:
-        rows = list(session.execute(stmt).scalars().all())
+        candidate_rows = list(session.execute(stmt).scalars().all())
+
+    effective_req_end = (
+        req_end if req_end > req_start else req_end + datetime.timedelta(seconds=1)
+    )
+    rows: list[Files] = []
+    for row in candidate_rows:
+        row_start = _ensure_utc(row.orig_ctime)
+        row_dur = max(
+            float(row.duration or CAMERA_SEGMENT_DURATION),
+            float(CAMERA_SEGMENT_DURATION),
+        )
+        row_end = row_start + datetime.timedelta(seconds=row_dur)
+        if row_start < effective_req_end and row_end > req_start:
+            rows.append(row)
 
     existing_rows = _dedupe_existing_rows(rows)
     if not existing_rows:
         return None
 
+    is_subrange = False
+    seek_offset: float | None = None
+    clip_duration: float | None = None
+    if len(existing_rows) == 1:
+        row = existing_rows[0]
+        row_start = _ensure_utc(row.orig_ctime)
+        row_dur = max(
+            float(row.duration or CAMERA_SEGMENT_DURATION),
+            float(CAMERA_SEGMENT_DURATION),
+        )
+        row_end = row_start + datetime.timedelta(seconds=row_dur)
+        trim_start_delta = (req_start - row_start).total_seconds()
+        trim_end_delta = (row_end - req_end).total_seconds()
+        is_full_file = (
+            trim_start_delta <= CAMERA_SEGMENT_DURATION * 2
+            and trim_end_delta <= CAMERA_SEGMENT_DURATION * 2
+        )
+        is_subrange = not is_full_file
+        if is_subrange:
+            seek_offset = max(0.0, trim_start_delta)
+            overlap_start = max(req_start, row_start)
+            overlap_end = min(req_end, row_end)
+            clip_duration = max(
+                1.0, (overlap_end - overlap_start).total_seconds()
+            )
+
     download_filename = _build_download_filename(
-        camera_identifier, existing_rows, resolved_offset, requested_format
+        camera_identifier,
+        existing_rows,
+        resolved_offset,
+        requested_format,
+        req_start=req_start,
+        is_subrange=is_subrange,
     )
 
-    # Zero-CPU fast path when a single MP4 already matches the requested codec
-    if len(existing_rows) == 1 and requested_format in ("copy", stored_format):
+    # Zero-CPU fast path when a single full MP4 already matches the requested codec
+    if (
+        len(existing_rows) == 1
+        and not is_subrange
+        and requested_format in ("copy", stored_format)
+    ):
         return ContinuousDownloadArtifact(
             file_path=existing_rows[0].path,
             download_filename=download_filename,
@@ -857,7 +998,12 @@ def prepare_continuous_download(
 
     if len(existing_rows) == 1:
         ok = _transcode_single_file(
-            ffmpeg_bin, existing_rows[0].path, video_args, output_path
+            ffmpeg_bin,
+            existing_rows[0].path,
+            video_args,
+            output_path,
+            seek_offset=seek_offset,
+            clip_duration=clip_duration,
         )
     else:
         ok = _merge_and_encode_multiple(
@@ -867,6 +1013,8 @@ def prepare_continuous_download(
             video_args,
             temp_dir,
             output_path,
+            req_start=req_start,
+            req_end=req_end,
         )
 
     if not ok:

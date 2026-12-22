@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -18,6 +19,8 @@ if TYPE_CHECKING:
     from tns.domains.camera import AbstractCamera
     from tns.domains.camera.recorder import EventRecorderData
     from tns.tns_types import SnapshotDomain
+
+MIN_THUMBNAIL_STATE_INTERVAL_SECONDS = 2.0
 
 
 class CameraImage(CameraEntity, ImageEntity):
@@ -36,6 +39,8 @@ class ThumbnailImage(CameraImage):
         self._attr_start_time: str | None = None
         self._attr_path: str | None = None
         self._attr_thumbnail_path: str | None = None
+        self._last_state_broadcast_monotonic: float | None = None
+        self._min_state_interval: float = MIN_THUMBNAIL_STATE_INTERVAL_SECONDS
 
     def setup(self) -> None:
         """Set up event listener."""
@@ -53,6 +58,18 @@ class ThumbnailImage(CameraImage):
             "start_time": self._attr_start_time,
             "thumbnail_path": self._attr_thumbnail_path,
         }
+
+    def set_state(self) -> None:
+        """Publish entity state at most once per 2s per camera."""
+        now = time.monotonic()
+        if (
+            self._last_state_broadcast_monotonic is not None
+            and (now - self._last_state_broadcast_monotonic)
+            < self._min_state_interval
+        ):
+            return
+        self._last_state_broadcast_monotonic = now
+        super().set_state()
 
     def handle_event(self, event_data: Event[EventRecorderData]) -> None:
         """Handle recorder start event."""

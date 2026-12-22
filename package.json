@@ -7,6 +7,7 @@
     "dev": "node scripts/dev.mjs",
     "dev:ui": "npm --prefix viseron/frontend run dev",
     "build": "npm --prefix viseron/frontend run build",
-    "test:ui": "npm --prefix viseron/frontend run test"
+    "test:ui": "npm --prefix viseron/frontend run test",
+    "changelog:rotate": "node scripts/rotate-changelog.mjs"
   }
 }

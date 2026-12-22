@@ -14,7 +14,7 @@ import datetime
 import sqlalchemy as sa
 from alembic import op
 
-from tns.components.storage.models import Recordings, UTCDateTime
+from tns.components.storage.models import UTCDateTime
 from tns.const import CAMERA_SEGMENT_DURATION
 from tns.domains.camera.const import DEFAULT_LOOKBACK
 
@@ -23,6 +23,15 @@ revision: str | None = "31851b6eb50c"
 down_revision: str | None = "19a2457c5924"
 branch_labels: str | None = None
 depends_on: str | None = None
+
+# The table as it is at this revision. The ORM model gains columns in later
+# revisions, which would be selected before they exist.
+recordings = sa.table(
+    "recordings",
+    sa.column("id", sa.Integer),
+    sa.column("start_time", UTCDateTime()),
+    sa.column("adjusted_start_time", UTCDateTime()),
+)
 
 
 def upgrade() -> None:
@@ -36,7 +45,9 @@ def upgrade() -> None:
         ),
     )
     connection = op.get_bind()
-    results = connection.execute(sa.select(Recordings)).fetchall()
+    results = connection.execute(
+        sa.select(recordings.c.id, recordings.c.start_time)
+    ).fetchall()
     for result in results:
         adjusted_start_time = (
             result.start_time
@@ -45,8 +56,8 @@ def upgrade() -> None:
         )
         # Update the tier_path column with the generated tier path
         connection.execute(
-            sa.update(Recordings)
-            .where(Recordings.id == result.id)
+            sa.update(recordings)
+            .where(recordings.c.id == result.id)
             .values(
                 adjusted_start_time=adjusted_start_time,
             )

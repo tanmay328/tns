@@ -331,6 +331,9 @@ def test_defaults() -> None:
             "object_detector": None,
             "license_plate_recognition": None,
             "motion_detector": None,
+            "trespass": None,
+            "people_counter": None,
+            "license_plate": None,
         },
         "timelapse": None,
     }
@@ -536,7 +539,7 @@ def test_check_path_exists(
     fixture_paths_exist.return_value = False
     with pytest.raises(
         PydanticCustomError,
-        match=f"The {checked[0]} folder does not exist. Please mount it",
+        match=f"The {checked[0]} folder does not exist. Create it or choose",
     ):
         _check_path_exists(path, category)
 

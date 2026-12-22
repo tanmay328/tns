@@ -15,6 +15,7 @@ import {
   RECORDING_TYPE_FILTER_LABELS,
   countRecordingsByType,
   includesContinuousRecordings,
+  isAnalyticsRecordingFilter,
   matchesEventRecordingType,
   useRecordingTypeFilterStore,
 } from "stores/RecordingTypeFilterStore";
@@ -24,8 +25,12 @@ import VoidSvg from "svg/undraw/void.svg?react";
 import ConfirmDeleteDialog from "components/dialog/ConfirmDeleteDialog";
 import { ErrorMessage } from "components/error/ErrorMessage";
 import { Loading } from "components/loading/Loading";
+import AnalyticsSnapshotGrid from "components/recording/AnalyticsSnapshotGrid";
+import ClipsSnapshotsToggle, {
+  type RecordingsMediaMode,
+} from "components/recording/ClipsSnapshotsToggle";
 import ContinuousRecordingCard from "components/recording/ContinuousRecordingCard";
-import RecordingCard from "components/recording/RecordingCard";
+import { GroupedEventRecordings } from "components/recording/GroupedEventRecordings";
 import { RecordingHeaderDaily } from "components/recording/RecordingHeaderDaily";
 import { RecordingTypeFilter } from "components/recording/RecordingTypeFilter";
 import {
@@ -38,7 +43,9 @@ import { useCamera } from "lib/api/camera";
 import {
   useContinuousRecordingsCamera,
   useDeleteRecording,
+  usePeopleCounter,
   useRecordings,
+  useResetPeopleCounter,
 } from "lib/api/recordings";
 import { formatBytes } from "lib/helpers";
 import {
@@ -61,15 +68,37 @@ function CameraRecordingsDaily() {
   const [endTime, setEndTime] = useState<Dayjs | null>(null);
   const [triggerTypeFilter, setTriggerTypeFilter] = useState<string[]>([]);
   const [deleteDayOpen, setDeleteDayOpen] = useState(false);
+  const [resetPeopleCounterOpen, setResetPeopleCounterOpen] = useState(false);
+  const [mediaMode, setMediaMode] = useState<RecordingsMediaMode>("clips");
 
   const canDelete = !user || user.role === "admin" || user.role === "write";
   const deleteRecording = useDeleteRecording();
+  const resetPeopleCounter = useResetPeopleCounter();
   const recordingTypeFilter = useRecordingTypeFilterStore(
     (state) => state.recordingTypeFilter,
   );
   const setRecordingTypeFilter = useRecordingTypeFilterStore(
     (state) => state.setRecordingTypeFilter,
   );
+  const trespassFilterMode = useRecordingTypeFilterStore(
+    (state) => state.trespassFilterMode,
+  );
+  const setTrespassFilterMode = useRecordingTypeFilterStore(
+    (state) => state.setTrespassFilterMode,
+  );
+  const trespassDirectionFilter = useRecordingTypeFilterStore(
+    (state) => state.trespassDirectionFilter,
+  );
+  const setTrespassDirectionFilter = useRecordingTypeFilterStore(
+    (state) => state.setTrespassDirectionFilter,
+  );
+  const showAnalyticsMediaToggle = isAnalyticsRecordingFilter(
+    recordingTypeFilter,
+  );
+  const showTrespassDetails =
+    recordingTypeFilter === "trespass" && trespassFilterMode === "trespass_only";
+  const snapshotsMode =
+    showAnalyticsMediaToggle && mediaMode === "snapshots";
 
   const recordingsQuery = useRecordings({
     camera_identifier,
@@ -82,6 +111,20 @@ function CameraRecordingsDaily() {
     failed: true,
   });
   const cameraQuery = useCamera(camera_identifier, true);
+  const peopleCounterQuery = usePeopleCounter({
+    camera_identifier,
+    start_date: date,
+    end_date: date,
+    failed: true,
+    configOptions: { enabled: showTrespassDetails },
+  });
+  const peopleCounterCount = peopleCounterQuery.data
+    ? trespassDirectionFilter === "in"
+      ? peopleCounterQuery.data.in_count
+      : trespassDirectionFilter === "out"
+        ? peopleCounterQuery.data.out_count
+        : peopleCounterQuery.data.total
+    : 0;
 
   useTitle(
     `Recordings${cameraQuery.data ? ` | ${cameraQuery.data.name}` : ""}`,
@@ -118,7 +161,11 @@ function CameraRecordingsDaily() {
   const allRecordings = Object.keys(eventRecordingsMap);
   const continuousBlocks = continuousQuery.data?.[date] ?? [];
 
-  if (allRecordings.length === 0 && continuousBlocks.length === 0) {
+  if (
+    allRecordings.length === 0 &&
+    continuousBlocks.length === 0 &&
+    !showAnalyticsMediaToggle
+  ) {
     return (
       <ErrorMessage
         text={`No recordings for ${cameraQuery.data.name} - ${date}`}
@@ -161,6 +208,8 @@ function CameraRecordingsDaily() {
   const typeFilterCounts = countRecordingsByType(
     timeFilteredEventKeys.map((key) => eventRecordingsMap[key]),
     timeFilteredContinuousBlocks,
+    trespassFilterMode,
+    trespassDirectionFilter,
   );
 
   const filteredRecordings = timeFilteredEventKeys.filter((recording) => {
@@ -168,6 +217,8 @@ function CameraRecordingsDaily() {
     const modeMatch = matchesEventRecordingType(
       recordingData,
       recordingTypeFilter,
+      trespassFilterMode,
+      trespassDirectionFilter,
     );
     const triggerTypeMatch =
       triggerTypeFilter.length === 0 ||
@@ -185,9 +236,8 @@ function CameraRecordingsDaily() {
     : [];
 
   const continuousSummary = summarizeContinuousBlocks(filteredContinuousBlocks);
-  const displayDate = getDisplayDateStringFromDayjs(
-    getDayjsFromDateString(date),
-  );
+  const dayDate = getDayjsFromDateString(date);
+  const displayDate = getDisplayDateStringFromDayjs(dayDate);
   const timelineHref = `/events?tab=timeline&date=${encodeURIComponent(date)}&camera=${encodeURIComponent(camera_identifier)}`;
 
   const handleStartTimeChange = (newValue: Dayjs | null) => {
@@ -250,28 +300,81 @@ function CameraRecordingsDaily() {
         <RecordingTypeFilter counts={typeFilterCounts} />
       </Box>
 
-      {canDelete ? (
-        <ConfirmDeleteDialog
-          open={deleteDayOpen}
-          onClose={() => setDeleteDayOpen(false)}
-          onConfirm={() => {
-            deleteRecording.mutate(
-              {
-                identifier: camera_identifier,
-                date,
-                failed: cameraQuery.data.failed,
-                include_continuous: true,
-              },
-              { onSuccess: () => setDeleteDayOpen(false) },
-            );
-          }}
-          isPending={deleteRecording.isPending}
-          title="Delete all recordings for this day"
-          description={`Delete all event recordings and 24/7 continuous segments for ${cameraQuery.data.name} on ${displayDate}? This action cannot be undone.`}
+      {showAnalyticsMediaToggle ? (
+        <ClipsSnapshotsToggle
+          mode={mediaMode}
+          onChange={setMediaMode}
+          showTrespassScopeToggle={recordingTypeFilter === "trespass"}
+          trespassFilterMode={trespassFilterMode}
+          onTrespassFilterModeChange={setTrespassFilterMode}
+          trespassDirectionFilter={trespassDirectionFilter}
+          onTrespassDirectionFilterChange={setTrespassDirectionFilter}
+          peopleCounterCount={peopleCounterCount}
+          peopleCounterLoading={peopleCounterQuery.isPending}
+          onResetPeopleCounter={
+            canDelete ? () => setResetPeopleCounterOpen(true) : undefined
+          }
+          resetPeopleCounterPending={resetPeopleCounter.isPending}
         />
       ) : null}
 
-      {filteredContinuousBlocks.length === 0 &&
+      {snapshotsMode ? (
+        <AnalyticsSnapshotGrid
+          cameraIdentifier={camera_identifier}
+          kind={recordingTypeFilter}
+          failed={cameraQuery.data.failed}
+          startDate={dayDate}
+          endDate={dayDate}
+          trespassFilterMode={trespassFilterMode}
+          trespassDirectionFilter={trespassDirectionFilter}
+          onResetTrespassDirection={() => setTrespassDirectionFilter("both")}
+          onResetTrespassFilter={() => setTrespassFilterMode("all")}
+        />
+      ) : null}
+
+      {canDelete ? (
+        <>
+          <ConfirmDeleteDialog
+            open={deleteDayOpen}
+            onClose={() => setDeleteDayOpen(false)}
+            onConfirm={() => {
+              deleteRecording.mutate(
+                {
+                  identifier: camera_identifier,
+                  date,
+                  failed: cameraQuery.data.failed,
+                  include_continuous: true,
+                },
+                { onSuccess: () => setDeleteDayOpen(false) },
+              );
+            }}
+            isPending={deleteRecording.isPending}
+            title="Delete all recordings for this day"
+            description={`Delete all event recordings and 24/7 continuous segments for ${cameraQuery.data.name} on ${displayDate}? This action cannot be undone.`}
+          />
+          <ConfirmDeleteDialog
+            open={resetPeopleCounterOpen}
+            onClose={() => setResetPeopleCounterOpen(false)}
+            onConfirm={() => {
+              resetPeopleCounter.mutate(
+                {
+                  camera_identifier,
+                  failed: cameraQuery.data.failed,
+                },
+                { onSuccess: () => setResetPeopleCounterOpen(false) },
+              );
+            }}
+            isPending={resetPeopleCounter.isPending}
+            title="Reset people counter"
+            description={`Reset people counter to 0 for ${cameraQuery.data.name}? This clears IN, OUT, and BOTH counts and resumes counting from 0.`}
+            confirmLabel="Reset"
+            confirmColor="primary"
+          />
+        </>
+      ) : null}
+
+      {!snapshotsMode &&
+      filteredContinuousBlocks.length === 0 &&
       filteredRecordings.length === 0 ? (
         <Paper
           variant="outlined"
@@ -288,23 +391,48 @@ function CameraRecordingsDaily() {
               Try selecting another recording type or show all recordings for{" "}
               {displayDate}.
             </Typography>
-            <Button
-              variant="outlined"
-              size="small"
-              data-testid="show-all-recordings-button"
-              onClick={() => {
-                setRecordingTypeFilter("all");
-                setTriggerTypeFilter([]);
-                handleClearTimes();
-              }}
-            >
-              Show All Recordings
-            </Button>
+            <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+              {recordingTypeFilter === "trespass" &&
+              trespassFilterMode === "trespass_only" &&
+              trespassDirectionFilter !== "both" ? (
+                <Button
+                  variant="outlined"
+                  size="small"
+                  data-testid="show-both-directions-button"
+                  onClick={() => setTrespassDirectionFilter("both")}
+                >
+                  Show BOTH directions
+                </Button>
+              ) : null}
+              {recordingTypeFilter === "trespass" &&
+              trespassFilterMode === "trespass_only" ? (
+                <Button
+                  variant="outlined"
+                  size="small"
+                  data-testid="show-all-detection-events-button"
+                  onClick={() => setTrespassFilterMode("all")}
+                >
+                  Show All Detection Events
+                </Button>
+              ) : null}
+              <Button
+                variant="outlined"
+                size="small"
+                data-testid="show-all-recordings-button"
+                onClick={() => {
+                  setRecordingTypeFilter("all");
+                  setTriggerTypeFilter([]);
+                  handleClearTimes();
+                }}
+              >
+                Show All Recordings
+              </Button>
+            </Stack>
           </Stack>
         </Paper>
       ) : null}
 
-      {filteredContinuousBlocks.length > 0 ? (
+      {!snapshotsMode && filteredContinuousBlocks.length > 0 ? (
         <Box sx={{ mb: 2 }} data-testid="continuous-recordings-section">
           <Stack
             direction={{ xs: "column", sm: "row" }}
@@ -359,42 +487,25 @@ function CameraRecordingsDaily() {
         </Box>
       ) : null}
 
-      {filteredContinuousBlocks.length > 0 && filteredRecordings.length > 0 ? (
+      {!snapshotsMode &&
+      filteredContinuousBlocks.length > 0 &&
+      filteredRecordings.length > 0 ? (
         <Divider sx={{ my: 2 }} />
       ) : null}
 
-      {filteredRecordings.length > 0 ? (
-        <Box data-testid="event-recordings-section">
-          {filteredContinuousBlocks.length > 0 ? (
-            <Typography variant="h6" sx={{ fontWeight: 600, mb: 1 }}>
-              Event Recordings ({filteredRecordings.length})
-            </Typography>
-          ) : null}
-          <Grid container direction="row" spacing={1}>
-            {filteredRecordings
-              .slice()
-              .reverse()
-              .map((recording) => (
-                <Grow in appear key={recording}>
-                  <Grid
-                    key={recording}
-                    size={{
-                      xs: 12,
-                      sm: 12,
-                      md: 6,
-                      lg: 4,
-                      xl: 3,
-                    }}
-                  >
-                    <RecordingCard
-                      camera={cameraQuery.data}
-                      recording={eventRecordingsMap[recording]}
-                    />
-                  </Grid>
-                </Grow>
-              ))}
-          </Grid>
-        </Box>
+      {!snapshotsMode && filteredRecordings.length > 0 ? (
+        <GroupedEventRecordings
+          camera={cameraQuery.data}
+          recordings={filteredRecordings
+            .slice()
+            .reverse()
+            .map((recordingKey) => eventRecordingsMap[recordingKey])}
+          filter={recordingTypeFilter}
+          hasContinuousBlocks={filteredContinuousBlocks.length > 0}
+          headingVariant="h6"
+          sectionTestId="event-recordings-section"
+          sectionTestIdPrefix="event-recordings"
+        />
       ) : null}
     </Container>
   );

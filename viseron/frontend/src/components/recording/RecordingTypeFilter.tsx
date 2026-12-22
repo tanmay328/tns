@@ -1,14 +1,17 @@
 import {
+  Car,
   MachineLearningModel,
   Movement,
   Scan,
   Time,
   Video,
+  WarningAlt,
 } from "@carbon/icons-react";
 import ToggleButton from "@mui/material/ToggleButton";
 import ToggleButtonGroup from "@mui/material/ToggleButtonGroup";
 import type { SxProps, Theme } from "@mui/material/styles";
 import type { ReactNode } from "react";
+import { useEventTypes } from "lib/api/recordings";
 import {
   RECORDING_TYPE_FILTER_LABELS,
   type RecordingTypeFilter as RecordingTypeFilterValue,
@@ -65,6 +68,16 @@ const FILTER_OPTIONS: Array<{
     label: RECORDING_TYPE_FILTER_LABELS.motion_ai,
     icon: <Scan size={16} />,
   },
+  {
+    value: "trespass",
+    label: RECORDING_TYPE_FILTER_LABELS.trespass,
+    icon: <WarningAlt size={16} />,
+  },
+  {
+    value: "license_plate",
+    label: RECORDING_TYPE_FILTER_LABELS.license_plate,
+    icon: <Car size={16} />,
+  },
 ];
 
 export function RecordingTypeFilter({
@@ -82,6 +95,29 @@ export function RecordingTypeFilter({
 
   const activeValue = value ?? storeValue;
   const handleChange = onChange ?? setStoreValue;
+
+  // Append any additional registered event types (e.g. a custom "door_open")
+  // without duplicating built-in chips or changing the base layout/props. Core
+  // types and the people-counter (a counter, not a recording filter) are
+  // represented elsewhere, so they are excluded. Falls back to built-ins only
+  // when the endpoint is loading or unavailable.
+  const { data: eventTypes } = useEventTypes();
+  const builtinValues = new Set<string>(
+    FILTER_OPTIONS.map((option) => option.value),
+  );
+  const dynamicOptions = (eventTypes ?? [])
+    .filter(
+      (eventType) =>
+        eventType.category !== "core" &&
+        eventType.event_type !== "people_counter" &&
+        !builtinValues.has(eventType.event_type),
+    )
+    .map((eventType) => ({
+      value: eventType.event_type as RecordingTypeFilterValue,
+      label: eventType.display_name,
+      icon: <Scan size={16} />,
+    }));
+  const options = [...FILTER_OPTIONS, ...dynamicOptions];
 
   return (
     <ToggleButtonGroup
@@ -109,7 +145,7 @@ export function RecordingTypeFilter({
         ...sx,
       }}
     >
-      {FILTER_OPTIONS.map((option) => {
+      {options.map((option) => {
         const count = counts?.[option.value];
         return (
           <ToggleButton

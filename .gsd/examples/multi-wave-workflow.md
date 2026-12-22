@@ -252,5 +252,5 @@ curl -X POST localhost:3000/api/auth/logout -b cookies.txt
 
 ---
 
-*See PROJECT_RULES.md for wave execution rules.*
+*See CLAUDE.md for wave execution rules.*
 *See templates/state_snapshot.md for snapshot format.*

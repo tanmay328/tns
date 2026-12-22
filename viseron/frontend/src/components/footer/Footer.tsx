@@ -28,7 +28,7 @@ export default function AppFooter() {
     "/settings/logs",
   ].includes(location.pathname);
   const isCameras = location.pathname.startsWith("/cameras");
-  const isSettings = ["/settings"].includes(location.pathname);
+  const isSettings = location.pathname.startsWith("/settings");
 
   return showFooter ? (
     <Footer

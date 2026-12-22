@@ -1,82 +1,27 @@
 # GSD Methodology — Mission Control Rules
 
-> **Get Shit Done**: A spec-driven, context-engineered development methodology.
-> 
-> These rules enforce disciplined, high-quality autonomous development.
+> **Single canonical source:** [`CLAUDE.md`](CLAUDE.md) holds all TNS engineering rules (Commercial VMS / Zero-Hardcoding & Component-Isolation, hard conventions, native cross-platform invariants). Architecture + "where to change X": [`.gsd/ARCHITECTURE.md`](.gsd/ARCHITECTURE.md). Active phase/blockers: [`.gsd/STATE.md`](.gsd/STATE.md).
 
----
-
-## Canonical Rules
-
-**All canonical rules are in [PROJECT_RULES.md](PROJECT_RULES.md) and [.agents/rules/viseron-native.md](.agents/rules/viseron-native.md).**
-
-This file provides Antigravity integration for the **TNS Surveillance (Native Windows & Ubuntu Linux)** project. For the complete methodology, TNS branding rules, and cross-platform engineering rules, see [PROJECT_RULES.md](PROJECT_RULES.md).
-
-### Mandatory Session Start & GSD Utilization
+## Mandatory Session Start & GSD Utilization
 
 Before editing code, configuring the environment, or planning work in this workspace:
-1. Read `.gsd/STATE.md` to stay aligned with current phase, decisions, and blockers.
-2. Read the host OS platform guide:
+1. Read [`CLAUDE.md`](CLAUDE.md) — the canonical, non-negotiable TNS rules.
+2. Read `.gsd/STATE.md` for current phase, decisions, and blockers.
+3. Read the host OS platform guide **only when the task needs it** (setup/bootstrap, packaging, dependencies, OS-specific behavior, ports/paths, or debugging) — a routine code edit does not require it, since the essentials are in `CLAUDE.md`:
    - **Linux:** `.gsd/LINUX_GUIDE.md` and `.gsd/LINUX_VERIFICATION.md`
    - **Windows:** `.gsd/WINDOWS_GUIDE.md`
-   - **Cross-platform / Phase 6:** Read both OS guides plus `.gsd/LINUX_VERIFICATION.md`.
-3. Utilize the repo's built-in GSD skills (`.agents/skills/` — e.g., `/plan`, `/execute`, `/verify`, `/map`, `/debug`, `/progress`, `/resume`, `/pause`, `/research-phase`) and GSD subagents (`.agents/agents/` — `gsd-planner`, `gsd-executor`, `gsd-verifier`, `gsd-researcher`, `gsd-debugger`).
-
----
-
-## Project-Specific Rules (Auto-Included)
-
-@[viseron-native](.agents/rules/viseron-native.md)
-
----
-
-## Core Principles
-
-1. **Plan Before You Build** — No code without specification
-2. **State Is Sacred** — Every action updates persistent memory
-3. **Context Is Limited** — Prevent degradation through hygiene
-4. **Verify Empirically** — No "trust me, it works"
+   - **Cross-platform / Phase 6:** read both OS guides plus `.gsd/LINUX_VERIFICATION.md`.
+   - You must still append a change-history entry to both guides for every runtime/code change (then run `npm run changelog:rotate`).
+4. Use the repo's GSD skills (`.agents/skills/` — e.g. `/plan`, `/execute`, `/verify`, `/map`, `/debug`, `/progress`, `/resume`, `/pause`, `/research-phase`) and subagents (`.agents/agents/` — `gsd-planner`, `gsd-executor`, `gsd-verifier`, `gsd-researcher`, `gsd-debugger`).
+5. Enforce the **Commercial VMS / Zero-Hardcoding & Component-Isolation** rules in `CLAUDE.md` on every task: zero camera/vendor/IP/path hardcoding, dynamic `0`/`1`/`N` hot add/remove lifecycle safety, per-camera fault isolation, and zero conflicts with preexisting or future user-enabled components.
 
 ---
 
 ## Quick Reference
 
+```text
+Before coding    -> Read CLAUDE.md + .gsd/STATE.md + host OS guide
+Before file read -> Search first, then targeted read
+Shell commands   -> Never chain with && or || (PowerShell 5.1)
+Before "Done"    -> Empirical proof + both OS guides synced
 ```
-Before coding    → Check SPEC.md is FINALIZED
-Before file read → Search first, then targeted read
-After each task  → Update STATE.md
-After 3 failures → State dump + fresh session
-Before "Done"    → Empirical proof captured
-```
-
----
-
-## Workflow Integration
-
-These rules integrate with the GSD workflows (available as skills in `.agents/skills/` and legacy workflows in `.agent/workflows/`):
-
-| Workflow | Rules Enforced |
-|----------|----------------|
-| `/map` | Updates ARCHITECTURE.md, STACK.md |
-| `/plan` | Enforces Planning Lock, creates ROADMAP |
-| `/execute` | Enforces State Persistence after each task |
-| `/verify` | Enforces Empirical Validation |
-| `/pause` | Triggers Context Hygiene state dump |
-| `/resume` | Loads state from STATE.md |
-
----
-
-## Gemini-Specific Tips
-
-For Gemini-specific enhancements, see [adapters/GEMINI.md](adapters/GEMINI.md).
-
-Key recommendations:
-- **Flash** for quick iterations and simple edits
-- **Pro** for complex planning and analysis
-- Large context is available but **search-first** still applies
-
----
-
-*GSD Methodology adapted for Google Antigravity*
-*Canonical rules: [PROJECT_RULES.md](PROJECT_RULES.md)*
-*Source: https://github.com/glittercowboy/get-shit-done*

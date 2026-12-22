@@ -430,3 +430,57 @@ class TestCamerasEverythingOffAndCredentialsAPI(TestAppBaseAuth):
                 )
                 assert get_after.code == HTTPStatus.OK
                 assert json.loads(get_after.body)["substream_path"] == "/sub/stream2"
+
+    def test_post_cameras_accepts_onvif_motion_detector(self) -> None:
+        """POST /api/v1/cameras accepts motion_detector='onvif' and falls back."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            cfg_file = f"{tmp_dir}/config.yaml"
+            with (
+                patch("tns.components.webserver.api.v1.cameras.CONFIG_PATH", cfg_file),
+                patch("tns.components.webserver.api.v1.cameras.reload_config"),
+                patch(
+                    "tns.components.webserver.api.v1.cameras.resolve_onvif_port",
+                    return_value=80,
+                ),
+            ):
+                resp_onvif = self.fetch_with_auth(
+                    "/api/v1/cameras",
+                    method="POST",
+                    body=json.dumps(
+                        {
+                            "identifier": "cam_onvif_md",
+                            "name": "ONVIF Motion Cam",
+                            "host": "192.168.11.61",
+                            "port": 554,
+                            "path": "/main",
+                            "enable_onvif": True,
+                            "motion_detector": "onvif",
+                            "trigger_motion_recording": True,
+                        }
+                    ),
+                )
+                assert resp_onvif.code == HTTPStatus.CREATED
+
+                resp_fallback = self.fetch_with_auth(
+                    "/api/v1/cameras",
+                    method="POST",
+                    body=json.dumps(
+                        {
+                            "identifier": "cam_non_onvif_md",
+                            "name": "RTSP Only Cam",
+                            "host": "192.168.11.62",
+                            "port": 554,
+                            "path": "/main",
+                            "enable_onvif": False,
+                            "motion_detector": "onvif",
+                            "trigger_motion_recording": True,
+                        }
+                    ),
+                )
+                assert resp_fallback.code == HTTPStatus.CREATED
+
+            with open(cfg_file, encoding="utf-8") as cfg_handle:
+                loaded = YAML(typ="safe").load(cfg_handle.read())
+
+            assert "cam_onvif_md" in loaded["onvif"]["motion_detector"]["cameras"]
+            assert "cam_non_onvif_md" in loaded["mog2"]["motion_detector"]["cameras"]

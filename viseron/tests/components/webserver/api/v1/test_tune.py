@@ -167,7 +167,11 @@ class TestTuneAPIHandler(TestAppBaseAuth):
 
     def test_get_all_camera_tune(self) -> None:
         """Test getting all camera tune settings."""
-        with patch(CONFIG_PATH_TARGET, self.config_path):
+        # Detector label files are installed with the models, not with TNS.
+        with (
+            patch(CONFIG_PATH_TARGET, self.config_path),
+            patch(LOAD_LABELS_TARGET, return_value=["person", "car"]),
+        ):
             response = self.fetch_with_auth("/api/v1/tune", method="GET")
 
         assert response.code == 200

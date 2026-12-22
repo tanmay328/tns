@@ -73,7 +73,7 @@ export interface BulkNvrPayload {
   password: string;
   channels: BulkNvrChannelSpec[];
   enable_go2rtc: boolean;
-  motion_detector: "background_subtractor" | "mog2" | "none";
+  motion_detector: "onvif" | "mog2" | "background_subtractor" | "none";
   enable_yolo: boolean;
   trigger_motion_recording?: boolean;
   continuous_recording?: boolean;

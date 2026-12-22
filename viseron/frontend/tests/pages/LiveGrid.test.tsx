@@ -3,6 +3,7 @@ import { HttpResponse, http } from "msw";
 import { useGridLayoutStore } from "stores/GridLayoutStore";
 import { server } from "tests/mocks/server";
 import { renderWithContext } from "tests/utils/renderWithContext";
+import { NUMERIC_GRID_LAYOUTS } from "types/GridLayoutTypes";
 import { beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { useCameraStore } from "components/camera/useCameraStore";
@@ -75,7 +76,7 @@ describe("SurveillanceGridMatrix & Live Grid Layout", () => {
     usePlayerSettingsStore.getState().setGlobalStreamQuality("auto");
   });
 
-  test.each([4, 8, 16, 32, 48, 64])(
+  test.each([...NUMERIC_GRID_LAYOUTS])(
     "renders exact %i slots for SurveillanceGridMatrix",
     (slotCount) => {
       const cameras = createMockCameras(2);
@@ -262,8 +263,12 @@ describe("SurveillanceGridMatrix & Live Grid Layout", () => {
   });
 
   test("defaults to AUTO stream mode: HD main in <=4 grid, SD __sub in 8-64 grid, HD on fullscreen, and manual HD/SD override", async () => {
-    useCameraStore.getState().setSelectedCameras(["camera1", "camera2"]);
-    useCameraStore.getState().setSelectionOrder(["camera1", "camera2"]);
+    const cameras = createMockCameras(8);
+    server.use(http.get("/api/v1/cameras", () => HttpResponse.json(cameras)));
+
+    const cameraIds = Object.keys(cameras);
+    useCameraStore.getState().setSelectedCameras(cameraIds);
+    useCameraStore.getState().setSelectionOrder(cameraIds);
 
     renderWithContext(<Live />, {
       auth: { enabled: true, onboarding_complete: true },
@@ -330,12 +335,34 @@ describe("SurveillanceGridMatrix & Live Grid Layout", () => {
       "/live?src=camera1__sub",
     );
 
-    // Manual HD override forces Main stream even in 16-grid
-    fireEvent.click(within(streamGroup).getByRole("button", { name: "HD" }));
+    // HD past the decoder budget keeps the 16-grid on SD and says why
+    const hdButton = within(streamGroup).getByRole("button", { name: "HD" });
+    expect(hdButton).toBeEnabled();
+    fireEvent.click(hdButton);
+    expect(
+      await screen.findByText(/HD plays on up to 4 tiles/i),
+    ).toBeInTheDocument();
+    videoStreams = document.querySelectorAll("video-stream");
+    expect((videoStreams[0] as HTMLElement & { src: string }).src).toBe(
+      "/live?src=camera1__sub",
+    );
+
+    // ...while the 4-grid honours HD on every tile
+    fireEvent.click(within(presetGroup).getByRole("button", { name: "4" }));
     videoStreams = document.querySelectorAll("video-stream");
     expect((videoStreams[0] as HTMLElement & { src: string }).src).toBe(
       "/live?src=camera1",
     );
+
+    // HD stays enabled across larger grid presets
+    for (const layout of ["8", "32", "48", "64"] as const) {
+      fireEvent.click(
+        within(presetGroup).getByRole("button", { name: layout }),
+      );
+      expect(
+        within(streamGroup).getByRole("button", { name: "HD" }),
+      ).toBeEnabled();
+    }
 
     // Manual SD override forces Substream even in 4-grid
     fireEvent.click(within(presetGroup).getByRole("button", { name: "4" }));

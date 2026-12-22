@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 
 from tns.helpers.child_process_context import (
     CHILD_PROCESS_START_METHOD,
@@ -19,10 +20,11 @@ def _report(queue) -> None:
     queue.put((list(MARKER), os.getpid()))
 
 
-def test_start_method_is_forkserver() -> None:
-    """The whole change hinges on not using fork."""
-    assert CHILD_PROCESS_START_METHOD == "forkserver"
-    assert get_child_process_context().get_start_method() == "forkserver"
+def test_start_method_never_forks() -> None:
+    """The whole change hinges on not using fork; Windows has no forkserver."""
+    expected = "spawn" if sys.platform == "win32" else "forkserver"
+    assert expected == CHILD_PROCESS_START_METHOD
+    assert get_child_process_context().get_start_method() == expected
 
 
 def test_context_is_a_singleton() -> None:

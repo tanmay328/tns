@@ -22,12 +22,15 @@ from watchdog.events import FileCreatedEvent, FileDeletedEvent, FileMovedEvent
 from tns.components.storage import TIER_CATEGORIES, Storage
 from tns.components.storage.config import RecorderTier, Tier
 from tns.components.storage.const import (
+    ANALYTICS_EVENT_CLIP_KINDS,
+    ANALYTICS_SNAPSHOT_KINDS,
     COMPONENT as STORAGE_COMPONENT,
     CONFIG_PATH,
     CONFIG_RECORDER,
     LATEST_SNAPSHOT_FILENAME,
     TIER_CATEGORY_RECORDER,
     TIER_CATEGORY_SNAPSHOTS,
+    TIER_SUBCATEGORY_EVENT_CLIPS,
     TIER_SUBCATEGORY_FACE_RECOGNITION,
     TIER_SUBCATEGORY_IMAGE_CLASSIFICATION,
     TIER_SUBCATEGORY_LICENSE_PLATE_RECOGNITION,
@@ -57,6 +60,7 @@ from tns.components.storage.tier_handler import (
     TierHandler,
     TierObserverManager,
     _build_and_start_observer,
+    _normalize_file_handler_pattern,
     find_next_tier_segments,
     handle_file,
     move_file,
@@ -1286,11 +1290,41 @@ def _snapshot_paths(storage: Mock, model: SnapshotModel) -> list[str]:
 
 
 def test_snapshot_reference_models_cover_all_snapshot_subcategories() -> None:
-    """Test that every snapshot subcategory has a model to re-point on a move."""
-    assert set(SNAPSHOT_REFERENCE_MODELS) == {
+    """Test that every snapshot subcategory has a model to re-point on a move.
+
+    Analytics stills are listed from their folder, no detector row points at them.
+    """
+    assert set(SNAPSHOT_REFERENCE_MODELS).isdisjoint(ANALYTICS_SNAPSHOT_KINDS)
+    assert set(SNAPSHOT_REFERENCE_MODELS) | set(ANALYTICS_SNAPSHOT_KINDS) == {
         subcategory["subcategory"]
         for subcategory in TIER_CATEGORIES[TIER_CATEGORY_SNAPSHOTS]
     }
+
+
+@pytest.mark.parametrize("observer_order", OBSERVER_ORDERS)
+@pytest.mark.parametrize("subcategory", ANALYTICS_SNAPSHOT_KINDS)
+def test_analytics_snapshot_follows_move(
+    vis: MockTNS,
+    db_storage: Mock,
+    tmp_path: Path,
+    subcategory: str,
+    observer_order: tuple[str, str],
+) -> None:
+    """Test that an analytics still without a detector row can move tier."""
+    tier0, tier1 = _two_tiers(
+        SnapshotTierHandler,
+        vis,
+        db_storage,
+        tmp_path,
+        TIER_CATEGORY_SNAPSHOTS,
+        subcategory,
+    )
+    src = _create_file(_tier_file(tier0, "1.jpg"))
+    tier0._on_created(FileCreatedEvent(src))
+
+    _simulate_move(vis, db_storage, tier0, tier1, "1.jpg", observer_order)
+
+    assert list(_file_keys(db_storage)) == [_tier_file(tier1, "1.jpg")]
 
 
 @pytest.mark.parametrize("observer_order", OBSERVER_ORDERS)
@@ -1618,3 +1652,143 @@ def test_create_tier_handlers_rolls_back_partial_handlers_on_error() -> None:
     created_first._stop_observer.assert_called_once()
     assert "cam_fail" not in storage._camera_tier_handlers
     assert "cam_fail" not in storage.camera_requested_files_count
+
+
+def test_event_clip_tier_handler_registers_standard_and_analytics_routes(
+    tmp_path: Path,
+) -> None:
+    """EventClipTierHandler serves both regular and analytics MP4 event clips."""
+    import re  # noqa: PLC0415
+
+    tier_root = str(tmp_path / "tns recordings")
+    handler = EventClipTierHandler.__new__(EventClipTierHandler)
+    handler._tier = RecorderTier.model_validate({"path": tier_root})
+    handler._camera = Mock(identifier="cp_vnr_3216_ch10", extension="mp4")
+    handler._storage = MagicMock(spec=Storage)
+    registered: list[tuple[str, str]] = []
+    handler.add_file_handler = lambda path, pattern: registered.append(  # type: ignore[method-assign]
+        (path, pattern)
+    )
+
+    handler.initialize()
+
+    assert len(registered) == 1 + len(ANALYTICS_EVENT_CLIP_KINDS)
+
+    standard_path, standard_pattern = registered[0]
+    compiled_standard = re.compile(
+        rf"/files{_normalize_file_handler_pattern(standard_path, standard_pattern)}"
+    )
+    std_prefix = standard_path.replace("\\", "/")
+    if not std_prefix.startswith("/"):
+        std_prefix = f"/{std_prefix}"
+    std_url = (
+        f"/files{std_prefix.replace(' ', '%20')}/2026-12-17/241_14-58-47.mp4"
+    )
+    std_match = compiled_standard.match(std_url)
+    assert std_match is not None
+    assert std_match.group(1) == "2026-12-17/241_14-58-47.mp4"
+
+    for kind, (clip_path, clip_pattern) in zip(
+        ANALYTICS_EVENT_CLIP_KINDS, registered[1:], strict=True
+    ):
+        assert f"{os.sep}{kind}{os.sep}" in clip_path
+        compiled_analytics = re.compile(
+            rf"/files{_normalize_file_handler_pattern(clip_path, clip_pattern)}"
+        )
+        prefix = clip_path.replace("\\", "/")
+        if not prefix.startswith("/"):
+            prefix = f"/{prefix}"
+        url = f"/files{prefix.replace(' ', '%20')}/2026-12-17/242_14-59-21.mp4"
+        match = compiled_analytics.match(url)
+        assert match is not None
+        assert match.group(1) == "2026-12-17/242_14-59-21.mp4"
+
+
+def test_event_clip_tier_handler_watches_analytics_dirs_in_observer_manager(
+    tmp_path: Path,
+) -> None:
+    """TierObserverManager routes analytics event_clips subdirectories cleanly."""
+    manager = TierObserverManager()
+    tier = RecorderTier.model_validate({"path": str(tmp_path)})
+
+    handler_1 = EventClipTierHandler.__new__(EventClipTierHandler)
+    handler_1._tier = tier
+    handler_1._camera = Mock(identifier="cam_1", extension="mp4")
+    handler_1._path = os.path.join(str(tmp_path), TIER_SUBCATEGORY_EVENT_CLIPS, "cam_1")
+    handler_1.on_any_event = MagicMock()  # type: ignore[method-assign]
+
+    handler_10 = EventClipTierHandler.__new__(EventClipTierHandler)
+    handler_10._tier = tier
+    handler_10._camera = Mock(identifier="cam_10", extension="mp4")
+    handler_10._path = os.path.join(
+        str(tmp_path), TIER_SUBCATEGORY_EVENT_CLIPS, "cam_10"
+    )
+    handler_10.on_any_event = MagicMock()  # type: ignore[method-assign]
+
+    watch_root = os.path.join(str(tmp_path), TIER_SUBCATEGORY_EVENT_CLIPS)
+    with patch("tns.components.storage.tier_handler.Observer") as obs_cls:
+        obs_mock = MagicMock()
+        obs_mock.is_alive.return_value = True
+        obs_cls.return_value = obs_mock
+
+        for watch_path in handler_1._watched_paths():
+            manager.register(
+                handler_1, watch_root=watch_root, handler_path=watch_path, poll=False
+            )
+        for watch_path in handler_10._watched_paths():
+            manager.register(
+                handler_10, watch_root=watch_root, handler_path=watch_path, poll=False
+            )
+
+    bucket = manager._buckets[
+        (os.path.normcase(os.path.normpath(os.path.abspath(watch_root))), False)
+    ]
+    trespass_evt = FileCreatedEvent(
+        os.path.join(
+            watch_root, "trespass", "cam_1", "2026-12-17", "242_14-59-21.mp4"
+        )
+    )
+    bucket.dispatcher.on_any_event(trespass_evt)
+    handler_1.on_any_event.assert_called_once_with(trespass_evt)
+    handler_10.on_any_event.assert_not_called()
+
+    manager.stop_all()
+
+
+def test_event_clip_tier_handler_update_clip_path_handles_windows_paths(
+    vis: MockTNS, db_storage: Mock
+) -> None:
+    """_update_clip_path handles backslash paths without IndexError."""
+    handler = _make_bare_tier_handler(
+        EventClipTierHandler,
+        vis,
+        db_storage,
+        1,
+        r"D:\Archive",
+        TIER_CATEGORY_RECORDER,
+        TIER_SUBCATEGORY_EVENT_CLIPS,
+    )
+    old_clip = (
+        r"C:\Data\event_clips\trespass\test\2026-12-17\242_14-59-21.mp4"
+    )
+    new_clip = (
+        r"D:\Archive\event_clips\trespass\test\2026-12-17\242_14-59-21.mp4"
+    )
+    with db_storage.get_session() as session:
+        session.execute(
+            insert(Recordings).values(
+                camera_identifier="test",
+                start_time=utcnow(),
+                adjusted_start_time=utcnow(),
+                clip_path=old_clip,
+            )
+        )
+        session.commit()
+
+    handler._update_clip_path(FileCreatedEvent(new_clip))
+
+    with db_storage.get_session() as session:
+        row = session.execute(
+            select(Recordings).where(Recordings.camera_identifier == "test")
+        ).scalar_one()
+        assert row.clip_path == new_clip

@@ -81,10 +81,16 @@ describe("RecordingSettings page", () => {
     expect(motionTriggerSwitch.checked).toBe(true);
     expect(yoloSwitch.checked).toBe(false);
 
-    // Select "24/7 Continuous + AI (YOLO)" again and save
+    // Select "24/7 Continuous + AI (YOLO)" again, opt into applying to all cameras, and save
     fireEvent.click(
       screen.getByRole("button", { name: /24\/7 Continuous \+ AI \(YOLO\)/i }),
     );
+    const applyAllCheckbox = screen.getByLabelText(
+      /Apply mode & triggers to all existing cameras/i,
+    ) as HTMLInputElement;
+    expect(applyAllCheckbox.checked).toBe(false);
+    fireEvent.click(applyAllCheckbox);
+    expect(applyAllCheckbox.checked).toBe(true);
     fireEvent.click(
       screen.getByRole("button", { name: "Save Recording Settings" }),
     );
@@ -168,10 +174,19 @@ describe("RecordingSettings page", () => {
       );
     });
 
-    // 4. Switching back to Motion Only reactivates background_subtractor
+    // 4. Switching back to Motion Only reactivates onvif by default
     fireEvent.click(screen.getByRole("button", { name: /Motion Only/i }));
     expect(screen.getByText("Active Mode: Motion Only")).toBeInTheDocument();
-    expect(screen.getByText("background_subtractor")).toBeInTheDocument();
+    expect(screen.getByText("onvif")).toBeInTheDocument();
+
+    // 5. Switching to Motion + AI Hybrid defaults scan_on_motion_only=true
+    fireEvent.click(
+      screen.getByRole("button", { name: /Motion \+ AI Hybrid/i }),
+    );
+    expect(
+      screen.getByText("Active Mode: Motion + AI Hybrid"),
+    ).toBeInTheDocument();
+    expect(scanMotionSwitch.checked).toBe(true);
   });
 
   test("browses D:\\ in DirectoryPickerDialog, creates a folder, saves storage settings, and shows Restart Required + Restart TNS Now", async () => {
@@ -412,9 +427,12 @@ describe("RecordingSettings page", () => {
     expect(await screen.findByText("(camera1)")).toBeInTheDocument();
     expect(screen.getByText("Zero-restart hot reload")).toBeInTheDocument();
 
-    // Pick "AI Object Detection (YOLO)" quick camera mode preset
+    // Pick "AI Object Detection (YOLO)" from the camera's mode preset select
+    fireEvent.mouseDown(screen.getByLabelText("Recording Mode Preset"));
     fireEvent.click(
-      screen.getByRole("button", { name: "AI Object Detection (YOLO)" }),
+      within(screen.getByRole("listbox")).getByText(
+        "AI Object Detection (YOLO)",
+      ),
     );
     fireEvent.click(
       screen.getByRole("button", { name: "Save Camera Override" }),
@@ -434,9 +452,11 @@ describe("RecordingSettings page", () => {
       );
     });
 
-    expect(
-      await screen.findByText("Camera 1: AI Object Detection (YOLO)"),
-    ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByLabelText("Select Camera")).toHaveTextContent(
+        "Camera 1 (AI Object Detection (YOLO))",
+      );
+    });
 
     // Reset camera back to global defaults
     fireEvent.click(
@@ -449,9 +469,11 @@ describe("RecordingSettings page", () => {
       });
     });
 
-    expect(
-      await screen.findByText("Camera 1: Motion Only"),
-    ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByLabelText("Select Camera")).toHaveTextContent(
+        "Camera 1 (Motion Only)",
+      );
+    });
   });
 
   test("saves Playback Window settings via PUT /api/v1/recording/playback", async () => {
@@ -500,5 +522,256 @@ describe("RecordingSettings page", () => {
         show_mode_banner: true,
       });
     });
+  });
+
+  test("shows CPU-only >4-camera nonstop-YOLO capacity guardrail and resolves on Motion + AI Hybrid", async () => {
+    const baseResponse = await (
+      await fetch(`${API_BASE_URL}/recording/settings`)
+    ).json();
+    const fiveCameras: Record<string, unknown> = {};
+    for (let i = 1; i <= 5; i += 1) {
+      fiveCameras[`cam_${i}`] = {
+        ...baseResponse.cameras.camera1,
+        identifier: `cam_${i}`,
+        name: `Camera ${i}`,
+      };
+    }
+
+    server.use(
+      http.get(`${API_BASE_URL}/recording/settings`, () =>
+        HttpResponse.json(
+          {
+            ...baseResponse,
+            cameras: fiveCameras,
+          },
+          { status: 200 },
+        ),
+      ),
+      http.get(`${API_BASE_URL}/system/health`, () =>
+        HttpResponse.json(
+          {
+            status: "healthy",
+            host: {
+              cpu_percent: 25,
+              cpu_count: 8,
+              memory: {
+                total_gb: 16,
+                used_gb: 6,
+                free_gb: 10,
+                percent: 37.5,
+              },
+              uptime_seconds: 1200,
+            },
+            storage: {
+              path: "D:\\TNS-Recordings",
+              drive: "D:",
+              total_gb: 1000,
+              used_gb: 250,
+              free_gb: 750,
+              percent: 25,
+              status: "healthy",
+            },
+            services: {},
+            hardware: {
+              hwaccel_backend: "d3d11va",
+              global_hwaccel_fallback: false,
+              ai_accelerator: "cpu",
+              cuda_available: false,
+              openvino_available: false,
+              active_frame_readers: 0,
+            },
+            cameras: [],
+            camera_summary: { total: 5, online: 5, offline: 0 },
+            timestamp: 1733200000,
+          },
+          { status: 200 },
+        ),
+      ),
+    );
+
+    renderWithContext(<RecordingSettings />, {
+      user: adminUser,
+      queryClient,
+    });
+
+    expect(
+      await screen.findByRole("heading", { name: /Recording & Storage/i }),
+    ).toBeInTheDocument();
+
+    // Selecting nonstop AI (YOLO) on >4 cameras without CUDA shows the warning
+    fireEvent.click(
+      screen.getByRole("button", { name: /AI Object Detection \(YOLO\)/i }),
+    );
+    const guardrail = await screen.findByTestId("cpu-yolo-capacity-guardrail");
+    expect(guardrail).toHaveTextContent(/5 Cameras/i);
+    expect(guardrail).toHaveTextContent(/Motion \+ AI Hybrid/i);
+
+    // Switching to Motion + AI Hybrid clears the warning and keeps scan_on_motion_only=true
+    fireEvent.click(
+      within(guardrail).getByRole("button", {
+        name: /Use Motion \+ AI Hybrid/i,
+      }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByTestId("cpu-yolo-capacity-guardrail")).toBeNull();
+    });
+    expect(
+      (screen.getByLabelText(/Scan on Motion Only/i) as HTMLInputElement)
+        .checked,
+    ).toBe(true);
+
+    // Selecting ONVIF in Motion Engine and saving Motion + AI Hybrid submits engine="onvif" & scan_on_motion_only=true
+    const putSpy = vi.spyOn(viseronAPI, "put");
+    fireEvent.mouseDown(screen.getByLabelText("Motion Engine (advanced)"));
+    fireEvent.click(
+      within(screen.getByRole("listbox")).getByText(
+        /ONVIF Camera \/ NVR Hardware Events/i,
+      ),
+    );
+    // The detection-source view follows the engine and can narrow it.
+    expect(screen.getByLabelText("Detection Source")).toHaveTextContent(
+      /Camera first, TNS fallback/i,
+    );
+    fireEvent.mouseDown(screen.getByLabelText("Detection Source"));
+    fireEvent.click(
+      within(screen.getByRole("listbox")).getByText(/^Camera only$/i),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Save Recording Settings" }),
+    );
+    await waitFor(() => {
+      expect(putSpy).toHaveBeenCalledWith(
+        "/recording/settings",
+        expect.objectContaining({
+          mode: "motion_ai_hybrid",
+          motion_detector: expect.objectContaining({
+            engine: "onvif",
+            fallback_to_mog2: false,
+          }),
+          yolo: expect.objectContaining({
+            enabled: true,
+            scan_on_motion_only: true,
+          }),
+        }),
+      );
+    });
+  });
+
+  test("does not show CPU capacity guardrail when cuda_available is true even with >4 cameras", async () => {
+    const baseResponse = await (
+      await fetch(`${API_BASE_URL}/recording/settings`)
+    ).json();
+    const fiveCameras: Record<string, unknown> = {};
+    for (let i = 1; i <= 5; i += 1) {
+      fiveCameras[`cam_${i}`] = {
+        ...baseResponse.cameras.camera1,
+        identifier: `cam_${i}`,
+        name: `Camera ${i}`,
+      };
+    }
+
+    server.use(
+      http.get(`${API_BASE_URL}/recording/settings`, () =>
+        HttpResponse.json(
+          {
+            ...baseResponse,
+            cameras: fiveCameras,
+          },
+          { status: 200 },
+        ),
+      ),
+      http.get(`${API_BASE_URL}/system/health`, () =>
+        HttpResponse.json(
+          {
+            status: "healthy",
+            host: {
+              cpu_percent: 18,
+              cpu_count: 16,
+              memory: {
+                total_gb: 32,
+                used_gb: 10,
+                free_gb: 22,
+                percent: 31.2,
+              },
+              uptime_seconds: 1200,
+            },
+            storage: {
+              path: "D:\\TNS-Recordings",
+              drive: "D:",
+              total_gb: 1000,
+              used_gb: 250,
+              free_gb: 750,
+              percent: 25,
+              status: "healthy",
+            },
+            services: {},
+            hardware: {
+              hwaccel_backend: "cuda",
+              global_hwaccel_fallback: false,
+              ai_accelerator: "cuda",
+              cuda_available: true,
+              openvino_available: false,
+              active_frame_readers: 0,
+            },
+            cameras: [],
+            camera_summary: { total: 5, online: 5, offline: 0 },
+            timestamp: 1733200000,
+          },
+          { status: 200 },
+        ),
+      ),
+    );
+
+    renderWithContext(<RecordingSettings />, {
+      user: adminUser,
+      queryClient,
+    });
+
+    expect(
+      await screen.findByRole("heading", { name: /Recording & Storage/i }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /AI Object Detection \(YOLO\)/i }),
+    );
+    expect(
+      screen.getByText("Active Mode: AI Object Detection (YOLO)"),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("cpu-yolo-capacity-guardrail")).toBeNull();
+  });
+
+  test("triggers immediate YOLO warmup and shows bottom-left toast when YOLO is toggled on", async () => {
+    const postSpy = vi.spyOn(viseronAPI, "post");
+
+    renderWithContext(<RecordingSettings />, {
+      user: adminUser,
+      queryClient,
+    });
+
+    expect(
+      await screen.findByRole("heading", { name: /Recording & Storage/i }),
+    ).toBeInTheDocument();
+
+    const yoloSwitch = screen.getByLabelText(
+      /YOLO (Enabled|Disabled)/i,
+    ) as HTMLInputElement;
+    expect(yoloSwitch.checked).toBe(false);
+
+    fireEvent.click(yoloSwitch);
+
+    expect(yoloSwitch.checked).toBe(true);
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith(
+        "/recording/yolo/warmup",
+        expect.objectContaining({
+          model_path: "yolov8n.pt",
+        }),
+      );
+    });
+
+    expect(screen.queryByTestId("yolo-warmup-status-chip")).toBeNull();
+    expect(
+      await screen.findByText(/Warming up YOLO model/i),
+    ).toBeInTheDocument();
   });
 });

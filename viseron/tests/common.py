@@ -9,6 +9,7 @@ import tempfile
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from multiprocessing.context import set_spawning_popen
+from multiprocessing import reduction
 from multiprocessing.reduction import ForkingPickler
 from typing import TYPE_CHECKING, Any, TypeVar
 from unittest.mock import MagicMock, Mock, patch
@@ -48,13 +49,22 @@ STORAGE_PATH_TARGETS = (
 T = TypeVar("T")
 
 
+class _SpawningPopen:
+    """Stand-in for the Popen of a child process that is being started."""
+
+    @staticmethod
+    def duplicate_for_child(handle: int) -> int:
+        """Duplicate a handle, as spawn does on Windows when pickling a SemLock."""
+        return reduction.duplicate(handle)
+
+
 def pickle_for_child_process(obj: T) -> T:
     """Return obj after the pickle round trip made when starting a child process.
 
     Multiprocessing primitives such as Event refuse to be pickled unless a child
     process is being spawned, so pretend that one is.
     """
-    set_spawning_popen(object())
+    set_spawning_popen(_SpawningPopen())
     try:
         data = ForkingPickler.dumps(obj)
     finally:

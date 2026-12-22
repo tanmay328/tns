@@ -16,8 +16,7 @@ const UNIVIEW_MEDIA_RE = /^(\/media\/video)1(?=$|[/?])/i;
 const TVT_STREAMTYPE_RE = /([?&]streamType=)main(?=$|&)/i;
 const REOLINK_MAIN_RE =
   /^(\/h26[45]Preview_(?:\d+|\{[a-z0-9_:]+\})_)main(?=$|[/?])/i;
-const PREVIEW_MAIN_RE =
-  /^(\/Preview_(?:\d+|\{[a-z0-9_:]+\})_)main(?=$|[/?])/i;
+const PREVIEW_MAIN_RE = /^(\/Preview_(?:\d+|\{[a-z0-9_:]+\})_)main(?=$|[/?])/i;
 const AV_STREAM_MAIN_RE =
   /^(\/(?:.*\/)?ch(?:\d+|\{[a-z0-9_:]+\})\/)main(\/av_stream.*)$/i;
 const HANWHA_MAIN_RE =
@@ -91,11 +90,26 @@ export interface AutoStreamTierContext {
 }
 
 /**
+ * Browser hardware video decoders run out long before the grid does: on-site,
+ * HD main streams in a 16-grid left 8 tiles playing and 8 stuck on Loading, and
+ * the playing ones froze under load (a tab switch released and re-acquired the
+ * decoders, which is why it briefly "fixed" playback). Like iVMS / SmartPSS
+ * ("decoding resources insufficient, switched to sub stream"), explicit HD is
+ * honoured only up to this many tiles; larger grids show SD and HD applies to a
+ * fullscreen or digitally zoomed tile, which always has decoder headroom.
+ */
+export const HD_GRID_MAX_TILES = 4;
+
+export function exceedsHdDecoderBudget(totalTiles: number): boolean {
+  return totalTiles > HD_GRID_MAX_TILES;
+}
+
+/**
  * CP Plus / SmartPSS / iVMS adaptive dual-stream tier selection:
  * - Fullscreen, zoomed (>1.25x), or asymmetric hero main slot -> `"main"` (HD)
  * - Asymmetric small side slots -> `"sub"` (SD)
  * - 1-4 matrix/visible cameras -> `"main"` (HD)
- * - >4 matrix slots (8, 16, 32, 48, 64) or >4 visible cameras -> `"sub"` (SD)
+ * - >4 matrix slots or >4 visible cameras -> `"sub"` (SD)
  */
 export function resolveAutoLiveStreamTier({
   slotCount,
@@ -118,8 +132,9 @@ export function resolveAutoLiveStreamTier({
 }
 
 export const GRID_CONNECT_BATCH_SIZE = 4;
-export const GRID_CONNECT_BATCH_STEP_MS = 200;
-export const GRID_CONNECT_MAX_DELAY_MS = 2000;
+/** Wider stagger under 16-grid MSE to avoid browser HW-decoder / WS stampedes. */
+export const GRID_CONNECT_BATCH_STEP_MS = 400;
+export const GRID_CONNECT_MAX_DELAY_MS = 4000;
 
 /**
  * Compute staggered startup delay (ms) for a tile in a multi-camera grid so
@@ -140,21 +155,32 @@ export function computeGridConnectDelayMs(
 }
 
 /**
- * Choose go2rtc transport mode:
- * - Multi-camera grids (>4 tiles, non-fullscreen): `"mse,hls,mjpeg"` avoids the
- *   parallel MSE+WebRTC double-consumer race and ICE overhead while supporting
- *   both H.264 and H.265/HEVC uniformly.
- * - 1-4 views or fullscreen: `"webrtc,mse,hls,mjpeg"` for ultra-low latency.
+ * Choose go2rtc transport mode. Every grid size is WebRTC-first: the player
+ * negotiates WebRTC alone (real-time, no buffer to manage, media bypasses the
+ * backend relay) and falls back to MSE on the same socket when WebRTC is
+ * blocked or the codec is unsupported (see WEBRTC_FIRST_TIMEOUT_MS), so there
+ * is no parallel MSE+WebRTC double consumer. Plain `mjpeg` is omitted — go2rtc
+ * cannot match H264/H265 producers to JPEG without an ffmpeg transcoder.
  */
-export function resolveLiveStreamMode({
+export function resolveLiveStreamMode(_opts: {
+  totalTiles: number;
+  isFullscreen?: boolean;
+  /** Kept for call-site compatibility; unused (MJPEG overflow removed). */
+  slotIndex?: number;
+}): string {
+  return "webrtc,mse,hls";
+}
+
+/**
+ * Grid tiles are muted, so they request video only: no audio track to
+ * negotiate or decode per tile. A single view or fullscreen keeps audio.
+ */
+export function resolveLiveStreamMedia({
   totalTiles,
   isFullscreen = false,
 }: {
   totalTiles: number;
   isFullscreen?: boolean;
 }): string {
-  if (totalTiles > 4 && !isFullscreen) {
-    return "mse,hls,mjpeg";
-  }
-  return "webrtc,mse,hls,mjpeg";
+  return totalTiles > 4 && !isFullscreen ? "video" : "video,audio";
 }

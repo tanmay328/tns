@@ -23,6 +23,7 @@ EVENT_CAMERA_STATUS_CONNECTED = "connected"
 EVENT_CAMERA_START = "{camera_identifier}/camera/start"
 EVENT_CAMERA_STOP = "{camera_identifier}/camera/stop"
 EVENT_CAMERA_STARTED = "{camera_identifier}/camera/started"
+EVENT_RECORDINGS_PURGED = "{camera_identifier}/recordings/purged"
 EVENT_CAMERA_STOPPED = "{camera_identifier}/camera/stopped"
 EVENT_CAMERA_STILL_IMAGE_AVAILABLE = "{camera_identifier}/still_image/available"
 

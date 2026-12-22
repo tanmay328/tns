@@ -595,6 +595,7 @@ export default function ContinuousRecordingCard({
                 poster={block.thumbnail_path}
                 controls
                 autoPlay
+                muted
                 playsInline
                 style={{
                   width: "100%",

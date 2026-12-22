@@ -76,7 +76,7 @@ const STREAM_QUALITY_OPTIONS: ReadonlyArray<{
   {
     value: "main",
     label: "Stream: HD (Main)",
-    secondary: "Always full resolution",
+    secondary: "Full resolution — heavy load with more than 4 channels",
   },
   {
     value: "sub",

@@ -11,3 +11,35 @@
 ## 2026-12-11 — Roadmap Locked & GSD Cleanup (`5.10 -> 5.11 -> Linux Gate -> 6`)
 - Finalized sequence and architecture decisions (`[DECISION-009]`–`[DECISION-012]`): Phase 5.10 (Recording Audit), Phase 5.11 (Per-user granular RBAC checkboxes on top of 3 base roles), Ubuntu Linux verification gate, and Phase 6 (Electron desktop app + 100% offline CUDA-ready `.exe` & `.deb`/`.AppImage` bundles).
 - Consolidated documentation: removed redundant `POST_PHASE_5_CHANGES.md` and cleaned stale Phase 1 entries across `STATE.md`, `TODO.md`, `SPEC.md`, `REQUIREMENTS.md`, `ARCHITECTURE.md`, and `STACK.md`.
+
+## 2026-12-14 → 2026-12-15 — Phase 5.10 Complete + Fresh Clone Bootstrap
+- Completed Phase 5.10 verification (`phases/5.10/VERIFICATION.md`); dual-OS guides and DEBUG index synced.
+- Committed fresh-clone / dual-OS bootstrap (`b26a3bb`): machine-agnostic paths, `scripts/setup-windows.ps1` / `setup-linux.sh`, `requirements_native.txt`, container-only `/config` heuristics; removed duplicate client/server trees (`d2bc6d5`).
+
+## Session: 2026-12-15 → 2026-12-17 — Phase 5.12 Analytics / Tripwire / Compute
+
+### Objective
+Ship analytics event recording + tripwire UX + Compute & Accelerators, then document for cross-IDE handoff.
+
+### Accomplished
+- Analytics (trespass / people counter / LPR) off-by-default; event clips under `event_clips/{kind}/<camera>/`; Alembic trigger enums.
+- Tripwire runtime + `AnalyticsConfigCard` draw on per-camera overrides using `GET .../snapshot?hd=1`.
+- Fixed Person-overlay bug: clean cache path excludes `object_detector` annotated stills; HD grab seeds clean cache + memory fallback.
+- Compute & Accelerators tab; prefs in recording store (`DECISION-013`); legacy YAML `compute:` migrated/stripped.
+- Recordings Clips/Snapshots toggle/grid + Trespassing / People Counter / License Plate filters.
+- `/settings` redirects to `/settings/recording`; settings index hub removed.
+- Reverted folder-rename-by-display-name (`DECISION-015`).
+- Ops: multi-instance `WinError 10048` → safe mode; ONVIF `GetStreamUri` timeout classified non-fatal.
+- Removed debug instrumentation; wrote `.gsd/phases/5.12/HANDOFF.md` + synced STATE/ROADMAP/guides/DEBUG/DECISIONS.
+
+### Verification
+- [x] Live HD clean-snapshot path exercised during debug (Person boxes gone when cache clean).
+- [x] Unit/Vitest files added for compute/analytics/tripwire/snapshots.
+- [ ] Formal Phase 5.12 commit + full pytest/Vitest/Linux gate package.
+- [ ] Frontend `dist/` production rebuild for Tornado-only serve.
+
+### Paused Because
+GSD catch-up requested so another IDE AI can resume; Phase 5.12 code still uncommitted on `win`.
+
+### Handoff Notes
+Start at `.gsd/phases/5.12/HANDOFF.md`. Next planned product phase is **5.11 Granular RBAC** (not analytics). Commit 5.12 when the user asks.

@@ -155,7 +155,7 @@ class BaseAPIHandler(TNSRequestHandler):
             for header, value in headers.items():
                 await self.run_in_executor(self.set_header, header, value)
 
-        if isinstance(response, dict):
+        if isinstance(response, (dict, list)):
             self.set_header("Content-Type", "application/json")
             self.finish(await self.run_in_executor(_json_dumps))
             return

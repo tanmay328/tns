@@ -25,7 +25,7 @@ from tns.components.go2rtc.const import (
     ENV_GO2RTC_BIN,
     GO2RTC_API_URL,
 )
-from tns.const import TNS_SIGNAL_SHUTDOWN
+from tns.const import TNS_SIGNAL_LAST_WRITE
 from tns.exceptions import ComponentNotReady, DataStreamNotLoaded
 from tns.helpers.config_validation import validate_config
 
@@ -198,7 +198,7 @@ def test_setup_writes_config_spawns_process_waits_ready_and_registers_shutdown(
         popen_args, popen_kwargs = mock_popen.call_args
         assert popen_args[0] == [str(fake_bin), "--config", str(config_path)]
         assert popen_kwargs["name"] == "tns_go2rtc"
-        assert popen_kwargs["stage"] == TNS_SIGNAL_SHUTDOWN
+        assert popen_kwargs["stage"] == TNS_SIGNAL_LAST_WRITE
         assert popen_kwargs["stderr"] == sp.STDOUT
         assert popen_kwargs["stdout"].name == str(log_path)
         create_no_window = getattr(sp, "CREATE_NO_WINDOW", None)
@@ -208,7 +208,7 @@ def test_setup_writes_config_spawns_process_waits_ready_and_registers_shutdown(
         assert mock_get.call_count == 2
         mock_get.assert_called_with(f"{GO2RTC_API_URL}/api/streams", timeout=1)
         vis.register_signal_handler.assert_called_once_with(
-            TNS_SIGNAL_SHUTDOWN, go2rtc.stop
+            TNS_SIGNAL_LAST_WRITE, go2rtc.stop
         )
 
         # Calling start() again while process is running is a no-op
@@ -336,18 +336,25 @@ def test_configured_cameras_handles_success_and_error(tmp_path: Path) -> None:
         patch("tns.components.go2rtc.Go2RTC.restart"),
     ):
         go2rtc = Go2RTC(vis, {COMPONENT: {}})
+    go2rtc._process = Mock(poll=Mock(return_value=None))
 
     ok_resp = Mock()
     ok_resp.json.return_value = {"front": {}, "back": {}}
     with patch("tns.components.go2rtc.requests.get", return_value=ok_resp) as mock_get:
         assert go2rtc.configured_cameras() == ["front", "back"]
-        mock_get.assert_called_once_with(f"{GO2RTC_API_URL}/api/streams", timeout=5)
+        mock_get.assert_called_once_with(f"{GO2RTC_API_URL}/api/streams", timeout=2)
 
     with patch(
         "tns.components.go2rtc.requests.get",
         side_effect=requests.Timeout("timed out"),
     ):
         assert go2rtc.configured_cameras() == []
+
+    # A dead go2rtc is not polled, so shutdown does not spam connection errors.
+    go2rtc._process.poll.return_value = 1
+    with patch("tns.components.go2rtc.requests.get") as mock_get:
+        assert go2rtc.configured_cameras() == []
+        mock_get.assert_not_called()
 
 
 def test_unload_and_stop_terminate_and_close_log(tmp_path: Path) -> None:

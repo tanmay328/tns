@@ -52,6 +52,9 @@ from tns.components.storage.const import (
     TIER_SUBCATEGORY_MOTION_DETECTOR,
     TIER_SUBCATEGORY_OBJECT_DETECTOR,
     TIER_SUBCATEGORY_SEGMENTS,
+    TIER_SUBCATEGORY_SNAPSHOT_LICENSE_PLATE,
+    TIER_SUBCATEGORY_SNAPSHOT_PEOPLE_COUNTER,
+    TIER_SUBCATEGORY_SNAPSHOT_TRESPASS,
     TIER_SUBCATEGORY_THUMBNAILS,
     TIER_SUBCATEGORY_TIMELAPSE,
     TIMELAPSE_RENDER_MANAGER,
@@ -85,13 +88,18 @@ from tns.components.storage.timelapse_render import TimelapseRenderManager
 from tns.components.storage.timelapse_segments import TimelapseSegmentEncoder
 from tns.components.storage.util import (
     RequestedFilesCount,
+    get_analytics_event_clips_path,
     get_event_clips_path,
     get_segments_path,
     get_snapshots_path,
     get_thumbnails_path,
     get_timelapse_path,
 )
-from tns.const import EVENT_DOMAIN_REGISTERED, TNS_SIGNAL_STOPPING
+from tns.const import (
+    EVENT_DOMAIN_REGISTERED,
+    TNS_SIGNAL_LAST_WRITE,
+    TNS_SIGNAL_STOPPING,
+)
 from tns.domains.camera.const import CONFIG_STORAGE, DOMAIN as CAMERA_DOMAIN
 from tns.domains.camera.hourly_compactor import compact_completed_hours
 from tns.exceptions import ComponentNotReady, DomainNotRegisteredError
@@ -178,6 +186,18 @@ TIER_CATEGORIES: TierCategories = {
             "subcategory": TIER_SUBCATEGORY_MOTION_DETECTOR,
             "tier_handler": SnapshotTierHandler,
         },
+        {
+            "subcategory": TIER_SUBCATEGORY_SNAPSHOT_TRESPASS,
+            "tier_handler": SnapshotTierHandler,
+        },
+        {
+            "subcategory": TIER_SUBCATEGORY_SNAPSHOT_PEOPLE_COUNTER,
+            "tier_handler": SnapshotTierHandler,
+        },
+        {
+            "subcategory": TIER_SUBCATEGORY_SNAPSHOT_LICENSE_PLATE,
+            "tier_handler": SnapshotTierHandler,
+        },
     ],
     TIER_CATEGORY_TIMELAPSE: [
         {
@@ -253,6 +273,58 @@ def setup(vis: TNS, config: StorageRoot) -> bool:
 
 def startup_chores(get_session: Callable[[], Session]) -> None:
     """Various database startup chores."""
+    with get_session() as session:
+        bind = session.get_bind()
+        dialect_name = getattr(getattr(bind, "dialect", None), "name", "")
+        if dialect_name == "postgresql":
+            session.execute(
+                text(
+                    "DO $$ BEGIN "
+                    "IF NOT EXISTS ("
+                    "  SELECT 1 FROM information_schema.columns "
+                    "  WHERE table_name = 'recordings' "
+                    "  AND column_name = 'initial_trigger_type'"
+                    ") THEN "
+                    "  ALTER TABLE recordings "
+                    "  ADD COLUMN initial_trigger_type triggertypes; "
+                    "END IF; "
+                    "IF NOT EXISTS ("
+                    "  SELECT 1 FROM information_schema.columns "
+                    "  WHERE table_name = 'recordings' "
+                    "  AND column_name = 'trigger_direction'"
+                    ") THEN "
+                    "  ALTER TABLE recordings "
+                    "  ADD COLUMN trigger_direction VARCHAR(8); "
+                    "END IF; "
+                    "END $$;"
+                )
+            )
+            session.execute(
+                text(
+                    "CREATE TABLE IF NOT EXISTS tripwire_events ("
+                    "  id SERIAL PRIMARY KEY, "
+                    "  camera_identifier VARCHAR NOT NULL, "
+                    "  recording_id INTEGER REFERENCES recordings(id) "
+                    "    ON DELETE SET NULL, "
+                    "  direction VARCHAR(8) NOT NULL, "
+                    "  label VARCHAR(64) NOT NULL DEFAULT 'person', "
+                    "  crossed_at TIMESTAMP NOT NULL"
+                    ");"
+                )
+            )
+            session.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS idx_tripwire_events_camera_time_dir "
+                    "ON tripwire_events (camera_identifier, crossed_at, direction);"
+                )
+            )
+            session.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS idx_tripwire_events_recording_id "
+                    "ON tripwire_events (recording_id);"
+                )
+            )
+            session.commit()
     # Set Recordings.end_time and Motion.end_time on startup in case of crashes
     with get_session() as session:
         stmt = (
@@ -385,6 +457,9 @@ class Storage:
         self._vis.listen_event(
             EVENT_DOMAIN_REGISTERED.format(domain=CAMERA_DOMAIN),
             self._camera_registered,
+        )
+        self._vis.register_signal_handler(
+            TNS_SIGNAL_LAST_WRITE, self._stop_timelapse
         )
         self._vis.register_signal_handler(TNS_SIGNAL_STOPPING, self._shutdown)
         self._schedule_hourly_compaction()
@@ -592,6 +667,19 @@ class Storage:
             ]
         ]
 
+    def get_analytics_event_clips_path(
+        self, camera: AbstractCamera, kind: str
+    ) -> str:
+        """Get analytics event-clip folder for a camera and kind."""
+        self.create_tier_handlers(camera)
+        return get_analytics_event_clips_path(
+            self._camera_tier_handlers[camera.identifier][TIER_CATEGORY_RECORDER][0][
+                TIER_SUBCATEGORY_EVENT_CLIPS
+            ].tier,
+            camera,
+            kind,
+        )
+
     @overload
     def get_segments_path(self, camera: AbstractCamera) -> str: ...
 
@@ -745,11 +833,14 @@ class Storage:
             )
             candidates = session.execute(stmt).all()
 
+        # The handler joins a URL path onto its root, so on Windows the path mixes
+        # separators while relpath() below always returns native ones.
+        norm_path = os.path.normpath(path)
         for candidate, tier_path in candidates:
             # Filenames are only unique per folder, event clips are split by date
             if (
-                candidate != path
-                and path.endswith(os.sep + os.path.relpath(candidate, tier_path))
+                os.path.normpath(candidate) != norm_path
+                and norm_path.endswith(os.sep + os.path.relpath(candidate, tier_path))
                 and os.path.exists(candidate)
             ):
                 LOGGER.debug(f"Found file in database: {candidate}")
@@ -889,6 +980,11 @@ class Storage:
     ) -> None:
         """Send command to tier check worker."""
         self.tier_check_worker.send_command(item, callback)
+
+    def _stop_timelapse(self) -> None:
+        """Stop timelapse executors before final database shutdown."""
+        self._timelapse_render_manager.stop()
+        self._timelapse_segment_encoder.stop()
 
     def _shutdown(self) -> None:
         """Shutdown."""

@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import secrets
+import subprocess
 import threading
 from abc import abstractmethod
 from collections import deque
@@ -18,11 +19,15 @@ from uuid import uuid4
 import cv2
 import imutils
 import numpy as np
+import requests
 from apscheduler.jobstores.base import JobLookupError
 from sqlalchemy import or_, select
 from typing_extensions import assert_never
 
-from tns.components.go2rtc.const import COMPONENT as GO2RTC_COMPONENT
+from tns.components.go2rtc.const import (
+    COMPONENT as GO2RTC_COMPONENT,
+    GO2RTC_API_URL,
+)
 from tns.helpers.go2rtc_streams import make_substream_id
 from tns.components.storage.config import validate_tiers
 from tns.components.storage.const import (
@@ -38,7 +43,7 @@ from tns.components.webserver.const import COMPONENT as WEBSERVER_COMPONENT
 from tns.const import TEMP_DIR
 from tns.domain_registry import DomainEntry, DomainState
 from tns.domains import AbstractDomain
-from tns.domains.camera.const import DOMAIN
+from tns.domains.camera.const import CHUNKS_DIR_NAME, DOMAIN
 from tns.domains.camera.entity.sensor import (
     CameraAccessTokenSensor,
     CameraNotificationsPausedSensor,
@@ -57,6 +62,7 @@ from tns.helpers import (
 )
 from tns.helpers.logs import SensitiveInformationFilterTracker
 from tns.helpers.notifications import notifications_configured
+from tns.helpers.platform import find_ffmpeg_binary
 from tns.tns_types import SnapshotDomain
 
 from .const import (
@@ -127,6 +133,25 @@ class EventCameraStillImageAvailable(EventData):
 
 
 EVENT_FRAME_BYTES_TOPIC = "{camera_identifier}/camera/frame_bytes"
+
+
+def _reflect_lifecycle_state(camera: Any, state_name: str) -> None:
+    """Reflect a lifecycle state on the manager, if one is available.
+
+    Module-level (not an instance method) so partial unit-test stubs that borrow
+    ``AbstractCamera.start_camera`` / ``stop_camera`` as bare functions keep
+    working. Safe no-op when ``vis`` is a bare mock without ``camera_lifecycle``.
+    """
+    vis = getattr(camera, "_vis", None)
+    manager = getattr(vis, "camera_lifecycle", None)
+    if manager is None or not hasattr(manager, "set_state"):
+        return
+    try:
+        from tns.domains.camera.lifecycle import CameraState  # noqa: PLC0415
+
+        manager.set_state(camera.identifier, CameraState[state_name])
+    except Exception:  # noqa: BLE001
+        pass
 
 
 class AbstractCamera(AbstractDomain):
@@ -204,6 +229,21 @@ class AbstractCamera(AbstractDomain):
 
         self._storage = vis.data[STORAGE_COMPONENT]
         self.event_clips_folder: str = self._storage.get_event_clips_path(self)
+        self.event_clips_trespass_folder: str = (
+            self._storage.get_analytics_event_clips_path(self, "trespass")
+        )
+        self.event_clips_people_counter_folder: str = (
+            self._storage.get_analytics_event_clips_path(self, "people_counter")
+        )
+        self.event_clips_license_plate_folder: str = (
+            self._storage.get_analytics_event_clips_path(self, "license_plate")
+        )
+        for _analytics_folder in (
+            self.event_clips_trespass_folder,
+            self.event_clips_people_counter_folder,
+            self.event_clips_license_plate_folder,
+        ):
+            create_directory(_analytics_folder)
         self.segments_folder: str = self._storage.get_segments_path(self)
         self.thumbnails_folder: str = self._storage.get_thumbnails_path(self)
         self.temp_segments_folder: str = os.path.join(
@@ -224,6 +264,21 @@ class AbstractCamera(AbstractDomain):
         self.snapshots_motion_folder: str = self._storage.get_snapshots_path(
             self, SnapshotDomain.MOTION_DETECTOR
         )
+        self.snapshots_trespass_folder: str = self._storage.get_snapshots_path(
+            self, SnapshotDomain.TRESPASS
+        )
+        self.snapshots_people_counter_folder: str = self._storage.get_snapshots_path(
+            self, SnapshotDomain.PEOPLE_COUNTER
+        )
+        self.snapshots_license_plate_analytics_folder: str = (
+            self._storage.get_snapshots_path(self, SnapshotDomain.LICENSE_PLATE)
+        )
+        for _analytics_snap_folder in (
+            self.snapshots_trespass_folder,
+            self.snapshots_people_counter_folder,
+            self.snapshots_license_plate_analytics_folder,
+        ):
+            create_directory(_analytics_snap_folder)
         self.timelapse_folder: str | None = self._storage.get_timelapse_path(self)
         self.temp_timelapse_folder: str | None = (
             os.path.join(TEMP_DIR, "timelapse", self.identifier)
@@ -379,12 +434,28 @@ class AbstractCamera(AbstractDomain):
         highest_fps = max(scanner.scan_fps for scanner in scanners)
         self.output_fps = highest_fps
 
+    @property
+    def lifecycle_state(self) -> str | None:
+        """Return the camera's current lifecycle state name, if tracked."""
+        manager = getattr(self._vis, "camera_lifecycle", None)
+        if manager is None:
+            return None
+        controller = manager.get(self.identifier)
+        return controller.state.name if controller is not None else None
+
     def start_camera(self) -> None:
         """Start camera streaming."""
+        if getattr(self, "_recording_writers_paused", False):
+            self._logger.debug(
+                "Ignoring start_camera for %s while recording writers are paused",
+                self.identifier,
+            )
+            return
         self._view_first_idle = False
         self.stopped.clear()
         self.fragmenter.start()
         self._start_camera()
+        _reflect_lifecycle_state(self, "RUNNING")
         self._vis.dispatch_event(
             EVENT_CAMERA_STARTED.format(camera_identifier=self.identifier),
             EventEmptyData(),
@@ -395,8 +466,10 @@ class AbstractCamera(AbstractDomain):
         """Start camera streaming."""
 
     def stop_camera(self) -> None:
-        """Stop camera streaming."""
+        """Stop active recordings first, then camera streaming and fragmenter."""
         self._view_first_idle = False
+        if self.is_recording:
+            self.stop_recorder()
         self._stop_camera()
         self.connected = False
         cached_snapshot = self.get_cached_snapshot_path()
@@ -405,12 +478,11 @@ class AbstractCamera(AbstractDomain):
         )
         self.stopped.set()
         self.fragmenter.stop()
+        _reflect_lifecycle_state(self, "STOPPED")
         self._vis.dispatch_event(
             EVENT_CAMERA_STOPPED.format(camera_identifier=self.identifier),
             EventEmptyData(),
         )
-        if self.is_recording:
-            self.stop_recorder()
         self.current_frame = None
 
     def enter_view_first_idle(self) -> None:
@@ -423,6 +495,7 @@ class AbstractCamera(AbstractDomain):
             cached_snapshot and os.path.isfile(cached_snapshot)
         ):
             self.still_image_available = True
+        _reflect_lifecycle_state(self, "IDLE")
         self._vis.dispatch_event(
             EVENT_CAMERA_STARTED.format(camera_identifier=self.identifier),
             EventEmptyData(),
@@ -449,6 +522,17 @@ class AbstractCamera(AbstractDomain):
     @abstractmethod
     def stop_recorder(self) -> None:
         """Stop camera recorder."""
+
+    def pause_recording_writers(self) -> bool:
+        """Temporarily stop continuous segment writers for a safe purge.
+
+        Returns True when writers were paused and must later be resumed.
+        Default implementation is a no-op for camera backends without writers.
+        """
+        return False
+
+    def resume_recording_writers(self) -> None:
+        """Resume continuous segment writers after a purge."""
 
     @property
     def name(self) -> str:
@@ -478,6 +562,16 @@ class AbstractCamera(AbstractDomain):
     @output_fps.setter
     def output_fps(self, fps: int) -> None:
         """Set stream output fps."""
+
+    @property
+    def source_fps(self) -> float:
+        """Highest fps the camera can deliver to scanners.
+
+        Scanner fps is capped at this, not at ``output_fps``: output_fps is
+        derived from the scanners, so after a hot reload it still holds the
+        previous setting and would pin a raised scanner fps to the old value.
+        """
+        return self.output_fps
 
     @property
     @abstractmethod
@@ -586,11 +680,17 @@ class AbstractCamera(AbstractDomain):
         return self.resolution[1]
 
     def get_cached_snapshot_path(self) -> str | None:
-        """Return path to cached latest snapshot JPEG on disk."""
+        """Return path to cached latest snapshot JPEG on disk.
+
+        Prefer clean camera caches only. Never use
+        ``snapshots_object_detector`` — that folder stores YOLO-annotated
+        ``Person XX%`` stills and must not back the tripwire draw UI / Home
+        idle cards.
+        """
         for attr in (
             "snapshots_folder",
-            "snapshots_object_folder",
             "temp_segments_folder",
+            "segments_folder",
         ):
             folder = getattr(self, attr, None)
             if isinstance(folder, (str, os.PathLike)):
@@ -746,8 +846,14 @@ class AbstractCamera(AbstractDomain):
             return self.snapshots_image_classification_folder
         if domain is SnapshotDomain.LICENSE_PLATE_RECOGNITION:
             return self.snapshots_license_plate_folder
-        if domain == SnapshotDomain.MOTION_DETECTOR:
+        if domain is SnapshotDomain.MOTION_DETECTOR:
             return self.snapshots_motion_folder
+        if domain is SnapshotDomain.TRESPASS:
+            return self.snapshots_trespass_folder
+        if domain is SnapshotDomain.PEOPLE_COUNTER:
+            return self.snapshots_people_counter_folder
+        if domain is SnapshotDomain.LICENSE_PLATE:
+            return self.snapshots_license_plate_analytics_folder
         assert_never(domain)
 
     def build_snapshot_frame(
@@ -763,7 +869,8 @@ class AbstractCamera(AbstractDomain):
         snapshot_frame = decoded_frame
 
         if detected_object:
-            draw_objects(snapshot_frame, [detected_object])
+            # User-facing snapshot — omit the internal "Filter: <name>" line.
+            draw_objects(snapshot_frame, [detected_object], show_filter=False)
         if bbox:
             annotate_frame(
                 snapshot_frame,
@@ -779,6 +886,147 @@ class AbstractCamera(AbstractDomain):
             )
 
         return snapshot_frame
+
+    @staticmethod
+    def _decode_jpeg_bytes(data: bytes) -> np.ndarray | None:
+        """Decode JPEG bytes into a BGR frame for cv2.imwrite."""
+        if not data:
+            return None
+        frame = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
+        if frame is None or getattr(frame, "size", 0) == 0:
+            return None
+        return frame
+
+    def _newest_mainstream_segment_path(self) -> str | None:
+        """Return newest standalone mainstream MP4 used for HD still extraction."""
+        folders: list[str] = []
+        temp_folder = getattr(self, "temp_segments_folder", None)
+        segments_folder = getattr(self, "segments_folder", None)
+        if isinstance(temp_folder, str) and temp_folder:
+            folders.append(temp_folder)
+        if isinstance(segments_folder, str) and segments_folder:
+            folders.append(os.path.join(segments_folder, CHUNKS_DIR_NAME))
+            folders.append(segments_folder)
+
+        newest_path: str | None = None
+        newest_mtime = -1.0
+        for folder in folders:
+            if not os.path.isdir(folder):
+                continue
+            try:
+                names = os.listdir(folder)
+            except OSError:
+                continue
+            for name in names:
+                lower = name.lower()
+                if not lower.endswith(".mp4") or lower == "init.mp4":
+                    continue
+                path = os.path.join(folder, name)
+                try:
+                    mtime = os.path.getmtime(path)
+                except OSError:
+                    continue
+                if mtime > newest_mtime:
+                    newest_mtime = mtime
+                    newest_path = path
+        return newest_path
+
+    def _ffmpeg_still_from_source(
+        self, source: str, *, from_file: bool
+    ) -> np.ndarray | None:
+        """Grab one JPEG frame from a video file or RTSP URL via FFmpeg."""
+        ffmpeg_bin = find_ffmpeg_binary() or "ffmpeg"
+        cmd = [
+            ffmpeg_bin,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+        ]
+        if from_file:
+            cmd.extend(["-sseof", "-1"])
+        else:
+            cmd.extend(["-rtsp_transport", "tcp", "-probesize", "32", "-analyzeduration", "0"])
+        cmd.extend(
+            [
+                "-i",
+                source,
+                "-frames:v",
+                "1",
+                "-strict",
+                "-1",
+                "-f",
+                "image2pipe",
+                "-vcodec",
+                "mjpeg",
+                "-",
+            ]
+        )
+        try:
+            completed = subprocess.run(  # noqa: S603
+                cmd,
+                check=False,
+                capture_output=True,
+                timeout=8,
+            )
+        except (OSError, subprocess.TimeoutExpired) as err:
+            self._logger.debug(
+                "HD still FFmpeg failed for %s: %s", source, err
+            )
+            return None
+        if completed.returncode != 0 or not completed.stdout:
+            return None
+        return self._decode_jpeg_bytes(completed.stdout)
+
+    def _still_from_go2rtc_jpeg(self) -> np.ndarray | None:
+        """Try go2rtc /api/frame.jpeg from the mainstream stream (needs MJPEG)."""
+        url = f"{GO2RTC_API_URL}/api/frame.jpeg"
+        try:
+            response = requests.get(
+                url,
+                params={"src": self.identifier},
+                timeout=2,
+            )
+            if response.status_code != 200 or not response.content:
+                return None
+            return self._decode_jpeg_bytes(response.content)
+        except requests.RequestException as err:
+            self._logger.debug(
+                "go2rtc frame.jpeg unavailable for %s: %s", self.identifier, err
+            )
+            return None
+
+    def _still_from_go2rtc_restream(self) -> np.ndarray | None:
+        """Grab one HD frame from the local go2rtc mainstream RTSP restream."""
+        vis_data = getattr(getattr(self, "_vis", None), "data", None)
+        if not isinstance(vis_data, dict):
+            return None
+        go2rtc = vis_data.get(GO2RTC_COMPONENT)
+        getter = getattr(go2rtc, "get_restream_rtsp_url", None)
+        if not callable(getter):
+            return None
+        restream_url = getter(self.identifier)
+        if not isinstance(restream_url, str) or not restream_url:
+            return None
+        return self._ffmpeg_still_from_source(restream_url, from_file=False)
+
+    def grab_mainstream_still(self) -> np.ndarray | None:
+        """Return one HD mainstream still (BGR), or None if unavailable.
+
+        Motion analysis uses the SD substream / scaled frame. Snapshots should
+        use mainstream HD instead. Prefer an already-written segment, then
+        go2rtc JPEG, then a one-frame grab from the local go2rtc restream.
+        """
+        segment_path = self._newest_mainstream_segment_path()
+        if segment_path:
+            frame = self._ffmpeg_still_from_source(segment_path, from_file=True)
+            if frame is not None:
+                return frame
+
+        frame = self._still_from_go2rtc_jpeg()
+        if frame is not None:
+            return frame
+
+        return self._still_from_go2rtc_restream()
 
     def write_snapshot(
         self,
