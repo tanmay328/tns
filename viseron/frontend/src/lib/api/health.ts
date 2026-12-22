@@ -95,6 +95,7 @@ export interface HardwareTelemetry {
   cuda_device_count?: number | null;
   cuda_device_name?: string | null;
   recommended_ai_device?: string | null;
+  ai_device_name?: string | null;
   active_frame_readers: number;
 }
 

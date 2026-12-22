@@ -464,27 +464,76 @@ def draw_objects(
     _annotate_frame(frame, bounding_boxes, class_id, labels)
 
 
-# Colors (RGB, since analytics frames are decoded RGB) for tripwire snapshots.
-_TRIPWIRE_LINE_COLOR = (255, 215, 0)  # amber line
-_FADED_OBJECT_COLOR = (130, 140, 150)  # faint gray context boxes
+# Tripwire snapshot colors in BGR: decoded analytics frames are BGR in practice
+# (the "rgb" color model uses a BGR converter) and are written with cv2.imwrite.
+_TRIPWIRE_LINE_COLOR = (0, 191, 255)  # amber line
+_FADED_OBJECT_COLOR = (150, 140, 130)  # faint gray context boxes
 _CROSS_IN_COLOR = (0, 200, 0)  # green = stepping IN
-_CROSS_OUT_COLOR = (255, 120, 0)  # orange = stepping OUT
+_CROSS_OUT_COLOR = (0, 0, 230)  # red = stepping OUT
+
+
+def _crossing_color(direction: str | None) -> tuple[int, int, int]:
+    return _CROSS_IN_COLOR if (direction or "").lower() == "in" else _CROSS_OUT_COLOR
+
+
+def _draw_dashed_line(
+    frame: np.ndarray,
+    pt1: tuple[int, int],
+    pt2: tuple[int, int],
+    color: tuple[int, int, int],
+    thickness: int,
+    dash: int,
+) -> None:
+    length = math.hypot(pt2[0] - pt1[0], pt2[1] - pt1[1])
+    if length < 1:
+        return
+    steps = max(1, int(length // dash))
+    for i in range(0, steps, 2):
+        t0, t1 = i / steps, min(1.0, (i + 1) / steps)
+        start = (
+            int(round(pt1[0] + (pt2[0] - pt1[0]) * t0)),
+            int(round(pt1[1] + (pt2[1] - pt1[1]) * t0)),
+        )
+        end = (
+            int(round(pt1[0] + (pt2[0] - pt1[0]) * t1)),
+            int(round(pt1[1] + (pt2[1] - pt1[1]) * t1)),
+        )
+        cv2.line(frame, start, end, color, thickness, lineType=cv2.LINE_AA)
 
 
 def draw_tripwire_line(
     frame: np.ndarray,
     line: tuple[tuple[float, float], tuple[float, float]],
     resolution: tuple[int, int] | None = None,
+    extended_line: tuple[tuple[float, float], tuple[float, float]] | None = None,
 ) -> None:
-    """Draw the tripwire line from normalized 0-1 endpoints onto the frame."""
+    """Draw the tripwire line from normalized 0-1 endpoints onto the frame.
+
+    When ``extended_line`` is given (detection uses the line carried to the
+    frame edges) the extension beyond the drawn endpoints is drawn dashed.
+    """
     if resolution is not None:
         width, height = resolution
     else:
         height, width = frame.shape[:2]
-    (ax, ay), (bx, by) = line
-    pt1 = (int(round(ax * width)), int(round(ay * height)))
-    pt2 = (int(round(bx * width)), int(round(by * height)))
+
+    def _px(pt: tuple[float, float]) -> tuple[int, int]:
+        return (int(round(pt[0] * width)), int(round(pt[1] * height)))
+
+    pt1, pt2 = _px(line[0]), _px(line[1])
     thickness = max(2, round(width / 400))
+    if extended_line is not None:
+        ext1, ext2 = _px(extended_line[0]), _px(extended_line[1])
+        dash = max(8, round(width / 80))
+        # Each extension end attaches to whichever drawn endpoint is nearer.
+        for ext in (ext1, ext2):
+            near = min(
+                (pt1, pt2),
+                key=lambda p, e=ext: (p[0] - e[0]) ** 2 + (p[1] - e[1]) ** 2,
+            )
+            _draw_dashed_line(
+                frame, near, ext, _TRIPWIRE_LINE_COLOR, max(1, thickness - 1), dash
+            )
     cv2.line(
         frame, pt1, pt2, _TRIPWIRE_LINE_COLOR, thickness, lineType=cv2.LINE_AA
     )
@@ -523,7 +572,7 @@ def draw_crossing_highlight(
     else:
         height, width = frame.shape[:2]
     norm_dir = (direction or "").lower()
-    color = _CROSS_IN_COLOR if norm_dir == "in" else _CROSS_OUT_COLOR
+    color = _crossing_color(norm_dir)
     x1, y1, x2, y2 = bbox
     topleft = (int(round(x1 * width)), int(round(y1 * height)))
     bottomright = (int(round(x2 * width)), int(round(y2 * height)))
@@ -553,6 +602,27 @@ def draw_crossing_highlight(
         fontScale=tns.const.FONT_SIZE,
         color=(255, 255, 255),
         thickness=tns.const.FONT_THICKNESS,
+    )
+
+
+def draw_co_crosser(
+    frame: np.ndarray,
+    bbox: tuple[float, float, float, float],
+    direction: str | None,
+    resolution: tuple[int, int] | None = None,
+) -> None:
+    """Mark another person crossing in the same frame: thin box, direction color."""
+    if resolution is not None:
+        width, height = resolution
+    else:
+        height, width = frame.shape[:2]
+    x1, y1, x2, y2 = bbox
+    cv2.rectangle(
+        frame,
+        (int(round(x1 * width)), int(round(y1 * height))),
+        (int(round(x2 * width)), int(round(y2 * height))),
+        _crossing_color(direction),
+        max(1, round(width / 640)),
     )
 
 

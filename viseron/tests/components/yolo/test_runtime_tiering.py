@@ -26,6 +26,7 @@ from tns.components.yolo.const import (
     DEFAULT_BUNDLED_MODEL_NAME,
 )
 from tns.domains.object_detector import AbstractObjectDetector
+from tns.helpers import accelerators
 
 from tests.common import MockCamera, MockComponent
 
@@ -55,6 +56,27 @@ def _reset_yolo_runtime_globals(monkeypatch: pytest.MonkeyPatch) -> None:
     """Reset module-level thread-cap and active-detector telemetry around tests."""
     monkeypatch.setattr(od, "_CPU_THREADS_CONFIGURED", False)
     monkeypatch.setattr(od, "_ACTIVE_RUNTIME_INFO", {})
+    monkeypatch.setattr(od, "_OPENVINO_EXPORT_FAILED", set())
+
+
+def _fake_openvino_gpu(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pretend the host has OpenVINO with one integrated GPU."""
+    gpu = accelerators.InferenceDevice(
+        backend=accelerators.BACKEND_OPENVINO,
+        device="xpu:0",
+        kind=accelerators.KIND_INTEGRATED_GPU,
+        name="Example iGPU",
+        rank=20,
+        native_id="GPU",
+    )
+    monkeypatch.setattr(accelerators, "_probe_openvino", lambda: [gpu])
+    accelerators.reset_probe_cache()
+    orig_find_spec = importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name: object() if name == "openvino" else orig_find_spec(name),
+    )
 
 
 def test_requirements_txt_includes_windows_amd64_markers() -> None:
@@ -137,25 +159,118 @@ def test_resolve_runtime_tier_auto_selects_cuda(
 def test_resolve_runtime_tier_auto_selects_openvino(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Tier 2 selects openvino when CUDA is absent and exported model exists."""
+    """With no CUDA, an OpenVINO GPU wins and runs on it (xpu:0), not on CPU."""
     fake_torch = _make_fake_torch(cuda_available=False)
     monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    _fake_openvino_gpu(monkeypatch)
 
     pt_path = tmp_path / "yolov8n.pt"
     pt_path.write_bytes(b"pt")
     ov_dir = tmp_path / "yolov8n_openvino_model"
     ov_dir.mkdir()
 
-    orig_find_spec = importlib.util.find_spec
-    monkeypatch.setattr(
-        importlib.util,
-        "find_spec",
-        lambda name: object() if name == "openvino" else orig_find_spec(name),
-    )
-
     tier, device, use_half = od.resolve_yolo_runtime_tier("auto", str(pt_path))
-    assert (tier, device, use_half) == ("openvino", "cpu", False)
+    assert (tier, device, use_half) == ("openvino", "xpu:0", False)
+    assert od.resolve_model_to_load(tier, str(pt_path)) == str(ov_dir)
+    assert "Example iGPU" in od.describe_inference_device(tier, device)
     fake_torch.set_num_threads.assert_not_called()
+
+
+def test_openvino_model_exported_once_when_missing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A missing IR is exported once into <config>/models/yolo and then reused."""
+    monkeypatch.setitem(sys.modules, "torch", _make_fake_torch(cuda_available=False))
+    _fake_openvino_gpu(monkeypatch)
+    cfg_dir = tmp_path / "cfg"
+    monkeypatch.setattr(od, "CONFIG_DIR", str(cfg_dir))
+    monkeypatch.setattr(od, "set_ultralytics_settings", lambda: None)
+    pt_path = tmp_path / "yolov8n.pt"
+    pt_path.write_bytes(b"pt")
+    exports: list[str] = []
+
+    class _ExportingYOLO:
+        def __init__(self, model_path: Any) -> None:
+            self.model_path = str(model_path)
+
+        def export(self, **kwargs: Any) -> str:
+            assert kwargs["format"] == "openvino"
+            exports.append(self.model_path)
+            out = tmp_path / "yolov8n_openvino_model_tmp"
+            out.mkdir()
+            return str(out)
+
+    monkeypatch.setattr(od, "YOLO", _ExportingYOLO)
+
+    first = od.resolve_yolo_runtime_tier(None, str(pt_path))
+    second = od.resolve_yolo_runtime_tier(None, str(pt_path))
+
+    target = cfg_dir / "models" / "yolo" / "yolov8n_openvino_model"
+    assert first == second == ("openvino", "xpu:0", False)
+    assert exports == [str(pt_path)]
+    assert target.is_dir()
+    assert od.resolve_model_to_load("openvino", str(pt_path)) == str(target)
+
+
+def test_openvino_export_failure_falls_back_to_cpu(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """If the IR can't be produced the camera still starts, on the CPU tier."""
+    fake_torch = _make_fake_torch(cuda_available=False)
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    _fake_openvino_gpu(monkeypatch)
+    monkeypatch.setattr(od, "CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setattr(od, "set_ultralytics_settings", lambda: None)
+    pt_path = tmp_path / "yolov8n.pt"
+    pt_path.write_bytes(b"pt")
+    attempts: list[str] = []
+
+    class _BrokenYOLO:
+        def __init__(self, model_path: Any) -> None:
+            attempts.append(str(model_path))
+
+        def export(self, **_kwargs: Any) -> str:
+            raise RuntimeError("export unsupported")
+
+    monkeypatch.setattr(od, "YOLO", _BrokenYOLO)
+
+    assert od.resolve_yolo_runtime_tier(None, str(pt_path)) == ("cpu", "cpu", False)
+    assert od.resolve_yolo_runtime_tier(None, str(pt_path)) == ("cpu", "cpu", False)
+    assert len(attempts) == 1
+
+
+@pytest.mark.parametrize(
+    ("configured", "expected_device"),
+    [("intel:gpu", "xpu:0"), ("GPU.0", "xpu:0"), ("xpu:0", "xpu:0"), ("openvino", "xpu:0")],
+)
+def test_explicit_openvino_device_names_are_honored(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    configured: str,
+    expected_device: str,
+) -> None:
+    """OpenVINO-style explicit devices map to the Ultralytics device name."""
+    monkeypatch.setitem(sys.modules, "torch", _make_fake_torch(cuda_available=False))
+    _fake_openvino_gpu(monkeypatch)
+    pt_path = tmp_path / "yolov8n.pt"
+    pt_path.write_bytes(b"pt")
+    (tmp_path / "yolov8n_openvino_model").mkdir()
+
+    tier, device, _half = od.resolve_yolo_runtime_tier(configured, str(pt_path))
+    assert (tier, device) == ("openvino", expected_device)
+
+
+def test_explicit_cpu_beats_openvino_gpu(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """device: cpu is honored even when an OpenVINO GPU is present."""
+    monkeypatch.setitem(sys.modules, "torch", _make_fake_torch(cuda_available=False))
+    _fake_openvino_gpu(monkeypatch)
+    pt_path = tmp_path / "yolov8n.pt"
+    pt_path.write_bytes(b"pt")
+    (tmp_path / "yolov8n_openvino_model").mkdir()
+
+    assert od.resolve_yolo_runtime_tier("cpu", str(pt_path)) == ("cpu", "cpu", False)
 
 
 def test_resolve_runtime_tier_cpu_caps_threads_once(
@@ -213,12 +328,7 @@ def test_object_detector_uses_offline_openvino_bundle_and_reports_telemetry(
 
     fake_torch = _make_fake_torch(cuda_available=False)
     monkeypatch.setitem(sys.modules, "torch", fake_torch)
-    orig_find_spec = importlib.util.find_spec
-    monkeypatch.setattr(
-        importlib.util,
-        "find_spec",
-        lambda name: object() if name == "openvino" else orig_find_spec(name),
-    )
+    _fake_openvino_gpu(monkeypatch)
 
     loaded_models: list[Any] = []
 
@@ -282,6 +392,8 @@ def test_object_detector_uses_offline_openvino_bundle_and_reports_telemetry(
     assert loaded_models == [str(ov_dir)]
     info = od.get_yolo_accelerator_info()
     assert info["ai_accelerator"] == "openvino"
+    assert info["device"] == "xpu:0"
+    assert "Example iGPU" in info["device_name"]
     assert info["cuda_available"] is False
     assert info["openvino_available"] is True
     assert info["model_path"] == str(ov_dir)

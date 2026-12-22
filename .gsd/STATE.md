@@ -1,5 +1,5 @@
 ---
-updated: 2026-12-22T00:00:00+05:30
+updated: 2026-12-22T17:30:00+05:30
 ---
 
 # Project State
@@ -26,10 +26,11 @@ updated: 2026-12-22T00:00:00+05:30
 - 33 new tests pass; existing camera/nvr/yolo/tripwire/analytics/data_stream/recordings suites remain green (6 pre-existing Windows-path/MagicMock failures in `test_camera.py` and 1 in `test_async_recorder_thumbnails.py` confirmed unrelated via stash). `dist/` rebuilt; tsc clean.
 - Not committed (user must request). Deferred: real-camera live-view-freeze-under-16ch confirmation (needs on-site cameras).
 - **Windows backend suite green (2026-12-22):** 54 failures + 2 errors fixed or `skipif(win32)` (POSIX-only); 5 product bugs fixed (Windows timestamp range in events/queries, analytics snapshot tier-move `KeyError`, mixed-separator `search_file` DB lookup, components-API YAML comment loss, `Filter` first-store clock tie). Full run: 2612 passed / 12 skipped / 0 failed; 2 collection errors need `hailort` (CI-only) + `pytest-alembic` installed. The earlier "pre-existing" `test_camera.py` / `test_async_recorder_thumbnails.py` failures are resolved.
+- **Tripwire rewrite (2026-12-22):** new tracker (Hungarian + scale gate, tentative/confirmed, lost TTL, two-stage confidence) with a segment-intersection + hysteresis rule; per-camera `line_mode` (segment default / extended) and `jitter_sensitivity` (1-100); crossing snapshots `tw_<ms>_<seq>_<dir>.jpg` + `tripwire_events` rows are written at the crossing by `object_detector/tripwire_capture.py`, independent of recording; NVR only links clips. New `helpers/accelerators.py` picks the best YOLO device (OpenVINO Iris Xe here, 18.8 ms/frame vs 86 ms torch CPU); `openvino` added to requirements. Pending on-site: restart → confirm tier `openvino`/`xpu:0` on `/settings/health`, then raise ch14 YOLO fps 1→5 in Recording Settings; walk-test IN/OUT. Not committed.
 
 ## Last Session Summary (2026-12-21)
 
-- **Post-Phase 5 Item 86** — Clean snapshots + reliable people-counter + exact-moment tripwire capture:
+- **Post-Phase 5 Item 86** — Clean snapshots + reliable people-counter + exact-moment tripwire capture: *(items 2-3 superseded 2026-12-22 by the tripwire rewrite: loosening, ghost inference and the ring buffer were removed)*
   1. `show_filter=False` parameter added to `draw_object` / `draw_objects` / `put_object_label_relative` / `_get_object_text` in `viseron/tns/helpers/__init__.py`; all saved analytics snapshots, thumbnails, and `?hd=1` user snapshots (`recorder.py`, `domains/camera/__init__.py`) now omit the internal `Filter: <name>` tuning overlay. Live MJPEG debug streams unchanged.
   2. `TripwireTracker` auto-loosens on `people_counter_enabled` (max_missed 15, feet_match_distance 0.85). Added `_infer_missed_crossings()` to recover crossings YOLO missed completely on the line via ghost-track ↔ brand-new-track pairing within 1.75s. `recording_config.py` auto-bumps YOLO fps to `MIN_YOLO_FPS_FOR_TRIPWIRE=5.0` when any tripwire analytic is on.
   3. `TripwireTracker` gained a 16-frame ring buffer. On each crossing, `_pick_exact_crossing()` picks whichever buffered frame has feet nearest the tripwire line as the `PendingCrossingCapture.shared_frame`, and now emits **one capture per crossing** (not per frame) so simultaneous opposite crossings each get their own `_in.jpg` / `_out.jpg` exact-moment snapshot.
@@ -78,6 +79,7 @@ updated: 2026-12-22T00:00:00+05:30
 
 ## Next Steps
 
+0. **Live grid WebRTC-first (2026-12-22, uncommitted):** every grid size now negotiates WebRTC alone and falls back to MSE on the same socket (`video-rtc.js`, `streamUtils.ts`; `dist/` rebuilt). Confirm on-site: reload the live grid, check go2rtc `/api/streams` shows `webrtc` consumers per substream, then rerun the soak (scratchpad script writes per-stream stalls only at the end — make it stream results before reusing). Note: Step L's `ResourceBudget` is plumbed into `subscribe_data` but no production subscriber sets one yet.
 1. **On-site (probe done 2026-12-22):** NVR is a CP Plus **Uniview OEM**; substream GOP already 2–3.3 s with immediate first keyframe, so no GOP write was made — remaining live-view slowness points at host load (CPU YOLO / concurrent pulls). Still to try by hand: **Credentials / IP** on the NVR panel, and a 30-min live grid soak with motion-gated YOLO.
 2. **Step 1 remainder (re-scoped 5.16)** — capability-gate existing ONVIF tuning via `CameraAttachment.capabilities()`, desired-state/read-back/reconcile for image/OSD/NTP/PTZ, TNS service user, push masks/zones, then GOP auto-apply on add/reconnect. (Device tree + detection-source selector done.)
 3. **`/plan 5.11`** — Granular Per-User RBAC (`DECISION-010`, `REQ-20`).

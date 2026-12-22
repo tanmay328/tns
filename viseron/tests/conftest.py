@@ -118,6 +118,23 @@ def isolate_storage_path() -> Iterator[str]:
         yield storage_dir
 
 
+@pytest.fixture(autouse=True)
+def isolate_inference_probe() -> Iterator[None]:
+    """Hide the host's real OpenVINO devices from tests.
+
+    Otherwise YOLO tier selection would follow whatever GPU the test machine has
+    (and trigger a real OpenVINO export). Tests that exercise OpenVINO patch
+    ``accelerators._probe_openvino`` themselves; CUDA still follows the
+    (usually faked) ``torch`` module.
+    """
+    from tns.helpers import accelerators  # noqa: PLC0415
+
+    accelerators.reset_probe_cache()
+    with patch.object(accelerators, "_probe_openvino", return_value=[]):
+        yield
+    accelerators.reset_probe_cache()
+
+
 @pytest.fixture(scope="session", autouse=True)
 def patch_enable_logging() -> Iterator[None]:
     """Patch enable_logging to avoid adding duplicate handlers."""

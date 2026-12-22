@@ -42,6 +42,7 @@ from tns.domains.object_detector.const import (
     EVENT_OBJECT_DETECTOR_RESULT,
     EVENT_OBJECT_DETECTOR_SCAN,
 )
+from tns.domains.object_detector.tripwire import merge_trigger_directions
 from tns.events import EventData
 from tns.exceptions import DomainNotRegisteredError
 from tns.helpers import object_motion_overlap, utcnow
@@ -82,6 +83,7 @@ _MOTION_OBJECT_SCAN_LEASE = "nvr_motion_object_scan"
 TRIPWIRE_OBJECT_SCAN_WARM_WINDOW_SEC = 5.0
 _FRAME_READER_COOLDOWN_SECONDS = 15.0
 _EMPTY_QUEUE_WAIT_SECONDS = 0.5
+_MAX_TRIPWIRE_REQUESTS_PER_DRAIN = 1024
 
 
 class _WakeableFrameQueue(Queue["Event[EventFrameBytesData]"]):
@@ -335,16 +337,8 @@ class NVR(AbstractNVR):
         self._tripwire_od_warm_until: float = 0.0
         self._analytics_snapshot_kinds: list[str] = []
         self._analytics_trigger_direction: str | None = None
-        self._analytics_trigger_line: (
-            tuple[tuple[float, float], tuple[float, float]] | None
-        ) = None
-        self._analytics_trigger_crosser_bbox: (
-            tuple[float, float, float, float] | None
-        ) = None
-        self._analytics_trigger_events: list[Any] = []
         self._analytics_trigger_objects: list[DetectedObject] = []
         self._analytics_trigger_frame: SharedFrame | None = None
-        self._analytics_extra_crossings: list[Any] = []
 
         self._frame_scanners: dict[str, FrameIntervalCalculator] = {}
         self._current_frame_scanners: dict[str, FrameIntervalCalculator] = {}
@@ -910,191 +904,80 @@ class NVR(AbstractNVR):
             return TriggerTypes.LICENSE_PLATE, list(snapshot_kinds)
         return TriggerTypes.OBJECT, []
 
-    @staticmethod
-    def _call_analytics_promoter(
-        promoter: Callable[..., Any],
-        *,
-        trigger_type: TriggerTypes,
-        shared_frame: SharedFrame | None,
-        objects_in_fov: list[DetectedObject],
-        snapshot_kinds: list[str],
-        capture_time: datetime.datetime | None = None,
-        trigger_direction: str | None = None,
-        crossing_events: list[Any] | None = None,
-        tripwire_line: tuple[tuple[float, float], tuple[float, float]] | None = None,
-        crosser_bbox: tuple[float, float, float, float] | None = None,
-    ) -> None:
-        """Invoke recorder.promote_active_recording_analytics compatibly."""
-        kwargs: dict[str, Any] = {
-            "trigger_type": trigger_type,
-            "shared_frame": shared_frame,
-            "objects_in_fov": objects_in_fov,
-            "snapshot_kinds": snapshot_kinds,
-        }
-        if capture_time is not None:
-            kwargs["capture_time"] = capture_time
-        if trigger_direction is not None:
-            kwargs["trigger_direction"] = trigger_direction
-        if crossing_events:
-            kwargs["crossing_events"] = crossing_events
-        if tripwire_line is not None:
-            kwargs["tripwire_line"] = tripwire_line
-        if crosser_bbox is not None:
-            kwargs["crosser_bbox"] = crosser_bbox
-        try:
-            promoter(**kwargs)
-        except TypeError:
-            kwargs.pop("tripwire_line", None)
-            kwargs.pop("crosser_bbox", None)
+    def _drain_tripwire_requests(self) -> list[Any]:
+        """Take every queued tripwire recording request (thread-safe queue)."""
+        source = getattr(self._object_detector, "tripwire_recording_requests", None)
+        get_nowait = getattr(source, "get_nowait", None)
+        requests: list[Any] = []
+        if not callable(get_nowait):
+            return requests
+        for _ in range(_MAX_TRIPWIRE_REQUESTS_PER_DRAIN):
             try:
-                promoter(**kwargs)
-            except TypeError:
-                kwargs.pop("crossing_events", None)
-                try:
-                    promoter(**kwargs)
-                except TypeError:
-                    kwargs.pop("trigger_direction", None)
-                    promoter(**kwargs)
+                requests.append(get_nowait())
+            except Empty:
+                break
+        return requests
 
-    def _flush_crossing_captures(
-        self,
-        captures: list[Any],
-        fallback_frame: SharedFrame | None,
-        fallback_objects: list[DetectedObject] | None,
-    ) -> None:
-        """Promote/write every queued tripwire crossing onto the active recording."""
-        promoter = getattr(
-            self._camera.recorder,
-            "promote_active_recording_analytics",
-            None,
-        )
-        if not callable(promoter):
-            return
-        for capture in captures:
-            kinds = list(getattr(capture, "kinds", []) or [])
-            rec_kinds = list(getattr(capture, "recording_kinds", []) or kinds)
-            cap_trigger, resolved_kinds = self._resolve_analytics_trigger(
-                rec_kinds, kinds
-            )
-            cap_frame = getattr(capture, "shared_frame", None)
-            if cap_frame is None:
-                cap_frame = fallback_frame
-            cap_objects = list(getattr(capture, "objects", []) or [])
-            if not cap_objects and fallback_objects:
-                cap_objects = list(fallback_objects)
-            cap_ts = getattr(capture, "timestamp", None)
-            cap_dt = (
-                datetime.datetime.fromtimestamp(
-                    float(cap_ts), tz=datetime.timezone.utc
-                )
-                if isinstance(cap_ts, (int, float))
-                else None
-            )
-            self._call_analytics_promoter(
-                promoter,
-                trigger_type=cap_trigger,
-                shared_frame=cap_frame,
-                objects_in_fov=cap_objects,
-                snapshot_kinds=resolved_kinds,
-                capture_time=cap_dt,
-                trigger_direction=getattr(capture, "direction", None),
-                crossing_events=list(getattr(capture, "events", []) or []),
-                tripwire_line=getattr(capture, "line", None),
-                crosser_bbox=getattr(capture, "crosser_bbox", None),
-            )
-
-    def _handle_pending_crossings(
-        self,
-        pending_crossings_od: list[Any],
-        cam_triggers: list[str],
-        shared_frame: SharedFrame | None,
-        *,
-        allow_recording: bool = True,
+    def _handle_tripwire_requests(
+        self, requests: list[Any], *, allow_recording: bool
     ) -> bool:
-        """Consume pending tripwire crossings and flush or start a recording."""
-        crossings = list(pending_crossings_od)
-        pending_crossings_od.clear()
-        pending_od = getattr(self._object_detector, "pending_analytics_triggers", None)
-        if isinstance(pending_od, list):
-            pending_od.clear()
-        tripwire = getattr(self._object_detector, "tripwire", None)
-        if tripwire is not None:
-            tripwire.last_trigger_objects = []
-            if hasattr(tripwire, "last_trigger_shared_frame"):
-                tripwire.last_trigger_shared_frame = None
+        """Start or extend a clip for tripwire crossings.
 
-        if cam_triggers:
-            for capture in crossings:
-                existing_kinds = list(getattr(capture, "kinds", []) or [])
-                existing_rec = list(getattr(capture, "recording_kinds", []) or [])
-                for kind in cam_triggers:
-                    if kind not in existing_kinds:
-                        existing_kinds.append(kind)
-                    if kind not in existing_rec:
-                        existing_rec.append(kind)
-                capture.kinds = existing_kinds
-                capture.recording_kinds = existing_rec
+        Snapshots and event rows were already written by the object detector at
+        the crossing moment; this only links a recording. A request arriving
+        while a tripwire start is already queued is merged into it, never
+        overwriting it.
+        """
+        if not requests or not allow_recording:
+            return False
+        kinds = list(
+            dict.fromkeys(
+                str(kind)
+                for request in requests
+                for kind in (getattr(request, "kinds", None) or [])
+                if kind
+            )
+        )
+        if not kinds:
+            return False
+        trigger_type, _kinds = self._resolve_analytics_trigger(kinds, kinds)
+        direction: str | None = None
+        for request in requests:
+            direction = merge_trigger_directions(
+                direction, getattr(request, "direction", None)
+            )
 
         if self._camera.is_recording:
-            self._flush_crossing_captures(
-                crossings,
-                shared_frame,
-                list(self._object_detector.objects_in_fov),
+            promoter = getattr(
+                self._camera.recorder, "promote_active_recording_analytics", None
             )
-            if any(getattr(c, "trigger_recording", True) for c in crossings):
-                self._stop_recorder_at = None
-                self._seconds_left = 0
+            if callable(promoter):
+                promoter(
+                    trigger_type=trigger_type,
+                    shared_frame=None,
+                    objects_in_fov=[],
+                    snapshot_kinds=[],
+                    trigger_direction=direction,
+                )
+            self._stop_recorder_at = None
+            self._seconds_left = 0
             return True
 
-        rec_crossings = (
-            [c for c in crossings if getattr(c, "trigger_recording", True)]
-            if allow_recording
-            else []
-        )
-        if not rec_crossings:
-            no_rec_events = [
-                ev
-                for capture in crossings
-                for ev in (getattr(capture, "events", []) or [])
-            ]
-            if no_rec_events:
-                storage = getattr(getattr(self._camera, "recorder", None), "_storage", None)
-                get_session = getattr(storage, "get_session", None)
-                if callable(get_session):
-                    from tns.domains.camera.recorder import (  # noqa: PLC0415
-                        record_tripwire_events,
-                    )
+        tripwire_triggers = (TriggerTypes.TRESPASS, TriggerTypes.PEOPLE_COUNTER)
+        if self._start_recorder and self._trigger_type in tripwire_triggers:
+            self._analytics_trigger_direction = merge_trigger_directions(
+                self._analytics_trigger_direction, direction
+            )
+            if trigger_type == TriggerTypes.TRESPASS:
+                self._trigger_type = trigger_type
+            return True
 
-                    record_tripwire_events(
-                        get_session,
-                        self._camera.identifier,
-                        None,
-                        no_rec_events,
-                        logger=self._logger,
-                    )
-            return False
-
-        primary = rec_crossings[0]
-        kinds = list(getattr(primary, "kinds", []) or [])
-        rec_kinds = list(getattr(primary, "recording_kinds", []) or kinds)
-        analytics_trigger, resolved_kinds = self._resolve_analytics_trigger(
-            rec_kinds, kinds
-        )
-        snap_objects = list(getattr(primary, "objects", []) or []) or list(
-            self._object_detector.objects_in_fov
-        )
-        snap_frame = getattr(primary, "shared_frame", None)
-        if snap_frame is None:
-            snap_frame = shared_frame
-        self._analytics_snapshot_kinds = resolved_kinds
-        self._analytics_trigger_direction = getattr(primary, "direction", None)
-        self._analytics_trigger_line = getattr(primary, "line", None)
-        self._analytics_trigger_crosser_bbox = getattr(primary, "crosser_bbox", None)
-        self._analytics_trigger_events = list(getattr(primary, "events", []) or [])
-        self._trigger_type = analytics_trigger
-        self._analytics_trigger_objects = snap_objects
-        self._analytics_trigger_frame = snap_frame
-        self._analytics_extra_crossings = [c for c in crossings if c is not primary]
+        primary = requests[0]
+        self._trigger_type = trigger_type
+        self._analytics_snapshot_kinds = []
+        self._analytics_trigger_direction = direction
+        self._analytics_trigger_objects = list(getattr(primary, "objects", None) or [])
+        self._analytics_trigger_frame = getattr(primary, "shared_frame", None)
         self._request_start_recorder()
         return True
 
@@ -1109,28 +992,23 @@ class NVR(AbstractNVR):
         schedule_allows_recording = self._event_recording_scheduled()
         scanner = self._frame_scanners[OBJECT_DETECTOR]
 
-        # Always drain queued tripwire crossings even when recording is off
-        # schedule or the previous scan timed out (scan_error=True) so
-        # tripwire_events counting never drops completed crossings.
-        pending_crossings_od = getattr(
-            self._object_detector, "pending_crossing_captures", None
-        )
+        # Drain tripwire recording requests every frame, even off-schedule or
+        # after a scan timeout, so the queue never grows. Crossing evidence was
+        # already saved by the object detector; this only links recordings.
+        tripwire_requests = self._drain_tripwire_requests()
+        if tripwire_requests:
+            if self._handle_tripwire_requests(
+                tripwire_requests, allow_recording=schedule_allows_recording
+            ):
+                return
+            if not schedule_allows_recording or not scanner.scan or scanner.scan_error:
+                return
+
         pending_cam = getattr(self._camera, "pending_analytics_triggers", None)
         cam_triggers: list[str] = []
         if isinstance(pending_cam, list) and pending_cam:
             cam_triggers = [str(k) for k in pending_cam if k]
             pending_cam.clear()
-
-        if isinstance(pending_crossings_od, list) and pending_crossings_od:
-            if self._handle_pending_crossings(
-                pending_crossings_od,
-                cam_triggers,
-                shared_frame,
-                allow_recording=schedule_allows_recording,
-            ):
-                return
-            if not schedule_allows_recording or not scanner.scan or scanner.scan_error:
-                return
 
         # Only process non-crossing objects if event recording is currently allowed
         if not schedule_allows_recording:
@@ -1140,42 +1018,15 @@ class NVR(AbstractNVR):
         if not scanner.scan or scanner.scan_error:
             return
 
-        pending_od = getattr(self._object_detector, "pending_analytics_triggers", None)
-        pending: list[str] = []
-        if isinstance(pending_od, list) and pending_od:
-            pending.extend(str(k) for k in pending_od if k)
-            pending_od.clear()
-        for kind in cam_triggers:
-            if kind not in pending:
-                pending.append(kind)
+        pending = list(dict.fromkeys(cam_triggers))
         if pending:
-            # One recording; fan out annotated stills to every pending kind folder.
-            kinds = list(dict.fromkeys(pending))
-            analytics_trigger, kinds = self._resolve_analytics_trigger(kinds, kinds)
-
-            tripwire = getattr(self._object_detector, "tripwire", None)
-            frozen = (
-                getattr(tripwire, "last_trigger_objects", None) if tripwire else None
+            # Camera-side analytics (e.g. license plates): one recording, with
+            # annotated stills fanned out to every pending kind folder.
+            analytics_trigger, kinds = self._resolve_analytics_trigger(
+                pending, pending
             )
-            frozen_frame = (
-                getattr(tripwire, "last_trigger_shared_frame", None)
-                if tripwire
-                else None
-            )
-            if isinstance(frozen, list) and frozen and frozen_frame is not None:
-                snap_objects = list(frozen)
-                snap_frame = frozen_frame
-            elif isinstance(frozen, list) and frozen and frozen_frame is None:
-                # Backward-compatible test/mock path where update() had no shared_frame.
-                snap_objects = list(frozen)
-                snap_frame = shared_frame
-            else:
-                snap_objects = list(self._object_detector.objects_in_fov)
-                snap_frame = shared_frame
-            if tripwire is not None:
-                tripwire.last_trigger_objects = []
-                if hasattr(tripwire, "last_trigger_shared_frame"):
-                    tripwire.last_trigger_shared_frame = None
+            snap_objects = list(self._object_detector.objects_in_fov)
+            snap_frame = shared_frame
 
             if self._camera.is_recording:
                 promoter = getattr(
@@ -1196,7 +1047,6 @@ class NVR(AbstractNVR):
 
             self._analytics_snapshot_kinds = kinds
             self._analytics_trigger_direction = None
-            self._analytics_trigger_events = []
             self._trigger_type = analytics_trigger
             self._analytics_trigger_objects = snap_objects
             self._analytics_trigger_frame = snap_frame
@@ -1439,21 +1289,6 @@ class NVR(AbstractNVR):
                 "_analytics_trigger_direction",
                 self._analytics_trigger_direction,
             )
-            setattr(
-                self._camera,
-                "_analytics_trigger_events",
-                list(self._analytics_trigger_events),
-            )
-            setattr(
-                self._camera,
-                "_analytics_trigger_line",
-                self._analytics_trigger_line,
-            )
-            setattr(
-                self._camera,
-                "_analytics_trigger_crosser_bbox",
-                self._analytics_trigger_crosser_bbox,
-            )
             self._camera.start_recorder(
                 frame_for_start,
                 objects_for_start,
@@ -1461,19 +1296,8 @@ class NVR(AbstractNVR):
             )
         self._analytics_snapshot_kinds = []
         self._analytics_trigger_direction = None
-        self._analytics_trigger_line = None
-        self._analytics_trigger_crosser_bbox = None
-        self._analytics_trigger_events = []
         self._analytics_trigger_objects = []
         self._analytics_trigger_frame = None
-        extra_crossings = list(self._analytics_extra_crossings)
-        self._analytics_extra_crossings = []
-        if extra_crossings:
-            self._flush_crossing_captures(
-                extra_crossings,
-                shared_frame,
-                objects_for_start,
-            )
 
         if (
             self._motion_detector

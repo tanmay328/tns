@@ -4,8 +4,8 @@ export const MSE_MAX_BUFFER_SEC: number;
 export const MSE_KEEP_BUFFER_SEC: number;
 export const MSE_TRIM_INTERVAL_MS: number;
 export const MSE_LIVE_JUMP_GAP_SEC: number;
-export const MSE_LIVE_JUMP_SNAP_SEC: number;
-export const MSE_LIVE_CATCHUP_TARGET_SEC: number;
+export const MSE_LIVE_EDGE_TARGET_SEC: number;
+export const MSE_LIVE_FORCE_JUMP_GAP_SEC: number;
 export const MSE_MAX_QUEUE_BYTES: number;
 
 export const LIVE_WATCHDOG_INTERVAL_MS: number;
@@ -15,6 +15,18 @@ export const LIVE_FIRST_FRAME_TIMEOUT_MS: number;
 export const RECONNECT_MIN_DELAY_MS: number;
 export const RECONNECT_MAX_DELAY_MS: number;
 export const LIVE_DETACH_GRACE_MS: number;
+export const WEBRTC_FIRST_TIMEOUT_MS: number;
+export const WEBRTC_FIRST_FRAME_TIMEOUT_MS: number;
+export const WEBRTC_FALLBACK_STICKY_MS: number;
+export const WEBRTC_DISCONNECT_GRACE_MS: number;
+
+export function shouldStartWebrtcFirst(opts: {
+  mode: string;
+  hasRtc: boolean;
+  hasMse: boolean;
+  fallbackUntil: number;
+  now: number;
+}): boolean;
 
 export function computeReconnectDelayMs(
   attempt?: number,
@@ -23,7 +35,6 @@ export function computeReconnectDelayMs(
 
 export interface LiveMsePlaybackAction {
   jumpToTime: number | null;
-  targetPlaybackRate: number;
   lagSec: number;
 }
 
@@ -38,6 +49,7 @@ export function computeLiveMsePlaybackAction(
   start: number,
   end: number,
   paused?: boolean,
+  maxLagSec?: number,
 ): LiveMsePlaybackAction;
 
 export function computeMseTrimRange(

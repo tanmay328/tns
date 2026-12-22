@@ -34,6 +34,7 @@ from tns.domains.camera.recorder import (
     delete_camera_snapshots,
     delete_continuous_segments,
     get_continuous_recordings,
+    get_continuous_thumbnail,
     get_people_counter_counts,
     reset_people_counter,
     wipe_camera_media_directories,
@@ -57,6 +58,10 @@ _PURGE_RESUME_STAGGER_SECONDS = 0.2
 # Dedicated single-worker executor so multi-GB purges serialize safely and never
 # starve Tornado's shared default ThreadPoolExecutor (auth/API/UI requests).
 _PURGE_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tns_purge")
+# Bounds FFmpeg spawns when a 24/7 page requests many block thumbnails at once.
+_CONTINUOUS_THUMBNAIL_EXECUTOR = ThreadPoolExecutor(
+    max_workers=2, thread_name_prefix="tns_continuous_thumb"
+)
 # Tracks fire-and-forget purge coroutines created by delete_all_recordings so
 # callers (notably tests) can await their completion without reaching into
 # handler internals.
@@ -82,6 +87,12 @@ _ANALYTICS_SNAPSHOT_FILENAME_RE = re.compile(
     r"(?:_(?:\d+_\d+)(?:_(?P<direction>in|out|both))?"
     r"|_(?P<direction_short>in|out|both)"
     r"|_[\w-]+)?\.jpe?g$",
+    re.IGNORECASE,
+)
+# Crossing snapshots written at the exact crossing moment by tripwire_capture:
+# tw_<epoch_ms>_<seq>_<in|out>.jpg (not tied to a recording).
+_TRIPWIRE_SNAPSHOT_FILENAME_RE = re.compile(
+    r"^tw_(?P<captured_ms>\d+)_\d+_(?P<direction>in|out)\.jpe?g$",
     re.IGNORECASE,
 )
 _KIND_TO_FOLDER_ATTR = {
@@ -275,6 +286,22 @@ class RecordingsAPIHandler(BaseAPIHandler):
                         VALID_RECORDING_FORMATS
                     ),
                     vol.Optional("failed", default=False): request_argument_bool,
+                },
+            ),
+        },
+        {
+            # Loaded by <img> tags: camera-token/cookie auth like /camera/<id>/snapshot.
+            "requires_auth": False,
+            "requires_camera_token": True,
+            "path_pattern": (
+                r"/recordings/continuous/(?P<camera_identifier>[A-Za-z0-9_]+)/thumbnail"
+            ),
+            "supported_methods": ["GET"],
+            "method": "get_continuous_thumbnail",
+            "request_arguments_schema": vol.Schema(
+                {
+                    vol.Required("timestamp"): vol.Coerce(int),
+                    vol.Optional("access_token", default=None): vol.Maybe(str),
                 },
             ),
         },
@@ -640,15 +667,28 @@ class RecordingsAPIHandler(BaseAPIHandler):
                         continue
                     if not os.path.isfile(path):
                         continue
-                    if date_filter is not None:
-                        snap_date = datetime.datetime.fromtimestamp(
-                            st.st_mtime
-                        ).strftime("%Y-%m-%d")
-                        if snap_date != date_filter:
-                            continue
                     recording_id: int | None = None
                     parsed_direction: str | None = None
-                    if not is_od_folder:
+                    captured_at: float | None = None
+                    tw_match = (
+                        None
+                        if is_od_folder
+                        else _TRIPWIRE_SNAPSHOT_FILENAME_RE.match(name)
+                    )
+                    if tw_match:
+                        captured_at = int(tw_match.group("captured_ms")) / 1000.0
+                        parsed_direction = tw_match.group("direction").lower()
+                    snap_ts = captured_at if captured_at is not None else st.st_mtime
+                    if date_filter is not None:
+                        try:
+                            snap_date = datetime.datetime.fromtimestamp(
+                                snap_ts
+                            ).strftime("%Y-%m-%d")
+                        except (OSError, OverflowError, ValueError):
+                            continue
+                        if snap_date != date_filter:
+                            continue
+                    if not is_od_folder and tw_match is None:
                         match = _ANALYTICS_SNAPSHOT_FILENAME_RE.match(name)
                         if match:
                             try:
@@ -664,7 +704,8 @@ class RecordingsAPIHandler(BaseAPIHandler):
                     entry: dict[str, object] = {
                         "path": path,
                         "url": to_files_url(subpath, path),
-                        "mtime": st.st_mtime,
+                        "mtime": snap_ts,
+                        "captured_at": captured_at,
                         "size": st.st_size,
                         "recording_id": recording_id,
                         "filename": name,
@@ -676,7 +717,7 @@ class RecordingsAPIHandler(BaseAPIHandler):
                         entry["initial_trigger_type"] = "object"
                     else:
                         entry["trigger_type"] = kind
-                    entries.append((st.st_mtime, entry))
+                    entries.append((snap_ts, entry))
             entries.sort(
                 key=lambda item: (item[0], str(item[1].get("filename", ""))),
                 reverse=True,
@@ -855,6 +896,41 @@ class RecordingsAPIHandler(BaseAPIHandler):
             )
         )
         return
+
+    async def get_continuous_thumbnail(self, camera_identifier: str) -> None:
+        """Return the HD thumbnail of a continuous block from its recorded segment."""
+        camera = self._get_camera(camera_identifier)
+        if not camera:
+            self.response_error(
+                HTTPStatus.NOT_FOUND,
+                reason=f"Camera {camera_identifier} not found",
+            )
+            return
+
+        segments_folder = str(getattr(camera, "segments_folder", "") or "") or None
+        jpg = await asyncio.get_running_loop().run_in_executor(
+            _CONTINUOUS_THUMBNAIL_EXECUTOR,
+            partial(
+                get_continuous_thumbnail,
+                self._get_session,
+                camera.identifier,
+                cast("int", self.request_arguments["timestamp"]),
+                segments_folder,
+            ),
+        )
+        if jpg is None:
+            # No readable segment (e.g. just rotated out): show the live still.
+            self.redirect(
+                f"{self.get_subpath()}/api/v1/camera/{camera.identifier}/snapshot"
+            )
+            return
+        await self.response_success(
+            response=jpg,
+            headers={
+                "Content-Type": "image/jpeg",
+                "Cache-Control": "private, max-age=86400",
+            },
+        )
 
     async def download_continuous_recording(self, camera_identifier: str) -> None:
         """Download a continuous recording block in the requested format."""

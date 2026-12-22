@@ -7,7 +7,7 @@ import time
 from abc import abstractmethod
 from collections import deque
 from dataclasses import dataclass
-from queue import Empty, Queue
+from queue import Empty, Queue, SimpleQueue
 from typing import TYPE_CHECKING, Any
 
 import voluptuous as vol
@@ -122,12 +122,8 @@ from .const import (
 )
 from .detected_object import DetectedObject, EventDetectedObjectsData
 from .sensor import ObjectDetectorFPSSensor
-from .tripwire import (
-    MAX_PENDING_CROSSINGS,
-    PendingCrossingCapture,
-    TripwireTracker,
-    build_tripwire_tracker,
-)
+from .tripwire import TripwireTracker, build_tripwire_tracker
+from .tripwire_capture import TripwireCaptureWriter, TripwireRecordingRequest
 from .zone import Zone
 
 _SLOW_SCAN_WARN_SECONDS = 4.0
@@ -357,8 +353,18 @@ class AbstractObjectDetector(AbstractDomain):
         self.tripwire: TripwireTracker | None = build_tripwire_tracker(
             config[CONFIG_CAMERAS][camera_identifier]
         )
-        self.pending_analytics_triggers: list[str] = []
-        self.pending_crossing_captures: list[PendingCrossingCapture] = []
+        # Detector thread -> NVR thread hand-off; SimpleQueue so no crossing is
+        # lost between a producer append and a consumer drain.
+        self.tripwire_recording_requests: SimpleQueue[TripwireRecordingRequest] = (
+            SimpleQueue()
+        )
+        self._tripwire_capture: TripwireCaptureWriter | None = (
+            TripwireCaptureWriter(
+                self._camera, self._storage.get_session, self._logger
+            )
+            if self.tripwire is not None
+            else None
+        )
 
         if not self.zones and not self.object_filters and self.tripwire is None:
             self._logger.warning(
@@ -370,7 +376,9 @@ class AbstractObjectDetector(AbstractDomain):
             default=1.0,
         )
         if self.tripwire is not None:
-            self._min_confidence = min(min_label_conf, self.tripwire.min_confidence)
+            # Low-confidence detections may still extend an existing tripwire
+            # track (ByteTrack second pass), so detectors must report them.
+            self._min_confidence = min(min_label_conf, self.tripwire.low_confidence)
         else:
             self._min_confidence = min_label_conf
 
@@ -651,6 +659,34 @@ class AbstractObjectDetector(AbstractDomain):
 
         self._logger.debug("Object detection thread stopped")
 
+    def _run_tripwire(
+        self, objects: list[DetectedObject], shared_frame: SharedFrame
+    ) -> None:
+        """Track crossings on raw detector output and persist their evidence.
+
+        Fed only by tripwire label + its own confidence floor so the tripwire
+        never depends on the camera's labels[] settings. Snapshots and event
+        rows are written here at the crossing moment; only recording requests
+        go to the NVR.
+        """
+        tripwire = self.tripwire
+        if tripwire is None:
+            return
+        tw_label = tripwire.label.lower()
+        low_conf = tripwire.low_confidence
+        tripwire_objects = [
+            obj
+            for obj in objects
+            if str(getattr(obj, "label", "")).lower() == tw_label
+            and float(getattr(obj, "confidence", 0.0)) >= low_conf
+        ]
+        tripwire.update(tripwire_objects, shared_frame=shared_frame)
+        captures = tripwire.consume_pending_crossings()
+        if not captures or self._tripwire_capture is None:
+            return
+        for request in self._tripwire_capture.process(captures):
+            self.tripwire_recording_requests.put(request)
+
     def _detect(self, shared_frame: SharedFrame, frame_time: float):
         """Perform object detection and publish data."""
         self._set_scan_stage("preproc")
@@ -678,31 +714,7 @@ class AbstractObjectDetector(AbstractDomain):
         self.filter_fov(shared_frame, objects)
         self.filter_zones(shared_frame, objects)
         if self.tripwire is not None:
-            # Feed raw detector outputs filtered only by tripwire label and its
-            # own min_confidence so tripwire never depends on labels[] settings.
-            tw_label = self.tripwire.label.lower()
-            tw_min_conf = self.tripwire.min_confidence
-            tripwire_objects = [
-                obj
-                for obj in objects
-                if str(getattr(obj, "label", "")).lower() == tw_label
-                and float(getattr(obj, "confidence", 0.0)) >= tw_min_conf
-            ]
-            self.tripwire.update(tripwire_objects, shared_frame=shared_frame)
-            crossings = self.tripwire.consume_pending_crossings()
-            if crossings:
-                self.pending_crossing_captures.extend(crossings)
-                if len(self.pending_crossing_captures) > MAX_PENDING_CROSSINGS:
-                    self.pending_crossing_captures = (
-                        self.pending_crossing_captures[-MAX_PENDING_CROSSINGS:]
-                    )
-                for capture in crossings:
-                    if not capture.trigger_recording:
-                        continue
-                    rec_kinds = capture.recording_kinds or capture.kinds
-                    for kind in rec_kinds:
-                        if kind not in self.pending_analytics_triggers:
-                            self.pending_analytics_triggers.append(kind)
+            self._run_tripwire(objects, shared_frame)
         post_s = max(time.time() - post_started, 1e-6)
         self._last_post_s = post_s
 

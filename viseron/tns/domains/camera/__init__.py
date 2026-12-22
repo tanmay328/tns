@@ -942,6 +942,8 @@ class AbstractCamera(AbstractDomain):
                 source,
                 "-frames:v",
                 "1",
+                "-strict",
+                "-1",
                 "-f",
                 "image2pipe",
                 "-vcodec",

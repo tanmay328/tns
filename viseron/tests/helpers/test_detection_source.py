@@ -223,3 +223,39 @@ def test_conflicting_or_disabled_input_is_rejected_without_writing(
         )
     with open(cfg_path, encoding="utf-8") as handle:
         assert handle.read() == before
+
+
+def test_camera_only_source_keeps_tripwire_yolo_scanning(vis, cfg_path) -> None:
+    """Camera-edge motion never gates the tripwire: YOLO keeps scanning every
+    frame and the tripwire tuning survives the YAML write-back."""
+    update_camera_recording_override(
+        vis,
+        cfg_path,
+        "edge_cam",
+        {
+            "motion_detector": {"detection_source": CAMERA_ONLY},
+            "yolo": {"enabled": True, "fps": 5.0, "scan_on_motion_only": True},
+            "analytics": {
+                "trespass": {
+                    "enabled": True,
+                    "line": [{"x": 0.2, "y": 0.5}, {"x": 0.8, "y": 0.5}],
+                    "line_mode": "extended",
+                    "jitter_sensitivity": 70,
+                }
+            },
+        },
+    )
+    with open(cfg_path, encoding="utf-8") as handle:
+        data = YAML(typ="safe").load(handle)
+    yolo_cam = data["yolo"]["object_detector"]["cameras"]["edge_cam"]
+    assert yolo_cam["scan_on_motion_only"] is False
+    assert yolo_cam["tripwire"]["trespass"]["enabled"] is True
+    assert yolo_cam["tripwire"]["line_mode"] == "extended"
+    assert yolo_cam["tripwire"]["jitter_sensitivity"] == 70
+    plain_cams = data["yolo"]["object_detector"]["cameras"]
+    assert "plain_cam" not in plain_cams
+
+    edge = get_recording_settings(vis, cfg_path)["cameras"]["edge_cam"]
+    trespass = edge["analytics"]["trespass"]
+    assert trespass["line_mode"] == "extended"
+    assert trespass["jitter_sensitivity"] == 70

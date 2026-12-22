@@ -24,6 +24,7 @@ import {
   type LiveStreamQualityMode,
   type LiveStreamTier,
   isHighDensityGrid,
+  resolveLiveStreamMedia,
 } from "lib/streamUtils";
 import * as types from "lib/types";
 
@@ -440,6 +441,7 @@ export function LivePlayer({
 
   const effectiveSrc = activeTier === "sub" && subSrc ? subSrc : src;
   const resolvedStreamMode = isFullscreen ? "webrtc,mse,hls,mjpeg" : streamMode;
+  const streamMedia = resolveLiveStreamMedia({ totalTiles, isFullscreen });
 
   const {
     status: playerStatus,
@@ -592,12 +594,7 @@ export function LivePlayer({
       if (resolvedStreamMode) {
         target.mode = resolvedStreamMode;
       }
-      // Multi-grid MSE path: video-only cuts AAC SourceBuffer / decoder cost.
-      const mseOnlyGrid =
-        typeof resolvedStreamMode === "string" &&
-        resolvedStreamMode.includes("mse") &&
-        !resolvedStreamMode.includes("webrtc");
-      target.media = mseOnlyGrid ? "video" : "video,audio";
+      target.media = streamMedia;
       target.src = effectiveSrc;
       target.controls = false; // Always hide native controls
       hasConnectedOnceRef.current = true;
@@ -610,7 +607,13 @@ export function LivePlayer({
 
     applyStream();
     return undefined;
-  }, [elementRef, effectiveSrc, resolvedStreamMode, connectDelayMs]);
+  }, [
+    elementRef,
+    effectiveSrc,
+    resolvedStreamMode,
+    streamMedia,
+    connectDelayMs,
+  ]);
 
   const canCaptureSnapshot = Boolean(
     cameraConnected && !hasError && !isLoading,

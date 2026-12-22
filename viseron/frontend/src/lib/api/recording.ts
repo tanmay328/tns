@@ -244,12 +244,22 @@ export interface TripwirePoint {
 
 export type TripwireDirection = "both" | "in" | "out";
 
+/** "segment" = only the drawn line counts; "extended" = carried to frame edges. */
+export type TripwireLineMode = "segment" | "extended";
+
+export const TRIPWIRE_JITTER_MIN = 1;
+export const TRIPWIRE_JITTER_MAX = 100;
+export const TRIPWIRE_JITTER_DEFAULT = 50;
+
 export interface TrespassAnalyticsConfig {
   enabled: boolean;
   line: TripwirePoint[];
   label: string;
   direction: TripwireDirection;
   trigger_event_recording: boolean;
+  line_mode?: TripwireLineMode;
+  /** 1 (ignore hovering on the line) … 100 (catch brief/fast crossings). */
+  jitter_sensitivity?: number;
 }
 
 export interface PeopleCounterAnalyticsConfig {
@@ -275,6 +285,8 @@ export const DEFAULT_ANALYTICS_CONFIG: AnalyticsConfig = {
     label: "person",
     direction: "both",
     trigger_event_recording: true,
+    line_mode: "segment",
+    jitter_sensitivity: TRIPWIRE_JITTER_DEFAULT,
   },
   people_counter: {
     enabled: false,

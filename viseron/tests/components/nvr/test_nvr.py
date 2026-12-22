@@ -2,6 +2,7 @@
 
 import datetime
 import logging
+from queue import SimpleQueue
 import time
 from types import SimpleNamespace
 from unittest.mock import ANY, MagicMock, Mock, patch
@@ -25,6 +26,7 @@ from tns.domains.camera.const import (
     CONFIG_SCHEDULE_TIMEZONE,
 )
 from tns.domains.camera.recorder import ManualRecording
+from tns.domains.object_detector.tripwire_capture import TripwireRecordingRequest
 from tns.events import Event
 from tns.helpers import utcnow
 from tns.tns_types import Domain
@@ -1382,13 +1384,37 @@ class TestNVRRecordingSchedule:
         assert camera.is_recording is True
 
 
+def _queue_crossings(object_detector, *requests: TripwireRecordingRequest) -> None:
+    """Attach the thread-safe tripwire request queue the real detector exposes."""
+    queue: SimpleQueue = SimpleQueue()
+    for request in requests:
+        queue.put(request)
+    object_detector.tripwire_recording_requests = queue
+
+
+def _crossing(
+    direction: str = "in",
+    *,
+    kinds: list[str] | None = None,
+    frame=None,
+    objects: list | None = None,
+) -> TripwireRecordingRequest:
+    return TripwireRecordingRequest(
+        kinds=kinds or ["trespass"],
+        direction=direction,
+        timestamp=time.time(),
+        shared_frame=frame,
+        objects=objects or [],
+    )
+
+
 class TestNVRTripwireAnalyticsPromotion:
     """Tests for tripwire analytics during active recordings and trigger priority."""
 
-    def test_pending_analytics_promotes_active_recording_and_clears_stale_frame(
+    def test_crossing_promotes_active_recording(
         self, vis: MockTNS, monkeypatch
     ) -> None:
-        """Crossing during active recording promotes it and clears stale frame."""
+        """A crossing during an active clip promotes it; no delayed start later."""
         object_detector = MockObjectDetector(fps=5, scan_on_motion_only=False)
         nvr, camera = make_nvr(
             vis, camera_output_fps=5, object_detector=object_detector
@@ -1401,7 +1427,6 @@ class TestNVRTripwireAnalyticsPromotion:
             return_value=True
         )
 
-        # Start an OBJECT recording first.
         initial_obj = SimpleNamespace(trigger_event_recording=True, label="person")
         object_detector.objects_in_fov = [initial_obj]
         feed_frame_to_nvr(nvr)
@@ -1409,33 +1434,23 @@ class TestNVRTripwireAnalyticsPromotion:
         assert camera.is_recording is True
         assert camera.start_recorder.call_count == 1
 
-        # Simulate tripwire crossing occurring later while the same recording is active.
         cross_frame = SimpleNamespace(name="cross_frame", capture_time=time.time())
-        cross_obj = SimpleNamespace(trigger_event_recording=True, label="person")
-        object_detector.pending_analytics_triggers = ["trespass"]
-        object_detector.tripwire = SimpleNamespace(
-            last_trigger_objects=[cross_obj],
-            last_trigger_shared_frame=cross_frame,
-        )
-        object_detector.objects_in_fov = [cross_obj]
-
+        _queue_crossings(object_detector, _crossing("in", frame=cross_frame))
         nvr._stop_recorder_at = fake_time.now
         nvr._seconds_left = 1
         nvr.process_object_event(cross_frame)  # type: ignore[arg-type]
 
         camera.recorder.promote_active_recording_analytics.assert_called_once_with(
             trigger_type=TriggerTypes.TRESPASS,
-            shared_frame=cross_frame,
-            objects_in_fov=[cross_obj],
-            snapshot_kinds=["trespass"],
+            shared_frame=None,
+            objects_in_fov=[],
+            snapshot_kinds=[],
+            trigger_direction="in",
         )
-        assert object_detector.pending_analytics_triggers == []
-        assert object_detector.tripwire.last_trigger_objects == []
-        assert object_detector.tripwire.last_trigger_shared_frame is None
+        assert object_detector.tripwire_recording_requests.empty()
         assert nvr._stop_recorder_at is None
         assert nvr._seconds_left == 0
 
-        # Later when recording stops on an empty frame, no delayed TRESPASS starts.
         camera.stop_recorder()
         empty_frame = SimpleNamespace(name="empty_frame", capture_time=time.time())
         object_detector.objects_in_fov = []
@@ -1462,12 +1477,9 @@ class TestNVRTripwireAnalyticsPromotion:
 
         cross_frame = SimpleNamespace(name="cross_frame", capture_time=time.time())
         cross_obj = SimpleNamespace(trigger_event_recording=True, label="person")
-        object_detector.pending_analytics_triggers = ["trespass"]
-        object_detector.tripwire = SimpleNamespace(
-            last_trigger_objects=[cross_obj],
-            last_trigger_shared_frame=cross_frame,
+        _queue_crossings(
+            object_detector, _crossing("in", frame=cross_frame, objects=[cross_obj])
         )
-        object_detector.objects_in_fov = [cross_obj]
         motion_detector.motion_detected = True
 
         nvr.process_object_event(cross_frame)  # type: ignore[arg-type]
@@ -1527,10 +1539,10 @@ class TestNVRTripwireAnalyticsPromotion:
             objects_in_fov=[person_obj],
         )
 
-    def test_active_recording_flushes_all_pending_crossing_captures(
+    def test_active_recording_merges_all_queued_crossings(
         self, vis: MockTNS, monkeypatch
     ) -> None:
-        """All queued crossing captures during an active recording are recorded."""
+        """Every queued crossing reaches the active clip; directions merge."""
         object_detector = MockObjectDetector(fps=5, scan_on_motion_only=False)
         nvr, camera = make_nvr(
             vis, camera_output_fps=5, object_detector=object_detector
@@ -1543,41 +1555,22 @@ class TestNVRTripwireAnalyticsPromotion:
         camera.recorder.promote_active_recording_analytics = promoter
 
         camera.is_recording = True
-        frame_a = SimpleNamespace(name="cross_a", capture_time=time.time())
-        frame_b = SimpleNamespace(name="cross_b", capture_time=time.time())
-        obj_a = SimpleNamespace(trigger_event_recording=True, label="person")
-        obj_b = SimpleNamespace(trigger_event_recording=True, label="person")
-        object_detector.pending_crossing_captures = [
-            SimpleNamespace(
-                kinds=["trespass", "people_counter"],
-                recording_kinds=["trespass", "people_counter"],
-                objects=[obj_a],
-                shared_frame=frame_a,
-                timestamp=1797509001.25,
-                trigger_recording=True,
-            ),
-            SimpleNamespace(
-                kinds=["trespass", "people_counter"],
-                recording_kinds=["trespass", "people_counter"],
-                objects=[obj_b],
-                shared_frame=frame_b,
-                timestamp=1797509002.5,
-                trigger_recording=True,
-            ),
-        ]
-        nvr.process_object_event(frame_b)  # type: ignore[arg-type]
+        _queue_crossings(
+            object_detector,
+            _crossing("in", kinds=["trespass", "people_counter"]),
+            _crossing("out", kinds=["people_counter"]),
+        )
+        nvr.process_object_event(SimpleNamespace(name="f"))  # type: ignore[arg-type]
 
-        assert promoter.call_count == 2
-        assert promoter.call_args_list[0].kwargs["shared_frame"] is frame_a
-        assert promoter.call_args_list[0].kwargs["objects_in_fov"] == [obj_a]
-        assert promoter.call_args_list[1].kwargs["shared_frame"] is frame_b
-        assert promoter.call_args_list[1].kwargs["objects_in_fov"] == [obj_b]
-        assert object_detector.pending_crossing_captures == []
+        promoter.assert_called_once()
+        assert promoter.call_args.kwargs["trigger_type"] == TriggerTypes.TRESPASS
+        assert promoter.call_args.kwargs["trigger_direction"] == "both"
+        assert object_detector.tripwire_recording_requests.empty()
 
-    def test_idle_start_flushes_extra_crossing_captures_after_start(
+    def test_idle_start_merges_queued_crossings_into_one_clip(
         self, vis: MockTNS, monkeypatch
     ) -> None:
-        """Starting idle on 2 queued crossings writes the 2nd crossing after start."""
+        """Two crossings while idle start one clip from the first crossing's frame."""
         object_detector = MockObjectDetector(fps=5, scan_on_motion_only=False)
         nvr, camera = make_nvr(
             vis, camera_output_fps=5, object_detector=object_detector
@@ -1593,41 +1586,41 @@ class TestNVRTripwireAnalyticsPromotion:
         frame_b = SimpleNamespace(name="cross_b", capture_time=time.time())
         obj_a = SimpleNamespace(trigger_event_recording=True, label="person")
         obj_b = SimpleNamespace(trigger_event_recording=True, label="person")
-        object_detector.pending_crossing_captures = [
-            SimpleNamespace(
-                kinds=["trespass"],
-                recording_kinds=["trespass"],
-                objects=[obj_a],
-                shared_frame=frame_a,
-                timestamp=1797509001.25,
-                trigger_recording=True,
-            ),
-            SimpleNamespace(
-                kinds=["trespass"],
-                recording_kinds=["trespass"],
-                objects=[obj_b],
-                shared_frame=frame_b,
-                timestamp=1797509002.5,
-                trigger_recording=True,
-            ),
-        ]
+        _queue_crossings(
+            object_detector,
+            _crossing("in", frame=frame_a, objects=[obj_a]),
+            _crossing("out", frame=frame_b, objects=[obj_b]),
+        )
 
         nvr.process_object_event(frame_b)  # type: ignore[arg-type]
         assert nvr._start_recorder is True
+        assert nvr._analytics_trigger_direction == "both"
 
         nvr.start_recorder(frame_b, nvr._trigger_type)  # type: ignore[arg-type]
         camera.start_recorder.assert_called_once_with(
             frame_a, [obj_a], TriggerTypes.TRESPASS
         )
-        promoter.assert_called_once()
-        assert promoter.call_args.kwargs["shared_frame"] is frame_b
-        assert promoter.call_args.kwargs["objects_in_fov"] == [obj_b]
-        assert nvr._analytics_extra_crossings == []
+        promoter.assert_not_called()
+
+    def test_crossings_off_schedule_are_drained_without_recording(
+        self, vis: MockTNS, monkeypatch
+    ) -> None:
+        """Off-schedule crossings never pile up and never start a clip."""
+        object_detector = MockObjectDetector(fps=5, scan_on_motion_only=False)
+        nvr, camera = make_nvr(
+            vis, camera_output_fps=5, object_detector=object_detector
+        )
+        nvr._event_recording_scheduled = lambda: False  # type: ignore[method-assign]
+        _queue_crossings(object_detector, _crossing("in"), _crossing("out"))
+        nvr.process_object_event(SimpleNamespace(name="f"))  # type: ignore[arg-type]
+        assert object_detector.tripwire_recording_requests.empty()
+        assert nvr._start_recorder is False
+        camera.start_recorder.assert_not_called()
 
     def test_camera_license_plate_trigger_merges_and_triggers_generically(
         self, vis: MockTNS, monkeypatch
     ) -> None:
-        """LPR camera pending_analytics_triggers merges cleanly without dropping."""
+        """LPR camera triggers still promote; a same-tick crossing never drops them."""
         object_detector = MockObjectDetector(fps=5, scan_on_motion_only=False)
         nvr, camera = make_nvr(
             vis, camera_output_fps=5, object_detector=object_detector
@@ -1639,7 +1632,6 @@ class TestNVRTripwireAnalyticsPromotion:
         promoter = MagicMock(return_value=True)
         camera.recorder.promote_active_recording_analytics = promoter
 
-        # 1. Standalone camera LPR trigger on idle camera
         camera.pending_analytics_triggers = ["license_plate"]
         frame_lpr = SimpleNamespace(name="lpr_frame", capture_time=time.time())
         nvr.process_object_event(frame_lpr)  # type: ignore[arg-type]
@@ -1647,28 +1639,19 @@ class TestNVRTripwireAnalyticsPromotion:
         assert nvr._analytics_snapshot_kinds == ["license_plate"]
         assert camera.pending_analytics_triggers == []
 
-        # 2. Combined crossing + LPR trigger while already recording must merge both
         nvr._start_recorder = False
         nvr._trigger_type = None
         camera.is_recording = True
         camera.pending_analytics_triggers = ["license_plate"]
         frame_both = SimpleNamespace(name="both_frame", capture_time=time.time())
-        obj_p = SimpleNamespace(trigger_event_recording=True, label="person")
-        object_detector.pending_crossing_captures = [
-            SimpleNamespace(
-                kinds=["trespass"],
-                recording_kinds=["trespass"],
-                objects=[obj_p],
-                shared_frame=frame_both,
-                timestamp=1797509010.0,
-                trigger_recording=True,
-            )
-        ]
+        _queue_crossings(object_detector, _crossing("in", frame=frame_both))
         nvr.process_object_event(frame_both)  # type: ignore[arg-type]
-        promoter.assert_called_once()
-        assert promoter.call_args.kwargs["snapshot_kinds"] == [
-            "trespass",
-            "license_plate",
+        nvr.process_object_event(frame_both)  # type: ignore[arg-type]
+
+        promoted = [c.kwargs["trigger_type"] for c in promoter.call_args_list]
+        assert promoted == [TriggerTypes.TRESPASS, TriggerTypes.LICENSE_PLATE]
+        assert promoter.call_args_list[1].kwargs["snapshot_kinds"] == [
+            "license_plate"
         ]
         assert camera.pending_analytics_triggers == []
 

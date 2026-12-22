@@ -43,6 +43,15 @@ from tns.domains.camera.const import (
     DEFAULT_MAX_RECORDING_TIME,
     DEFAULT_SAVE_TO_DISK,
 )
+from tns.domains.object_detector.tripwire import (
+    DEFAULT_TRIPWIRE_JITTER_SENSITIVITY,
+    DEFAULT_TRIPWIRE_LINE_MODE,
+    MAX_JITTER_SENSITIVITY,
+    MIN_JITTER_SENSITIVITY,
+    VALID_LINE_MODES,
+    normalize_jitter_sensitivity,
+    normalize_line_mode,
+)
 from tns.domains.motion_detector.const import (
     DEFAULT_AREA as DEFAULT_MOTION_AREA,
     DEFAULT_FPS as DEFAULT_MOTION_FPS,
@@ -299,6 +308,8 @@ def _default_global_profile() -> dict[str, Any]:
                 "label": "person",
                 "direction": "both",
                 "trigger_event_recording": True,
+                "line_mode": DEFAULT_TRIPWIRE_LINE_MODE,
+                "jitter_sensitivity": DEFAULT_TRIPWIRE_JITTER_SENSITIVITY,
             },
             "people_counter": {
                 "enabled": False,
@@ -327,6 +338,8 @@ def _default_analytics() -> dict[str, Any]:
             "label": "person",
             "direction": "both",
             "trigger_event_recording": True,
+            "line_mode": DEFAULT_TRIPWIRE_LINE_MODE,
+            "jitter_sensitivity": DEFAULT_TRIPWIRE_JITTER_SENSITIVITY,
         },
         "people_counter": {
             "enabled": False,
@@ -972,6 +985,10 @@ def _read_camera_recording(
         "trigger_event_recording": bool(
             trespass_cfg.get("trigger_event_recording", True)
         ),
+        "line_mode": normalize_line_mode(trip.get("line_mode")),
+        "jitter_sensitivity": normalize_jitter_sensitivity(
+            trip.get("jitter_sensitivity", DEFAULT_TRIPWIRE_JITTER_SENSITIVITY)
+        ),
     }
     analytics["people_counter"] = {
         "enabled": bool(people_cfg.get("enabled", False)),
@@ -1272,6 +1289,32 @@ def _normalize_analytics_line(raw_line: Any) -> list[dict[str, float]]:
     return points
 
 
+def _apply_tripwire_tuning(tres_in: dict[str, Any], tres: dict[str, Any]) -> None:
+    """Validate and apply tripwire line_mode / jitter_sensitivity."""
+    if tres_in.get("line_mode") is not None:
+        mode = str(tres_in["line_mode"]).strip().lower()
+        if mode not in VALID_LINE_MODES:
+            raise ValueError(
+                "analytics.trespass.line_mode must be one of "
+                f"{sorted(VALID_LINE_MODES)}"
+            )
+        tres["line_mode"] = mode
+    raw_sens = tres_in.get("jitter_sensitivity")
+    if raw_sens is None:
+        return
+    if (
+        isinstance(raw_sens, bool)
+        or not isinstance(raw_sens, (int, float))
+        or int(raw_sens) != raw_sens
+        or not MIN_JITTER_SENSITIVITY <= raw_sens <= MAX_JITTER_SENSITIVITY
+    ):
+        raise ValueError(
+            "analytics.trespass.jitter_sensitivity must be an integer "
+            f"from {MIN_JITTER_SENSITIVITY} to {MAX_JITTER_SENSITIVITY}"
+        )
+    tres["jitter_sensitivity"] = int(raw_sens)
+
+
 def _normalize_analytics_fields(
     payload: dict[str, Any], profile: dict[str, Any]
 ) -> None:
@@ -1315,6 +1358,7 @@ def _normalize_analytics_fields(
         tres["direction"] = "both"
         if "line" in tres_in:
             tres["line"] = _normalize_analytics_line(tres_in["line"])
+        _apply_tripwire_tuning(tres_in, tres)
 
     if "people_counter" in analytics_in and analytics_in["people_counter"] is not None:
         pc_in = analytics_in["people_counter"]
@@ -2144,6 +2188,12 @@ def _apply_profile_to_camera_in_data(
             trip_map["line"] = line_seq
             trip_map["label"] = str(trespass.get("label") or "person")
             trip_map["direction"] = "both"
+            trip_map["line_mode"] = normalize_line_mode(trespass.get("line_mode"))
+            trip_map["jitter_sensitivity"] = normalize_jitter_sensitivity(
+                trespass.get(
+                    "jitter_sensitivity", DEFAULT_TRIPWIRE_JITTER_SENSITIVITY
+                )
+            )
             tres_map = CommentedMap()
             tres_map["enabled"] = bool(trespass.get("enabled", False))
             tres_map["trigger_event_recording"] = bool(

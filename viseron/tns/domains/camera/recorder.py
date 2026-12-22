@@ -46,7 +46,7 @@ from tns.const import (
     TEMP_DIR,
     TNS_SIGNAL_LAST_WRITE,
 )
-from tns.domains.camera.fragmenter import Fragment
+from tns.domains.camera.fragmenter import Fragment, generate_playlist
 from tns.domains.camera.hourly_compactor import HOURLY_FILENAME_RE, SEGMENT_FILE_LOCK
 from tns.domains.camera.schedule import resolve_timezone
 from tns.domains.events.registry import get_event_type_registry
@@ -58,11 +58,9 @@ from tns.events import EventData
 from tns.helpers import (
     create_directory,
     daterange_to_utc,
-    draw_crossing_highlight,
-    draw_faded_objects,
     draw_objects,
-    draw_tripwire_line,
     get_utc_offset,
+    utc_from_timestamp,
     utcnow,
 )
 from tns.helpers.platform import (
@@ -76,6 +74,7 @@ from tns.tns_types import SnapshotDomain
 from tns.watchdog.thread_watchdog import RestartableThread
 
 from .const import (
+    CHUNKS_DIR_NAME,
     CONFIG_FILENAME_PATTERN,
     CONFIG_IDLE_TIMEOUT,
     CONFIG_LOOKBACK,
@@ -116,10 +115,17 @@ _KIND_TO_SNAPSHOT_DOMAIN: dict[str, SnapshotDomain] = {
     "people_counter": SnapshotDomain.PEOPLE_COUNTER,
     "license_plate": SnapshotDomain.LICENSE_PLATE,
 }
+# Tripwire (trespass / people counter) proof snapshots are written at the exact
+# crossing moment by the object detector (tripwire_capture), independent of
+# recording, so the recorder must never write a second, clip-timed copy.
+_TRIPWIRE_SNAPSHOT_DOMAINS = frozenset(
+    {SnapshotDomain.TRESPASS, SnapshotDomain.PEOPLE_COUNTER}
+)
 INIT_SEGMENT_FILENAME = "init.mp4"
 IN_PROGRESS_GRACE_SECONDS = 120
 ZERO_UTC_OFFSET = datetime.timedelta(0)
-THUMBNAIL_MAX_WIDTH = 640
+# Recording thumbnails are HD (same source as the recording, capped at 1080p width).
+THUMBNAIL_MAX_WIDTH = 1920
 THUMBNAIL_JPEG_QUALITY = 82
 THUMBNAIL_EXECUTOR_MAX_WORKERS = 2
 
@@ -220,45 +226,10 @@ def _has_relative_coords(obj: Any) -> bool:
     )
 
 
-def _is_number(value: Any) -> bool:
-    """Return True for a real int/float (not bool)."""
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
-
-
-def _valid_crosser_bbox(
-    bbox: Any,
-) -> tuple[float, float, float, float] | None:
-    """Return a 4-number tripwire-crosser bbox, else None (guards Mock/bad input)."""
-    if (
-        isinstance(bbox, (tuple, list))
-        and len(bbox) == 4
-        and all(_is_number(v) for v in bbox)
-    ):
-        return (float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3]))
-    return None
-
-
-def _valid_tripwire_line(
-    line: Any,
-) -> tuple[tuple[float, float], tuple[float, float]] | None:
-    """Return a 2-point normalized tripwire line, else None (guards Mock/bad input)."""
-    if (
-        isinstance(line, (tuple, list))
-        and len(line) == 2
-        and all(
-            isinstance(pt, (tuple, list)) and len(pt) == 2 and all(_is_number(c) for c in pt)
-            for pt in line
-        )
-    ):
-        (ax, ay), (bx, by) = line
-        return ((float(ax), float(ay)), (float(bx), float(by)))
-    return None
-
-
 def _prepare_thumbnail_frame(
     frame: np.ndarray, objects: Sequence[DetectedObject] | None
 ) -> np.ndarray:
-    """Downscale frame proportionally to <=640px wide and draw legible object boxes."""
+    """Downscale frame proportionally to <=THUMBNAIL_MAX_WIDTH and draw object boxes."""
     height, width = frame.shape[:2]
     if width > THUMBNAIL_MAX_WIDTH:
         scale = THUMBNAIL_MAX_WIDTH / float(width)
@@ -340,6 +311,57 @@ def _compute_clip_thumbnail_seek_seconds(
         max_seek = max(0.0, clip_duration - margin)
         return min(target_offset, max_seek)
     return target_offset
+
+
+def _clamp_clip_seek(offset: float, clip_duration: float | None) -> float:
+    """Clamp a clip seek offset to [0, clip_duration - margin]."""
+    seek = max(0.0, float(offset)) if math.isfinite(offset) else 0.0
+    if (
+        clip_duration is not None
+        and math.isfinite(clip_duration)
+        and clip_duration > 0
+    ):
+        margin = min(0.5, clip_duration * 0.25)
+        seek = min(seek, max(0.0, clip_duration - margin))
+    return seek
+
+
+def _utc_timestamp(value: datetime.datetime) -> float:
+    """Epoch seconds for a DB datetime (naive values are UTC)."""
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=datetime.timezone.utc)
+    return value.timestamp()
+
+
+def _frame_capture_time(
+    shared_frame: Any, fallback: datetime.datetime
+) -> float:
+    """Wall-clock capture time of a detection frame, else the fallback time."""
+    capture_time = getattr(shared_frame, "capture_time", None)
+    if (
+        isinstance(capture_time, (int, float))
+        and not isinstance(capture_time, bool)
+        and math.isfinite(capture_time)
+        and capture_time > 0
+    ):
+        return float(capture_time)
+    return fallback.timestamp()
+
+
+def _is_resolution_upgrade(
+    frame: np.ndarray, current: np.ndarray | None, current_path: str
+) -> bool:
+    """Return True if ``frame`` yields a wider thumbnail than the current one."""
+    current_width: int | None = None
+    if isinstance(current, np.ndarray) and current.size > 0:
+        current_width = int(current.shape[1])
+    else:
+        existing = cv2.imread(current_path)
+        if isinstance(existing, np.ndarray) and existing.size > 0:
+            current_width = int(existing.shape[1])
+    if current_width is None:
+        return True
+    return min(int(frame.shape[1]), THUMBNAIL_MAX_WIDTH) > current_width
 
 
 def _write_jpeg_atomic(
@@ -496,6 +518,11 @@ class Recording:
     trigger_type: TriggerTypes | None
     initial_trigger_type: TriggerTypes | None = None
     trigger_direction: str | None = None
+    # Set while the on-disk thumbnail came from the (possibly SD) detection
+    # frame: wall-clock time of that frame plus the boxes drawn on it, so the
+    # thumbnail can be re-rendered from the HD event clip at the same instant.
+    thumbnail_capture_time: float | None = None
+    thumbnail_objects: list[DetectedObject] | None = None
 
     def as_dict(self):
         """Return as dict."""
@@ -685,6 +712,7 @@ class AbstractRecorder(ABC, RecorderBase):
         self.is_recording = False
         self._active_recording: Recording | None = None
         self._last_closed_recording: Recording | None = None
+        self._latest_thumbnail_recording_id: int | None = None
 
         create_directory(self._camera.event_clips_folder)
         for _analytics_folder in (
@@ -744,8 +772,10 @@ class AbstractRecorder(ABC, RecorderBase):
         recording_id: int,
         frame: np.ndarray,
         objects: list[DetectedObject],
+        *,
+        update_latest: bool = True,
     ) -> tuple[np.ndarray, str]:
-        """Prepare <=640px thumbnail and enqueue atomic off-thread disk writes."""
+        """Prepare HD thumbnail and enqueue atomic off-thread disk writes."""
         self._logger.debug(f"Saving thumbnail in {self._camera.thumbnails_folder}")
         thumbnail_name = f"{recording_id}.jpg"
         thumbnail_path = os.path.join(self._camera.thumbnails_folder, thumbnail_name)
@@ -758,7 +788,8 @@ class AbstractRecorder(ABC, RecorderBase):
             self._logger,
         )
 
-        if self._save_thumbnail_to_disk():
+        if update_latest and self._save_thumbnail_to_disk():
+            self._latest_thumbnail_recording_id = recording_id
             latest_path = os.path.join(
                 self._camera.thumbnails_folder, "latest_thumbnail.jpg"
             )
@@ -787,28 +818,7 @@ class AbstractRecorder(ABC, RecorderBase):
             domain = _ANALYTICS_TRIGGER_TO_SNAPSHOT_DOMAIN.get(trigger_type)
             if domain is not None:
                 domains.append(domain)
-        return domains
-
-    def _consume_tripwire_snapshot_overlay(
-        self,
-    ) -> tuple[
-        tuple[tuple[float, float], tuple[float, float]] | None,
-        tuple[float, float, float, float] | None,
-    ]:
-        """Read and clear the tripwire line + crosser bbox the NVR staged.
-
-        Set by the NVR alongside ``_analytics_trigger_direction`` so the start
-        snapshot can draw the line and highlight the person who crossed.
-        """
-        line = getattr(self._camera, "_analytics_trigger_line", None)
-        bbox = getattr(self._camera, "_analytics_trigger_crosser_bbox", None)
-        for attr in ("_analytics_trigger_line", "_analytics_trigger_crosser_bbox"):
-            if hasattr(self._camera, attr):
-                try:
-                    setattr(self._camera, attr, None)
-                except Exception:  # pylint: disable=broad-exception-caught
-                    pass
-        return line, bbox
+        return [d for d in domains if d not in _TRIPWIRE_SNAPSHOT_DOMAINS]
 
     def _maybe_write_analytics_snapshots(
         self,
@@ -821,16 +831,11 @@ class AbstractRecorder(ABC, RecorderBase):
         capture_time: datetime.datetime | None = None,
         snapshot_seq: int | None = None,
         trigger_direction: str | None = None,
-        tripwire_line: tuple[tuple[float, float], tuple[float, float]] | None = None,
-        crosser_bbox: tuple[float, float, float, float] | None = None,
     ) -> None:
         """Write annotated full-res JPGs into analytics snapshot folders (async).
 
-        Never updates camera latest_snapshot / Home thumbnails. When a tripwire
-        ``crosser_bbox`` is supplied, the still draws the tripwire line and
-        highlights only the person who crossed (with an IN/OUT label), fading
-        the other detected people, so the snapshot unambiguously shows the
-        crossing instead of a crowd of equal boxes.
+        Never updates camera latest_snapshot / Home thumbnails. Tripwire kinds
+        are excluded (see ``_TRIPWIRE_SNAPSHOT_DOMAINS``).
         """
         domains = self._analytics_snapshot_domains(trigger_type)
         # Clear fan-out kinds even if we skip (non-analytics or empty domains).
@@ -853,8 +858,6 @@ class AbstractRecorder(ABC, RecorderBase):
             return
 
         objects = list(objects_in_fov) if objects_in_fov else []
-        valid_bbox = _valid_crosser_bbox(crosser_bbox)
-        valid_line = _valid_tripwire_line(tripwire_line)
         norm_dir = (
             trigger_direction.lower()
             if isinstance(trigger_direction, str)
@@ -875,30 +878,11 @@ class AbstractRecorder(ABC, RecorderBase):
             )
         camera = self._camera
         logger = self._logger
-        highlight_crossing = valid_bbox is not None
 
         def _write() -> None:
             try:
                 height, width = frame_copy.shape[:2]
-                if highlight_crossing:
-                    # Tripwire still: draw the line, fade the other people, and
-                    # highlight only the crosser with an IN/OUT label so the
-                    # snapshot clearly shows who crossed and which way.
-                    if valid_line is not None:
-                        draw_tripwire_line(
-                            frame_copy, valid_line, resolution=(width, height)
-                        )
-                    if objects:
-                        draw_faded_objects(
-                            frame_copy, objects, resolution=(width, height)
-                        )
-                    draw_crossing_highlight(
-                        frame_copy,
-                        valid_bbox,
-                        norm_dir,
-                        resolution=(width, height),
-                    )
-                elif objects:
+                if objects:
                     # Saved analytics snapshots show only the clean
                     # "Label <conf>%" bounding box — never the internal
                     # "Filter: <name>" tuning overlay used in live debug.
@@ -966,18 +950,6 @@ class AbstractRecorder(ABC, RecorderBase):
                 self._camera._analytics_trigger_direction = None  # noqa: SLF001
             except Exception:  # pylint: disable=broad-exception-caught
                 pass
-        raw_trigger_events = getattr(
-            self._camera, "_analytics_trigger_events", None
-        )
-        if hasattr(self._camera, "_analytics_trigger_events"):
-            try:
-                self._camera._analytics_trigger_events = []  # noqa: SLF001
-            except Exception:  # pylint: disable=broad-exception-caught
-                pass
-        tripwire_line, crosser_bbox = self._consume_tripwire_snapshot_overlay()
-        crossing_events = (
-            list(raw_trigger_events) if isinstance(raw_trigger_events, list) else []
-        )
         trigger_direction = (
             raw_trigger_direction.lower()
             if isinstance(raw_trigger_direction, str)
@@ -1015,19 +987,22 @@ class AbstractRecorder(ABC, RecorderBase):
             session.execute(stmt2)
             session.commit()
 
-        if crossing_events:
-            record_tripwire_events(
-                self._storage.get_session,
-                self._camera.identifier,
-                recording_id,
-                crossing_events,
-                logger=self._logger,
-            )
+        link_tripwire_events(
+            self._storage.get_session,
+            self._camera.identifier,
+            recording_id,
+            self._linked_events_since(start_time),
+            logger=self._logger,
+        )
 
         thumbnail: np.ndarray | None = None
+        thumb_capture_time: float | None = None
+        thumb_objects: list[DetectedObject] | None = None
         if shared_frame is not None:
             # Draw bounding boxes on the exact frame YOLO analyzed so boxes align
             # with the subject; grab_mainstream_still() can lag/lead and misalign.
+            # That frame is usually the SD detection stream, so remember its
+            # capture time: the clip writer re-renders it from the HD recording.
             decoded_frame = self._camera.shared_frames.get_decoded_frame_rgb(
                 shared_frame
             ).copy()
@@ -1036,6 +1011,8 @@ class AbstractRecorder(ABC, RecorderBase):
                 decoded_frame,
                 objects_in_fov,
             )
+            thumb_capture_time = _frame_capture_time(shared_frame, start_time)
+            thumb_objects = list(objects_in_fov) if objects_in_fov else []
             self._maybe_write_analytics_snapshots(
                 recording_id=recording_id,
                 start_time=start_time,
@@ -1043,8 +1020,6 @@ class AbstractRecorder(ABC, RecorderBase):
                 hd_frame=decoded_frame,
                 objects_in_fov=objects_in_fov,
                 trigger_direction=trigger_direction,
-                tripwire_line=tripwire_line,
-                crosser_bbox=crosser_bbox,
             )
         else:
             hd_frame: np.ndarray | None = None
@@ -1078,6 +1053,8 @@ class AbstractRecorder(ABC, RecorderBase):
                     trigger_direction=trigger_direction,
                 )
             else:
+                thumb_capture_time = start_time.timestamp()
+                thumb_objects = []
                 cached_snapshot_path = (
                     self._camera.get_cached_snapshot_path()
                     if hasattr(self._camera, "get_cached_snapshot_path")
@@ -1093,6 +1070,8 @@ class AbstractRecorder(ABC, RecorderBase):
                             if save_to_disk
                             else None
                         )
+                        if latest_path is not None:
+                            self._latest_thumbnail_recording_id = recording_id
                         _submit_thumbnail_future(
                             _write_thumbnail_from_cache,
                             self._camera.identifier,
@@ -1117,6 +1096,8 @@ class AbstractRecorder(ABC, RecorderBase):
             trigger_type=trigger_type,
             initial_trigger_type=trigger_type,
             trigger_direction=trigger_direction,
+            thumbnail_capture_time=thumb_capture_time,
+            thumbnail_objects=thumb_objects,
         )
 
         self._start(recording, shared_frame, objects_in_fov)
@@ -1140,9 +1121,6 @@ class AbstractRecorder(ABC, RecorderBase):
         snapshot_kinds: list[str],
         capture_time: datetime.datetime | None = None,
         trigger_direction: str | None = None,
-        crossing_events: list[Any] | None = None,
-        tripwire_line: tuple[tuple[float, float], tuple[float, float]] | None = None,
-        crosser_bbox: tuple[float, float, float, float] | None = None,
     ) -> bool:
         """Record an analytics crossing on an active recording.
 
@@ -1185,14 +1163,13 @@ class AbstractRecorder(ABC, RecorderBase):
                 session.execute(stmt)
                 session.commit()
 
-        if crossing_events:
-            record_tripwire_events(
-                self._storage.get_session,
-                self._camera.identifier,
-                recording.id,
-                crossing_events,
-                logger=self._logger,
-            )
+        link_tripwire_events(
+            self._storage.get_session,
+            self._camera.identifier,
+            recording.id,
+            self._linked_events_since(recording.start_time),
+            logger=self._logger,
+        )
 
         if not had_objects and objects_in_fov:
             recording.objects = list(objects_in_fov)
@@ -1211,8 +1188,6 @@ class AbstractRecorder(ABC, RecorderBase):
                 ),
                 snapshot_seq=_next_analytics_snapshot_seq() if was_analytics else None,
                 snapshot_direction=trigger_direction,
-                tripwire_line=tripwire_line,
-                crosser_bbox=crosser_bbox,
             )
         return True
 
@@ -1259,8 +1234,6 @@ class AbstractRecorder(ABC, RecorderBase):
         snapshot_capture_time: datetime.datetime | None = None,
         snapshot_seq: int | None = None,
         snapshot_direction: str | None = None,
-        tripwire_line: tuple[tuple[float, float], tuple[float, float]] | None = None,
-        crosser_bbox: tuple[float, float, float, float] | None = None,
     ) -> None:
         """Redraw thumbnail (when requested) and analytics snapshots from a frame."""
         decoded_frame = self._camera.shared_frames.get_decoded_frame_rgb(
@@ -1273,6 +1246,12 @@ class AbstractRecorder(ABC, RecorderBase):
                 objects_in_fov,
             )
             recording.thumbnail = thumbnail
+            recording.thumbnail_capture_time = _frame_capture_time(
+                shared_frame, recording.start_time
+            )
+            recording.thumbnail_objects = (
+                list(objects_in_fov) if objects_in_fov else []
+            )
         resolved_trigger = trigger_type or TriggerTypes.OBJECT
         if snapshot_kinds:
             setattr(
@@ -1289,8 +1268,6 @@ class AbstractRecorder(ABC, RecorderBase):
                     hd_frame=decoded_frame,
                     objects_in_fov=objects_in_fov,
                     trigger_direction=snapshot_direction,
-                    tripwire_line=tripwire_line,
-                    crosser_bbox=crosser_bbox,
                 )
             else:
                 self._maybe_write_analytics_snapshots(
@@ -1302,8 +1279,6 @@ class AbstractRecorder(ABC, RecorderBase):
                     capture_time=snapshot_capture_time,
                     snapshot_seq=snapshot_seq,
                     trigger_direction=snapshot_direction,
-                    tripwire_line=tripwire_line,
-                    crosser_bbox=crosser_bbox,
                 )
 
     @abstractmethod
@@ -1402,6 +1377,15 @@ class AbstractRecorder(ABC, RecorderBase):
             session.execute(stmt)
             session.commit()
 
+        link_tripwire_events(
+            self._storage.get_session,
+            self._camera.identifier,
+            recording.id,
+            self._linked_events_since(recording.start_time),
+            end_time,
+            logger=self._logger,
+        )
+
         self._stop(recording)
         self._last_closed_recording = recording
         self._active_recording = None
@@ -1429,6 +1413,16 @@ class AbstractRecorder(ABC, RecorderBase):
             register=False,
         )
         concat_thread.start()
+
+    def _linked_events_since(
+        self, start_time: datetime.datetime
+    ) -> datetime.datetime:
+        """Earliest crossing time a clip covers (start minus lookback/segment)."""
+        return (
+            start_time
+            - datetime.timedelta(seconds=self.lookback)
+            - datetime.timedelta(seconds=CAMERA_SEGMENT_DURATION)
+        )
 
     def video_name(
         self, start_time: datetime.datetime, recording_id: int | None = None
@@ -1528,7 +1522,13 @@ class AbstractRecorder(ABC, RecorderBase):
             session.commit()
 
         recording.clip_path = clip_path
-        self._refresh_thumbnail_from_clip(recording, clip_path)
+        self._refresh_thumbnail_from_clip(
+            recording,
+            clip_path,
+            clip_start_timestamp=min(
+                _utc_timestamp(fragment.creation_time) for fragment in fragments
+            ),
+        )
         self._vis.dispatch_event(
             EVENT_RECORDER_COMPLETE.format(camera_identifier=self._camera.identifier),
             EventRecorderData(
@@ -1540,32 +1540,45 @@ class AbstractRecorder(ABC, RecorderBase):
         return num_fragments
 
     def _refresh_thumbnail_from_clip(
-        self, recording: Recording, clip_path: str
+        self,
+        recording: Recording,
+        clip_path: str,
+        clip_start_timestamp: float | None = None,
     ) -> None:
-        """Backfill missing event thumbnail from the event-clip MP4.
+        """Render the event thumbnail in HD from the event-clip MP4.
 
-        Never overwrites an existing <recording_id>.jpg thumbnail created at
-        start() from the analyzed shared_frame or cached snapshot. When missing
-        (e.g. shared_frame=None with cold cache), seeks near the recording
-        trigger offset without drawing stale detection boxes.
+        The clip is cut from the mainstream (recording) segments, so it is the
+        HD source. When start() drew the thumbnail from the SD detection frame
+        (``recording.thumbnail_capture_time`` set), seek the clip to that exact
+        wall-clock instant (clip t=0 is the first fragment's program-date-time)
+        and redraw the same relative-coordinate boxes, so boxes stay aligned.
+        A thumbnail that is already HD (mainstream still) is never touched; a
+        missing one is backfilled without stale boxes.
         """
         if not self._save_thumbnail_to_disk():
             return
         thumbnail_path = os.path.join(
             self._camera.thumbnails_folder, f"{recording.id}.jpg"
         )
-        if os.path.isfile(thumbnail_path):
+        thumbnail_exists = os.path.isfile(thumbnail_path)
+        capture_time = recording.thumbnail_capture_time
+        if thumbnail_exists and capture_time is None:
             return
         if not clip_path or not os.path.isfile(clip_path):
             return
         grab = getattr(self._camera, "_ffmpeg_still_from_source", None)
         try:
             clip_duration = _probe_clip_duration(clip_path)
-            seek_seconds = _compute_clip_thumbnail_seek_seconds(
-                self.lookback,
-                CAMERA_SEGMENT_DURATION,
-                clip_duration,
-            )
+            if capture_time is not None and clip_start_timestamp is not None:
+                seek_seconds = _clamp_clip_seek(
+                    capture_time - clip_start_timestamp, clip_duration
+                )
+            else:
+                seek_seconds = _compute_clip_thumbnail_seek_seconds(
+                    self.lookback,
+                    CAMERA_SEGMENT_DURATION,
+                    clip_duration,
+                )
             frame = None
             ffmpeg_bin = find_ffmpeg_binary() or "ffmpeg"
             cmd = [
@@ -1579,6 +1592,8 @@ class AbstractRecorder(ABC, RecorderBase):
                 clip_path,
                 "-frames:v",
                 "1",
+                "-strict",
+                "-1",
                 "-f",
                 "image2pipe",
                 "-vcodec",
@@ -1604,17 +1619,33 @@ class AbstractRecorder(ABC, RecorderBase):
                     )
                     if isinstance(decoded, np.ndarray) and decoded.size > 0:
                         frame = decoded
-            if frame is None and callable(grab):
+            # The end-of-clip fallback is only a backfill; it is the wrong instant
+            # to replace an existing thumbnail or redraw boxes on.
+            if frame is None and callable(grab) and not thumbnail_exists:
                 grabbed = grab(clip_path, from_file=True)
                 if isinstance(grabbed, np.ndarray) and grabbed.size > 0:
                     frame = grabbed
             if not isinstance(frame, np.ndarray) or frame.size == 0:
                 return
-            self.create_thumbnail(
+            if thumbnail_exists and not _is_resolution_upgrade(
+                frame, recording.thumbnail, thumbnail_path
+            ):
+                recording.thumbnail_capture_time = None
+                return
+            objects = list(recording.thumbnail_objects or [])
+            if not all(_has_relative_coords(obj) for obj in objects):
+                objects = []
+            prepared, _ = self.create_thumbnail(
                 recording.id,
                 frame,
-                [],
+                objects,
+                update_latest=(
+                    not thumbnail_exists
+                    or self._latest_thumbnail_recording_id == recording.id
+                ),
             )
+            recording.thumbnail = prepared
+            recording.thumbnail_capture_time = None
         except Exception:  # pylint: disable=broad-exception-caught
             self._logger.debug(
                 "Failed refreshing thumbnail from clip for %s recording %s",
@@ -1902,8 +1933,8 @@ def get_continuous_recordings(
                         f"{subpath}/api/v1/hls/{camera_identifier}/index.m3u8"
                         f"?start_timestamp={start_ts}&end_timestamp={end_ts}"
                     ),
-                    "thumbnail_path": (
-                        f"{subpath}/api/v1/camera/{camera_identifier}/snapshot"
+                    "thumbnail_path": continuous_thumbnail_url(
+                        subpath, camera_identifier, start_ts
                     ),
                 }
             )
@@ -1912,6 +1943,217 @@ def get_continuous_recordings(
             result[date_str] = blocks
 
     return result
+
+
+CONTINUOUS_THUMBNAIL_DIR_NAME = "continuous_thumbnails"
+_CONTINUOUS_THUMBNAIL_CANDIDATES = 3
+_CONTINUOUS_THUMBNAIL_LOCKS_GUARD = threading.Lock()
+_CONTINUOUS_THUMBNAIL_LOCKS: dict[str, threading.Lock] = {}
+
+
+def continuous_thumbnail_url(
+    subpath: str, camera_identifier: str, start_timestamp: int
+) -> str:
+    """URL of the HD thumbnail of a continuous block (first recorded frame)."""
+    return (
+        f"{subpath}/api/v1/recordings/continuous/{camera_identifier}/thumbnail"
+        f"?timestamp={int(start_timestamp)}"
+    )
+
+
+def _continuous_thumbnail_cache_dir(camera_identifier: str) -> str:
+    return os.path.join(
+        TEMP_DIR,
+        CONTINUOUS_THUMBNAIL_DIR_NAME,
+        sanitize_filename(camera_identifier),
+    )
+
+
+def _ffmpeg_first_frame(
+    input_args: list[str], stdin_data: bytes | None = None
+) -> np.ndarray | None:
+    """Decode the first video frame of an FFmpeg input into a BGR array."""
+    cmd = [
+        find_ffmpeg_binary() or "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        *input_args,
+        "-frames:v",
+        "1",
+        "-strict",
+        "-1",
+        "-f",
+        "image2pipe",
+        "-vcodec",
+        "mjpeg",
+        "-",
+    ]
+    try:
+        completed = sp.run(  # noqa: S603
+            cmd,
+            input=stdin_data,
+            check=False,
+            capture_output=True,
+            timeout=12,
+        )
+    except (OSError, sp.TimeoutExpired):
+        return None
+    if completed.returncode != 0 or not completed.stdout:
+        return None
+    frame = cv2.imdecode(
+        np.frombuffer(completed.stdout, dtype=np.uint8), cv2.IMREAD_COLOR
+    )
+    if not isinstance(frame, np.ndarray) or frame.size == 0:
+        return None
+    return frame
+
+
+def _segment_first_frame(
+    file_row: Files, segments_folder: str | None
+) -> np.ndarray | None:
+    """Return the first HD frame of a recorded continuous segment file."""
+    path = file_row.path
+    if not path or not os.path.isfile(path):
+        return None
+    duration = float(file_row.duration) if file_row.duration else 0.0
+    progressive = bool(HOURLY_FILENAME_RE.match(file_row.filename or "")) or (
+        duration > CAMERA_SEGMENT_DURATION * 4
+    )
+    if not progressive:
+        init_candidates = [os.path.join(os.path.dirname(path), INIT_SEGMENT_FILENAME)]
+        if segments_folder:
+            init_candidates += [
+                os.path.join(segments_folder, CHUNKS_DIR_NAME, INIT_SEGMENT_FILENAME),
+                os.path.join(segments_folder, INIT_SEGMENT_FILENAME),
+            ]
+        init_path = next((p for p in init_candidates if os.path.isfile(p)), None)
+        if init_path is not None:
+            playlist = generate_playlist(
+                [
+                    Fragment(
+                        file_row.filename,
+                        path,
+                        duration or float(CAMERA_SEGMENT_DURATION),
+                        file_row.orig_ctime,
+                    )
+                ],
+                init_path,
+                end=True,
+                file_directive=True,
+            )
+            frame = _ffmpeg_first_frame(
+                ["-f", "hls", "-protocol_whitelist", "file,pipe,fd", "-i", "-"],
+                playlist.encode("utf-8"),
+            )
+            if frame is not None:
+                return frame
+    return _ffmpeg_first_frame(["-i", path])
+
+
+def _prune_continuous_thumbnail_cache(cache_dir: str, oldest_timestamp: float) -> None:
+    """Drop cached block thumbnails older than the oldest retained segment."""
+    try:
+        names = os.listdir(cache_dir)
+    except OSError:
+        return
+    cutoff = oldest_timestamp - 3600
+    for name in names:
+        stem, ext = os.path.splitext(name)
+        if ext.lower() != ".jpg" or not stem.isdigit():
+            continue
+        if int(stem) < cutoff:
+            try:
+                os.remove(os.path.join(cache_dir, name))
+            except OSError:
+                pass
+
+
+def get_continuous_thumbnail(
+    get_session: Callable[[], Session],
+    camera_identifier: str,
+    timestamp: int,
+    segments_folder: str | None = None,
+) -> bytes | None:
+    """Return an HD JPEG of the first recorded frame of a continuous block.
+
+    Extracted from the recorded mainstream segment (never the live camera), so
+    the 24/7 card shows what was actually recorded at recording resolution.
+    Cached per camera/block under the TNS temp dir; returns None when no
+    readable segment exists so callers can fall back.
+    """
+    cache_dir = _continuous_thumbnail_cache_dir(camera_identifier)
+    cache_path = os.path.join(cache_dir, f"{int(timestamp)}.jpg")
+    key = f"{camera_identifier}:{int(timestamp)}"
+    with _CONTINUOUS_THUMBNAIL_LOCKS_GUARD:
+        lock = _CONTINUOUS_THUMBNAIL_LOCKS.setdefault(key, threading.Lock())
+    try:
+        with lock:
+            if os.path.isfile(cache_path):
+                with open(cache_path, "rb") as cached:
+                    data = cached.read()
+                if data:
+                    return data
+
+            segment_filter = (
+                (Files.camera_identifier == camera_identifier)
+                & (Files.category == TIER_CATEGORY_RECORDER)
+                & (Files.subcategory == TIER_SUBCATEGORY_SEGMENTS)
+                & (Files.filename != INIT_SEGMENT_FILENAME)
+            )
+            start_dt = datetime.datetime.fromtimestamp(
+                int(timestamp), tz=datetime.timezone.utc
+            )
+            with get_session() as session:
+                rows = (
+                    session.execute(
+                        select(Files)
+                        .where(segment_filter)
+                        .where(Files.orig_ctime >= start_dt)
+                        .order_by(Files.orig_ctime.asc())
+                        .limit(_CONTINUOUS_THUMBNAIL_CANDIDATES)
+                    )
+                    .scalars()
+                    .all()
+                )
+                oldest = session.execute(
+                    select(func.min(Files.orig_ctime)).where(segment_filter)
+                ).scalar()
+
+            frame: np.ndarray | None = None
+            for row in rows:
+                frame = _segment_first_frame(row, segments_folder)
+                if frame is not None:
+                    break
+            if frame is None:
+                return None
+
+            prepared = _prepare_thumbnail_frame(frame, None)
+            ok, encoded = cv2.imencode(
+                ".jpg",
+                prepared,
+                [int(cv2.IMWRITE_JPEG_QUALITY), THUMBNAIL_JPEG_QUALITY],
+            )
+            if not ok:
+                return None
+            data = encoded.tobytes()
+            try:
+                os.makedirs(cache_dir, exist_ok=True)
+                tmp_path = f"{cache_path}.tmp.{threading.get_ident()}"
+                with open(tmp_path, "wb") as tmp_file:
+                    tmp_file.write(data)
+                os.replace(tmp_path, cache_path)
+                if isinstance(oldest, datetime.datetime):
+                    _prune_continuous_thumbnail_cache(
+                        cache_dir, _utc_timestamp(oldest)
+                    )
+            except OSError:
+                pass
+            return data
+    finally:
+        with _CONTINUOUS_THUMBNAIL_LOCKS_GUARD:
+            if not lock.locked():
+                _CONTINUOUS_THUMBNAIL_LOCKS.pop(key, None)
 
 
 def delete_continuous_segments(
@@ -2476,10 +2718,8 @@ def record_tripwire_events(
                 if raw_ts.tzinfo is not None
                 else raw_ts.replace(tzinfo=datetime.timezone.utc)
             )
-        elif isinstance(raw_ts, (int, float)):
-            crossed_at = datetime.datetime.fromtimestamp(
-                float(raw_ts), tz=datetime.timezone.utc
-            )
+        elif isinstance(raw_ts, (int, float)) and not isinstance(raw_ts, bool):
+            crossed_at = utc_from_timestamp(float(raw_ts))
         else:
             crossed_at = utcnow()
         rows.append(
@@ -2503,6 +2743,46 @@ def record_tripwire_events(
         log.warning(
             "Failed to persist %s tripwire event(s) for %s",
             len(rows),
+            camera_identifier,
+            exc_info=True,
+        )
+        return 0
+
+
+def link_tripwire_events(
+    get_session: Callable[[], Session],
+    camera_identifier: str,
+    recording_id: int,
+    since: datetime.datetime,
+    until: datetime.datetime | None = None,
+    *,
+    logger: logging.Logger | None = None,
+) -> int:
+    """Attach unlinked crossings inside a clip's window to that recording.
+
+    Crossings are written the moment they happen (recording_id NULL), so a
+    recording links the ones that fall inside its time range afterwards.
+    """
+    conditions = [
+        TripwireEvents.camera_identifier == camera_identifier,
+        TripwireEvents.recording_id.is_(None),
+        TripwireEvents.crossed_at >= since,
+    ]
+    if until is not None:
+        conditions.append(TripwireEvents.crossed_at <= until)
+    try:
+        with get_session() as session:
+            result = session.execute(
+                update(TripwireEvents)
+                .where(*conditions)
+                .values(recording_id=recording_id)
+            )
+            session.commit()
+            return int(result.rowcount or 0)
+    except Exception:  # pylint: disable=broad-exception-caught
+        (logger or LOGGER).warning(
+            "Failed to link tripwire events to recording %s for %s",
+            recording_id,
             camera_identifier,
             exc_info=True,
         )

@@ -1073,6 +1073,8 @@ def _collect_hardware_telemetry(vis: TNS | None) -> dict[str, Any]:
         "cuda_device_count": yolo_info.get("cuda_device_count"),
         "cuda_device_name": yolo_info.get("cuda_device_name"),
         "recommended_ai_device": yolo_info.get("device"),
+        "ai_device_name": yolo_info.get("device_name"),
+        "inference_devices": yolo_info.get("inference_devices", []),
         "active_frame_readers": active_frame_readers,
     }
 

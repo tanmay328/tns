@@ -52,12 +52,13 @@ class VideoStream extends VideoRTC {
     console.debug("stream.onopen");
     const result = super.onopen();
 
+    // Errors are not handled here: VideoRTC decides which go2rtc errors are
+    // fatal (a rejected WebRTC offer is not while MSE can carry the stream) and
+    // reports the fatal ones through `localError`. Reporting every error here
+    // marked healthy substreams as failed and pushed grid tiles onto mainstreams.
     this.onmessage.stream = (msg: { type: string; value: string }) => {
       console.debug("stream.onmessge", msg);
       switch (msg.type) {
-        case "error":
-          this.localError = msg.value;
-          break;
         case "mse":
         case "hls":
         case "mp4":

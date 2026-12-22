@@ -5,6 +5,80 @@ created: 2026-12-09T13:07:36+05:30
 updated: 2026-12-09T13:14:00+05:30
 ---
 
+# Debug Session: TRIPWIRE-SNAPSHOTS-WRONG-PERSON-TIME-AND-MISSED (2026-12-22)
+
+## Symptoms
+- Trespass snapshots boxed seated people far from the line; OUT snapshots boxed people who came IN (and vice versa).
+- Snapshot time did not match the crossing; some real crossings had no snapshot or count.
+
+## Evidence
+1. `_point_side` sign flip against the infinite line: the ch14 line, extended, crosses the office desks, so box jitter there counted as crossings.
+2. Ungated greedy leftover association + 0.85-frame fallback + ghost inferred crossings → track IDs swapped between people; the snapshot frame came from a 16-frame ring buffer searched by that ID.
+3. Snapshots/event rows were only written inside `recorder.start()`/promote → recording off or a pending start dropped/overwrote them; OD/NVR threads raced on `pending_crossing_captures` extend/clear.
+4. UI time = JPEG mtime (async write time); ch14 YOLO 1 fps on CPU (4-20 s infer spikes). The camera OSD itself runs ~53 s behind the PC.
+
+## Resolution
+- Rewritten tracker (Hungarian + scale gate, tentative/confirmed, lost TTL, two-stage confidence), segment-intersection + hysteresis rule, `line_mode` / `jitter_sensitivity`; `tripwire_capture.py` writes `tw_<ms>_<seq>_<dir>.jpg` + the DB row at the crossing, independent of recording; NVR only links clips via a `SimpleQueue`. OpenVINO best-device YOLO (Iris Xe 18.8 ms/frame). See WINDOWS_GUIDE §7.
+- **Verification:** backend tripwire/capture/NVR/recorder/API/config suites green; frontend vitest green; on-site: walk across the line both ways (also with recording trigger off), compare snapshot count with the people-counter delta.
+
+---
+
+# Debug Session: LIVE-GRID-MAINSTREAM-AFTER-WEBRTC-ERROR (2026-12-22)
+
+## Symptoms
+- After a reload every live grid tile was pulling the HD mainstream (`cp_vnr_3216_chN`, no `__sub`) instead of the substream; one H.264 tile was on MSE.
+
+## Evidence
+1. go2rtc `/api/streams`: 14 WebRTC + 2 MSE consumers, all on mainstream names.
+2. `video-stream.ts` `onmessage.stream` called `localError` for every `error` message, before/independent of `video-rtc.js`'s non-fatal WebRTC handling.
+3. `LivePlayer.tsx`: `activeTier === "sub" && hasError` marks the substream failed (`failedSubKey`) → tile switches to `main` and stays there.
+
+## Resolution
+- `video-stream.ts` no longer reports `error` messages; `video-rtc.js` treats WebRTC errors as non-fatal whenever MSE carries the stream. See WINDOWS_GUIDE §7.
+- **Verification:** player tests 55/55 (+3 regression); on-site: reload grid, go2rtc consumers should be on `__sub` streams.
+
+---
+
+# Debug Session: LIVE-EDGE-FIGHTING-LOGIC + WEBRTC-REBIND (2026-12-22)
+
+## Symptoms
+- MSE tiles sped up/slowed down to catch up instead of skipping; a moved tile stalled right after reattach.
+- 7 of 16 tiles fell back to MSE on the first WebRTC-first cut; abandoned WebRTC consumers lingered in go2rtc.
+- After a wifi reconnect the host IP changed (192.168.11.91 → 192.168.10.46); go2rtc kept WebRTC UDP bound to the startup IPs.
+
+## Evidence
+1. `computeLiveMsePlaybackAction`: 1.06x for 1.0–1.5 s lag; 1.2x branch unreachable (>1.5 s already jumped); explicit snap used a different 1.0 s gate.
+2. `connectedCallback` set `currentTime = seekable.end` (zero cushion) → immediate `waiting` stall.
+3. All 16 substreams H.264 (go2rtc producer medias) → fallback was the 5 s single budget, not codec.
+4. go2rtc v1.9.15 source: consumer removed only on PeerConnection `closed`; pre-ICE abandon waits for pion `failed` (~30 s); `newUDPMux` binds per `filters.NetIPs()` once at startup when listen host is empty.
+
+## Resolution
+- Skip-only live edge (no rate changes), one skip function, cushioned reattach; two-stage WebRTC budget (8 s connect / 12 s first frame); 3 s `disconnected` grace; go2rtc host-address watcher restarts go2rtc after a persistent IPv4 change. See WINDOWS_GUIDE §7 `Live view` follow-up.
+- **Verification:** frontend player tests 52/52, go2rtc + reload + cross-platform backend tests 67/67. On-site: reload grid and confirm 16 WebRTC consumers; IP-change rebind needs a server restart to load the watcher.
+
+---
+
+# Debug Session: LIVE-GRID-FREEZE-MSE-ROOT-CAUSE (2026-12-22)
+
+## Symptoms
+- **Expected:** 16-tile live grid plays smoothly like the NVR's own screen / vendor VMS.
+- **Actual:** tiles freeze/buffer, fall behind live, and reconnect; needed skip-to-live workarounds.
+
+## Evidence
+1. `streamUtils.resolveLiveStreamMode` forced `"mse,hls"` for grids > 4 tiles; only ≤4 tiles / fullscreen tried WebRTC.
+2. MSE plays from a buffer on its own clock: a late chunk → `waiting` freeze, then permanent lag (VOD semantics).
+3. Every MSE byte is relayed by `live_proxy_handler.py` inside the Tornado process (same GIL as YOLO, frame readers, API). Soak: Python ≈1.7 cores avg, ch14 YOLO infer up to 14 s.
+4. 16 substreams pulled directly from go2rtc for ~22 min: no frame gaps > ~1 s, so source (NVR) and go2rtc deliver steadily; the stall is downstream (relay + MSE).
+5. Source GOP already 2–3.3 s (earlier LAPI/ffprobe probe), not the cause.
+6. One all-channel event at 15:40 (motion timeouts, then all 16 frame readers `-138` within ~2 s) — host-wide or NVR-wide pause; per-stream data for it was lost when the soak was stopped early.
+
+## Resolution
+- **Root cause:** live grid used the browser's VOD buffer (MSE) via a Python relay instead of a real-time path.
+- **Fix:** WebRTC-first at every grid size with MSE fallback on the same socket (see WINDOWS_GUIDE §7 2026-12-22 `Live view`). WebRTC media bypasses Python.
+- **Verification:** unit tests (WebRTC-first, fallbacks, sticky, frozen-feed); on-site confirmation pending: reload the live grid and check go2rtc consumers show `webrtc` per substream, then a soak.
+
+---
+
 # Debug Session: WINDOWS-BACKEND-SUITE-54-FAILURES (2026-12-22)
 
 ## Symptoms
@@ -179,6 +253,7 @@ updated: 2026-12-09T13:14:00+05:30
 | Compute save appears to “break” config / invents `tns.components.compute` | Top-level YAML `compute:` treated as a component module. | Store prefs under recording settings store; migrate/strip legacy YAML root (`DECISION-013`, `compute_config.py`, `config.py`). | Identical on Linux XDG config. |
 | Event-clip playback requires 2 clicks or hangs at `0:00` with `404 GET /files/.../event_clips/.../*.mp4` | `EventClipTierHandler.initialize()` matched `{self._camera.identifier}$` instead of `\.{extension}$` and omitted `event_clips/{trespass,people_counter,license_plate}/<cam>` routes/watchers; `HlsVodPlayer` set `video.src = directMp4` inside `"play"` (resetting the media element and aborting the 1st `play()` without re-calling `video.play()` or falling back on `<video>` `error`). | Registered `\.{extension}$` `/files` handlers + `TierObserverManager` watch paths for standard & all 3 `ANALYTICS_EVENT_CLIP_KINDS` dirs, fixed `_update_clip_path` (`tier_handler.py`), re-invoked `video.play()` after `video.src = directMp4` for 1-click play, and added `recording.hls_url` fallback on error (`HlsVodPlayer.tsx`). | Applies identically on Linux; rebuild `viseron/frontend/dist/` after pull. |
 | Event thumbnails & analytics snapshots show misaligned YOLO bounding boxes or pre-event lookback frames | `AbstractRecorder.start()` called `grab_mainstream_still()` before `shared_frame` and drew YOLO `objects_in_fov` onto the out-of-sync mainstream frame (omitting analytics snapshots on `shared_frame` fallback); `_refresh_thumbnail_from_clip()` also overwrote `<recording_id>.jpg` with an `-ss 1` pre-event lookback frame stamped with `recording.objects`. | Option A (`domains/camera/recorder.py`): `start()` prefers `get_decoded_frame_rgb(shared_frame).copy()` for both `create_thumbnail()` and `_maybe_write_analytics_snapshots()`, calling `grab_mainstream_still()` only when `shared_frame is None` (passing `objects=[]`, keeping `get_cached_snapshot_path()` fallback); `_prepare_thumbnail_frame()` copies unresized frames before drawing; `_refresh_thumbnail_from_clip()` skips existing `<recording_id>.jpg` and seeks near `max(0.0, lookback + CAMERA_SEGMENT_DURATION)` clamped below `ffprobe` clip duration with `objects=[]`. | Identical cross-platform FFprobe/FFmpeg behavior on Linux. |
+| Recording thumbnails (every type) are low-res SD (e.g. `352x288`) instead of HD like the recording | Phase 5.12 drew thumbnails on the analyzed `shared_frame` (SD detection substream) for box alignment, and `THUMBNAIL_MAX_WIDTH=640` capped any HD source; the HD fallbacks never worked on FFmpeg 8/9 because `-vcodec mjpeg` to `image2pipe` refuses limited-range YUV ("Non full-range YUV is non-standard"), so `grab_mainstream_still()` and the clip thumbnail returned nothing; 24/7 cards used the live `/camera/<id>/snapshot` (not the recorded frame). | `domains/camera/recorder.py`: `THUMBNAIL_MAX_WIDTH=1920`; `Recording.thumbnail_capture_time`/`thumbnail_objects` remember the SD frame's wall-clock time + boxes; `_refresh_thumbnail_from_clip()` re-renders from the HD event clip at `capture_time - first_fragment.orig_ctime` (program-date-time), redraws the relative-coord boxes, only when wider, and updates `latest_thumbnail.jpg` only if still the newest; new `get_continuous_thumbnail()` + `GET /api/v1/recordings/continuous/<cam>/thumbnail?timestamp=` (HD first frame of the block's recorded segment, cached in `<TEMP_DIR>/continuous_thumbnails`, falls back to the live snapshot). `-strict -1` added to the mjpeg pipe encodes in `recorder.py` and `domains/camera/__init__.py::_ffmpeg_still_from_source`. Tests: `tests/domains/camera/test_hd_thumbnails.py`. | Identical on Linux (same FFmpeg 8/9 encoder behaviour, `TEMP_DIR` from `get_default_temp_dir()`). |
 | Trespassing / tripwire thumbnails still show an empty box (`Person XX%`) after an earlier recording | While `camera.is_recording` was `True`, `NVR.process_object_event()` returned before draining `pending_analytics_triggers` and `TripwireTracker` retained `last_trigger_objects` without its `shared_frame`; when the prior recording ended seconds later on an empty frame, NVR consumed the stale trigger and drew old boxes onto the new empty frame (`process_motion_event()` also lacked `not self._start_recorder`). | Saved `last_trigger_shared_frame` on `TripwireTracker` (`tripwire.py`, `object_detector/__init__.py`); added `AbstractRecorder.promote_active_recording_analytics()` (`recorder.py`) to promote active `None`/`MOTION`/`OBJECT` recordings in-place with the crossing `shared_frame`, thumbnail, and analytics snapshots; drained `pending_analytics_triggers` / cleared `last_trigger_*` inside `NVR.process_object_event()` while recording, guarded `process_motion_event()` with `not self._start_recorder`, and passed `_analytics_trigger_frame` to `start_recorder()` (`nvr.py`). | Identical cross-platform behavior on Linux. |
 | HLS / in-progress / Motion-section clips still require 2 clicks or fail autoplay; Motion-started clips lack bounding boxes | In `HlsVodPlayer.tsx`, `loadHlsFallback()` called `attachMedia(video)` a second time inside `"play"` (resetting `video.src` and aborting `play()` without resuming on `MANIFEST_PARSED`), `directMp4` ran `detachMedia()` mid-`play()`, unstable `recording` refs re-ran effects, `!hasStarted` only clicked the small center FAB, and `ContinuousRecordingCard` `<video autoPlay>` lacked `muted`. Also `NVR.process_object_event()` exited on `is_recording` before updating `MOTION` clips that initially had `objects=[]`. | Pre-bound `directMp4` cleanly (`preload="none"`), kept HLS attached once ahead of click with `wantPlayRef` + `MANIFEST_PARSED`/`canplay` auto-resume and primitive deps (`HlsVodPlayer.tsx`), made `!hasStarted` overlay clickable (`CustomControls.tsx`), added `muted` (`ContinuousRecordingCard.tsx`), and added `AbstractRecorder.update_active_recording_objects_thumbnail()` + NVR hook (`recorder.py`, `nvr.py`). | Identical cross-platform behavior on Linux; rebuild `viseron/frontend/dist/`. |
 | Trespassing `SNAPSHOTS` tab shows `Could not load analytics snapshots (500)` | `RecordingsAPIHandler.get_analytics_snapshots()` passed a `list` (`[]` or `[dict, ...]`) to `BaseAPIHandler.response_success()`, which only JSON-encoded `dict` and passed `list` straight into Tornado `self.finish()` -> `TypeError: Lists not accepted for security reasons`. | Serialize `isinstance(response, (dict, list))` via `JSONEncoder` with `Content-Type: application/json` in `BaseAPIHandler.response_success()` (`components/webserver/api/handlers.py`). | Identical Tornado behavior on Linux. |

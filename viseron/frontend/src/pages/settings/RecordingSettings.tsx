@@ -3055,6 +3055,11 @@ export default function RecordingSettings() {
                 <AnalyticsConfigCard
                   analytics={activeCameraProfile.analytics}
                   cameraIdentifier={selectedServerCamera.identifier}
+                  detectionFps={
+                    activeCameraProfile.yolo.enabled
+                      ? activeCameraProfile.yolo.fps
+                      : null
+                  }
                   onChange={(nextAnalytics) => {
                     const needsYolo =
                       Boolean(nextAnalytics.trespass.enabled) ||

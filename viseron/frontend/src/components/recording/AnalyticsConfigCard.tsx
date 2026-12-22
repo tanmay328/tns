@@ -5,24 +5,52 @@ import {
   Renew,
   WarningAlt,
 } from "@carbon/icons-react";
+import Alert from "@mui/material/Alert";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import Card from "@mui/material/Card";
 import CardContent from "@mui/material/CardContent";
 import CircularProgress from "@mui/material/CircularProgress";
 import FormControlLabel from "@mui/material/FormControlLabel";
+import Slider from "@mui/material/Slider";
 import Stack from "@mui/material/Stack";
 import Switch from "@mui/material/Switch";
+import ToggleButton from "@mui/material/ToggleButton";
+import ToggleButtonGroup from "@mui/material/ToggleButtonGroup";
 import Typography from "@mui/material/Typography";
 import { useCallback, useState, type MouseEvent } from "react";
 
-import type { AnalyticsConfig, TripwirePoint } from "lib/api/recording";
+import {
+  TRIPWIRE_JITTER_DEFAULT,
+  TRIPWIRE_JITTER_MAX,
+  TRIPWIRE_JITTER_MIN,
+  type AnalyticsConfig,
+  type TripwireLineMode,
+  type TripwirePoint,
+} from "lib/api/recording";
 import { BASE_PATH } from "lib/api/client";
+import { tripwireExtensionSegments } from "lib/tripwireGeometry";
+
+/** Below this detection rate a walking person may be sampled only once near the line. */
+const MIN_RECOMMENDED_TRIPWIRE_FPS = 3;
+
+// Same colors as the saved crossing snapshots.
+const LINE_COLOR = "#fbbf24";
+const IN_COLOR = "#22c55e";
+const OUT_COLOR = "#ef4444";
+
+const JITTER_MARKS = [
+  { value: TRIPWIRE_JITTER_MIN, label: "Low" },
+  { value: TRIPWIRE_JITTER_DEFAULT, label: "Medium" },
+  { value: TRIPWIRE_JITTER_MAX, label: "High" },
+];
 
 interface AnalyticsConfigCardProps {
   analytics: AnalyticsConfig;
   /** Camera to draw on / load latest snapshot for. Omit for global defaults. */
   cameraIdentifier?: string | null;
+  /** That camera's object-detection fps, for the accuracy hint. */
+  detectionFps?: number | null;
   onChange: (next: AnalyticsConfig) => void;
 }
 
@@ -89,6 +117,7 @@ function computeTripwireDirectionGeometry(
 export default function AnalyticsConfigCard({
   analytics,
   cameraIdentifier,
+  detectionFps,
   onChange,
 }: AnalyticsConfigCardProps) {
   const [drawing, setDrawing] = useState(false);
@@ -120,6 +149,18 @@ export default function AnalyticsConfigCard({
     !drawing && canDraw ? computeTripwireDirectionGeometry(displayLine) : null;
   const showInIndicator = Boolean(directionGeometry);
   const showOutIndicator = Boolean(directionGeometry);
+  const lineMode: TripwireLineMode =
+    analytics.trespass.line_mode === "extended" ? "extended" : "segment";
+  const jitterSensitivity =
+    analytics.trespass.jitter_sensitivity ?? TRIPWIRE_JITTER_DEFAULT;
+  const extensionSegments = drawing
+    ? []
+    : tripwireExtensionSegments(displayLine, lineMode);
+  const showFpsHint =
+    canDraw &&
+    typeof detectionFps === "number" &&
+    detectionFps > 0 &&
+    detectionFps < MIN_RECOMMENDED_TRIPWIRE_FPS;
   const snapshotUrl = cameraIdentifier
     ? buildHdSnapshotUrl(cameraIdentifier, snapshotBust)
     : null;
@@ -174,6 +215,10 @@ export default function AnalyticsConfigCard({
         line: [current[1], current[0]],
       },
     });
+  };
+
+  const setTrespassField = (patch: Partial<AnalyticsConfig["trespass"]>) => {
+    onChange({ ...analytics, trespass: { ...analytics.trespass, ...patch } });
   };
 
   const clearLine = () => {
@@ -264,6 +309,70 @@ export default function AnalyticsConfigCard({
           />
         </Stack>
 
+        {canDraw ? (
+          <Stack spacing={1.5} sx={{ mt: 2 }} data-testid="tripwire-tuning">
+            <Box>
+              <Typography variant="subtitle2" sx={{ mb: 0.5 }}>
+                Detect on
+              </Typography>
+              <ToggleButtonGroup
+                size="small"
+                exclusive
+                value={lineMode}
+                onChange={(_event, value: TripwireLineMode | null) => {
+                  if (value) setTrespassField({ line_mode: value });
+                }}
+                data-testid="tripwire-line-mode"
+              >
+                <ToggleButton value="segment" data-testid="tripwire-line-mode-segment">
+                  Drawn line only
+                </ToggleButton>
+                <ToggleButton
+                  value="extended"
+                  data-testid="tripwire-line-mode-extended"
+                >
+                  Extended across frame
+                </ToggleButton>
+              </ToggleButtonGroup>
+              <Typography variant="caption" color="text.secondary" display="block">
+                {lineMode === "extended"
+                  ? "Crossings anywhere along the line carried to the frame edges count (shown dashed)."
+                  : "Only people stepping across the line you drew count — not its imaginary extension."}
+              </Typography>
+            </Box>
+            <Box sx={{ maxWidth: 420, px: 1 }}>
+              <Typography variant="subtitle2" id="tripwire-jitter-label">
+                Jitter sensitivity: {jitterSensitivity}
+              </Typography>
+              <Slider
+                aria-labelledby="tripwire-jitter-label"
+                min={TRIPWIRE_JITTER_MIN}
+                max={TRIPWIRE_JITTER_MAX}
+                step={1}
+                marks={JITTER_MARKS}
+                value={jitterSensitivity}
+                valueLabelDisplay="auto"
+                onChange={(_event, value) => {
+                  const next = Array.isArray(value) ? value[0] : value;
+                  setTrespassField({ jitter_sensitivity: next });
+                }}
+                data-testid="tripwire-jitter-slider"
+              />
+              <Typography variant="caption" color="text.secondary" display="block">
+                Lower = ignore people hovering on the line · Higher = catch
+                fast or brief crossings.
+              </Typography>
+            </Box>
+            {showFpsHint ? (
+              <Alert severity="info" data-testid="tripwire-fps-hint">
+                This camera runs object detection at {detectionFps} fps.
+                Tripwire accuracy needs about 3–5 detection fps so every
+                crossing is seen; raise the YOLO fps for this camera.
+              </Alert>
+            ) : null}
+          </Stack>
+        ) : null}
+
         <Box sx={{ mt: 2 }}>
           <Stack direction="row" spacing={1} sx={{ mb: 1 }} flexWrap="wrap">
             <Button
@@ -319,7 +428,7 @@ export default function AnalyticsConfigCard({
                     ? "Click the second point to finish the tripwire."
                     : "Line ready — click Save line, or click again to redraw."
                 : displayLine.length === 2
-                  ? `Line set (${displayLine[0].x.toFixed(2)}, ${displayLine[0].y.toFixed(2)}) → (${displayLine[1].x.toFixed(2)}, ${displayLine[1].y.toFixed(2)}) — both IN (green) and OUT (orange) crossings are captured and tagged.`
+                  ? `Line set (${displayLine[0].x.toFixed(2)}, ${displayLine[0].y.toFixed(2)}) → (${displayLine[1].x.toFixed(2)}, ${displayLine[1].y.toFixed(2)}) — both IN (green) and OUT (red) crossings are captured and tagged.`
                   : "No line drawn yet."}
           </Typography>
           <Box
@@ -414,7 +523,7 @@ export default function AnalyticsConfigCard({
                         markerHeight="4"
                         orient="auto-start-reverse"
                       >
-                        <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#22c55e" />
+                        <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill={IN_COLOR} />
                       </marker>
                       <marker
                         id="tripwire-arrow-out"
@@ -425,16 +534,38 @@ export default function AnalyticsConfigCard({
                         markerHeight="4"
                         orient="auto-start-reverse"
                       >
-                        <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#f59e0b" />
+                        <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill={OUT_COLOR} />
                       </marker>
                     </defs>
+                    {extensionSegments.map(([from, to], idx) => (
+                      <line
+                        key={idx === 0 ? "ext-a" : "ext-b"}
+                        data-testid="tripwire-extension"
+                        x1={from.x}
+                        y1={from.y}
+                        x2={to.x}
+                        y2={to.y}
+                        stroke={LINE_COLOR}
+                        strokeWidth={0.005}
+                        strokeDasharray="0.02 0.014"
+                        opacity={0.85}
+                      >
+                        <animate
+                          attributeName="stroke-dashoffset"
+                          from="0"
+                          to="-0.068"
+                          dur="1.2s"
+                          repeatCount="indefinite"
+                        />
+                      </line>
+                    ))}
                     {displayLine.length === 2 && (
                       <line
                         x1={displayLine[0].x}
                         y1={displayLine[0].y}
                         x2={displayLine[1].x}
                         y2={displayLine[1].y}
-                        stroke="#ff5252"
+                        stroke={LINE_COLOR}
                         strokeWidth={0.008}
                       />
                     )}
@@ -444,7 +575,7 @@ export default function AnalyticsConfigCard({
                         y1={directionGeometry.midY}
                         x2={directionGeometry.inArrowX}
                         y2={directionGeometry.inArrowY}
-                        stroke="#22c55e"
+                        stroke={IN_COLOR}
                         strokeWidth={0.007}
                         markerEnd="url(#tripwire-arrow-in)"
                       />
@@ -455,7 +586,7 @@ export default function AnalyticsConfigCard({
                         y1={directionGeometry.midY}
                         x2={directionGeometry.outArrowX}
                         y2={directionGeometry.outArrowY}
-                        stroke="#f59e0b"
+                        stroke={OUT_COLOR}
                         strokeWidth={0.007}
                         markerEnd="url(#tripwire-arrow-out)"
                       />
@@ -466,7 +597,7 @@ export default function AnalyticsConfigCard({
                         cx={pt.x}
                         cy={pt.y}
                         r={0.012}
-                        fill="#ff5252"
+                        fill={LINE_COLOR}
                       />
                     ))}
                   </Box>
@@ -511,7 +642,7 @@ export default function AnalyticsConfigCard({
                       px: 0.75,
                       py: 0.15,
                       borderRadius: 1,
-                      bgcolor: "rgba(217, 119, 6, 0.9)",
+                      bgcolor: "rgba(220, 38, 38, 0.9)",
                       color: "#fff",
                       fontSize: "0.7rem",
                       fontWeight: 700,

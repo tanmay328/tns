@@ -326,6 +326,41 @@ class TestRecordingsApiHandler(TestAppBaseNoAuth, BaseTestWithRecordings):
         assert payload[0]["recording_id"] == 11
         assert payload[0]["url"].startswith("/files/")
 
+    def test_get_analytics_snapshots_uses_crossing_time_from_tripwire_name(self):
+        """tw_<epoch_ms>_<seq>_<dir>.jpg reports the crossing time, not file mtime."""
+        crossed_a = datetime.datetime(2026, 12, 18, 9, 30, 0).timestamp()
+        crossed_b = crossed_a + 2.5
+        with tempfile.TemporaryDirectory() as tmpdir:
+            folder = os.path.join(tmpdir, "snapshots", "trespass", "cam_tw")
+            os.makedirs(folder, exist_ok=True)
+            name_a = f"tw_{round(crossed_a * 1000)}_1_in.jpg"
+            name_b = f"tw_{round(crossed_b * 1000)}_2_out.jpg"
+            for name in (name_a, name_b):
+                path = os.path.join(folder, name)
+                with open(path, "wb") as f:
+                    f.write(b"jpg")
+                # mtime deliberately wrong: listing must use the filename time.
+                os.utime(path, (5000, 5000))
+
+            mock_camera = MockCamera(identifier="cam_tw")
+            mock_camera.snapshots_trespass_folder = folder
+            with patch(
+                "tns.components.webserver.request_handler.TNSRequestHandler._get_camera",
+                return_value=mock_camera,
+            ):
+                resp = self.fetch(
+                    "/api/v1/recordings/cam_tw/analytics-snapshots"
+                    "?kind=trespass&date=2026-12-18"
+                )
+        assert resp.code == 200
+        payload = json.loads(resp.body)
+        assert [item["filename"] for item in payload] == [name_b, name_a]
+        assert payload[0]["direction"] == "out"
+        assert payload[1]["direction"] == "in"
+        assert payload[0]["recording_id"] is None
+        assert payload[0]["mtime"] == pytest.approx(crossed_b, abs=1e-3)
+        assert payload[1]["mtime"] == pytest.approx(crossed_a, abs=1e-3)
+
     def test_get_analytics_snapshots_empty_folder_returns_empty_json_array(self):
         """Empty or missing analytics snapshot folder returns 200 JSON []."""
         mock_camera = MockCamera(identifier="test")

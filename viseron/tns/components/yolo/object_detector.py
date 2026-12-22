@@ -8,6 +8,7 @@ import importlib.util
 import logging
 import os
 from queue import Empty, LifoQueue
+import shutil
 import sys
 import threading
 import time
@@ -19,6 +20,7 @@ from tns.const import CONFIG_DIR
 from tns.domains.object_detector import AbstractObjectDetector
 from tns.domains.object_detector.detected_object import DetectedObject
 from tns.exceptions import DomainNotReady
+from tns.helpers import accelerators
 from tns.helpers.ultralytics_settings import set_ultralytics_settings
 
 from .const import (
@@ -56,6 +58,9 @@ _LAST_CPU_THREADS: int | None = None
 _RUNTIME_INFO_LOCK = threading.Lock()
 _ACTIVE_RUNTIME_INFO: dict[int, dict[str, Any]] = {}
 _MODEL_POOL_LOCK = threading.Lock()
+_OPENVINO_EXPORT_LOCK = threading.Lock()
+_OPENVINO_EXPORT_FAILED: set[str] = set()
+_OPENVINO_SUFFIX = "_openvino_model"
 _WARMUP_STATUS_KEY = "_warmup_status"
 _MODEL_POOL_KEY = "_model_pool"
 _UI_PREWARM_HOLDER = "_ui_prewarm"
@@ -265,13 +270,149 @@ def resolve_yolo_model_path(configured_path: str | None) -> str:
     return model_name
 
 
+def _locate_openvino_model_dir(model_path: str) -> str | None:
+    """Return an existing OpenVINO IR dir for model_path (next to it or bundled)."""
+    found = _find_openvino_model_dir(model_path)
+    if found:
+        return found
+    normalized = (model_path or "").rstrip("/\\")
+    stem = os.path.splitext(os.path.basename(normalized))[0]
+    if not stem:
+        return None
+    for base_dir in _candidate_model_search_dirs():
+        candidate = os.path.join(base_dir, f"{stem}{_OPENVINO_SUFFIX}")
+        if os.path.isdir(candidate):
+            return candidate
+    return None
+
+
+def _openvino_export_root(model_path: str) -> str:
+    """Writable folder for exported IR: <config>/models/yolo, else beside the model."""
+    if CONFIG_DIR:
+        return os.path.join(CONFIG_DIR, "models", "yolo")
+    return os.path.dirname(os.path.abspath(model_path)) or os.getcwd()
+
+
+def _export_openvino_model(model_path: str) -> str | None:
+    """Export a PyTorch YOLO model to OpenVINO IR once; None if impossible.
+
+    Serialized process-wide so N cameras starting together export once. A failed
+    export is remembered for the process so later cameras skip straight to the
+    next tier instead of retrying a slow export.
+    """
+    if not str(model_path).lower().endswith(".pt"):
+        return None
+    with _OPENVINO_EXPORT_LOCK:
+        existing = _locate_openvino_model_dir(model_path)
+        if existing:
+            return existing
+        if model_path in _OPENVINO_EXPORT_FAILED:
+            return None
+        stem = os.path.splitext(os.path.basename(model_path))[0]
+        target_root = _openvino_export_root(model_path)
+        target = os.path.join(target_root, f"{stem}{_OPENVINO_SUFFIX}")
+        started = time.monotonic()
+        LOGGER.info("Exporting YOLO model %s to OpenVINO (one-time)", model_path)
+        try:
+            set_ultralytics_settings()
+            exported = _resolve_yolo_class()(model_path).export(
+                format="openvino", verbose=False
+            )
+            out_dir = str(exported)
+            if os.path.isdir(out_dir):
+                os.makedirs(target_root, exist_ok=True)
+                if os.path.abspath(out_dir) != os.path.abspath(target):
+                    if os.path.isdir(target):
+                        shutil.rmtree(out_dir, ignore_errors=True)
+                    else:
+                        shutil.move(out_dir, target)
+        except Exception as err:  # noqa: BLE001
+            _OPENVINO_EXPORT_FAILED.add(model_path)
+            LOGGER.warning(
+                "OpenVINO export of %s failed, using the next accelerator tier: %s",
+                model_path,
+                err,
+            )
+            return None
+        if not os.path.isdir(target):
+            _OPENVINO_EXPORT_FAILED.add(model_path)
+            LOGGER.warning(
+                "OpenVINO export of %s produced no model folder (%s); "
+                "using the next accelerator tier",
+                model_path,
+                out_dir,
+            )
+            return None
+        LOGGER.info(
+            "Exported OpenVINO model to %s in %.1fs",
+            target,
+            time.monotonic() - started,
+        )
+        return target
+
+
+def _ensure_openvino_model(model_path: str) -> str | None:
+    """Return an OpenVINO IR dir for model_path, exporting it when needed."""
+    return _locate_openvino_model_dir(model_path) or _export_openvino_model(
+        model_path
+    )
+
+
+def _resolve_openvino_target(
+    requested: str | None,
+) -> accelerators.InferenceDevice | None:
+    """Pick the OpenVINO device: the requested one if present, else the best."""
+    if requested:
+        match = accelerators.find_openvino_device(requested)
+        if match is not None:
+            return match
+        LOGGER.warning(
+            "Requested OpenVINO device %r not found; using the best available",
+            requested,
+        )
+    best = accelerators.best_inference_device(
+        backends=(accelerators.BACKEND_OPENVINO,)
+    )
+    return best if best.backend == accelerators.BACKEND_OPENVINO else None
+
+
+def _openvino_tier_or_cpu(
+    requested: str | None,
+    resolved_model_path: str,
+    cpu_threads: int | str | None,
+) -> tuple[str, str, bool]:
+    target = _resolve_openvino_target(requested)
+    if target is not None and _ensure_openvino_model(resolved_model_path):
+        return ("openvino", target.device, False)
+    _configure_cpu_threads(cpu_threads)
+    return ("cpu", "cpu", False)
+
+
+def _normalize_intel_device(lowered: str) -> str | None:
+    """Map OpenVINO-style names (intel:gpu, GPU.1, npu, xpu:0) to Ultralytics."""
+    name = lowered.removeprefix("intel:")
+    if name in ("openvino", "auto", ""):
+        return None
+    if name.startswith(("gpu", "xpu")):
+        index = "".join(ch for ch in name if ch.isdigit())
+        return f"xpu:{index or 0}"
+    if name.startswith("npu"):
+        return "npu"
+    return "cpu"
+
+
 def resolve_yolo_runtime_tier(
     configured_device: str | None,
     resolved_model_path: str,
     half_precision: bool = False,
     cpu_threads: int | str | None = DEFAULT_CPU_THREADS,
 ) -> tuple[str, str, bool]:
-    """Resolve 3-tier YOLO acceleration ('cuda' -> 'openvino' -> bounded 'cpu').
+    """Resolve YOLO acceleration to the best device present on this host.
+
+    ``auto`` ranks CUDA > OpenVINO discrete GPU > integrated GPU > NPU >
+    bounded PyTorch CPU (see ``tns.helpers.accelerators``). An
+    explicit device is honored; OpenVINO tiers need an IR model, which is
+    exported once on demand, and fall back to CPU if that is impossible.
 
     Returns:
         Tuple of ``(accelerator_tier, effective_device, use_half)``.
@@ -284,12 +425,24 @@ def resolve_yolo_runtime_tier(
             return ("cpu", "cpu", False)
         if lowered.startswith("cuda") or lowered.isdigit():
             return ("cuda", explicit, bool(half_precision))
-        if lowered.startswith("intel") or lowered == "openvino":
-            return ("openvino", "cpu" if lowered == "openvino" else explicit, False)
+        if lowered == "openvino" or lowered.startswith(
+            ("intel", "xpu", "npu", "gpu.")
+        ):
+            if not _probe_openvino_available():
+                LOGGER.warning(
+                    "YOLO device %r needs OpenVINO, which is not installed; using CPU",
+                    explicit,
+                )
+                _configure_cpu_threads(cpu_threads)
+                return ("cpu", "cpu", False)
+            return _openvino_tier_or_cpu(
+                _normalize_intel_device(lowered), resolved_model_path, cpu_threads
+            )
         return (lowered, explicit, bool(half_precision))
 
-    # Tier 1: NVIDIA CUDA GPU
-    if _probe_cuda_available():
+    best = accelerators.best_inference_device()
+
+    if best.backend == accelerators.BACKEND_CUDA:
         use_half = True
         try:
             import torch  # noqa: PLC0415
@@ -297,15 +450,34 @@ def resolve_yolo_runtime_tier(
             use_half = bool(half_precision) or _cuda_supports_fp16(torch)
         except ImportError:
             use_half = True
-        return ("cuda", "cuda:0", use_half)
+        return ("cuda", best.device, use_half)
 
-    # Tier 2: Intel OpenVINO exported model directory
-    if _probe_openvino_available() and _find_openvino_model_dir(resolved_model_path):
-        return ("openvino", "cpu", False)
+    if best.backend == accelerators.BACKEND_OPENVINO:
+        return _openvino_tier_or_cpu(best.device, resolved_model_path, cpu_threads)
 
-    # Tier 3: Bounded-thread CPU fallback
     _configure_cpu_threads(cpu_threads)
     return ("cpu", "cpu", False)
+
+
+def resolve_model_to_load(accelerator_tier: str, resolved_model_path: str) -> str:
+    """Return the IR dir on the OpenVINO tier, else the resolved model path."""
+    if accelerator_tier == "openvino":
+        ov_dir = _locate_openvino_model_dir(resolved_model_path)
+        if ov_dir:
+            return ov_dir
+    return resolved_model_path
+
+
+def describe_inference_device(accelerator_tier: str, effective_device: str) -> str:
+    """Human label for the device a runtime actually uses (health telemetry)."""
+    if accelerator_tier == "openvino":
+        dev = accelerators.find_openvino_device(effective_device)
+        if dev is not None:
+            return dev.label
+    for dev in accelerators.probe_inference_devices():
+        if dev.backend == accelerator_tier and dev.device == effective_device:
+            return dev.label
+    return f"{accelerator_tier} ({effective_device})"
 
 
 def _probe_cuda_device_meta() -> tuple[int | None, str | None]:
@@ -690,11 +862,7 @@ def trigger_yolo_warmup(
         half_precision=bool(half_precision),
         cpu_threads=cpu_threads,
     )
-    model_to_load = resolved_model_path
-    if accelerator_tier == "openvino":
-        ov_dir = _find_openvino_model_dir(resolved_model_path)
-        if ov_dir:
-            model_to_load = ov_dir
+    model_to_load = resolve_model_to_load(accelerator_tier, resolved_model_path)
 
     key: RuntimeKey = (model_to_load, accelerator_tier, effective_device, use_half)
     with _MODEL_POOL_LOCK:
@@ -771,12 +939,17 @@ def get_yolo_accelerator_info() -> dict[str, Any]:
         "cuda_device_count": cuda_count,
         "cuda_device_name": cuda_name,
         "warmup_status": warmup_status.get("status", "idle"),
+        "inference_devices": [
+            {**dev.as_dict(), "label": dev.label}
+            for dev in accelerators.probe_inference_devices()
+        ],
     }
 
     if active is not None:
         return {
             "ai_accelerator": active["accelerator_tier"],
             "device": active["effective_device"],
+            "device_name": active.get("device_name"),
             "half_precision": bool(active["use_half"]),
             "model_path": active["model_path"],
             "inference_concurrency": active.get(
@@ -786,19 +959,14 @@ def get_yolo_accelerator_info() -> dict[str, Any]:
             **base_meta,
         }
 
-    if cuda_available:
-        detected_tier = "cuda"
-        detected_device = "cuda:0"
-    elif openvino_available and _find_openvino_model_dir(resolve_yolo_model_path(None)):
-        detected_tier = "openvino"
-        detected_device = "cpu"
-    else:
-        detected_tier = "cpu"
-        detected_device = "cpu"
+    best = accelerators.best_inference_device()
+    detected_tier = best.backend
+    detected_device = best.device
 
     return {
         "ai_accelerator": detected_tier,
         "device": detected_device,
+        "device_name": best.label,
         "half_precision": detected_tier == "cuda",
         "model_path": None,
         "inference_concurrency": DEFAULT_INFERENCE_CONCURRENCY,
@@ -876,11 +1044,8 @@ class ObjectDetector(AbstractObjectDetector):
         self._inference_concurrency = inference_concurrency
         self._cpu_threads = raw_cpu_threads
 
-        model_to_load = resolved_model_path
-        if accelerator_tier == "openvino":
-            ov_dir = _find_openvino_model_dir(resolved_model_path)
-            if ov_dir:
-                model_to_load = ov_dir
+        model_to_load = resolve_model_to_load(accelerator_tier, resolved_model_path)
+        device_name = describe_inference_device(accelerator_tier, effective_device)
 
         runtime_key: RuntimeKey = (
             model_to_load,
@@ -908,13 +1073,15 @@ class ObjectDetector(AbstractObjectDetector):
                 "model_path": model_to_load,
                 "inference_concurrency": inference_concurrency,
                 "cpu_threads": raw_cpu_threads,
+                "device_name": device_name,
             }
 
         LOGGER.info(
-            "Loaded YOLO model: %s (tier=%s, device=%s, fp16=%s, concurrency=%d)",
+            "Loaded YOLO model: %s (tier=%s, device=%s [%s], fp16=%s, concurrency=%d)",
             model_to_load,
             accelerator_tier,
             effective_device,
+            device_name,
             use_half,
             inference_concurrency,
         )

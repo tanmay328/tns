@@ -60,9 +60,10 @@ def _make_recorder(camera: MagicMock) -> MagicMock:
 
 
 def test_maybe_write_analytics_snapshots_annotates_and_fans_out() -> None:
+    """Non-tripwire analytics still fan out from the recording start."""
     camera = MagicMock()
     camera.identifier = "cam1"
-    camera._analytics_snapshot_kinds = ["trespass", "people_counter"]
+    camera._analytics_snapshot_kinds = ["license_plate", "trespass"]
     written: list[tuple[SnapshotDomain, str, tuple[int, int]]] = []
 
     def _write_snapshot(frame, domain, subfolder=None, filename=None):
@@ -91,7 +92,7 @@ def test_maybe_write_analytics_snapshots_annotates_and_fans_out() -> None:
         recorder._maybe_write_analytics_snapshots(
             recording_id=42,
             start_time=start_time,
-            trigger_type=TriggerTypes.TRESPASS,
+            trigger_type=TriggerTypes.LICENSE_PLATE,
             hd_frame=hd,
             objects_in_fov=objects,
         )
@@ -104,8 +105,7 @@ def test_maybe_write_analytics_snapshots_annotates_and_fans_out() -> None:
         len(args) > 2 and args[2] == (1280, 720)
     )
     domains = {item[0] for item in written}
-    assert SnapshotDomain.TRESPASS in domains
-    assert SnapshotDomain.PEOPLE_COUNTER in domains
+    assert domains == {SnapshotDomain.LICENSE_PLATE}
     assert all(item[1] == "42_15-04-05.jpg" for item in written)
     assert all(item[2] == (720, 1280) for item in written)
     # Must not touch Home latest snapshot helpers.
@@ -114,89 +114,25 @@ def test_maybe_write_analytics_snapshots_annotates_and_fans_out() -> None:
     )
 
 
-def test_maybe_write_highlights_crosser_and_draws_tripwire_line() -> None:
-    """With a tripwire crosser bbox + line, the snapshot draws the line and
-    highlights only the crosser (IN/OUT) and fades the rest — never the plain
-    all-boxes `draw_objects` render."""
+def test_tripwire_kinds_are_never_written_by_the_recorder() -> None:
+    """Trespass / people-counter stills are saved at the crossing moment by the
+    object detector (tripwire_capture), never from a recording start."""
     camera = MagicMock()
     camera.identifier = "cam1"
-    camera._analytics_snapshot_kinds = ["trespass"]
-    camera.write_snapshot.side_effect = lambda *a, **k: "/tmp/x.jpg"
-
+    camera._analytics_snapshot_kinds = ["trespass", "people_counter"]
     recorder = _make_recorder(camera)
-    hd = np.zeros((720, 1280, 3), dtype=np.uint8)
-    objects = [DetectedObject("person", 0.8, 0.2, 0.2, 0.5, 0.6, (640, 360))]
-    start_time = datetime.datetime(2024, 1, 2, 15, 4, 5, tzinfo=datetime.timezone.utc)
 
-    def _run_sync(fn, *args):
-        fn(*args)
-        return MagicMock()
-
-    with (
-        patch(
-            "tns.domains.camera.recorder._submit_thumbnail_future",
-            side_effect=_run_sync,
-        ),
-        patch("tns.domains.camera.recorder.draw_objects") as draw_objects_mock,
-        patch("tns.domains.camera.recorder.draw_tripwire_line") as line_mock,
-        patch("tns.domains.camera.recorder.draw_faded_objects") as faded_mock,
-        patch("tns.domains.camera.recorder.draw_crossing_highlight") as hl_mock,
-    ):
+    for trigger in (TriggerTypes.TRESPASS, TriggerTypes.PEOPLE_COUNTER):
         recorder._maybe_write_analytics_snapshots(
             recording_id=7,
-            start_time=start_time,
-            trigger_type=TriggerTypes.TRESPASS,
-            hd_frame=hd,
-            objects_in_fov=objects,
-            trigger_direction="in",
-            tripwire_line=((0.1, 0.5), (0.9, 0.5)),
-            crosser_bbox=(0.3, 0.3, 0.55, 0.75),
-        )
-
-    draw_objects_mock.assert_not_called()
-    line_mock.assert_called_once()
-    faded_mock.assert_called_once()
-    hl_mock.assert_called_once()
-    # The crosser direction is passed through to the highlight.
-    assert hl_mock.call_args.args[2] == "in"
-
-
-def test_maybe_write_ignores_invalid_tripwire_overlay() -> None:
-    """A malformed crosser bbox falls back to the plain all-boxes render."""
-    camera = MagicMock()
-    camera.identifier = "cam1"
-    camera._analytics_snapshot_kinds = ["trespass"]
-    camera.write_snapshot.side_effect = lambda *a, **k: "/tmp/x.jpg"
-
-    recorder = _make_recorder(camera)
-    hd = np.zeros((720, 1280, 3), dtype=np.uint8)
-    objects = [DetectedObject("person", 0.8, 0.2, 0.2, 0.5, 0.6, (640, 360))]
-
-    def _run_sync(fn, *args):
-        fn(*args)
-        return MagicMock()
-
-    with (
-        patch(
-            "tns.domains.camera.recorder._submit_thumbnail_future",
-            side_effect=_run_sync,
-        ),
-        patch("tns.domains.camera.recorder.draw_objects") as draw_objects_mock,
-        patch("tns.domains.camera.recorder.draw_crossing_highlight") as hl_mock,
-    ):
-        recorder._maybe_write_analytics_snapshots(
-            recording_id=8,
             start_time=datetime.datetime(
                 2024, 1, 2, 15, 4, 5, tzinfo=datetime.timezone.utc
             ),
-            trigger_type=TriggerTypes.TRESPASS,
-            hd_frame=hd,
-            objects_in_fov=objects,
-            crosser_bbox=(0.3, 0.3),  # too few values
+            trigger_type=trigger,
+            hd_frame=np.zeros((720, 1280, 3), dtype=np.uint8),
+            objects_in_fov=[],
         )
-
-    draw_objects_mock.assert_called_once()
-    hl_mock.assert_not_called()
+    camera.write_snapshot.assert_not_called()
 
 
 def test_maybe_write_skips_non_analytics_triggers() -> None:
@@ -248,7 +184,7 @@ def test_start_uses_shared_frame_for_analytics_snapshots_not_mainstream_still(
     cam.grab_mainstream_still = MagicMock(
         return_value=np.full((1080, 1920, 3), 210, dtype=np.uint8)
     )
-    cam._analytics_snapshot_kinds = ["people_counter"]
+    cam._analytics_snapshot_kinds = ["license_plate"]
 
     written: list[tuple[SnapshotDomain, np.ndarray]] = []
     def _write_analytics_snapshot(frame, domain, **_kwargs):
@@ -273,7 +209,7 @@ def test_start_uses_shared_frame_for_analytics_snapshots_not_mainstream_still(
 
     try:
         recording = recorder.start(
-            MagicMock(), detected, TriggerTypes.PEOPLE_COUNTER
+            MagicMock(), detected, TriggerTypes.LICENSE_PLATE
         )
         drain_thumbnail_futures(timeout=5.0)
     finally:
@@ -283,7 +219,7 @@ def test_start_uses_shared_frame_for_analytics_snapshots_not_mainstream_still(
     assert recording.thumbnail is not None
     assert recording.thumbnail.shape == (288, 352, 3)
     assert len(written) == 1
-    assert written[0][0] == SnapshotDomain.PEOPLE_COUNTER
+    assert written[0][0] == SnapshotDomain.LICENSE_PLATE
     assert written[0][1].shape == (288, 352, 3)
     # Boxes were drawn onto the 352x288 analyzed frame (mean shifted from 50).
     assert not np.array_equal(written[0][1], analyzed_frame)

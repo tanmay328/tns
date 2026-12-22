@@ -229,11 +229,12 @@ function formatAiRuntimeStatus(hardware: HardwareTelemetry): {
   color: "success" | "info" | "default";
 } {
   const ai = (hardware.ai_accelerator || "cpu").trim().toLowerCase();
+  const device = hardware.ai_device_name ? ` · ${hardware.ai_device_name}` : "";
   if (ai === "cuda") {
-    return { label: "AI Runtime: CUDA GPU", color: "success" };
+    return { label: `AI Runtime: CUDA GPU${device}`, color: "success" };
   }
   if (ai === "openvino") {
-    return { label: "AI Runtime: Intel OpenVINO", color: "info" };
+    return { label: `AI Runtime: Intel OpenVINO${device}`, color: "info" };
   }
   return { label: "AI Runtime: CPU (Bounded)", color: "default" };
 }

@@ -265,7 +265,10 @@ class TestContinuousRecordingHelpers:
             f"/tns/api/v1/hls/cam1/index.m3u8"
             f"?start_timestamp={expected_start}&end_timestamp={expected_end}"
         )
-        assert blk["thumbnail_path"] == "/tns/api/v1/camera/cam1/snapshot"
+        assert blk["thumbnail_path"] == (
+            "/tns/api/v1/recordings/continuous/cam1/thumbnail"
+            f"?timestamp={expected_start}"
+        )
 
         # 2025-05-10 has 2 hour blocks sorted newest-hour first (22 then 15)
         day1_blocks = grouped["2025-05-10"]

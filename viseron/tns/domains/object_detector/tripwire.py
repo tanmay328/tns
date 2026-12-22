@@ -1,11 +1,30 @@
-"""Tripwire line crossing and people-counter helpers for object detection."""
+"""Tripwire line crossing and people counting for object detection.
+
+Works the way commercial line-crossing analytics do:
+
+* A multi-object tracker follows each person's feet (bottom-centre of the box)
+  with constant-velocity prediction, Hungarian assignment inside a
+  scale-aware gate, a ByteTrack-style second pass that lets low-confidence
+  detections keep an existing track alive, tentative->confirmed tracks and a
+  short lost-track TTL. Identities therefore never jump between people.
+* A crossing is counted only when a track's movement segment physically
+  intersects the configured line: the drawn segment (default) or, if the user
+  chose it, the line extended edge to edge of the frame. Hysteresis around the
+  line (user-tunable jitter sensitivity) stops feet jitter from counting.
+* Each crossing carries the frame and box of *that track's own* observation
+  nearest the line plus an interpolated crossing time, so the snapshot always
+  shows the person who crossed, at the moment they crossed.
+
+Each tracker is owned by one camera's object-detector thread; nothing here is
+shared between cameras.
+"""
 
 from __future__ import annotations
 
-import logging
-import time
-from collections import deque
 from dataclasses import dataclass, field
+import logging
+import math
+import time
 from typing import Any
 
 from tns.domains.object_detector.detected_object import DetectedObject
@@ -18,54 +37,64 @@ CONFIG_TRIPWIRE_LINE = "line"
 CONFIG_TRIPWIRE_LABEL = "label"
 CONFIG_TRIPWIRE_DIRECTION = "direction"
 CONFIG_TRIPWIRE_MIN_CONFIDENCE = "min_confidence"
+CONFIG_TRIPWIRE_LINE_MODE = "line_mode"
+CONFIG_TRIPWIRE_JITTER_SENSITIVITY = "jitter_sensitivity"
 CONFIG_TRESPASS = "trespass"
 CONFIG_PEOPLE_COUNTER = "people_counter"
 CONFIG_TRIGGER_EVENT_RECORDING = "trigger_event_recording"
 
 DEFAULT_TRIPWIRE_LABEL = "person"
 DEFAULT_TRIPWIRE_MIN_CONFIDENCE = 0.35
-DEFAULT_CROSS_DEBOUNCE_SEC = 1.5
 DEFAULT_TRIPWIRE_DIRECTION = "both"
-DEFAULT_IOU_MATCH_THRESHOLD = 0.15
-# Fallback association when IoU is low (common at ~1 FPS YOLO): max L2 distance
-# between feet points in normalized coords.
-DEFAULT_FEET_MATCH_DISTANCE = 0.65
-DEFAULT_TRACK_MAX_MISSED = 5
-MAX_PENDING_CROSSINGS = 32
 
-# Ring buffer of recent YOLO scan frames per tripwire tracker. Used to pick the
-# frame where the crossing person's feet were closest to the tripwire line so
-# the saved IN / OUT snapshot shows the exact moment of stepping across. Each
-# entry keeps only a reference to the SharedFrame + a lightweight {track_id ->
-# (bbox, obj)} map, so steady-state memory is tiny (no decoded-frame copies).
-DEFAULT_FRAME_BUFFER_SIZE = 16
+LINE_MODE_SEGMENT = "segment"
+LINE_MODE_EXTENDED = "extended"
+VALID_LINE_MODES = frozenset({LINE_MODE_SEGMENT, LINE_MODE_EXTENDED})
+DEFAULT_TRIPWIRE_LINE_MODE = LINE_MODE_SEGMENT
 
-# Loose settings auto-applied when people_counter is enabled so a sparse YOLO
-# FPS never loses a crossing. See `TripwireTracker.apply_people_counter_mode`.
-PEOPLE_COUNTER_TRACK_MAX_MISSED = 15
-PEOPLE_COUNTER_FEET_MATCH_DISTANCE = 0.85
-# When a track vanishes on side A and a brand-new track pops up on side B
-# within this window, we infer a crossing (covers a YOLO frame fully missing
-# the person while they're on the line).
-INFERRED_CROSSING_WINDOW_SEC = 1.75
-INFERRED_CROSSING_FEET_DISTANCE = 0.9
+MIN_JITTER_SENSITIVITY = 1
+MAX_JITTER_SENSITIVITY = 100
+DEFAULT_TRIPWIRE_JITTER_SENSITIVITY = 50
 
-# Minimum perpendicular distance (normalized, 0-1) a track's feet must sit from
-# the tripwire on BOTH the before- and after-frame for a sign flip to count as a
-# real crossing. Kills phantom crossings from a stationary person whose feet
-# bbox jitters a few pixels across the line at sparse YOLO FPS.
-CROSS_MARGIN = 0.02
+# Hysteresis band half-width as a fraction of the person's box height:
+# sensitivity 1 -> 0.12 (ignores swaying on the line), 100 -> 0.02 (catches
+# brief/fast crossings). Scale-relative so near and far people behave alike.
+_JITTER_BAND_AT_MIN = 0.12
+_JITTER_BAND_SPAN = 0.10
+_JITTER_BAND_FLOOR = 0.005
 
-# Spatial-temporal de-duplication: once a crossing is registered at a feet
-# point, any further crossing whose feet land within CROSS_DEDUP_RADIUS
-# (normalized distance) of it within CROSS_DEDUP_WINDOW_SEC is suppressed,
-# regardless of track_id or direction. Collapses the same physical pass that
-# re-fires after a lost/re-acquired track or via the inferred-crossing path.
-CROSS_DEDUP_WINDOW_SEC = 2.0
-CROSS_DEDUP_RADIUS = 0.08
+# Feet may pass this fraction of the line length beyond either drawn endpoint
+# and still count (absorbs box noise at the tips of a segment line).
+ENDPOINT_TOLERANCE = 0.03
+
+# Tracker tuning. Distances are normalized frame units; speeds/gates scale
+# with the person's box height so perspective (near = big, far = small) is
+# handled without per-camera calibration.
+TRACK_CONFIRM_HITS = 2
+TRACK_LOST_TTL_SEC = 1.5
+TRACK_LOST_TTL_UPDATES = 3
+MAX_SPEED_BODY_HEIGHTS_PER_SEC = 2.5
+GATE_BASE_BODY_HEIGHTS = 0.5
+MAX_HEIGHT_RATIO = 2.0
+LOW_CONFIDENCE_RATIO = 0.5
+LOW_CONFIDENCE_FLOOR = 0.1
+_FILTER_ALPHA = 0.6
+_FILTER_BETA = 0.3
+_MIN_BOX_HEIGHT = 0.02
+_INFEASIBLE = 1e6
+_EPS = 1e-12
+
+# Safety bound only; crossings are drained every frame by the detector thread.
+MAX_PENDING_CROSSINGS = 256
 
 VALID_DIRECTIONS = frozenset({"both", "in", "out"})
 VALID_CROSS_DIRECTIONS = frozenset({"in", "out", "both"})
+
+_LINE_POINTS = 2
+
+Point = tuple[float, float]
+Line = tuple[Point, Point]
+BBox = tuple[float, float, float, float]
 
 
 def resolve_cross_direction(events: list[TripwireCrossEvent]) -> str | None:
@@ -104,39 +133,11 @@ def merge_trigger_directions(
     return "both"
 
 
-def _point_side(
-    px: float, py: float, ax: float, ay: float, bx: float, by: float
-) -> float:
-    """Return signed side of point P relative to line AB (cross product)."""
-    return (bx - ax) * (py - ay) - (by - ay) * (px - ax)
-
-
-def _bbox_iou(
-    a: tuple[float, float, float, float],
-    b: tuple[float, float, float, float],
-) -> float:
-    """IoU of two normalized boxes (x1, y1, x2, y2)."""
-    ax1, ay1, ax2, ay2 = a
-    bx1, by1, bx2, by2 = b
-    ix1, iy1 = max(ax1, bx1), max(ay1, by1)
-    ix2, iy2 = min(ax2, bx2), min(ay2, by2)
-    iw, ih = max(0.0, ix2 - ix1), max(0.0, iy2 - iy1)
-    inter = iw * ih
-    if inter <= 0:
-        return 0.0
-    area_a = max(0.0, ax2 - ax1) * max(0.0, ay2 - ay1)
-    area_b = max(0.0, bx2 - bx1) * max(0.0, by2 - by1)
-    union = area_a + area_b - inter
-    return inter / union if union > 0 else 0.0
-
-
-def normalize_line(
-    raw_line: Any,
-) -> tuple[tuple[float, float], tuple[float, float]] | None:
-    """Parse a 2-point line of {x,y} dicts in 0–1 normalized coords."""
-    if not isinstance(raw_line, (list, tuple)) or len(raw_line) < 2:
+def normalize_line(raw_line: Any) -> Line | None:
+    """Parse a 2-point line of {x,y} dicts in 0-1 normalized coords."""
+    if not isinstance(raw_line, (list, tuple)) or len(raw_line) < _LINE_POINTS:
         return None
-    pts: list[tuple[float, float]] = []
+    pts: list[Point] = []
     for item in raw_line[:2]:
         if not isinstance(item, dict):
             return None
@@ -151,6 +152,152 @@ def normalize_line(
     return pts[0], pts[1]
 
 
+def normalize_line_mode(raw: Any) -> str:
+    """Return a valid line mode, defaulting to the drawn segment."""
+    mode = str(raw).strip().lower() if isinstance(raw, str) else ""
+    return mode if mode in VALID_LINE_MODES else DEFAULT_TRIPWIRE_LINE_MODE
+
+
+def normalize_jitter_sensitivity(raw: Any) -> int:
+    """Return an int sensitivity in [1, 100], defaulting to 50."""
+    if isinstance(raw, bool):
+        return DEFAULT_TRIPWIRE_JITTER_SENSITIVITY
+    try:
+        value = round(float(raw))
+    except (TypeError, ValueError):
+        return DEFAULT_TRIPWIRE_JITTER_SENSITIVITY
+    return max(MIN_JITTER_SENSITIVITY, min(MAX_JITTER_SENSITIVITY, value))
+
+
+def jitter_band_fraction(sensitivity: int) -> float:
+    """Hysteresis half-width as a fraction of box height for a sensitivity."""
+    s = normalize_jitter_sensitivity(sensitivity)
+    return _JITTER_BAND_AT_MIN - _JITTER_BAND_SPAN * (s / MAX_JITTER_SENSITIVITY)
+
+
+def effective_line(line: Line, mode: str) -> Line:
+    """Return the line geometry actually used for detection and drawing.
+
+    ``segment`` is the drawn line itself. ``extended`` is the same line carried
+    to the frame edges (clipped to the 0-1 box), so it is still a finite
+    segment that renderers can draw exactly as it is detected.
+    """
+    if normalize_line_mode(mode) != LINE_MODE_EXTENDED:
+        return line
+    (ax, ay), (bx, by) = line
+    dx, dy = bx - ax, by - ay
+    t_lo, t_hi = -math.inf, math.inf
+    for p, d in ((ax, dx), (ay, dy)):
+        if abs(d) < _EPS:
+            if not 0.0 <= p <= 1.0:
+                return line
+            continue
+        t0, t1 = (0.0 - p) / d, (1.0 - p) / d
+        if t0 > t1:
+            t0, t1 = t1, t0
+        t_lo, t_hi = max(t_lo, t0), min(t_hi, t1)
+    if not math.isfinite(t_lo) or not math.isfinite(t_hi) or t_lo >= t_hi:
+        return line
+
+    def _clamp(v: float) -> float:
+        return max(0.0, min(1.0, v))
+
+    return (
+        (_clamp(ax + t_lo * dx), _clamp(ay + t_lo * dy)),
+        (_clamp(ax + t_hi * dx), _clamp(ay + t_hi * dy)),
+    )
+
+
+def _cross(ax: float, ay: float, bx: float, by: float, px: float, py: float) -> float:
+    return (bx - ax) * (py - ay) - (by - ay) * (px - ax)
+
+
+def _signed_distance(line: Line, point: Point) -> float:
+    """Perpendicular signed distance of point from the line (normalized units).
+
+    Positive/negative sides match the IN/OUT arrows drawn in the UI: moving
+    from the positive to the negative side is ``in``.
+    """
+    (ax, ay), (bx, by) = line
+    length = math.hypot(bx - ax, by - ay) or 1.0
+    return _cross(ax, ay, bx, by, point[0], point[1]) / length
+
+
+def _segment_hits_line(p: Point, q: Point, line: Line, tolerance: float) -> bool:
+    """True if movement p->q crosses the line within its (tolerant) endpoints."""
+    (ax, ay), (bx, by) = line
+    dx, dy = bx - ax, by - ay
+    length = math.hypot(dx, dy)
+    if length <= 0:
+        return False
+    d_p = _cross(ax, ay, bx, by, p[0], p[1])
+    d_q = _cross(ax, ay, bx, by, q[0], q[1])
+    if d_p == d_q or d_p * d_q > 0:
+        return False
+    frac = d_p / (d_p - d_q)
+    ix = p[0] + (q[0] - p[0]) * frac
+    iy = p[1] + (q[1] - p[1]) * frac
+    along = ((ix - ax) * dx + (iy - ay) * dy) / (length * length)
+    return -tolerance <= along <= 1.0 + tolerance
+
+
+def _bbox_iou(a: BBox, b: BBox) -> float:
+    """IoU of two normalized boxes (x1, y1, x2, y2)."""
+    ax1, ay1, ax2, ay2 = a
+    bx1, by1, bx2, by2 = b
+    iw = max(0.0, min(ax2, bx2) - max(ax1, bx1))
+    ih = max(0.0, min(ay2, by2) - max(ay1, by1))
+    inter = iw * ih
+    if inter <= 0:
+        return 0.0
+    union = (
+        max(0.0, ax2 - ax1) * max(0.0, ay2 - ay1)
+        + max(0.0, bx2 - bx1) * max(0.0, by2 - by1)
+        - inter
+    )
+    return inter / union if union > 0 else 0.0
+
+
+def _feet(bbox: BBox) -> Point:
+    x1, _y1, x2, y2 = bbox
+    return ((x1 + x2) / 2.0, y2)
+
+
+def _height(bbox: BBox) -> float:
+    return max(_MIN_BOX_HEIGHT, bbox[3] - bbox[1])
+
+
+def _assign(cost: list[list[float]]) -> list[tuple[int, int]]:
+    """Minimum-cost assignment ignoring infeasible pairs (Hungarian if available)."""
+    if not cost or not cost[0]:
+        return []
+    try:
+        import numpy as np  # noqa: PLC0415
+        from scipy.optimize import linear_sum_assignment  # noqa: PLC0415
+    except ImportError:
+        pairs = sorted(
+            (c, r, k)
+            for r, row in enumerate(cost)
+            for k, c in enumerate(row)
+            if c < _INFEASIBLE
+        )
+        used_r: set[int] = set()
+        used_k: set[int] = set()
+        out: list[tuple[int, int]] = []
+        for _c, r, k in pairs:
+            if r not in used_r and k not in used_k:
+                used_r.add(r)
+                used_k.add(k)
+                out.append((r, k))
+        return out
+    rows, cols = linear_sum_assignment(np.asarray(cost, dtype=float))
+    return [
+        (int(r), int(k))
+        for r, k in zip(rows, cols, strict=False)
+        if cost[r][k] < _INFEASIBLE
+    ]
+
+
 @dataclass
 class TripwireCrossEvent:
     """One detected crossing of the tripwire line."""
@@ -163,7 +310,13 @@ class TripwireCrossEvent:
 
 @dataclass
 class PendingCrossingCapture:
-    """Per-frame analytics snapshot capture queued when people cross the line."""
+    """One crossing, with everything needed to save its proof snapshot.
+
+    ``shared_frame``/``crosser_bbox`` come from the crossing track's own
+    observation nearest the line; ``timestamp`` is the interpolated moment
+    the feet crossed. ``co_crossers`` lists other people crossing in the same
+    frame (bbox, direction) so the snapshot can mark them distinctly.
+    """
 
     kinds: list[str]
     events: list[TripwireCrossEvent]
@@ -173,11 +326,10 @@ class PendingCrossingCapture:
     trigger_recording: bool = True
     recording_kinds: list[str] = field(default_factory=list)
     direction: str | None = None
-    # Tripwire line (normalized 0-1 endpoints) and the crossing track's bbox in
-    # the chosen exact-moment frame, so the saved snapshot can draw the line and
-    # highlight only the person who crossed.
-    line: tuple[tuple[float, float], tuple[float, float]] | None = None
-    crosser_bbox: tuple[float, float, float, float] | None = None
+    line: Line | None = None
+    crosser_bbox: BBox | None = None
+    line_mode: str = DEFAULT_TRIPWIRE_LINE_MODE
+    co_crossers: list[tuple[BBox, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -189,9 +341,11 @@ class PeopleCounterState:
 
     @property
     def occupancy(self) -> int:
+        """People currently inside (never negative)."""
         return max(0, self.in_count - self.out_count)
 
     def as_dict(self) -> dict[str, int]:
+        """Return totals for API payloads."""
         return {
             "in_count": self.in_count,
             "out_count": self.out_count,
@@ -200,42 +354,52 @@ class PeopleCounterState:
 
 
 @dataclass
-class _TrackState:
-    """Internal track state for IoU association."""
+class _Observation:
+    """One detection of a track in one frame."""
 
-    track_id: int
-    bbox: tuple[float, float, float, float]
-    side: float | None = None
-    missed: int = 0
-    last_seen_ts: float = 0.0
-
-
-@dataclass
-class _FrameBufferEntry:
-    """One past YOLO scan kept so we can rewind to the exact crossing frame."""
-
-    timestamp: float
+    ts: float
+    bbox: BBox
+    feet: Point
     shared_frame: Any
-    objects: list[DetectedObject]
-    # track_id -> (bbox, feet_cx, feet_cy, signed_side_vs_line)
-    tracks: dict[int, tuple[tuple[float, float, float, float], float, float, float]]
+    frame_objects: list[DetectedObject]
 
 
 @dataclass
-class _GhostTrack:
-    """Track that just disappeared; used to infer missed crossings."""
-
+class _Track:
     track_id: int
-    bbox: tuple[float, float, float, float]
-    side: float
-    last_seen_ts: float
+    label: str
+    obs: _Observation
+    prev_obs: _Observation | None = None
+    pos: Point = (0.0, 0.0)
+    vel: Point = (0.0, 0.0)
+    hits: int = 1
+    missed: int = 0
+    confirmed: bool = False
+    side: int = 0
+    anchor: Point | None = None
+    anchor_ts: float = 0.0
+
+    @property
+    def last_seen(self) -> float:
+        return self.obs.ts
+
+    def predict(self, now: float) -> Point:
+        dt = max(0.0, now - self.obs.ts)
+        return (self.pos[0] + self.vel[0] * dt, self.pos[1] + self.vel[1] * dt)
+
+    def predicted_bbox(self, now: float) -> BBox:
+        px, py = self.predict(now)
+        fx, fy = self.obs.feet
+        ox, oy = px - fx, py - fy
+        x1, y1, x2, y2 = self.obs.bbox
+        return (x1 + ox, y1 + oy, x2 + ox, y2 + oy)
 
 
 @dataclass
 class TripwireTracker:
-    """Track object feet-points across frames and detect line crossings."""
+    """Track people across frames and detect tripwire crossings."""
 
-    line: tuple[tuple[float, float], tuple[float, float]]
+    line: Line
     label: str = DEFAULT_TRIPWIRE_LABEL
     trespass_enabled: bool = True
     people_counter_enabled: bool = False
@@ -243,324 +407,151 @@ class TripwireTracker:
     people_counter_trigger_recording: bool = True
     direction: str = DEFAULT_TRIPWIRE_DIRECTION
     min_confidence: float = DEFAULT_TRIPWIRE_MIN_CONFIDENCE
-    debounce_sec: float = DEFAULT_CROSS_DEBOUNCE_SEC
-    iou_threshold: float = DEFAULT_IOU_MATCH_THRESHOLD
-    feet_match_distance: float = DEFAULT_FEET_MATCH_DISTANCE
-    max_missed: int = DEFAULT_TRACK_MAX_MISSED
-    frame_buffer_size: int = DEFAULT_FRAME_BUFFER_SIZE
-    _tracks: dict[int, _TrackState] = field(default_factory=dict)
-    _next_track_id: int = 1
-    _last_cross_ts: dict[int, float] = field(default_factory=dict)
+    line_mode: str = DEFAULT_TRIPWIRE_LINE_MODE
+    jitter_sensitivity: int = DEFAULT_TRIPWIRE_JITTER_SENSITIVITY
     people: PeopleCounterState = field(default_factory=PeopleCounterState)
-    pending_trespass: bool = False
-    pending_people_counter: bool = False
     last_cross: TripwireCrossEvent | None = None
-    # Objects and frame captured on the last crossing that produced a pending trigger.
-    last_trigger_objects: list[DetectedObject] = field(default_factory=list)
-    last_trigger_shared_frame: Any = None
     pending_crossings: list[PendingCrossingCapture] = field(default_factory=list)
-    # Short rolling history of past YOLO scan frames for exact-moment snapshot pick.
-    _frame_buffer: deque[_FrameBufferEntry] = field(default_factory=deque)
-    # Tracks that just dropped out — used to infer a crossing we visually missed.
-    _ghost_tracks: list[_GhostTrack] = field(default_factory=list)
-    # Normalized tripwire length, for converting signed cross-products to a
-    # perpendicular distance (set in __post_init__).
-    _line_len: float = 1.0
-    # Recent accepted crossings (feet_x, feet_y, timestamp, direction) for
-    # spatial-temporal de-duplication across track-id churn.
-    _recent_crossings: list[tuple[float, float, float, str]] = field(
-        default_factory=list
-    )
+    _tracks: dict[int, _Track] = field(default_factory=dict)
+    _next_track_id: int = 1
+    _last_update_ts: float | None = None
+    _dt_ema: float | None = None
+    _detect_line: Line = ((0.0, 0.0), (1.0, 1.0))
 
     def __post_init__(self) -> None:
-        """Apply people-counter defaults and rebind the frame buffer."""
-        (ax, ay), (bx, by) = self.line
-        length = ((bx - ax) ** 2 + (by - ay) ** 2) ** 0.5
-        self._line_len = length if length > 0 else 1.0
-        if self.people_counter_enabled:
-            self.apply_people_counter_mode()
-        # Rebind the frame buffer with a bounded maxlen now that we know the size.
-        max_size = max(1, int(self.frame_buffer_size))
-        needs_rebind = (
-            not isinstance(self._frame_buffer, deque)
-            or self._frame_buffer.maxlen != max_size
+        """Normalize settings and resolve the detection line geometry."""
+        self.line_mode = normalize_line_mode(self.line_mode)
+        self.jitter_sensitivity = normalize_jitter_sensitivity(
+            self.jitter_sensitivity
         )
-        if needs_rebind:
-            self._frame_buffer = deque(maxlen=max_size)
+        self._detect_line = effective_line(self.line, self.line_mode)
 
-    def apply_people_counter_mode(self) -> None:
-        """Loosen tracker heuristics so no tripwire crossing is missed.
+    @property
+    def detection_line(self) -> Line:
+        """The line geometry crossings are measured against (and drawn)."""
+        return self._detect_line
 
-        Called when ``people_counter`` is enabled so even a sparse YOLO FPS
-        (1-2 scans/sec) still catches every IN / OUT crossing.
-        """
-        self.max_missed = max(self.max_missed, PEOPLE_COUNTER_TRACK_MAX_MISSED)
-        self.feet_match_distance = max(
-            self.feet_match_distance, PEOPLE_COUNTER_FEET_MATCH_DISTANCE
-        )
+    @property
+    def low_confidence(self) -> float:
+        """Lowest confidence that may still extend an existing track."""
+        return max(LOW_CONFIDENCE_FLOOR, self.min_confidence * LOW_CONFIDENCE_RATIO)
+
+    def track_count(self) -> int:
+        """Number of live tracks (tentative + confirmed)."""
+        return len(self._tracks)
 
     def _direction_allowed(self, direction: str) -> bool:
         mode = (self.direction or DEFAULT_TRIPWIRE_DIRECTION).lower()
-        if mode not in VALID_DIRECTIONS:
-            mode = DEFAULT_TRIPWIRE_DIRECTION
-        if mode == "both":
+        if mode not in VALID_DIRECTIONS or mode == "both":
             return True
         return direction == mode
 
-    @staticmethod
-    def _feet(bbox: tuple[float, float, float, float]) -> tuple[float, float]:
-        x1, _y1, x2, y2 = bbox
-        return ((x1 + x2) / 2.0, y2)
-
-    def _assign_track_ids(
-        self, detections: list[tuple[DetectedObject, tuple[float, float, float, float]]]
-    ) -> list[tuple[DetectedObject, tuple[float, float, float, float], int]]:
-        """Greedy IoU match, then feet-distance fallback (helps sparse YOLO FPS)."""
-        track_ids = list(self._tracks.keys())
-        unmatched_tracks = set(track_ids)
-        assigned: list[tuple[DetectedObject, tuple[float, float, float, float], int]] = (
-            []
+    def _band(self, bbox: BBox) -> float:
+        return max(
+            _JITTER_BAND_FLOOR,
+            jitter_band_fraction(self.jitter_sensitivity) * _height(bbox),
         )
-        used_det: set[int] = set()
 
-        pairs: list[tuple[float, int, int]] = []
-        for ti, tid in enumerate(track_ids):
-            tb = self._tracks[tid].bbox
-            for di, (_obj, bbox) in enumerate(detections):
-                iou = _bbox_iou(tb, bbox)
-                if iou >= self.iou_threshold:
-                    pairs.append((iou, ti, di))
-        pairs.sort(reverse=True)
+    def _lost_ttl(self) -> float:
+        typical_dt = self._dt_ema or 0.0
+        return max(TRACK_LOST_TTL_SEC, TRACK_LOST_TTL_UPDATES * typical_dt)
 
-        track_used: set[int] = set()
-        for _iou, ti, di in pairs:
-            if ti in track_used or di in used_det:
-                continue
-            tid = track_ids[ti]
-            track_used.add(ti)
-            used_det.add(di)
-            unmatched_tracks.discard(tid)
-            obj, bbox = detections[di]
-            assigned.append((obj, bbox, tid))
+    def _pair_cost(self, track: _Track, bbox: BBox, now: float) -> float:
+        h_det, h_trk = _height(bbox), _height(track.obs.bbox)
+        if max(h_det, h_trk) / min(h_det, h_trk) > MAX_HEIGHT_RATIO:
+            return _INFEASIBLE
+        dt = max(0.0, now - track.last_seen)
+        scale = max(h_det, h_trk)
+        gate = (MAX_SPEED_BODY_HEIGHTS_PER_SEC * dt + GATE_BASE_BODY_HEIGHTS) * scale
+        px, py = track.predict(now)
+        fx, fy = _feet(bbox)
+        dist = math.hypot(fx - px, fy - py)
+        if dist > gate:
+            return _INFEASIBLE
+        iou = _bbox_iou(track.predicted_bbox(now), bbox)
+        return 0.5 * (1.0 - iou) + 0.5 * (dist / gate)
 
-        # Distance fallback for remaining (IoU often fails at 1 FPS across a line).
-        dist_pairs: list[tuple[float, int, int]] = []
-        for ti, tid in enumerate(track_ids):
-            if ti in track_used:
-                continue
-            t_feet = self._feet(self._tracks[tid].bbox)
-            for di, (_obj, bbox) in enumerate(detections):
-                if di in used_det:
-                    continue
-                dx = t_feet[0] - self._feet(bbox)[0]
-                dy = t_feet[1] - self._feet(bbox)[1]
-                dist = (dx * dx + dy * dy) ** 0.5
-                if dist <= self.feet_match_distance:
-                    dist_pairs.append((dist, ti, di))
-        dist_pairs.sort()
-        for _dist, ti, di in dist_pairs:
-            if ti in track_used or di in used_det:
-                continue
-            tid = track_ids[ti]
-            track_used.add(ti)
-            used_det.add(di)
-            unmatched_tracks.discard(tid)
-            obj, bbox = detections[di]
-            assigned.append((obj, bbox, tid))
-
-        # Greedy nearest leftover pairing (covers multi-person sparse-FPS jumps).
-        leftover_tracks = [
-            ti for ti, _tid in enumerate(track_ids) if ti not in track_used
+    def _match(
+        self, track_ids: list[int], dets: list[tuple[DetectedObject, BBox]], now: float
+    ) -> tuple[list[tuple[int, int]], list[int], list[int]]:
+        cost = [
+            [self._pair_cost(self._tracks[tid], bbox, now) for _obj, bbox in dets]
+            for tid in track_ids
         ]
-        leftover_dets = [di for di in range(len(detections)) if di not in used_det]
-        if leftover_tracks and leftover_dets:
-            leftover_pairs: list[tuple[float, int, int]] = []
-            for ti in leftover_tracks:
-                t_feet = self._feet(self._tracks[track_ids[ti]].bbox)
-                for di in leftover_dets:
-                    d_feet = self._feet(detections[di][1])
-                    dx = t_feet[0] - d_feet[0]
-                    dy = t_feet[1] - d_feet[1]
-                    leftover_pairs.append(((dx * dx + dy * dy) ** 0.5, ti, di))
-            leftover_pairs.sort()
-            for _dist, ti, di in leftover_pairs:
-                if ti in track_used or di in used_det:
-                    continue
-                tid = track_ids[ti]
-                track_used.add(ti)
-                used_det.add(di)
-                unmatched_tracks.discard(tid)
-                obj, bbox = detections[di]
-                assigned.append((obj, bbox, tid))
+        matches = [(track_ids[r], k) for r, k in _assign(cost)]
+        matched_t = {tid for tid, _k in matches}
+        matched_d = {k for _tid, k in matches}
+        return (
+            matches,
+            [tid for tid in track_ids if tid not in matched_t],
+            [k for k in range(len(dets)) if k not in matched_d],
+        )
 
-        for di, (obj, bbox) in enumerate(detections):
-            if di in used_det:
-                continue
-            tid = self._next_track_id
-            self._next_track_id += 1
-            assigned.append((obj, bbox, tid))
+    def _update_track(self, track: _Track, obs: _Observation) -> None:
+        dt = max(1e-3, obs.ts - track.last_seen)
+        px, py = track.predict(obs.ts)
+        rx, ry = obs.feet[0] - px, obs.feet[1] - py
+        vx = track.vel[0] + (_FILTER_BETA / dt) * rx
+        vy = track.vel[1] + (_FILTER_BETA / dt) * ry
+        v_max = MAX_SPEED_BODY_HEIGHTS_PER_SEC * _height(obs.bbox)
+        speed = math.hypot(vx, vy)
+        if speed > v_max > 0:
+            vx, vy = vx * v_max / speed, vy * v_max / speed
+        track.pos = (px + _FILTER_ALPHA * rx, py + _FILTER_ALPHA * ry)
+        track.vel = (vx, vy)
+        track.prev_obs = track.obs
+        track.obs = obs
+        track.hits += 1
+        track.missed = 0
+        if track.hits >= TRACK_CONFIRM_HITS:
+            track.confirmed = True
 
-        for tid in unmatched_tracks:
-            st = self._tracks[tid]
-            st.missed += 1
-            if st.missed > self.max_missed:
-                # Promote to a ghost track so an inferred crossing can still
-                # be recovered if a brand-new track pops up on the far side.
-                if st.side is not None:
-                    self._ghost_tracks.append(
-                        _GhostTrack(
-                            track_id=tid,
-                            bbox=st.bbox,
-                            side=st.side,
-                            last_seen_ts=st.last_seen_ts or time.time(),
-                        )
-                    )
-                del self._tracks[tid]
-                self._last_cross_ts.pop(tid, None)
+    def _new_track(self, obj: DetectedObject, obs: _Observation) -> _Track:
+        track = _Track(
+            track_id=self._next_track_id,
+            label=str(getattr(obj, "label", self.label)),
+            obs=obs,
+            pos=obs.feet,
+        )
+        self._next_track_id += 1
+        self._tracks[track.track_id] = track
+        self._evaluate_crossing(track)
+        return track
 
-        return assigned
+    def _evaluate_crossing(self, track: _Track) -> tuple[str, float] | None:
+        """Advance the track's side state; return (direction, crossed_at) or None."""
+        line = self._detect_line
+        feet = track.obs.feet
+        dist = _signed_distance(line, feet)
+        band = self._band(track.obs.bbox)
+        side_now = 0 if abs(dist) <= band else (1 if dist > 0 else -1)
+        if side_now == 0:
+            return None
+        now = track.obs.ts
+        if track.side == 0 or track.anchor is None or side_now == track.side:
+            track.side, track.anchor, track.anchor_ts = side_now, feet, now
+            return None
 
-    def _register_crossing(
-        self, feet: tuple[float, float], now: float, direction: str
-    ) -> bool:
-        """Record an accepted crossing; return False if it duplicates a recent one.
+        anchor, anchor_ts = track.anchor, track.anchor_ts
+        track.side, track.anchor, track.anchor_ts = side_now, feet, now
+        if not track.confirmed:
+            return None
+        if not _segment_hits_line(anchor, feet, line, ENDPOINT_TOLERANCE):
+            return None
+        direction = "in" if side_now < 0 else "out"
+        d_from = _signed_distance(line, anchor)
+        frac = d_from / (d_from - dist) if d_from != dist else 1.0
+        return direction, anchor_ts + (now - anchor_ts) * max(0.0, min(1.0, frac))
 
-        Suppresses a second crossing whose feet land within
-        ``CROSS_DEDUP_RADIUS`` of an already-registered one inside
-        ``CROSS_DEDUP_WINDOW_SEC`` — regardless of ``track_id`` or direction —
-        so one physical pass yields one event even when the track id churns or
-        the inferred-crossing path double-fires.
-        """
-        fx, fy = feet
-        self._recent_crossings = [
-            rc
-            for rc in self._recent_crossings
-            if now - rc[2] <= CROSS_DEDUP_WINDOW_SEC
-        ]
-        for rc_x, rc_y, _rc_ts, _rc_dir in self._recent_crossings:
-            dx = fx - rc_x
-            dy = fy - rc_y
-            if (dx * dx + dy * dy) ** 0.5 <= CROSS_DEDUP_RADIUS:
-                return False
-        self._recent_crossings.append((fx, fy, now, direction))
-        return True
-
-    def _pick_exact_crossing(
-        self,
-        track_id: int,
-        bbox_now: tuple[float, float, float, float],
-        side_now: float,
-        shared_frame_now: Any,
-        objects_now: list[DetectedObject],
-        direction: str,
-    ) -> tuple[Any, list[DetectedObject], tuple[float, float, float, float]]:
-        """Pick the exact-moment frame + crossing bbox for this track.
-
-        Looks back at buffered YOLO scans plus the current frame. Prefers a
-        frame where the track's feet are already on the crossing's *destination*
-        side (``in`` -> negative side, ``out`` -> positive side) so the saved
-        snapshot visibly shows the person stepped onto that side rather than the
-        ambiguous on-the-line moment; among candidates on that side, the one
-        closest to the line wins. Falls back to the smallest ``|signed_side|``
-        overall, then to the current frame. Also returns the crosser's bbox from
-        the chosen frame so the snapshot can highlight only that person.
-        """
-        dest_sign = -1.0 if direction == "in" else (1.0 if direction == "out" else 0.0)
-
-        best_shared = shared_frame_now
-        best_objects = objects_now
-        best_bbox = bbox_now
-        best_abs = abs(side_now)
-        best_on_dest = dest_sign != 0.0 and side_now * dest_sign > 0
-
-        for entry in self._frame_buffer:
-            track_info = entry.tracks.get(track_id)
-            if track_info is None:
-                continue
-            bbox_prev, _cx, _cy, side_prev = track_info
-            abs_prev = abs(side_prev)
-            on_dest = dest_sign != 0.0 and side_prev * dest_sign > 0
-            if on_dest and not best_on_dest:
-                better = True
-            elif on_dest == best_on_dest and abs_prev < best_abs:
-                better = True
-            else:
-                better = False
-            if better:
-                best_shared = entry.shared_frame
-                best_objects = entry.objects
-                best_bbox = bbox_prev
-                best_abs = abs_prev
-                best_on_dest = on_dest
-        return best_shared, best_objects, best_bbox
-
-    def _infer_missed_crossings(
-        self,
-        now: float,
-        new_track_detections: list[
-            tuple[DetectedObject, tuple[float, float, float, float], int]
-        ],
-    ) -> list[tuple[int, str, DetectedObject, tuple[float, float, float, float]]]:
-        """Recover crossings YOLO completely missed on the tripwire line.
-
-        Pair recently-vanished ghost tracks on side A with brand-new tracks
-        on side B. ``new_track_detections`` is the subset of ``assigned``
-        detections whose ``track_id`` did NOT exist before this frame -
-        those are the only ones that can represent the far-side half of a
-        missed crossing. Returns (track_id, direction, obj, bbox) tuples.
-        """
-        if not self._ghost_tracks or not new_track_detections:
-            return []
-        (ax, ay), (bx, by) = self.line
-        inferred: list[
-            tuple[int, str, DetectedObject, tuple[float, float, float, float]]
-        ] = []
-        # Garbage-collect stale ghosts.
-        self._ghost_tracks = [
-            g
-            for g in self._ghost_tracks
-            if now - g.last_seen_ts <= INFERRED_CROSSING_WINDOW_SEC
-        ]
-        if not self._ghost_tracks:
-            return []
-
-        used_ghost: set[int] = set()
-        for obj, bbox, track_id in new_track_detections:
-            x1, _y1, x2, y2 = bbox
-            fx_new, fy_new = (x1 + x2) / 2.0, y2
-            side_new = _point_side(fx_new, fy_new, ax, ay, bx, by)
-            if side_new == 0:
-                continue
-            best_match: _GhostTrack | None = None
-            best_dist = INFERRED_CROSSING_FEET_DISTANCE
-            for ghost in self._ghost_tracks:
-                if id(ghost) in used_ghost:
-                    continue
-                if (ghost.side > 0) == (side_new > 0):
-                    continue  # same side: not a crossing
-                gx1, _gy1, gx2, gy2 = ghost.bbox
-                fx_old, fy_old = (gx1 + gx2) / 2.0, gy2
-                dx, dy = fx_new - fx_old, fy_new - fy_old
-                dist = (dx * dx + dy * dy) ** 0.5
-                if dist <= best_dist:
-                    best_dist = dist
-                    best_match = ghost
-            if best_match is None:
-                continue
-            used_ghost.add(id(best_match))
-            direction = "in" if best_match.side > 0 and side_new < 0 else "out"
-            if not self._direction_allowed(direction):
-                continue
-            last_ts = self._last_cross_ts.get(track_id, 0.0)
-            if now - last_ts < self.debounce_sec:
-                continue
-            inferred.append((track_id, direction, obj, bbox))
-
-        # Drop ghosts we consumed.
-        self._ghost_tracks = [
-            g for g in self._ghost_tracks if id(g) not in used_ghost
-        ]
-        return inferred
+    def _exact_observation(self, track: _Track) -> _Observation:
+        """The track's own observation (previous or current) nearest the line."""
+        cur = track.obs
+        prev = track.prev_obs
+        if prev is None or prev.shared_frame is None:
+            return cur
+        d_prev = abs(_signed_distance(self._detect_line, prev.feet))
+        d_cur = abs(_signed_distance(self._detect_line, cur.feet))
+        return prev if d_prev < d_cur else cur
 
     def update(
         self,
@@ -568,254 +559,165 @@ class TripwireTracker:
         *,
         shared_frame: Any = None,
     ) -> list[TripwireCrossEvent]:
-        """Update tracker from FOV objects; return new cross events this frame."""
-        (ax, ay), (bx, by) = self.line
-        now = time.time()
-        events: list[TripwireCrossEvent] = []
+        """Feed one frame's detections; return the crossings it completed."""
+        try:
+            now = float(getattr(shared_frame, "capture_time", None) or time.time())
+        except (TypeError, ValueError):
+            now = time.time()
+        if self._last_update_ts is not None and now > self._last_update_ts:
+            dt = now - self._last_update_ts
+            self._dt_ema = dt if self._dt_ema is None else 0.8 * self._dt_ema + 0.2 * dt
+        self._last_update_ts = now
 
-        detections: list[
-            tuple[DetectedObject, tuple[float, float, float, float]]
-        ] = []
+        high: list[tuple[DetectedObject, BBox]] = []
+        low: list[tuple[DetectedObject, BBox]] = []
         for obj in objects:
-            if obj.label != self.label:
+            if str(getattr(obj, "label", "")).lower() != self.label.lower():
                 continue
             try:
-                x1 = float(obj.rel_x1)
-                y1 = float(obj.rel_y1)
-                x2 = float(obj.rel_x2)
-                y2 = float(obj.rel_y2)
-            except Exception:  # noqa: BLE001
+                bbox = (
+                    float(obj.rel_x1),
+                    float(obj.rel_y1),
+                    float(obj.rel_x2),
+                    float(obj.rel_y2),
+                )
+                conf = float(getattr(obj, "confidence", 1.0))
+            except (TypeError, ValueError, AttributeError):
                 continue
-            detections.append((obj, (x1, y1, x2, y2)))
+            if bbox[2] <= bbox[0] or bbox[3] <= bbox[1]:
+                continue
+            if conf >= self.min_confidence:
+                high.append((obj, bbox))
+            elif conf >= self.low_confidence:
+                low.append((obj, bbox))
 
-        pre_existing_track_ids = set(self._tracks.keys())
-        assigned = self._assign_track_ids(detections)
-        seen: set[int] = set()
-        frame_cross_events: list[TripwireCrossEvent] = []
-        # Each crossing may pick a different "exact" frame from the ring buffer,
-        # so we queue a PendingCrossingCapture PER crossing rather than per frame.
-        per_cross_captures: list[PendingCrossingCapture] = []
-        triggered_this_frame = False
+        frame_objects = [obj for obj, _bbox in high]
 
-        # Record this-frame side for every assigned track (used later to update
-        # _TrackState) and compute crossings.
-        frame_track_info: dict[
-            int, tuple[tuple[float, float, float, float], float, float, float]
-        ] = {}
-
-        for obj, bbox, track_id in assigned:
-            x1, y1, x2, y2 = bbox
-            # Feet point: bottom-center of the box (more reliable for floor lines).
-            cx = (x1 + x2) / 2.0
-            cy = y2
-            side = _point_side(cx, cy, ax, ay, bx, by)
-            seen.add(track_id)
-            frame_track_info[track_id] = (bbox, cx, cy, side)
-
-            prev_state = self._tracks.get(track_id)
-            prev_side = prev_state.side if prev_state is not None else None
-            self._tracks[track_id] = _TrackState(
-                track_id=track_id,
+        def _obs(bbox: BBox) -> _Observation:
+            return _Observation(
+                ts=now,
                 bbox=bbox,
-                side=side,
-                missed=0,
-                last_seen_ts=now,
+                feet=_feet(bbox),
+                shared_frame=shared_frame,
+                frame_objects=frame_objects,
             )
 
-            if prev_side is None or side == 0 or prev_side == 0:
-                continue
-            if (prev_side > 0) == (side > 0):
-                continue
+        all_ids = list(self._tracks)
+        matches, rest_ids, new_high = self._match(all_ids, high, now)
+        updated: list[_Track] = []
+        for tid, k in matches:
+            self._update_track(self._tracks[tid], _obs(high[k][1]))
+            updated.append(self._tracks[tid])
 
-            # Perpendicular-margin gate: require the feet to sit clearly off the
-            # line on BOTH frames, so a stationary person whose bbox jitters a
-            # few pixels across the line never registers a phantom crossing.
-            if (
-                abs(prev_side) / self._line_len < CROSS_MARGIN
-                or abs(side) / self._line_len < CROSS_MARGIN
-            ):
-                continue
+        confirmed_rest = [tid for tid in rest_ids if self._tracks[tid].confirmed]
+        low_matches, _unused, _low_left = self._match(confirmed_rest, low, now)
+        for tid, k in low_matches:
+            self._update_track(self._tracks[tid], _obs(low[k][1]))
+            updated.append(self._tracks[tid])
+        matched_ids = {t.track_id for t in updated}
 
-            last_ts = self._last_cross_ts.get(track_id, 0.0)
-            if now - last_ts < self.debounce_sec:
+        ttl = self._lost_ttl()
+        for tid in rest_ids:
+            if tid in matched_ids:
                 continue
+            track = self._tracks[tid]
+            track.missed += 1
+            if not track.confirmed or now - track.last_seen > ttl:
+                del self._tracks[tid]
 
-            direction = "in" if prev_side > 0 and side < 0 else "out"
+        for k in new_high:
+            self._new_track(high[k][0], _obs(high[k][1]))
+
+        crossings: list[tuple[_Track, str, float]] = []
+        for track in updated:
+            result = self._evaluate_crossing(track)
+            if result is None:
+                continue
+            direction, crossed_at = result
             if not self._direction_allowed(direction):
                 continue
+            crossings.append((track, direction, crossed_at))
 
-            # Collapse the same physical pass (track-id churn / inferred double).
-            if not self._register_crossing((cx, cy), now, direction):
-                continue
+        return self._emit(crossings)
 
-            cross = TripwireCrossEvent(
+    def _emit(
+        self, crossings: list[tuple[_Track, str, float]]
+    ) -> list[TripwireCrossEvent]:
+        events: list[TripwireCrossEvent] = []
+        captures: list[PendingCrossingCapture] = []
+        for track, direction, crossed_at in crossings:
+            event = TripwireCrossEvent(
                 direction=direction,
-                label=obj.label,
-                timestamp=now,
-                track_id=track_id,
+                label=track.label,
+                timestamp=crossed_at,
+                track_id=track.track_id,
             )
-            events.append(cross)
-            frame_cross_events.append(cross)
-            self._last_cross_ts[track_id] = now
-            self.last_cross = cross
-
-            # Record people-counter + trespass state per crossing.
-            (
-                capture_kinds,
-                recording_kinds,
-                trig_rec,
-            ) = self._apply_crossing_side_effects(direction)
-            if trig_rec:
-                triggered_this_frame = True
-
-            # Exact-crossing frame: prefer the buffered/current frame where the
-            # crosser is on the destination side and nearest the line.
-            exact_shared, exact_objects, exact_bbox = self._pick_exact_crossing(
-                track_id=track_id,
-                bbox_now=bbox,
-                side_now=side,
-                shared_frame_now=shared_frame,
-                objects_now=list(objects),
-                direction=direction,
-            )
-            per_cross_captures.append(
+            events.append(event)
+            self.last_cross = event
+            kinds, recording_kinds = self._apply_counters(direction)
+            exact = self._exact_observation(track)
+            captures.append(
                 PendingCrossingCapture(
-                    kinds=capture_kinds,
-                    events=[cross],
-                    objects=exact_objects,
-                    shared_frame=exact_shared,
-                    timestamp=now,
-                    trigger_recording=trig_rec,
+                    kinds=kinds,
+                    events=[event],
+                    objects=list(exact.frame_objects),
+                    shared_frame=exact.shared_frame,
+                    timestamp=crossed_at,
+                    trigger_recording=bool(recording_kinds),
                     recording_kinds=recording_kinds,
                     direction=direction,
                     line=self.line,
-                    crosser_bbox=exact_bbox,
+                    crosser_bbox=exact.bbox,
+                    line_mode=self.line_mode,
                 )
             )
 
-        # Inferred (missed-by-YOLO) crossings: ghost track on side A + brand-new
-        # track on side B within ~1.75s, with feet points reasonably close.
-        new_track_detections = [
-            (obj, bbox, track_id)
-            for obj, bbox, track_id in assigned
-            if track_id not in pre_existing_track_ids
-        ]
-        for track_id, direction, obj, cross_bbox in self._infer_missed_crossings(
-            now, new_track_detections
-        ):
-            ix1, _iy1, ix2, iy2 = cross_bbox
-            # Collapse against any crossing already registered at this spot.
-            if not self._register_crossing(
-                ((ix1 + ix2) / 2.0, iy2), now, direction
-            ):
-                continue
-            cross = TripwireCrossEvent(
-                direction=direction,
-                label=obj.label,
-                timestamp=now,
-                track_id=track_id,
-            )
-            events.append(cross)
-            frame_cross_events.append(cross)
-            self._last_cross_ts[track_id] = now
-            self.last_cross = cross
-            (
-                capture_kinds,
-                recording_kinds,
-                trig_rec,
-            ) = self._apply_crossing_side_effects(direction)
-            if trig_rec:
-                triggered_this_frame = True
-            per_cross_captures.append(
-                PendingCrossingCapture(
-                    kinds=capture_kinds,
-                    events=[cross],
-                    objects=list(objects),
-                    shared_frame=shared_frame,
-                    timestamp=now,
-                    trigger_recording=trig_rec,
-                    recording_kinds=recording_kinds,
-                    direction=direction,
-                    line=self.line,
-                    crosser_bbox=cross_bbox,
+        for capture in captures:
+            capture.co_crossers = [
+                (other.crosser_bbox, other.direction or "")
+                for other in captures
+                if other is not capture
+                and other.shared_frame is capture.shared_frame
+                and other.crosser_bbox is not None
+            ]
+
+        if captures:
+            self.pending_crossings.extend(captures)
+            overflow = len(self.pending_crossings) - MAX_PENDING_CROSSINGS
+            if overflow > 0:
+                LOGGER.warning(
+                    "Tripwire crossing queue overflow; dropping %d oldest", overflow
                 )
-            )
-
-        if triggered_this_frame and frame_cross_events:
-            self.last_trigger_objects = list(objects)
-            self.last_trigger_shared_frame = shared_frame
-
-        if per_cross_captures:
-            self.pending_crossings.extend(per_cross_captures)
-            if len(self.pending_crossings) > MAX_PENDING_CROSSINGS:
-                self.pending_crossings = self.pending_crossings[-MAX_PENDING_CROSSINGS:]
-
-        # Append this frame to the ring buffer AFTER processing so the buffer
-        # only holds past frames at crossing-decision time.
-        if shared_frame is not None:
-            self._frame_buffer.append(
-                _FrameBufferEntry(
-                    timestamp=now,
-                    shared_frame=shared_frame,
-                    objects=list(objects),
-                    tracks=frame_track_info,
-                )
-            )
-
+                del self.pending_crossings[:overflow]
         return events
 
-    def _apply_crossing_side_effects(
-        self, direction: str
-    ) -> tuple[list[str], list[str], bool]:
-        """Update counters + pending flags for one crossing; return UI payload.
-
-        Returns (capture_kinds, recording_kinds, trigger_recording).
-        """
-        capture_kinds: list[str] = []
+    def _apply_counters(self, direction: str) -> tuple[list[str], list[str]]:
+        """Count one crossing; return (snapshot kinds, recording kinds)."""
+        kinds: list[str] = []
         recording_kinds: list[str] = []
-        trig_rec = False
+        if self.trespass_enabled:
+            kinds.append("trespass")
+            if self.trespass_trigger_recording:
+                recording_kinds.append("trespass")
         if self.people_counter_enabled:
             if direction == "in":
                 self.people.in_count += 1
             else:
                 self.people.out_count += 1
-            capture_kinds.append("people_counter")
+            kinds.append("people_counter")
             if self.people_counter_trigger_recording:
-                self.pending_people_counter = True
-                trig_rec = True
                 recording_kinds.append("people_counter")
-        if self.trespass_enabled:
-            if "trespass" not in capture_kinds:
-                capture_kinds.insert(0, "trespass")
-            if self.trespass_trigger_recording:
-                self.pending_trespass = True
-                trig_rec = True
-                # Trespass precedes people_counter as primary trigger type.
-                recording_kinds.insert(0, "trespass")
-        return capture_kinds, recording_kinds, trig_rec
+        return kinds, recording_kinds
 
     def consume_pending_crossings(self) -> list[PendingCrossingCapture]:
-        """Return and clear all queued crossing captures (and trigger flags)."""
-        crossings = list(self.pending_crossings)
-        self.pending_crossings.clear()
-        self.pending_trespass = False
-        self.pending_people_counter = False
+        """Return and clear queued crossing captures (detector thread only)."""
+        crossings = self.pending_crossings
+        self.pending_crossings = []
         return crossings
-
-    def consume_pending_triggers(self) -> list[str]:
-        """Return and clear pending recording trigger kinds."""
-        kinds: list[str] = []
-        if self.pending_trespass:
-            kinds.append("trespass")
-            self.pending_trespass = False
-        if self.pending_people_counter:
-            kinds.append("people_counter")
-            self.pending_people_counter = False
-        return kinds
 
 
 def build_tripwire_tracker(camera_cfg: dict[str, Any]) -> TripwireTracker | None:
-    """Build a TripwireTracker from YOLO camera config tripwire block.
+    """Build a TripwireTracker from a YOLO camera config ``tripwire`` block.
 
     Expected shape written by recording_config::
 
@@ -823,12 +725,10 @@ def build_tripwire_tracker(camera_cfg: dict[str, Any]) -> TripwireTracker | None
           line: [{x: 0.2, y: 0.5}, {x: 0.8, y: 0.5}]
           label: person
           direction: both
-          trespass:
-            enabled: true
-            trigger_event_recording: true
-          people_counter:
-            enabled: true
-            trigger_event_recording: true
+          line_mode: segment        # or "extended"
+          jitter_sensitivity: 50    # 1-100
+          trespass: {enabled: true, trigger_event_recording: true}
+          people_counter: {enabled: true, trigger_event_recording: true}
     """
     trip = camera_cfg.get(CONFIG_TRIPWIRE)
     if not isinstance(trip, dict):
@@ -874,6 +774,13 @@ def build_tripwire_tracker(camera_cfg: dict[str, Any]) -> TripwireTracker | None
         label=label,
         direction=direction,
         min_confidence=min_confidence,
+        line_mode=normalize_line_mode(trip.get(CONFIG_TRIPWIRE_LINE_MODE)),
+        jitter_sensitivity=normalize_jitter_sensitivity(
+            trip.get(
+                CONFIG_TRIPWIRE_JITTER_SENSITIVITY,
+                DEFAULT_TRIPWIRE_JITTER_SENSITIVITY,
+            )
+        ),
         trespass_enabled=trespass_enabled,
         people_counter_enabled=people_enabled,
         trespass_trigger_recording=bool(

@@ -146,4 +146,123 @@ describe("AnalyticsConfigCard", () => {
       screen.getByTestId("tripwire-direction-label-out"),
     ).toHaveTextContent("OUT");
   });
+
+  describe("tripwire tuning", () => {
+    const withLine = (
+      extra: Partial<AnalyticsConfig["trespass"]> = {},
+    ): AnalyticsConfig => ({
+      ...DEFAULT_ANALYTICS_CONFIG,
+      trespass: {
+        ...DEFAULT_ANALYTICS_CONFIG.trespass,
+        enabled: true,
+        line: [
+          { x: 0.2, y: 0.5 },
+          { x: 0.8, y: 0.5 },
+        ],
+        ...extra,
+      },
+    });
+
+    it("is hidden until trespassing or people counting is on", () => {
+      render(
+        <AnalyticsConfigCard
+          analytics={DEFAULT_ANALYTICS_CONFIG}
+          cameraIdentifier="cam1"
+          onChange={vi.fn()}
+        />,
+      );
+      expect(screen.queryByTestId("tripwire-tuning")).toBeNull();
+    });
+
+    it("defaults to the drawn line only with no extension drawn", () => {
+      render(
+        <AnalyticsConfigCard
+          analytics={withLine()}
+          cameraIdentifier="cam1"
+          onChange={vi.fn()}
+        />,
+      );
+      expect(screen.getByTestId("tripwire-tuning")).toBeInTheDocument();
+      expect(screen.getByTestId("tripwire-line-mode-segment")).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+      expect(screen.queryAllByTestId("tripwire-extension")).toHaveLength(0);
+      expect(screen.getByText(/Jitter sensitivity: 50/)).toBeInTheDocument();
+    });
+
+    it("switches to extended mode and draws the animated extension", () => {
+      let analytics = withLine();
+      const onChange = vi.fn((next: AnalyticsConfig) => {
+        analytics = next;
+      });
+      const { rerender } = render(
+        <AnalyticsConfigCard
+          analytics={analytics}
+          cameraIdentifier="cam1"
+          onChange={onChange}
+        />,
+      );
+      fireEvent.click(screen.getByTestId("tripwire-line-mode-extended"));
+      expect(analytics.trespass.line_mode).toBe("extended");
+      expect(analytics.trespass.line).toHaveLength(2);
+
+      rerender(
+        <AnalyticsConfigCard
+          analytics={analytics}
+          cameraIdentifier="cam1"
+          onChange={onChange}
+        />,
+      );
+      const ext = screen.getAllByTestId("tripwire-extension");
+      expect(ext).toHaveLength(2);
+      expect(ext[0].querySelector("animate")).not.toBeNull();
+    });
+
+    it("updates jitter sensitivity from the slider", () => {
+      let analytics = withLine();
+      const onChange = vi.fn((next: AnalyticsConfig) => {
+        analytics = next;
+      });
+      render(
+        <AnalyticsConfigCard
+          analytics={analytics}
+          cameraIdentifier="cam1"
+          onChange={onChange}
+        />,
+      );
+      fireEvent.change(screen.getByRole("slider"), { target: { value: 80 } });
+      expect(analytics.trespass.jitter_sensitivity).toBe(80);
+    });
+
+    it("shows the fps hint only for slow detection", () => {
+      const { rerender } = render(
+        <AnalyticsConfigCard
+          analytics={withLine()}
+          cameraIdentifier="cam1"
+          onChange={vi.fn()}
+          detectionFps={1}
+        />,
+      );
+      expect(screen.getByTestId("tripwire-fps-hint")).toBeInTheDocument();
+      rerender(
+        <AnalyticsConfigCard
+          analytics={withLine()}
+          cameraIdentifier="cam1"
+          onChange={vi.fn()}
+          detectionFps={5}
+        />,
+      );
+      expect(screen.queryByTestId("tripwire-fps-hint")).toBeNull();
+      rerender(
+        <AnalyticsConfigCard
+          analytics={withLine()}
+          cameraIdentifier="cam1"
+          onChange={vi.fn()}
+          detectionFps={null}
+        />,
+      );
+      expect(screen.queryByTestId("tripwire-fps-hint")).toBeNull();
+    });
+  });
 });

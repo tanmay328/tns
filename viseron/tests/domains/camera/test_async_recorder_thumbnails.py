@@ -108,7 +108,7 @@ def test_start_commits_without_cv2_imwrite_in_session_and_downscales(
     get_db_session: Callable[[], Session],
     tmp_path,
 ) -> None:
-    """AbstractRecorder.start() avoids cv2 I/O in DB session and writes <=640px q=82."""
+    """AbstractRecorder.start() avoids cv2 I/O in DB session and writes HD (1080p-capped) q=82."""
     cam = _make_camera(str(tmp_path))
     full_frame = np.full((1080, 1920, 3), 128, dtype=np.uint8)
     cam.shared_frames = MagicMock()
@@ -149,7 +149,7 @@ def test_start_commits_without_cv2_imwrite_in_session_and_downscales(
         assert params == [int(cv2.IMWRITE_JPEG_QUALITY), THUMBNAIL_JPEG_QUALITY]
 
     assert recording.thumbnail is not None
-    assert recording.thumbnail.shape == (360, THUMBNAIL_MAX_WIDTH, 3)
+    assert recording.thumbnail.shape == (1080, 1920, 3)
 
     expected_thumb_path = os.path.join(cam.thumbnails_folder, f"{recording.id}.jpg")
     latest_thumb_path = os.path.join(cam.thumbnails_folder, "latest_thumbnail.jpg")
@@ -157,7 +157,7 @@ def test_start_commits_without_cv2_imwrite_in_session_and_downscales(
     assert os.path.exists(latest_thumb_path)
     saved = cv2.imread(expected_thumb_path)
     assert saved is not None
-    assert saved.shape == (360, THUMBNAIL_MAX_WIDTH, 3)
+    assert saved.shape == (1080, 1920, 3)
 
     with get_db_session() as session:
         row = session.execute(
@@ -171,7 +171,7 @@ def test_start_keeps_small_frame_dimensions(
     get_db_session: Callable[[], Session],
     tmp_path,
 ) -> None:
-    """Frames already <=640px wide are not upscaled."""
+    """Frames already <=THUMBNAIL_MAX_WIDTH are not upscaled."""
     cam = _make_camera(str(tmp_path))
     small_frame = np.full((270, 480, 3), 64, dtype=np.uint8)
     cam.shared_frames = MagicMock()
@@ -232,7 +232,7 @@ def test_start_shared_frame_none_uses_cached_snapshot_off_thread(
     assert os.path.exists(latest_path)
     saved = real_imread(thumb_path)
     assert saved is not None
-    assert saved.shape == (360, THUMBNAIL_MAX_WIDTH, 3)
+    assert saved.shape == (720, 1280, 3)
 
 
 def test_start_shared_frame_none_cold_cache_skips_write_cleanly(
@@ -402,7 +402,7 @@ def test_start_prefers_shared_frame_over_grab_mainstream_still(
     cam.shared_frames = MagicMock()
     cam.shared_frames.get_decoded_frame_rgb.return_value = shared_img
     cam.grab_mainstream_still = MagicMock(return_value=hd_img)
-    cam._analytics_snapshot_kinds = ["trespass"]
+    cam._analytics_snapshot_kinds = ["license_plate"]
 
     written_snapshots: list[tuple[SnapshotDomain, str | None, np.ndarray]] = []
 
@@ -419,7 +419,9 @@ def test_start_prefers_shared_frame_over_grab_mainstream_still(
     detected = [DetectedObject("person", 0.91, 0.1, 0.1, 0.5, 0.8, (640, 360))]
 
     with patch("tns.domains.camera.recorder.draw_objects") as draw_mock:
-        recording = recorder.start(MagicMock(), detected, TriggerTypes.TRESPASS)
+        recording = recorder.start(
+            MagicMock(), detected, TriggerTypes.LICENSE_PLATE
+        )
         drain_thumbnail_futures(timeout=5.0)
 
     cam.grab_mainstream_still.assert_not_called()
@@ -430,7 +432,7 @@ def test_start_prefers_shared_frame_over_grab_mainstream_still(
 
     assert len(written_snapshots) == 1
     domain, filename, snap_frame = written_snapshots[0]
-    assert domain == SnapshotDomain.TRESPASS
+    assert domain == SnapshotDomain.LICENSE_PLATE
     assert filename is not None and filename.startswith(f"{recording.id}_")
     assert snap_frame.shape == (360, 640, 3)
     assert int(snap_frame.mean()) == 30
@@ -446,7 +448,7 @@ def test_start_shared_frame_none_uses_grab_mainstream_still_with_empty_objects(
     cam = _make_camera(str(tmp_path))
     hd_img = np.full((720, 1280, 3), 180, dtype=np.uint8)
     cam.grab_mainstream_still = MagicMock(return_value=hd_img)
-    cam._analytics_snapshot_kinds = ["trespass"]
+    cam._analytics_snapshot_kinds = ["license_plate"]
     written_snapshots: list[tuple[SnapshotDomain, np.ndarray]] = []
     def _write_hd_snapshot(frame, domain, **_kwargs):
         written_snapshots.append((domain, frame.copy()))
@@ -461,15 +463,17 @@ def test_start_shared_frame_none_uses_grab_mainstream_still_with_empty_objects(
     stale_objects = [DetectedObject("person", 0.9, 0.2, 0.2, 0.6, 0.8, (640, 360))]
 
     with patch("tns.domains.camera.recorder.draw_objects") as draw_mock:
-        recording = recorder.start(None, stale_objects, TriggerTypes.TRESPASS)
+        recording = recorder.start(
+            None, stale_objects, TriggerTypes.LICENSE_PLATE
+        )
         drain_thumbnail_futures(timeout=5.0)
 
     cam.grab_mainstream_still.assert_called_once()
     draw_mock.assert_not_called()
     assert recording.thumbnail is not None
-    assert recording.thumbnail.shape == (360, THUMBNAIL_MAX_WIDTH, 3)
+    assert recording.thumbnail.shape == (720, 1280, 3)
     assert len(written_snapshots) == 1
-    assert written_snapshots[0][0] == SnapshotDomain.TRESPASS
+    assert written_snapshots[0][0] == SnapshotDomain.LICENSE_PLATE
     assert written_snapshots[0][1].shape == (720, 1280, 3)
 
 
@@ -627,9 +631,10 @@ def test_promote_active_recording_analytics_updates_trigger_thumbnail_and_snapsh
     frame_obj = object()
     trigger_obj = DetectedObject("person", 0.91, 0.2, 0.2, 0.5, 0.8, (640, 360))
 
-    with patch.object(
-        recorder, "_maybe_write_analytics_snapshots"
-    ) as snap_mock:
+    with (
+        patch.object(recorder, "_maybe_write_analytics_snapshots") as snap_mock,
+        patch("tns.domains.camera.recorder.link_tripwire_events") as link_mock,
+    ):
         promoted = recorder.promote_active_recording_analytics(
             trigger_type=TriggerTypes.TRESPASS,
             shared_frame=frame_obj,
@@ -640,6 +645,8 @@ def test_promote_active_recording_analytics_updates_trigger_thumbnail_and_snapsh
 
     assert promoted is True
     assert recording.trigger_type == TriggerTypes.TRESPASS
+    link_mock.assert_called_once()
+    assert link_mock.call_args.args[2] == 42
     mock_session.execute.assert_called_once()
     mock_session.commit.assert_called_once()
     snap_mock.assert_called_once_with(
@@ -649,8 +656,6 @@ def test_promote_active_recording_analytics_updates_trigger_thumbnail_and_snapsh
         hd_frame=ANY,
         objects_in_fov=[trigger_obj],
         trigger_direction=None,
-        tripwire_line=None,
-        crosser_bbox=None,
     )
     thumb_path = os.path.join(cam.thumbnails_folder, "42.jpg")
     latest_path = os.path.join(cam.thumbnails_folder, "latest_thumbnail.jpg")
@@ -692,9 +697,10 @@ def test_promote_active_recording_analytics_preserves_manual_recording(
     frame_obj = object()
     trigger_obj = DetectedObject("person", 0.88, 0.2, 0.2, 0.5, 0.8, (640, 360))
 
-    with patch.object(
-        recorder, "_maybe_write_analytics_snapshots"
-    ) as snap_mock:
+    with (
+        patch.object(recorder, "_maybe_write_analytics_snapshots") as snap_mock,
+        patch("tns.domains.camera.recorder.link_tripwire_events") as link_mock,
+    ):
         promoted = recorder.promote_active_recording_analytics(
             trigger_type=TriggerTypes.TRESPASS,
             shared_frame=frame_obj,
@@ -706,6 +712,7 @@ def test_promote_active_recording_analytics_preserves_manual_recording(
     assert promoted is True
     assert recording.trigger_type == TriggerTypes.MANUAL
     recorder._storage.get_session.assert_not_called()
+    link_mock.assert_called_once()
     snap_mock.assert_called_once()
 
 
@@ -823,13 +830,16 @@ def test_active_analytics_clip_preserves_initial_thumbnail_across_crossings(
     cross_obj_2 = DetectedObject("person", 0.87, 0.5, 0.2, 0.7, 0.8, (640, 360))
     bystander = DetectedObject("person", 0.81, 0.8, 0.3, 0.9, 0.7, (640, 360))
 
-    with patch.object(cam, "write_snapshot", side_effect=_write_snap):
+    with (
+        patch.object(cam, "write_snapshot", side_effect=_write_snap),
+        patch("tns.domains.camera.recorder.link_tripwire_events") as link_mock,
+    ):
         assert (
             recorder.promote_active_recording_analytics(
-                trigger_type=TriggerTypes.TRESPASS,
+                trigger_type=TriggerTypes.LICENSE_PLATE,
                 shared_frame=cross_frame_1,
                 objects_in_fov=[cross_obj_1, bystander],
-                snapshot_kinds=["trespass", "people_counter"],
+                snapshot_kinds=["license_plate", "trespass", "people_counter"],
                 capture_time=datetime.datetime(
                     2026, 12, 17, 11, 0, 4, 123000, tzinfo=datetime.timezone.utc
                 ),
@@ -838,10 +848,10 @@ def test_active_analytics_clip_preserves_initial_thumbnail_across_crossings(
         )
         assert (
             recorder.promote_active_recording_analytics(
-                trigger_type=TriggerTypes.TRESPASS,
+                trigger_type=TriggerTypes.LICENSE_PLATE,
                 shared_frame=cross_frame_2,
                 objects_in_fov=[cross_obj_2, bystander],
-                snapshot_kinds=["trespass", "people_counter"],
+                snapshot_kinds=["license_plate", "trespass", "people_counter"],
                 capture_time=datetime.datetime(
                     2026, 12, 17, 11, 0, 4, 456000, tzinfo=datetime.timezone.utc
                 ),
@@ -854,20 +864,14 @@ def test_active_analytics_clip_preserves_initial_thumbnail_across_crossings(
     with open(thumb_path, "rb") as f:
         assert f.read() == b"initial-clip-thumbnail"
     assert recording.objects == [initial_obj]
+    assert recording.trigger_type == TriggerTypes.TRESPASS
     recorder._storage.get_session.assert_not_called()
+    assert link_mock.call_count == 2
 
-    trespass_files = sorted(
-        f
-        for dom, f in written_snaps
-        if dom == "trespass"
-    )
-    people_files = sorted(
-        f
-        for dom, f in written_snaps
-        if dom == "people_counter"
-    )
-    assert len(trespass_files) == 2
-    assert len(people_files) == 2
-    assert trespass_files[0] != trespass_files[1]
-    assert trespass_files[0].startswith("45_11-00-04_123_")
-    assert trespass_files[1].startswith("45_11-00-04_456_")
+    plate_files = sorted(f for dom, f in written_snaps if dom == "license_plate")
+    # Tripwire kinds are saved at the crossing by tripwire_capture, not here.
+    assert {dom for dom, _f in written_snaps} == {"license_plate"}
+    assert len(plate_files) == 2
+    assert plate_files[0] != plate_files[1]
+    assert plate_files[0].startswith("45_11-00-04_123_")
+    assert plate_files[1].startswith("45_11-00-04_456_")

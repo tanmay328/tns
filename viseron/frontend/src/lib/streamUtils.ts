@@ -155,27 +155,32 @@ export function computeGridConnectDelayMs(
 }
 
 /**
- * Choose go2rtc transport mode:
- * - Multi-camera grids (>4 tiles, non-fullscreen): `"mse,hls"` avoids the
- *   parallel MSE+WebRTC double-consumer race and ICE overhead. Plain `mjpeg`
- *   is omitted — go2rtc cannot match H264/H265 producers to JPEG without an
- *   ffmpeg `#video=mjpeg` transcoder (tiles show "codecs not matched").
- * - 1-4 views or fullscreen: `"webrtc,mse,hls"` for ultra-low latency.
- *
- * Chrome HW decoder headroom for 16-grid comes from keeping FFmpeg analysis on
- * software decode (≤2 fps), not from MJPEG overflow tiles.
+ * Choose go2rtc transport mode. Every grid size is WebRTC-first: the player
+ * negotiates WebRTC alone (real-time, no buffer to manage, media bypasses the
+ * backend relay) and falls back to MSE on the same socket when WebRTC is
+ * blocked or the codec is unsupported (see WEBRTC_FIRST_TIMEOUT_MS), so there
+ * is no parallel MSE+WebRTC double consumer. Plain `mjpeg` is omitted — go2rtc
+ * cannot match H264/H265 producers to JPEG without an ffmpeg transcoder.
  */
-export function resolveLiveStreamMode({
-  totalTiles,
-  isFullscreen = false,
-}: {
+export function resolveLiveStreamMode(_opts: {
   totalTiles: number;
   isFullscreen?: boolean;
   /** Kept for call-site compatibility; unused (MJPEG overflow removed). */
   slotIndex?: number;
 }): string {
-  if (totalTiles > 4 && !isFullscreen) {
-    return "mse,hls";
-  }
   return "webrtc,mse,hls";
+}
+
+/**
+ * Grid tiles are muted, so they request video only: no audio track to
+ * negotiate or decode per tile. A single view or fullscreen keeps audio.
+ */
+export function resolveLiveStreamMedia({
+  totalTiles,
+  isFullscreen = false,
+}: {
+  totalTiles: number;
+  isFullscreen?: boolean;
+}): string {
+  return totalTiles > 4 && !isFullscreen ? "video" : "video,audio";
 }
