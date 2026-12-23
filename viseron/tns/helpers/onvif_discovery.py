@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import json
 import logging
 import os
 import re
@@ -187,6 +188,9 @@ _HTTP_DATETIME_MARKER = "getsystemdateandtime"
 _LINUX_ARP_PATH = "/proc/net/arp"
 _LINUX_ARP_INCOMPLETE_FLAGS = "0x0"
 _LINUX_ARP_MIN_COLS = 4
+# Bounds the auto sweep: each extra /24 costs a few seconds of TCP probing.
+_MAX_REMEMBERED_SUBNETS = 16
+_MAX_RESPONDER_SUBNETS = 16
 _GET_SYSTEM_DATETIME_SOAP = (
     b'<?xml version="1.0" encoding="utf-8"?>'
     b'<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope">'
@@ -746,13 +750,18 @@ def _ip_to_slash24(ip_str: str) -> str | None:
 def _collect_auto_subnet_cidrs(
     interfaces: list[str],
     hint_hosts: list[str] | None,
+    known_subnets: list[str] | None = None,
 ) -> list[str]:
-    """Collect local NIC, configured-camera, and ARP neighbor /24 CIDRs."""
+    """Collect local NIC, configured-camera, remembered, and ARP neighbor /24s."""
     cidrs: list[str] = []
     seen: set[str] = set()
     candidate_ips: list[str] = list(interfaces)
     if hint_hosts:
         candidate_ips.extend(hint_hosts)
+    if known_subnets:
+        candidate_ips.extend(
+            cidr.split("/", 1)[0] for cidr in known_subnets if cidr
+        )
     candidate_ips.extend(_read_arp_neighbor_ips())
 
     for candidate in candidate_ips:
@@ -763,6 +772,79 @@ def _collect_auto_subnet_cidrs(
             seen.add(cidr)
             cidrs.append(cidr)
     return cidrs
+
+
+def _responder_subnet_cidrs(
+    raw_responses: list[tuple[str, str]],
+    already_scanned: set[str],
+) -> list[str]:
+    """Return new private /24s of any multicast responder (camera, PC, printer).
+
+    Behind NAT (VMs, WSL) or on a secondary NIC the local interface subnet is
+    not the camera LAN; whatever answered the multicast probe reveals which
+    LAN is actually reachable, so its /24 gets the unicast + HTTP sweep too.
+    """
+    cidrs: list[str] = []
+    for _xml, responder_ip in raw_responses:
+        try:
+            if not ipaddress.IPv4Address(responder_ip).is_private:
+                continue
+        except ValueError:
+            continue
+        cidr = _ip_to_slash24(responder_ip)
+        if cidr and cidr not in already_scanned and cidr not in cidrs:
+            cidrs.append(cidr)
+        if len(cidrs) >= _MAX_RESPONDER_SUBNETS:
+            break
+    return cidrs
+
+
+def load_remembered_discovery_subnets(state_path: str) -> list[str]:
+    """Read /24 subnets where ONVIF devices were previously discovered."""
+    try:
+        with open(state_path, encoding="utf-8") as state_file:
+            data = json.load(state_file)
+    except (OSError, ValueError):
+        return []
+    raw = data.get("subnets") if isinstance(data, dict) else None
+    if not isinstance(raw, list):
+        return []
+    subnets: list[str] = []
+    for item in raw:
+        cidr = _ip_to_slash24(str(item or "").split("/", 1)[0])
+        if cidr and cidr not in subnets:
+            subnets.append(cidr)
+    return subnets[:_MAX_REMEMBERED_SUBNETS]
+
+
+def remember_discovery_subnets(state_path: str, device_hosts: list[str]) -> None:
+    """Persist the /24s of discovered devices, newest first, bounded in size."""
+    found: list[str] = []
+    for host in device_hosts:
+        cidr = _ip_to_slash24(str(host or ""))
+        if cidr and cidr not in found:
+            found.append(cidr)
+    if not found:
+        return
+    previous = load_remembered_discovery_subnets(state_path)
+    merged = found + [cidr for cidr in previous if cidr not in found]
+    merged = merged[:_MAX_REMEMBERED_SUBNETS]
+    if merged == previous:
+        return
+    state_dir = os.path.dirname(state_path) or "."
+    try:
+        os.makedirs(state_dir, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(dir=state_dir, prefix=".onvif_subnets_")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as tmp_file:
+                json.dump({"subnets": merged}, tmp_file)
+            os.replace(tmp_path, state_path)
+        except BaseException:
+            with suppress(OSError):
+                os.remove(tmp_path)
+            raise
+    except OSError as err:
+        LOGGER.debug("Could not persist ONVIF discovery subnets: %s", err)
 
 
 def collect_configured_camera_hosts(config_path: str) -> list[str]:
@@ -1102,6 +1184,7 @@ def _discover_ws_devices(
     search: str | None,
     subnets: list[str] | tuple[str, ...] | str | None = None,
     hint_hosts: list[str] | None = None,
+    known_subnets: list[str] | None = None,
     scanned_subnets_out: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Run multi-probe multicast WS-Discovery + cross-subnet unicast/HTTP discovery."""
@@ -1109,13 +1192,14 @@ def _discover_ws_devices(
     parser_helper = ONVIFDiscovery(timeout=discovery_timeout, interface=interface)
     interfaces = _get_discovery_interfaces(interface)
 
+    auto_mode = not subnets
     if subnets:
         scanned_labels, target_ips = parse_discovery_subnets(subnets)
     else:
-        auto_cidrs = _collect_auto_subnet_cidrs(interfaces, hint_hosts)
+        auto_cidrs = _collect_auto_subnet_cidrs(
+            interfaces, hint_hosts, known_subnets
+        )
         scanned_labels, target_ips = parse_discovery_subnets(auto_cidrs)
-    if scanned_subnets_out is not None:
-        scanned_subnets_out.extend(scanned_labels)
 
     raw_responses = _collect_ws_discovery_responses(
         interfaces=interfaces,
@@ -1123,6 +1207,28 @@ def _discover_ws_devices(
         target_ips=target_ips,
         timeout=float(timeout),
     )
+
+    if auto_mode:
+        extra_cidrs = _responder_subnet_cidrs(raw_responses, set(scanned_labels))
+        if extra_cidrs:
+            extra_labels, extra_ips = parse_discovery_subnets(extra_cidrs)
+            LOGGER.debug(
+                "ONVIF discovery: sweeping multicast responder subnets %s",
+                extra_labels,
+            )
+            scanned_labels.extend(extra_labels)
+            target_ips.extend(extra_ips)
+            raw_responses.extend(
+                _collect_ws_discovery_responses(
+                    interfaces=[],
+                    interface=interface,
+                    target_ips=extra_ips,
+                    timeout=float(timeout),
+                )
+            )
+    if scanned_subnets_out is not None:
+        scanned_subnets_out.extend(scanned_labels)
+
     deduped = _parse_and_dedupe_ws_responses(parser_helper, raw_responses)
 
     if target_ips:
@@ -1159,6 +1265,7 @@ def discover_onvif_devices(
     *,
     subnets: list[str] | tuple[str, ...] | str | None = None,
     hint_hosts: list[str] | None = None,
+    known_subnets: list[str] | None = None,
     scanned_subnets_out: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Discover ONVIF devices via multicast WS-Discovery and cross-subnet probing.
@@ -1169,6 +1276,7 @@ def discover_onvif_devices(
         search: Optional case-insensitive filter matched against types/scopes.
         subnets: Optional explicit target CIDRs, IP ranges, or host IPs.
         hint_hosts: Optional known camera/NVR host IPs whose /24s join auto scan.
+        known_subnets: Optional remembered /24 CIDRs that join the auto scan.
         scanned_subnets_out: Optional list populated with scanned CIDR/IP labels.
 
     Returns:
@@ -1195,6 +1303,7 @@ def discover_onvif_devices(
             search=search,
             subnets=subnets,
             hint_hosts=hint_hosts,
+            known_subnets=known_subnets,
             scanned_subnets_out=scanned_subnets_out,
         )
 

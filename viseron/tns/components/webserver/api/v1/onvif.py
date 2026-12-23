@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import threading
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
@@ -13,7 +14,7 @@ from voluptuous.humanize import humanize_error
 
 from tns.components.webserver.api.handlers import BaseAPIHandler
 from tns.components.webserver.auth import Role
-from tns.const import CONFIG_PATH
+from tns.const import CONFIG_DIR, CONFIG_PATH
 from tns.helpers.camera_control import apply_short_gop_native, detect_topology
 from tns.helpers.onvif_discovery import (
     OnvifAuthError,
@@ -21,8 +22,10 @@ from tns.helpers.onvif_discovery import (
     OnvifDiscoveryError,
     collect_configured_camera_hosts,
     discover_onvif_devices,
+    load_remembered_discovery_subnets,
     enable_onvif_for_existing_cameras,
     parse_discovery_subnets,
+    remember_discovery_subnets,
     parse_onvif_port,
     probe_onvif_profiles,
 )
@@ -43,6 +46,7 @@ _MIN_TIMEOUT = 1.0
 _MAX_DISCOVER_TIMEOUT = 15.0
 _MAX_PROFILES_TIMEOUT = 30.0
 _DEFAULT_DISCOVER_TIMEOUT = 4.0
+_DISCOVERY_SUBNETS_PATH = os.path.join(CONFIG_DIR, "onvif_discovery_subnets.json")
 _DEFAULT_PROFILES_TIMEOUT = 5.0
 _CONFIG_WRITE_LOCK = threading.Lock()
 
@@ -341,15 +345,25 @@ class OnvifAPIHandler(BaseAPIHandler):
         if merged_hints:
             extra_kwargs["hint_hosts"] = merged_hints
 
-        try:
-            devices = await self.run_in_executor(
-                lambda: discover_onvif_devices(
-                    timeout=timeout,
-                    interface=interface,
-                    search=search,
-                    **extra_kwargs,
-                )
+        def _discover() -> list[dict[str, Any]]:
+            if not raw_subnets:
+                known = load_remembered_discovery_subnets(_DISCOVERY_SUBNETS_PATH)
+                if known:
+                    extra_kwargs["known_subnets"] = known
+            found = discover_onvif_devices(
+                timeout=timeout,
+                interface=interface,
+                search=search,
+                **extra_kwargs,
             )
+            remember_discovery_subnets(
+                _DISCOVERY_SUBNETS_PATH,
+                [str(dev.get("host") or "") for dev in found],
+            )
+            return found
+
+        try:
+            devices = await self.run_in_executor(_discover)
         except ValueError as error:
             self.response_error(HTTPStatus.BAD_REQUEST, reason=str(error))
             return

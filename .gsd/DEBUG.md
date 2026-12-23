@@ -5,6 +5,22 @@ created: 2026-12-09T13:07:36+05:30
 updated: 2026-12-09T13:14:00+05:30
 ---
 
+# Debug Session: ONVIF-AUTO-SCAN-MISSES-CAMERAS-BEHIND-NAT (2026-12-23)
+
+## Symptoms
+- Linux (Ubuntu 26.04, VirtualBox NAT guest `10.0.2.15`): **Scan LAN (ONVIF)** with blank Target Subnet lists 4 IP speakers, later 0 devices; no cameras/NVRs.
+
+## Evidence
+1. Raw multicast run: 11 responders on `192.168.10.x` (4 NVT speakers, 7 printers/PCs correctly filtered); minutes later the same probe got 0 replies (NAT multicast relay intermittent).
+2. Auto CIDRs were only `10.0.2.0/24` (NIC) — the ARP table held only incomplete VM-internal entries.
+3. Explicit `192.168.11.0/24` through the same NAT found all 18 cameras/NVRs via unicast 3702 + HTTP fallback.
+
+## Resolution
+- Multicast-responder `/24`s get a unicast/HTTP sweep; `/24`s of found devices persist in `<CONFIG_DIR>/onvif_discovery_subnets.json` and join later auto scans. See LINUX_GUIDE §8 / WINDOWS_GUIDE §7.
+- **Verification:** onvif discovery 25 passed, onvif API 8 passed; live: blank scan after one explicit scan returns the 18 devices.
+
+---
+
 # Debug Session: TRIPWIRE-PHANTOM-IN-FROM-REVEALED-LEGS (2026-12-22)
 
 ## Symptoms
