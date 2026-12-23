@@ -21,7 +21,7 @@ from tns.components.storage.const import (
 from tns.components.storage.models import Files, Recordings
 from tns.components.storage.queries import get_time_period_fragments
 from tns.components.webserver.api.handlers import BaseAPIHandler
-from tns.components.webserver.auth import Role
+from tns.components.webserver.permissions import PLAYBACK_VIEW
 from tns.components.webserver.file_key_handler import MAX_FILE_KEY
 from tns.const import CAMERA_SEGMENT_DURATION, HLS_SKIP_BOUNDARY_TARGET_DURATIONS
 from tns.domains.camera import AbstractCamera
@@ -107,7 +107,7 @@ class HlsAPIHandler(BaseAPIHandler):
 
     routes = [
         {
-            "requires_role": [Role.ADMIN, Role.WRITE],
+            "requires_permission": [PLAYBACK_VIEW],
             "path_pattern": (
                 r"/hls/(?P<camera_identifier>[A-Za-z0-9_]+)/"
                 r"(?P<recording_id>[0-9]+)/index.m3u8"
@@ -124,7 +124,7 @@ class HlsAPIHandler(BaseAPIHandler):
             ),
         },
         {
-            "requires_role": [Role.ADMIN, Role.WRITE],
+            "requires_permission": [PLAYBACK_VIEW],
             "path_pattern": (r"/hls/(?P<camera_identifier>[A-Za-z0-9_]+)/index.m3u8"),
             "supported_methods": ["GET"],
             "method": "get_hls_playlist_time_period",
@@ -143,7 +143,7 @@ class HlsAPIHandler(BaseAPIHandler):
             ),
         },
         {
-            "requires_role": [Role.ADMIN, Role.WRITE],
+            "requires_permission": [PLAYBACK_VIEW],
             "path_pattern": (
                 r"/hls/(?P<camera_identifier>[A-Za-z0-9_]+)/available_timespans"
             ),
@@ -164,7 +164,7 @@ class HlsAPIHandler(BaseAPIHandler):
             ),
         },
         {
-            "requires_role": [Role.ADMIN, Role.WRITE],
+            "requires_permission": [PLAYBACK_VIEW],
             "path_pattern": (
                 r"/hls/(?P<camera_identifier>[A-Za-z0-9_]+)/compact/"
                 r"(?P<file_key>[0-9a-f]+)/init\.mp4"
@@ -174,7 +174,7 @@ class HlsAPIHandler(BaseAPIHandler):
             "allow_token_parameter": True,
         },
         {
-            "requires_role": [Role.ADMIN, Role.WRITE],
+            "requires_permission": [PLAYBACK_VIEW],
             "path_pattern": (
                 r"/hls/(?P<camera_identifier>[A-Za-z0-9_]+)/compact/"
                 r"(?P<file_key>[0-9a-f]+)/(?P<segment_index>[0-9]+)\.m4s"
@@ -647,11 +647,9 @@ def _generate_playlist(
         LOGGER.debug("Recording ended more than a minute ago")
         end = True
     # Recording has ended but the last file is not finished yet
-    elif (
-        len(files) > 0
-        and recording.end_time.timestamp()
-        > files[-1].orig_ctime.timestamp() + float(files[-1].duration or 0)
-    ):
+    elif len(files) > 0 and recording.end_time.timestamp() > files[
+        -1
+    ].orig_ctime.timestamp() + float(files[-1].duration or 0):
         LOGGER.debug("Recording has ended but the last file is not finished yet")
         end = False
 

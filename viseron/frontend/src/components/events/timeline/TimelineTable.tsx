@@ -26,7 +26,8 @@ import {
   useTimespans,
 } from "components/events/utils";
 import { Loading } from "components/loading/Loading";
-import { useAuthContext } from "context/AuthContext";
+import { usePermissions } from "hooks/usePermissions";
+import { PERMISSIONS } from "lib/permissions";
 import { ViseronContext } from "context/ViseronContext";
 import { useEventsMultiple } from "lib/api/events";
 import { useRecordingPlayback } from "lib/api/recording";
@@ -106,10 +107,8 @@ type TimelineTableProps = {
   date: Dayjs;
 };
 export const TimelineTable = memo(({ parentRef, date }: TimelineTableProps) => {
-  const { auth, user } = useAuthContext();
-  const canReadPlayback =
-    !auth.enabled || user?.role === "admin" || user?.role === "write";
-  const isAdmin = !auth.enabled || user?.role === "admin";
+  const { isAdmin, can } = usePermissions();
+  const canReadPlayback = can(PERMISSIONS.playbackView);
   const playbackQuery = useRecordingPlayback(canReadPlayback);
 
   const containerRef = useRef<HTMLDivElement | null>(null);

@@ -94,9 +94,9 @@ AUTH_STORAGE_DATA = {
 
 
 class TestAppBase(AsyncHTTPTestCase):
-    """Base class for testing the API."""
+    """Base class for testing the API (login off unless a subclass enables it)."""
 
-    config: dict[str, Any] = {}
+    config: dict[str, Any] = {"webserver": {"auth": False}}
 
     @pytest.fixture(autouse=True)
     def inject_caplog(self, caplog: pytest.LogCaptureFixture) -> None:

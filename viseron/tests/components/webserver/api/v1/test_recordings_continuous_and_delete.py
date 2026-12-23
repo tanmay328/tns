@@ -1319,22 +1319,22 @@ class TestContinuousAndDeleteAllRBAC(TestAppBaseAuth):
             return self.fetch_with_auth(path, **kwargs)
 
     def test_rbac_read_forbidden_write_and_admin_allowed(self) -> None:
-        """Role.READ receives 403; Role.WRITE and Role.ADMIN receive 200."""
+        """Playback is Live View + Playback and up; deleting is Super Admin only."""
         endpoints = [
-            ("GET", "/api/v1/recordings/continuous"),
-            ("GET", "/api/v1/recordings/continuous/cam1"),
-            ("DELETE", "/api/v1/recordings/continuous/cam1"),
-            ("DELETE", "/api/v1/recordings"),
+            ("GET", "/api/v1/recordings/continuous", HTTPStatus.OK),
+            ("GET", "/api/v1/recordings/continuous/cam1", HTTPStatus.OK),
+            ("DELETE", "/api/v1/recordings/continuous/cam1", HTTPStatus.FORBIDDEN),
+            ("DELETE", "/api/v1/recordings", HTTPStatus.FORBIDDEN),
         ]
-        for method, path in endpoints:
+        for method, path, write_expected in endpoints:
             read_resp = self._fetch_as_role(Role.READ, path, method=method)
             assert read_resp.code == HTTPStatus.FORBIDDEN, (
                 f"Expected 403 for READ on {method} {path}"
             )
 
             write_resp = self._fetch_as_role(Role.WRITE, path, method=method)
-            assert write_resp.code == HTTPStatus.OK, (
-                f"Expected 200 for WRITE on {method} {path}"
+            assert write_resp.code == write_expected, (
+                f"Expected {write_expected} for WRITE on {method} {path}"
             )
 
             admin_resp = self._fetch_as_role(Role.ADMIN, path, method=method)
@@ -1342,8 +1342,8 @@ class TestContinuousAndDeleteAllRBAC(TestAppBaseAuth):
                 f"Expected 200 for ADMIN on {method} {path}"
             )
 
-    def test_delete_all_respects_assigned_cameras_for_write_user(self) -> None:
-        """WRITE user with assigned_cameras cannot delete unassigned cameras."""
+    def test_delete_all_is_super_admin_only(self) -> None:
+        """Live View + Playback cannot delete, not even its assigned cameras."""
         t0 = datetime.datetime(2025, 9, 1, 10, 0, 0, tzinfo=datetime.timezone.utc)
         with self.db_sessionmaker() as session:
             _insert_segment(
@@ -1362,34 +1362,21 @@ class TestContinuousAndDeleteAllRBAC(TestAppBaseAuth):
             )
             session.commit()
 
-        # Requesting an unassigned camera explicitly returns 403
-        forbidden_resp = self._fetch_as_role(
-            Role.WRITE,
+        for path in (
             "/api/v1/recordings?camera_identifiers=cam2",
-            assigned_cameras=["cam1"],
-            method="DELETE",
-        )
-        assert forbidden_resp.code == HTTPStatus.FORBIDDEN
-
-        # Omitting camera_identifiers only deletes assigned cam1. The endpoint
-        # is fire-and-forget (see delete_all_and_include_continuous_flag).
-        from tns.components.webserver.api.v1.recordings import (
-            wait_pending_background_purges,
-        )
-
-        scoped_resp = self._fetch_as_role(
-            Role.WRITE,
+            "/api/v1/recordings?camera_identifiers=cam1",
             "/api/v1/recordings",
-            assigned_cameras=["cam1"],
-            method="DELETE",
-        )
-        assert scoped_resp.code == HTTPStatus.OK
-        assert json.loads(scoped_resp.body)["accepted"] is True
-        self.io_loop.run_sync(wait_pending_background_purges)
+        ):
+            resp = self._fetch_as_role(
+                Role.WRITE, path, assigned_cameras=["cam1"], method="DELETE"
+            )
+            assert resp.code == HTTPStatus.FORBIDDEN, path
 
         with self.db_sessionmaker() as session:
-            remaining = session.execute(select(Files.camera_identifier)).scalars().all()
-            assert remaining == ["cam2"]
+            remaining = sorted(
+                session.execute(select(Files.camera_identifier)).scalars().all()
+            )
+            assert remaining == ["cam1", "cam2"]
 
     def test_download_continuous_rbac_and_assigned_cameras(self) -> None:
         """Download endpoint enforces READ=403 and assigned_cameras for WRITE."""

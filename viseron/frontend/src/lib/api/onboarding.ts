@@ -9,9 +9,15 @@ type OnboardingVariables = {
   name: string;
   username: string;
   password: string;
+  setupCode?: string;
 };
 
-async function onboarding({ name, username, password }: OnboardingVariables) {
+async function onboarding({
+  name,
+  username,
+  password,
+  setupCode,
+}: OnboardingVariables) {
   const response = await viseronAPI.post<types.OnboardingResponse>(
     "/onboarding",
     {
@@ -19,6 +25,7 @@ async function onboarding({ name, username, password }: OnboardingVariables) {
       name,
       username,
       password,
+      ...(setupCode ? { setup_code: setupCode } : {}),
     },
   );
   return response.data;

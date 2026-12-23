@@ -715,7 +715,6 @@ const CameraPlayer = memo(
     connectDelayMs?: number;
     streamMode?: string;
   }) => {
-    const theme = useTheme();
     const { auth, user } = useAuthContext();
     const retryCamera = useRetryCamera();
     const autoRetryCamera = useRetryCamera({ silent: true });
@@ -853,8 +852,7 @@ const CameraPlayer = memo(
           style={{
             width: "100%",
             height: "100%",
-            objectFit: "cover",
-            backgroundColor: theme.palette.background.default,
+            backgroundColor: "#000000",
           }}
           drawObjects={drawObjects}
           drawMotion={drawMotion}
@@ -869,6 +867,7 @@ const CameraPlayer = memo(
           onAutoRetry={handleCardAutoRetry}
           retrying={retryCamera.isPending || autoRetryCamera.isPending}
           onPlayerFullscreenChange={handlePlayerFullscreenChange}
+          tripwirePopups
         />
       </div>
     ) : (
@@ -890,13 +889,13 @@ const CameraPlayer = memo(
           streamQualityMode={streamQualityMode}
           totalTiles={totalTiles}
           showTierBadge
+          tripwirePopups
           connectDelayMs={connectDelayMs}
           streamMode={streamMode}
           style={{
             width: "100%",
             height: "100%",
-            objectFit: "cover",
-            backgroundColor: theme.palette.background.default,
+            backgroundColor: "#000000",
           }}
           flipView={flipView}
           isMenuOpen={isMenuOpen}

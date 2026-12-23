@@ -7,6 +7,7 @@ import {
 
 import { useToast } from "hooks/UseToast";
 import queryClient, { clientId, viseronAPI } from "lib/api/client";
+import type { PermissionOverrides } from "lib/permissions";
 import { clearTokens, setManualLogout, storeTokens } from "lib/tokens";
 import * as types from "lib/types";
 
@@ -23,6 +24,7 @@ interface AuthCreateVariables {
   username: string;
   password: string;
   role: types.AuthUserResponse["role"];
+  permission_overrides?: PermissionOverrides | null;
 }
 
 async function authCreate({
@@ -30,12 +32,14 @@ async function authCreate({
   username,
   password,
   role,
+  permission_overrides,
 }: AuthCreateVariables) {
   const response = await viseronAPI.post(`/auth/create`, {
     name,
     username,
     password,
     role,
+    permission_overrides: permission_overrides ?? null,
   });
   return response.data;
 }
@@ -236,6 +240,7 @@ async function authUpdateUser({
   username,
   role,
   assigned_cameras,
+  permission_overrides,
 }: types.AuthUserResponse) {
   const response = await viseronAPI.put(`/auth/user/${id}`, {
     name,
@@ -243,6 +248,7 @@ async function authUpdateUser({
     role,
     assigned_cameras:
       assigned_cameras && assigned_cameras.length > 0 ? assigned_cameras : null,
+    ...(permission_overrides !== undefined ? { permission_overrides } : {}),
   });
   return response.data;
 }
@@ -331,12 +337,14 @@ export interface ApproveAccessRequestVariables {
   requestId: string;
   role?: "admin" | "write" | "read";
   assigned_cameras?: string[] | null;
+  permission_overrides?: PermissionOverrides | null;
 }
 
 async function approveAccessRequest({
   requestId,
   role,
   assigned_cameras,
+  permission_overrides,
 }: ApproveAccessRequestVariables) {
   const response = await viseronAPI.post<{
     user: types.AuthUserResponse;
@@ -344,6 +352,7 @@ async function approveAccessRequest({
   }>(`/auth/access_requests/${requestId}/approve`, {
     role,
     assigned_cameras,
+    permission_overrides: permission_overrides ?? null,
   });
   return response.data;
 }

@@ -173,7 +173,19 @@ class TestFileKeyHandlerAuth(FileKeyTestMixin, TestAppBaseAuth):
         self._handler_get_session.assert_not_called()
 
     def test_authenticated(self) -> None:
-        """Test that a valid token for the camera in the URL is served the file."""
+        """Test that a logged-in user with playback is served the file."""
+        MockCamera(vis=self.vis, identifier="test")
+        file_key = self._store_file(0, b"segment")
+
+        response = self.fetch_with_auth(_url("test", file_key))
+
+        assert response.code == HTTPStatus.OK
+        assert response.body == b"segment"
+
+    def test_camera_token_cannot_fetch_recordings(self) -> None:
+        """The per-camera live token is not tied to a user, so it never unlocks
+        recordings: every Live View Only user receives it.
+        """
         MockCamera(vis=self.vis, identifier="test")
         file_key = self._store_file(0, b"segment")
 
@@ -181,19 +193,17 @@ class TestFileKeyHandlerAuth(FileKeyTestMixin, TestAppBaseAuth):
             f"{_url('test', file_key)}?access_token=test_access_token"
         )
 
-        assert response.code == HTTPStatus.OK
-        assert response.body == b"segment"
+        assert response.code == HTTPStatus.UNAUTHORIZED
+        self._handler_get_session.assert_not_called()
 
-    def test_token_for_other_camera(self) -> None:
-        """Test that a token for one camera cannot fetch another camera's file."""
+    def test_key_for_other_camera(self) -> None:
+        """Test that one camera's URL cannot serve another camera's file."""
         MockCamera(vis=self.vis, identifier="test")
         MockCamera(vis=self.vis, identifier="other", access_tokens=["other_token"])
         file_key = self._store_file(0, b"segment")
 
-        wrong_token = self.fetch(f"{_url('test', file_key)}?access_token=other_token")
-        wrong_camera = self.fetch(f"{_url('other', file_key)}?access_token=other_token")
+        wrong_camera = self.fetch_with_auth(_url("other", file_key))
 
-        assert wrong_token.code == HTTPStatus.UNAUTHORIZED
         assert wrong_camera.code == HTTPStatus.NOT_FOUND
 
     def test_failed_camera(self) -> None:
@@ -213,9 +223,7 @@ class TestFileKeyHandlerAuth(FileKeyTestMixin, TestAppBaseAuth):
         )
         file_key = self._store_file(0, b"segment", "failed")
 
-        response = self.fetch(
-            f"{_url('failed', file_key)}?access_token=test_access_token"
-        )
+        response = self.fetch_with_auth(_url("failed", file_key))
 
         assert response.code == HTTPStatus.OK
         assert response.body == b"segment"

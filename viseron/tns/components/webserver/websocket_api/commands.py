@@ -46,6 +46,11 @@ from tns.components.storage.timelapse_render import (
     TimelapseRenderRequest,
 )
 from tns.components.webserver.auth import Role
+from tns.components.webserver.permissions import (
+    PLAYBACK_EXPORT,
+    PLAYBACK_VIEW,
+    has_all_permissions,
+)
 from tns.components.webserver.const import (
     DOWNLOAD_PATH,
     TIMELAPSE_DEFAULT_MAX_FRAMES,
@@ -152,6 +157,25 @@ def require_admin(func):
         func(connection, message)
 
     return with_admin
+
+
+def require_permission(*permissions: str):
+    """Websocket decorator to require the user to hold every given permission."""
+
+    def decorate(func):
+        @wraps(func)
+        async def with_permission(
+            connection: WebSocketHandler, message: dict[str, Any]
+        ) -> None:
+            if connection.webserver.auth and not has_all_permissions(
+                connection.current_user, permissions
+            ):
+                raise Unauthorized()
+            await func(connection, message)
+
+        return with_permission
+
+    return decorate
 
 
 def _camera_identifier_from_event(vis: TNS, event: Event) -> str | None:
@@ -483,6 +507,7 @@ FORWARD_TIMESPANS_LOCK = asyncio.Lock()
         vol.Optional("debounce", default=5): vol.Any(float, int),
     },
 )
+@require_permission(PLAYBACK_VIEW)
 async def subscribe_timespans(connection: WebSocketHandler, message) -> None:
     """Subscribe to cameras available timespans."""
     camera_identifiers: list[str] = message["camera_identifiers"]
@@ -589,6 +614,7 @@ async def unsubscribe_timespans(connection: WebSocketHandler, message) -> None:
         vol.Required("recording_id"): int,
     }
 )
+@require_permission(PLAYBACK_EXPORT)
 async def export_recording(connection: WebSocketHandler, message) -> None:
     """Export a recording."""
     camera = connection.get_camera(message["camera_identifier"])
@@ -688,6 +714,7 @@ class EventTypeModelEnum(enum.Enum):
         vol.Required("snapshot_id"): int,
     }
 )
+@require_permission(PLAYBACK_EXPORT)
 async def export_snapshot(connection: WebSocketHandler, message) -> None:
     """Export a snapshot."""
     camera = connection.get_camera(message["camera_identifier"])
@@ -766,6 +793,7 @@ async def export_snapshot(connection: WebSocketHandler, message) -> None:
         vol.Required("end"): int,
     }
 )
+@require_permission(PLAYBACK_EXPORT)
 async def export_timespan(connection: WebSocketHandler, message) -> None:
     """Export a timespan."""
     camera = connection.get_camera(message["camera_identifier"])
@@ -856,6 +884,7 @@ _RENDER_TASKS: set[asyncio.Task] = set()
         ),
     }
 )
+@require_permission(PLAYBACK_EXPORT)
 async def render_timelapse(connection: WebSocketHandler, message) -> None:
     """Render timelapse frames to an MP4 and report progress as it renders.
 

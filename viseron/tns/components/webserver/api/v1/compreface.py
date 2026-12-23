@@ -6,6 +6,7 @@ from http import HTTPStatus
 from tns.components.compreface.const import COMPONENT
 from tns.components.compreface.face_recognition import FaceRecognition
 from tns.components.webserver.api.handlers import BaseAPIHandler
+from tns.components.webserver.auth import Role
 from tns.domains.face_recognition.const import DOMAIN as FACE_RECOGNITION_DOMAIN
 
 LOGGER = logging.getLogger(__name__)
@@ -16,6 +17,7 @@ class ComprefaceAPIHandler(BaseAPIHandler):
 
     routes = [
         {
+            "requires_role": [Role.ADMIN],
             "path_pattern": r"/compreface/update_subjects",
             "supported_methods": ["GET"],
             "method": "update_subjects",

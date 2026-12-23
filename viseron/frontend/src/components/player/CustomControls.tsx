@@ -28,7 +28,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import screenfull from "screenfull";
 
 import { ProgressBar } from "components/player/ProgressBar";
-import { useAuthContext } from "context/AuthContext";
+import { usePermissions } from "hooks/usePermissions";
 import { useFullscreen } from "context/FullscreenContext";
 import { useCanHover } from "lib/hooks/useCanHover";
 
@@ -157,7 +157,7 @@ export function CustomControls({
   const [isProgressDragging, setIsProgressDragging] = useState(false);
   const [anchorEl, setAnchorEl] = useState<null | HTMLElement>(null);
   const volumeControlRef = useRef<HTMLDivElement>(null);
-  const { user } = useAuthContext();
+  const { isAdmin } = usePermissions();
 
   const handleProgressDragStart = useCallback(() => {
     setIsProgressDragging(true);
@@ -339,8 +339,7 @@ export function CustomControls({
                 <Typography variant="button">LIVE</Typography>
               </Button>
             )}
-            {(!user || user.role === "admin" || user.role === "write") &&
-              onManualRecording && (
+            {isAdmin && onManualRecording && (
                 <CustomFab
                   onClick={onManualRecording}
                   title={

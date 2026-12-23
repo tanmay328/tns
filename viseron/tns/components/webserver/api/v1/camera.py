@@ -18,6 +18,7 @@ import voluptuous as vol
 from tns.components.storage.models import TriggerTypes
 from tns.components.webserver.api.handlers import BaseAPIHandler
 from tns.components.webserver.auth import Role
+from tns.components.webserver.permissions import LIVE_VIEW
 from tns.domains.camera.const import (
     AUTHENTICATION_BASIC,
     AUTHENTICATION_DIGEST,
@@ -68,7 +69,7 @@ class CameraAPIHandler(BaseAPIHandler):
 
     routes = [
         {
-            "requires_role": [Role.ADMIN, Role.WRITE, Role.READ],
+            "requires_permission": [LIVE_VIEW],
             "path_pattern": (
                 r"/camera/(?P<camera_identifier>[A-Za-z0-9_]+)/snapshot/cache"
             ),
@@ -92,6 +93,7 @@ class CameraAPIHandler(BaseAPIHandler):
             ),
         },
         {
+            "requires_permission": [LIVE_VIEW],
             "path_pattern": r"/camera/(?P<camera_identifier>[A-Za-z0-9_]+)",
             "supported_methods": ["GET"],
             "method": "get_camera_endpoint",
@@ -114,7 +116,7 @@ class CameraAPIHandler(BaseAPIHandler):
             "method": "post_stop_camera",
         },
         {
-            "requires_role": [Role.ADMIN, Role.WRITE],
+            "requires_role": [Role.ADMIN],
             "path_pattern": (
                 r"/camera/(?P<camera_identifier>[A-Za-z0-9_]+)/manual_recording"
             ),
@@ -225,9 +227,7 @@ class CameraAPIHandler(BaseAPIHandler):
         frame = grab() if callable(grab) else None
         if frame is None:
             return None
-        ret, jpg = cv2.imencode(
-            ".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 100]
-        )
+        ret, jpg = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 100])
         if not ret:
             return None
         data = jpg.tobytes()
@@ -309,10 +309,9 @@ class CameraAPIHandler(BaseAPIHandler):
                     if jpg is not None:
                         get_path = getattr(camera, "get_cached_snapshot_path", None)
                         _cache = get_path() if callable(get_path) else None
-                        if (
-                            isinstance(_cache, str)
-                            and "object_detector" in _cache.replace("\\", "/")
-                        ):
+                        if isinstance(
+                            _cache, str
+                        ) and "object_detector" in _cache.replace("\\", "/"):
                             jpg = None
                 if jpg is None:
                     # Last resort: live decoded frame (clean, may be SD).

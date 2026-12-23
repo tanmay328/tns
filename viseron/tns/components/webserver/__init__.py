@@ -116,9 +116,7 @@ def _resolve_pool_size(env_var: str, floor: int, cap: int) -> int:
     return max(floor, min(cap, cpu))
 
 
-def run_background(
-    coro: Any, registry: set[asyncio.Task]
-) -> asyncio.Task:
+def run_background(coro: Any, registry: set[asyncio.Task]) -> asyncio.Task:
     """Schedule a fire-and-forget coroutine, tracked in ``registry``.
 
     Generalizes the recordings fire-and-forget precedent so endpoints do not

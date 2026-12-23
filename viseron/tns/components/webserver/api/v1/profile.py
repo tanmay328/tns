@@ -25,6 +25,7 @@ class ProfileAPIHandler(BaseAPIHandler):
 
     routes = [
         {
+            "requires_role": [Role.ADMIN, Role.WRITE, Role.READ],
             "path_pattern": r"/profile/available_timezones",
             "supported_methods": ["GET"],
             "method": "get_profile_available_timezones",

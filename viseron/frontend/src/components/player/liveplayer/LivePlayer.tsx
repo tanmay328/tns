@@ -2,7 +2,6 @@ import { VideoOff } from "@carbon/icons-react";
 import Box from "@mui/material/Box";
 import CircularProgress from "@mui/material/CircularProgress";
 import { useTheme } from "@mui/material/styles";
-import Cookies from "js-cookie";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 
 import { CameraNameOverlay } from "components/camera/CameraNameOverlay";
@@ -15,10 +14,11 @@ import {
 } from "components/player/LiveUnavailableOverlay";
 import { ZoomPanOverlay } from "components/player/ZoomPanOverlay";
 import { useZoomPan } from "components/player/hooks/useZoomPan";
+import { TripwireSnapshotOverlay } from "components/player/liveplayer/TripwireSnapshotOverlay";
 import { useLivePlayerControls } from "components/player/liveplayer/useLivePlayerControls";
 import { VideoRTC } from "components/player/liveplayer/video-rtc.js";
 import "components/player/liveplayer/video-stream.js";
-import { BASE_PATH } from "lib/api/client";
+import { viseronAPI } from "lib/api/client";
 import { useCanHover } from "lib/hooks/useCanHover";
 import {
   type LiveStreamQualityMode,
@@ -101,34 +101,22 @@ export function captureVideoFrameJpeg(
   }
 }
 
+// Goes through viseronAPI so the auth header, XSRF header and 401 recovery
+// apply; a bare fetch carries no Authorization and is always refused.
 export async function uploadCachedSnapshot(
   cameraIdentifier: string,
   blob: Blob,
-  apiBaseUrl = BASE_PATH,
 ): Promise<boolean> {
   if (!cameraIdentifier || !blob || blob.size === 0) {
     return false;
   }
-  const normalizedBase = apiBaseUrl ? apiBaseUrl.replace(/\/+$/, "") : "";
-  const url = `${normalizedBase}/api/v1/camera/${encodeURIComponent(
-    cameraIdentifier,
-  )}/snapshot/cache`;
-  const headers: Record<string, string> = {
-    "Content-Type": "image/jpeg",
-    "X-Requested-With": "XMLHttpRequest",
-  };
-  const xsrfToken = Cookies.get("_xsrf");
-  if (xsrfToken) {
-    headers["X-Xsrftoken"] = xsrfToken;
-  }
   try {
-    const response = await fetch(url, {
-      method: "POST",
-      credentials: "include",
-      headers,
-      body: blob,
-    });
-    return response.ok;
+    await viseronAPI.post(
+      `/camera/${encodeURIComponent(cameraIdentifier)}/snapshot/cache`,
+      blob,
+      { headers: { "Content-Type": "image/jpeg" } },
+    );
+    return true;
   } catch {
     return false;
   }
@@ -313,6 +301,8 @@ interface LivePlayerProps extends React.HTMLAttributes<HTMLElement> {
   /** Visible tile count for multi-grid SD hard-guard (>4 forces sub). */
   totalTiles?: number;
   showTierBadge?: boolean;
+  /** Show this camera's tripwire snapshot pop-ups on the tile (live grid). */
+  tripwirePopups?: boolean;
   connectDelayMs?: number;
   streamMode?: string;
   style?: React.CSSProperties;
@@ -353,6 +343,7 @@ export function LivePlayer({
   streamQualityMode = "auto",
   totalTiles = 1,
   showTierBadge = false,
+  tripwirePopups = false,
   connectDelayMs = 0,
   streamMode,
   style,
@@ -858,6 +849,9 @@ export function LivePlayer({
               : playerStatus
         }
       />
+      {tripwirePopups && !camera.failed && (
+        <TripwireSnapshotOverlay cameraIdentifier={camera.identifier} />
+      )}
       <ZoomPanOverlay
         scale={scale}
         translateX={translateX}

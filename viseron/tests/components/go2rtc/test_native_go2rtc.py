@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import subprocess as sp
+import threading
+import time
 from http import HTTPStatus
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,6 +16,7 @@ import requests
 from ruamel.yaml import YAML
 
 from tns.components.go2rtc import (
+    STREAMS_CACHE_TTL_SECONDS,
     CONFIG_SCHEMA,
     Go2RTC,
     find_go2rtc_binary,
@@ -184,7 +187,11 @@ def test_setup_writes_config_spawns_process_waits_ready_and_registers_shutdown(
         ) as mock_popen,
         patch(
             "tns.components.go2rtc.requests.get",
-            side_effect=[requests.ConnectionError("starting"), mock_ok],
+            side_effect=[
+                requests.ConnectionError("starting"),
+                mock_ok,
+                _streams_response(["front"]),
+            ],
         ) as mock_get,
         patch("tns.components.go2rtc.time.sleep"),
     ):
@@ -205,8 +212,12 @@ def test_setup_writes_config_spawns_process_waits_ready_and_registers_shutdown(
         if create_no_window is not None:
             assert popen_kwargs["creationflags"] == create_no_window
 
-        assert mock_get.call_count == 2
-        mock_get.assert_called_with(f"{GO2RTC_API_URL}/api/streams", timeout=1)
+        # Two readiness polls, then the stream list is loaded once up front so
+        # the first /cameras request never waits on go2rtc.
+        assert mock_get.call_count == 3
+        mock_get.assert_any_call(f"{GO2RTC_API_URL}/api/streams", timeout=1)
+        mock_get.assert_called_with(f"{GO2RTC_API_URL}/api/streams", timeout=2)
+        assert go2rtc.configured_cameras() == ["front"]
         vis.register_signal_handler.assert_called_once_with(
             TNS_SIGNAL_LAST_WRITE, go2rtc.stop
         )
@@ -312,7 +323,7 @@ def test_restart_http_success_and_subprocess_fallback(tmp_path: Path) -> None:
             mock_post.side_effect = requests.ConnectionError("connection refused")
             go2rtc.restart()
             mock_proc.restart.assert_called_once()
-            mock_get.assert_called_with(f"{GO2RTC_API_URL}/api/streams", timeout=1)
+            mock_get.assert_any_call(f"{GO2RTC_API_URL}/api/streams", timeout=1)
 
             mock_post.reset_mock()
             mock_proc.restart.reset_mock()
@@ -323,13 +334,12 @@ def test_restart_http_success_and_subprocess_fallback(tmp_path: Path) -> None:
             )
             go2rtc.restart()
             mock_proc.restart.assert_called_once()
-            mock_get.assert_called_with(f"{GO2RTC_API_URL}/api/streams", timeout=1)
+            mock_get.assert_any_call(f"{GO2RTC_API_URL}/api/streams", timeout=1)
         finally:
             go2rtc.stop()
 
 
-def test_configured_cameras_handles_success_and_error(tmp_path: Path) -> None:
-    """configured_cameras() returns camera keys and handles RequestException."""
+def _cached_go2rtc(tmp_path: Path) -> Go2RTC:
     vis = Mock(data={})
     with (
         patch("tns.components.go2rtc.GO2RTC_CONFIG", str(tmp_path / "go2rtc.yaml")),
@@ -337,24 +347,119 @@ def test_configured_cameras_handles_success_and_error(tmp_path: Path) -> None:
     ):
         go2rtc = Go2RTC(vis, {COMPONENT: {}})
     go2rtc._process = Mock(poll=Mock(return_value=None))
+    return go2rtc
 
-    ok_resp = Mock()
-    ok_resp.json.return_value = {"front": {}, "back": {}}
-    with patch("tns.components.go2rtc.requests.get", return_value=ok_resp) as mock_get:
+
+def _streams_response(names: list[str]) -> Mock:
+    response = Mock()
+    response.json.return_value = {name: {} for name in names}
+    return response
+
+
+def test_configured_cameras_handles_success_and_error(tmp_path: Path) -> None:
+    """configured_cameras() returns camera keys and handles RequestException."""
+    go2rtc = _cached_go2rtc(tmp_path)
+
+    with patch(
+        "tns.components.go2rtc.requests.get",
+        return_value=_streams_response(["front", "back"]),
+    ) as mock_get:
         assert go2rtc.configured_cameras() == ["front", "back"]
         mock_get.assert_called_once_with(f"{GO2RTC_API_URL}/api/streams", timeout=2)
 
+    # No list yet and go2rtc times out: nothing is live.
+    fresh = _cached_go2rtc(tmp_path)
     with patch(
         "tns.components.go2rtc.requests.get",
         side_effect=requests.Timeout("timed out"),
     ):
-        assert go2rtc.configured_cameras() == []
+        assert fresh.configured_cameras() == []
 
     # A dead go2rtc is not polled, so shutdown does not spam connection errors.
     go2rtc._process.poll.return_value = 1
     with patch("tns.components.go2rtc.requests.get") as mock_get:
         assert go2rtc.configured_cameras() == []
         mock_get.assert_not_called()
+
+
+def test_configured_cameras_is_cached_for_every_camera(tmp_path: Path) -> None:
+    """One /cameras request reads the list once per camera: one HTTP call total."""
+    go2rtc = _cached_go2rtc(tmp_path)
+    with patch(
+        "tns.components.go2rtc.requests.get",
+        return_value=_streams_response(["cam_1", "cam_2"]),
+    ) as mock_get:
+        for _ in range(32):
+            assert go2rtc.configured_cameras() == ["cam_1", "cam_2"]
+    mock_get.assert_called_once()
+
+
+def test_stale_list_is_served_while_refreshing_off_thread(tmp_path: Path) -> None:
+    """A stale list answers immediately; a single background thread refreshes it."""
+    go2rtc = _cached_go2rtc(tmp_path)
+    with patch(
+        "tns.components.go2rtc.requests.get",
+        return_value=_streams_response(["cam_1"]),
+    ):
+        go2rtc.configured_cameras()
+
+    go2rtc._streams_cache_at -= STREAMS_CACHE_TTL_SECONDS + 1
+    release = threading.Event()
+    calls: list[str] = []
+
+    def slow_get(*_args, **_kwargs):
+        calls.append(threading.current_thread().name)
+        release.wait(5)
+        return _streams_response(["cam_1", "cam_new"])
+
+    with patch("tns.components.go2rtc.requests.get", side_effect=slow_get):
+        assert go2rtc.configured_cameras() == ["cam_1"]
+        assert go2rtc.configured_cameras() == ["cam_1"]
+        release.set()
+        deadline = time.monotonic() + 5
+        while go2rtc._streams_refreshing and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+    assert calls == ["tns_go2rtc_streams_refresh"]
+    assert go2rtc.configured_cameras() == ["cam_1", "cam_new"]
+
+
+def test_failed_refresh_keeps_last_list(tmp_path: Path) -> None:
+    """One failed API call must not make every camera look offline."""
+    go2rtc = _cached_go2rtc(tmp_path)
+    with patch(
+        "tns.components.go2rtc.requests.get",
+        return_value=_streams_response(["cam_1"]),
+    ):
+        go2rtc.configured_cameras()
+    with patch(
+        "tns.components.go2rtc.requests.get",
+        side_effect=requests.ConnectionError("reset"),
+    ):
+        assert go2rtc._refresh_streams_cache() == ["cam_1"]
+    assert go2rtc.configured_cameras() == ["cam_1"]
+
+
+def test_live_stream_sync_refreshes_list_for_hot_add(tmp_path: Path) -> None:
+    """A hot-added camera is live right away, not after the cache ages out."""
+    go2rtc = _cached_go2rtc(tmp_path)
+    with patch(
+        "tns.components.go2rtc.requests.get",
+        return_value=_streams_response(["cam_1"]),
+    ):
+        go2rtc.configured_cameras()
+
+    new_config = {"streams": {"cam_1": "rtsp://a", "cam_2": "rtsp://b"}}
+    with (
+        patch("tns.components.go2rtc.GO2RTC_CONFIG", str(tmp_path / "go2rtc.yaml")),
+        patch("tns.components.go2rtc.requests.put", return_value=Mock()),
+        patch(
+            "tns.components.go2rtc.requests.get",
+            return_value=_streams_response(["cam_1", "cam_2"]),
+        ),
+    ):
+        assert go2rtc.sync_streams_live(new_config) is True
+    assert go2rtc.configured_cameras() == ["cam_1", "cam_2"]
 
 
 def test_unload_and_stop_terminate_and_close_log(tmp_path: Path) -> None:

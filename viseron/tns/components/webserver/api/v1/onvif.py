@@ -47,9 +47,7 @@ _DEFAULT_PROFILES_TIMEOUT = 5.0
 _CONFIG_WRITE_LOCK = threading.Lock()
 
 
-def _timeout_validator(
-    min_value: float, max_value: float
-) -> Callable[[Any], float]:
+def _timeout_validator(min_value: float, max_value: float) -> Callable[[Any], float]:
     """Build a Voluptuous validator for float/int timeouts."""
 
     def _validate(value: Any) -> float:
@@ -118,9 +116,7 @@ ONVIF_ENCODER_UPDATE_ITEM_SCHEMA = vol.Schema(
         vol.Required("encoder_token"): vol.All(
             str, str.strip, vol.Length(min=1, max=128)
         ),
-        vol.Optional("gov_length"): vol.Maybe(
-            vol.All(int, vol.Range(min=1, max=1000))
-        ),
+        vol.Optional("gov_length"): vol.Maybe(vol.All(int, vol.Range(min=1, max=1000))),
         vol.Optional("bitrate_kbps"): vol.Maybe(
             vol.All(int, vol.Range(min=16, max=65536))
         ),
@@ -515,10 +511,8 @@ class OnvifAPIHandler(BaseAPIHandler):
         """Inspect ONVIF Media video encoder settings and ranges for a device."""
         body = self.json_body
         try:
-            host, port_arg, username, password, use_https = (
-                await self.run_in_executor(
-                    self._resolve_encoder_connection_args, body
-                )
+            host, port_arg, username, password, use_https = await self.run_in_executor(
+                self._resolve_encoder_connection_args, body
             )
         except (ValueError, TypeError) as error:
             self.response_error(HTTPStatus.BAD_REQUEST, reason=str(error))
@@ -567,10 +561,8 @@ class OnvifAPIHandler(BaseAPIHandler):
         """Apply explicit ONVIF SetVideoEncoderConfiguration updates."""
         body = self.json_body
         try:
-            host, port_arg, username, password, use_https = (
-                await self.run_in_executor(
-                    self._resolve_encoder_connection_args, body
-                )
+            host, port_arg, username, password, use_https = await self.run_in_executor(
+                self._resolve_encoder_connection_args, body
             )
         except (ValueError, TypeError) as error:
             self.response_error(HTTPStatus.BAD_REQUEST, reason=str(error))
@@ -619,10 +611,8 @@ class OnvifAPIHandler(BaseAPIHandler):
         """One-click optimize ONVIF substreams for fast multi-camera Live View."""
         body = self.json_body
         try:
-            host, port_arg, username, password, use_https = (
-                await self.run_in_executor(
-                    self._resolve_encoder_connection_args, body
-                )
+            host, port_arg, username, password, use_https = await self.run_in_executor(
+                self._resolve_encoder_connection_args, body
             )
         except (ValueError, TypeError) as error:
             self.response_error(HTTPStatus.BAD_REQUEST, reason=str(error))

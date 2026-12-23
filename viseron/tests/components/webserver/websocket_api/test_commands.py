@@ -333,7 +333,7 @@ class TestGetEntities:
 
 def test_export_timespan_filename() -> None:
     """The exported file keeps a single dot before the extension."""
-    connection = _connection(_user())
+    connection = _connection(_user(Role.WRITE))
     connection.get_camera.return_value.identifier = "cam_a"
     connection.get_camera.return_value.fragmenter.concatenate_fragments.return_value = (
         "/tmp/abc.mp4"
@@ -394,7 +394,8 @@ class TestRenderTimelapse:
         }
 
     def _connection(self) -> tuple[MagicMock, Future[str], MagicMock]:
-        connection = _connection(_user())
+        # Rendering a timelapse is an export (playback.export).
+        connection = _connection(_user(Role.WRITE))
         connection.get_camera.return_value.identifier = "cam_a"
         connection.get_camera.return_value.timelapse_folder = "/timelapse/cam_a"
         connection.webserver.download_tokens = {}

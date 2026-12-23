@@ -24,6 +24,7 @@ from tns.domains.object_detector.tripwire_capture import (
     resolve_snapshot_folder,
     tripwire_snapshot_filename,
 )
+from tns.helpers.platform import to_files_url
 
 LINE = ((0.2, 0.5), (0.8, 0.5))
 CROSSER = (0.45, 0.35, 0.55, 0.55)
@@ -240,12 +241,30 @@ def test_saved_crossing_notifies_ui_without_storing_event(tmp_path) -> None:
     vis.dispatch_event.assert_called_once()
     args, kwargs = vis.dispatch_event.call_args
     assert args[0] == "cam_synthetic/tripwire/crossing"
-    assert args[1].as_dict() == {
+    (saved,) = os.listdir(tmp_path / "trespass")
+    payload = args[1].as_dict()
+    seq = payload.pop("seq")
+    assert payload == {
         "camera_identifier": "cam_synthetic",
         "direction": "out",
         "crossed_at": CROSSED_AT,
+        # The live pop-up shows the very file Recordings lists.
+        "snapshot_url": to_files_url("", str(tmp_path / "trespass" / saved)),
+        "filename": saved,
     }
+    assert saved == tripwire_snapshot_filename(CROSSED_AT, seq, "out")
     assert kwargs == {"store": False}
+
+
+def test_notice_without_saved_snapshot_has_no_url(tmp_path) -> None:
+    """No frame means no file, so the pop-up has nothing to show."""
+    vis = MagicMock()
+    writer = TripwireCaptureWriter(_camera(tmp_path), None, vis=vis)
+    writer.process([_capture(direction="in", shared_frame=None)])
+    payload = vis.dispatch_event.call_args.args[1].as_dict()
+    assert payload["snapshot_url"] is None
+    assert payload["filename"] is None
+    assert payload["seq"] is None
 
 
 def test_notice_failure_never_breaks_capture(tmp_path) -> None:
@@ -254,3 +273,4 @@ def test_notice_failure_never_breaks_capture(tmp_path) -> None:
     writer = TripwireCaptureWriter(_camera(tmp_path), None, vis=vis)
     writer.process([_capture()])
     assert len(os.listdir(tmp_path / "trespass")) == 1
+    vis.dispatch_event.assert_called_once()

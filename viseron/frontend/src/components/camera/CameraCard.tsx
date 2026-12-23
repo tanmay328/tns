@@ -33,6 +33,7 @@ import { EditCredentialsButton } from "components/camera/EditCredentialsDialog";
 import { FailedCameraCard } from "components/camera/FailedCameraCard";
 import { RemoveCameraButton } from "components/camera/RemoveCameraButton";
 import { useAuthContext } from "context/AuthContext";
+import { usePermissions } from "hooks/usePermissions";
 import { ViseronContext } from "context/ViseronContext";
 import useOnScreen from "hooks/UseOnScreen";
 import { useCamera, useCameraStartStop } from "lib/api/camera";
@@ -85,6 +86,7 @@ function SuccessCameraCard({
 }: SuccessCameraCardProps) {
   const { connected } = useContext(ViseronContext);
   const { auth, user } = useAuthContext();
+  const { isAdmin } = usePermissions();
   const theme = useTheme();
   const ref: any = useRef<HTMLDivElement>(undefined);
   const onScreen = useOnScreen<HTMLDivElement>(ref);
@@ -93,8 +95,7 @@ function SuccessCameraCard({
   const cameraStartStop = useCameraStartStop();
   const retryCamera = useRetryCamera();
   const openNativeDirectory = useOpenNativeDirectory();
-  const canOpenFileExplorer =
-    !auth.enabled || user?.role === "admin" || user?.role === "write";
+  const canOpenFileExplorer = isAdmin;
 
   const generateSnapshotURL = useCallback(
     (width = null) =>

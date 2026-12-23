@@ -19,6 +19,7 @@ API_V1_ENDPOINTS: tuple[str, ...] = (
     "onboarding",
     "onvif",
     "profile",
+    "ptz",
     "publicimage",
     "recording",
     "recordings",

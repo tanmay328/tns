@@ -15,6 +15,7 @@ import voluptuous as vol
 from tns.components.storage.const import TIER_SUBCATEGORY_SEGMENTS
 from tns.components.webserver.api.handlers import BaseAPIHandler
 from tns.components.webserver.auth import Role
+from tns.components.webserver.permissions import PLAYBACK_VIEW
 from tns.components.yolo.const import (
     DEFAULT_CPU_THREADS,
     DEFAULT_INFERENCE_CONCURRENCY,
@@ -235,10 +236,10 @@ class RecordingAPIHandler(BaseAPIHandler):
             "requires_role": [Role.ADMIN],
         },
         {
+            "requires_role": [Role.ADMIN],
             "path_pattern": r"/recording/directories/open-native",
             "supported_methods": ["POST"],
             "method": "post_open_native_directory_endpoint",
-            "requires_role": [Role.ADMIN, Role.WRITE],
         },
         {
             "path_pattern": r"/recording/directories/create",
@@ -275,10 +276,10 @@ class RecordingAPIHandler(BaseAPIHandler):
             "json_body_schema": CAMERA_RECORDING_SCHEMA,
         },
         {
+            "requires_permission": [PLAYBACK_VIEW],
             "path_pattern": r"/recording/playback",
             "supported_methods": ["GET"],
             "method": "get_playback_endpoint",
-            "requires_role": [Role.ADMIN, Role.WRITE],
         },
         {
             "path_pattern": r"/recording/playback",

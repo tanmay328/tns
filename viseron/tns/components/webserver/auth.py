@@ -25,6 +25,7 @@ from tns.components.webserver.const import (
     AUTH_STORAGE_KEY,
     ONBOARDING_STORAGE_KEY,
 )
+from tns.components.webserver.permissions import normalize_overrides, permissions_for
 from tns.const import STORAGE_PATH
 from tns.exceptions import TNSError
 from tns.helpers import utcnow
@@ -85,6 +86,15 @@ class SessionExpiredError(TNSError):
 
 class OnboardingCompleteError(TNSError):
     """Onboarding has already been completed."""
+
+
+def _load_overrides(raw: Any) -> dict[str, list[str]] | None:
+    """Load stored overrides, dropping (not failing on) anything no longer valid."""
+    try:
+        return normalize_overrides(raw)
+    except ValueError:
+        LOGGER.warning("Ignoring invalid stored permission overrides: %s", raw)
+        return None
 
 
 class SetupCodeRequiredError(TNSError):
@@ -261,6 +271,7 @@ class User:
     enabled: bool = True
     assigned_cameras: list[str] | None = None
     preferences: Preferences | None = None
+    permission_overrides: dict[str, list[str]] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         """Convert to dict, excluding the password hash."""
@@ -272,6 +283,10 @@ class User:
             "enabled": self.enabled,
             "assigned_cameras": self.assigned_cameras,
             "preferences": self.preferences,
+            "permission_overrides": self.permission_overrides,
+            "permissions": sorted(
+                permissions_for(self.role, self.permission_overrides)
+            ),
         }
 
 
@@ -431,8 +446,11 @@ class Auth:
         role: Role,
         *,
         enabled: bool = True,
+        assigned_cameras: list[str] | None = None,
+        permission_overrides: dict[str, list[str]] | None = None,
     ) -> User:
         """Add user."""
+        overrides = normalize_overrides(permission_overrides)
         LOGGER.debug(f"Adding user {username}")
         name = name.strip()
         username = username.strip().casefold()
@@ -449,6 +467,8 @@ class Auth:
                 self.hash_password(password),
                 role,
                 enabled=enabled,
+                assigned_cameras=assigned_cameras or None,
+                permission_overrides=overrides,
             )
             self.users[user.id] = user
             self.save()
@@ -466,7 +486,7 @@ class Auth:
         """
         with self._onboarding_lock:
             path = self.setup_code_path()
-            if self.onboarding_complete():
+            if self._onboarding_complete_on_disk():
                 self._remove_setup_code_file()
                 return None
             try:
@@ -481,6 +501,21 @@ class Auth:
             with open(path, "w", encoding="utf-8") as code_file:
                 code_file.write(code + "\n")
             return code
+
+    def _onboarding_complete_on_disk(self) -> bool:
+        """Like onboarding_complete() but without loading users into the cache.
+
+        Runs at startup, before anything else touches the auth store, so it must
+        not pin a snapshot of users that a later writer would make stale.
+        """
+        if os.path.exists(self.onboarding_path()):
+            return True
+        if self._users is not None:
+            return bool(self._users)
+        try:
+            return bool(self._auth_store.load().get("users"))
+        except Exception:  # noqa: BLE001
+            return False
 
     def setup_code_matches(self, code: str | None) -> bool:
         """Return True if ``code`` is the current first-run setup code."""
@@ -600,8 +635,21 @@ class Auth:
         username: str,
         role: Role,
         assigned_cameras: list[str] | None,
-    ) -> None:
-        """Update user details."""
+        permission_overrides: dict[str, list[str]] | object | None = ...,
+    ) -> list[str] | None:
+        """Update user details.
+
+        ``permission_overrides`` left out keeps the stored ones. Returns what
+        changed in the user's access (role, cameras, permissions) so the caller
+        can end sessions that still hold the old rights; None if nothing did.
+        """
+        new_overrides = (
+            None
+            if permission_overrides is ...
+            else normalize_overrides(permission_overrides)
+        )
+        revoked_session_ids: set[str] = set()
+        changes: list[str] = []
         with self._user_lock:
             if user_id not in self.users:
                 raise UserDoesNotExistError(f"User with ID {user_id} does not exist")
@@ -628,12 +676,36 @@ class Auth:
             if not isinstance(role, Role):
                 raise InvalidRoleError(f"Invalid role {role}")
 
+            if user.role != role:
+                changes.append(f"role {user.role.value} -> {role.value}")
+            if (user.assigned_cameras or None) != (assigned_cameras or None):
+                changes.append("assigned cameras")
+            if permission_overrides is not ... and new_overrides != (
+                user.permission_overrides
+            ):
+                changes.append("extra permissions")
+
             user.name = name.strip()
             user.username = username.strip().casefold()
             user.role = role
-            user.assigned_cameras = assigned_cameras
+            # Empty means "all cameras" everywhere; store it as None so every
+            # check (REST, websocket, files, streams) agrees.
+            user.assigned_cameras = assigned_cameras or None
+            if permission_overrides is not ...:
+                user.permission_overrides = new_overrides
+            if changes:
+                # Sessions issued under the old rights end now, like a password
+                # change, so nobody keeps access the Super Admin just removed.
+                revoked_session_ids = self._revoke_sessions_for_user(user_id)
             LOGGER.debug(f"Updated user {user.username}")
             self.save()
+        self._notify_sessions_revoked(revoked_session_ids)
+        if changes:
+            LOGGER.info(
+                "Access changed for user %s: %s", user.username, ", ".join(changes)
+            )
+            return changes
+        return None
 
     def update_display_name(self, user_id: str, name: str) -> None:
         """Update the display name for a user."""
@@ -705,8 +777,9 @@ class Auth:
                 role=Role(user["group"] if user.get("group", False) else user["role"]),
                 id=user["id"],
                 enabled=user["enabled"],
-                assigned_cameras=user.get("assigned_cameras", None),
+                assigned_cameras=user.get("assigned_cameras", None) or None,
                 preferences=preferences,
+                permission_overrides=_load_overrides(user.get("permission_overrides")),
             )
 
         for refresh_token in data.get("refresh_tokens", {}).values():
@@ -1088,6 +1161,22 @@ class Auth:
                 self.save()
                 self._pat_last_used_persisted_at[stored_pat.id] = now
 
+    def _revoke_sessions_for_user(self, user_id: str) -> set[str]:
+        """Revoke the login sessions (not PATs) of user_id; caller holds the lock.
+
+        PATs resolve the user's current role on every use, so they follow an
+        access change without being revoked.
+        """
+        rt_ids_to_delete = [
+            rt_id for rt_id, rt in self.refresh_tokens.items() if rt.user_id == user_id
+        ]
+        revoked_session_ids = {
+            self.refresh_tokens[rt_id].session_id for rt_id in rt_ids_to_delete
+        }
+        for rt_id in rt_ids_to_delete:
+            del self.refresh_tokens[rt_id]
+        return revoked_session_ids
+
     def _revoke_all_for_user(self, user_id: str) -> set[str]:
         """Revoke all sessions and PATs for user_id without acquiring the lock.
 
@@ -1203,8 +1292,10 @@ class Auth:
         request_id: str,
         assigned_cameras: list[str] | None = None,
         role: str | Role | None = None,
+        permission_overrides: dict[str, list[str]] | None = None,
     ) -> User:
         """Approve a pending access request and create the user account."""
+        overrides = normalize_overrides(permission_overrides)
         with self._request_lock:
             data = self._request_store.load()
             if not isinstance(data, dict) or request_id not in data:
@@ -1232,7 +1323,8 @@ class Auth:
                     password=req["password_hash"],
                     role=chosen_role,
                     enabled=True,
-                    assigned_cameras=assigned_cameras,
+                    assigned_cameras=assigned_cameras or None,
+                    permission_overrides=overrides,
                 )
                 self.users[user.id] = user
                 self.save()

@@ -16,7 +16,8 @@ import {
   useTimespansRef,
 } from "components/events/utils";
 import { Loading } from "components/loading/Loading";
-import { useAuthContext } from "context/AuthContext";
+import { usePermissions } from "hooks/usePermissions";
+import { PERMISSIONS } from "lib/permissions";
 import { useEventsMultiple } from "lib/api/events";
 import { useRecordingPlayback } from "lib/api/recording";
 import { objIsEmpty } from "lib/helpers";
@@ -75,10 +76,8 @@ type EventTableProps = {
 
 export const EventTable = memo(({ parentRef, date }: EventTableProps) => {
   const dateString = getDateStringFromDayjs(date);
-  const { auth, user } = useAuthContext();
-  const canReadPlayback =
-    !auth.enabled || user?.role === "admin" || user?.role === "write";
-  const isAdmin = !auth.enabled || user?.role === "admin";
+  const { isAdmin, can } = usePermissions();
+  const canReadPlayback = can(PERMISSIONS.playbackView);
   const playbackQuery = useRecordingPlayback(canReadPlayback);
 
   const [elementHeight, setElementHeight] = useState<number | null>(null);

@@ -22,6 +22,11 @@ from tns.components.storage.const import LATEST_SNAPSHOT_FILENAME
 from tns.components.storage.models import Recordings, TriggerTypes
 from tns.components.webserver.api.handlers import BaseAPIHandler
 from tns.components.webserver.auth import Role
+from tns.components.webserver.permissions import (
+    LIVE_PEOPLE_COUNT,
+    PLAYBACK_EXPORT,
+    PLAYBACK_VIEW,
+)
 from tns.domains.camera.const import CONFIG_RECORDER, EVENT_RECORDINGS_PURGED
 from tns.domains.events.registry import get_event_type_registry
 from tns.domains.camera.hourly_compactor import (
@@ -239,7 +244,7 @@ class RecordingsAPIHandler(BaseAPIHandler):
 
     routes = [
         {
-            "requires_role": [Role.ADMIN, Role.WRITE],
+            "requires_permission": [PLAYBACK_VIEW],
             "path_pattern": r"/recordings",
             "supported_methods": ["GET"],
             "method": "get_recordings",
@@ -270,7 +275,7 @@ class RecordingsAPIHandler(BaseAPIHandler):
             ),
         },
         {
-            "requires_role": [Role.ADMIN, Role.WRITE],
+            "requires_role": [Role.ADMIN],
             "path_pattern": r"/recordings",
             "supported_methods": ["DELETE"],
             "method": "delete_all_recordings",
@@ -284,7 +289,7 @@ class RecordingsAPIHandler(BaseAPIHandler):
             ),
         },
         {
-            "requires_role": [Role.ADMIN, Role.WRITE],
+            "requires_permission": [PLAYBACK_VIEW],
             "path_pattern": r"/recordings/continuous",
             "supported_methods": ["GET"],
             "method": "get_continuous_recordings",
@@ -296,7 +301,7 @@ class RecordingsAPIHandler(BaseAPIHandler):
             ),
         },
         {
-            "requires_role": [Role.ADMIN, Role.WRITE],
+            "requires_permission": [PLAYBACK_EXPORT],
             "path_pattern": (
                 r"/recordings/continuous/(?P<camera_identifier>[A-Za-z0-9_]+)/download"
             ),
@@ -317,6 +322,7 @@ class RecordingsAPIHandler(BaseAPIHandler):
             ),
         },
         {
+            "requires_permission": [PLAYBACK_VIEW],
             # Loaded by <img> tags: camera-token/cookie auth like /camera/<id>/snapshot.
             "requires_auth": False,
             "requires_camera_token": True,
@@ -333,7 +339,7 @@ class RecordingsAPIHandler(BaseAPIHandler):
             ),
         },
         {
-            "requires_role": [Role.ADMIN, Role.WRITE],
+            "requires_permission": [PLAYBACK_VIEW],
             "path_pattern": (
                 r"/recordings/continuous/(?P<camera_identifier>[A-Za-z0-9_]+)"
                 r"/(?P<date>[0-9]{4}-[0-9]{2}-[0-9]{2})"
@@ -347,7 +353,7 @@ class RecordingsAPIHandler(BaseAPIHandler):
             ),
         },
         {
-            "requires_role": [Role.ADMIN, Role.WRITE],
+            "requires_permission": [PLAYBACK_VIEW],
             "path_pattern": (
                 r"/recordings/continuous/(?P<camera_identifier>[A-Za-z0-9_]+)"
             ),
@@ -360,7 +366,7 @@ class RecordingsAPIHandler(BaseAPIHandler):
             ),
         },
         {
-            "requires_role": [Role.ADMIN, Role.WRITE],
+            "requires_role": [Role.ADMIN],
             "path_pattern": (
                 r"/recordings/continuous/(?P<camera_identifier>[A-Za-z0-9_]+)"
                 r"/(?P<date>[0-9]{4}-[0-9]{2}-[0-9]{2})"
@@ -380,7 +386,7 @@ class RecordingsAPIHandler(BaseAPIHandler):
             ),
         },
         {
-            "requires_role": [Role.ADMIN, Role.WRITE],
+            "requires_role": [Role.ADMIN],
             "path_pattern": (
                 r"/recordings/continuous/(?P<camera_identifier>[A-Za-z0-9_]+)"
             ),
@@ -399,7 +405,7 @@ class RecordingsAPIHandler(BaseAPIHandler):
             ),
         },
         {
-            "requires_role": [Role.ADMIN, Role.WRITE, Role.READ],
+            "requires_permission": [PLAYBACK_VIEW],
             "path_pattern": (
                 r"/recordings/(?P<camera_identifier>[A-Za-z0-9_]+)"
                 r"/analytics-snapshots"
@@ -427,7 +433,7 @@ class RecordingsAPIHandler(BaseAPIHandler):
             ),
         },
         {
-            "requires_role": [Role.ADMIN, Role.WRITE, Role.READ],
+            "requires_permission": [LIVE_PEOPLE_COUNT],
             "path_pattern": (
                 r"/recordings/(?P<camera_identifier>[A-Za-z0-9_]+)"
                 r"/people-counter"
@@ -450,7 +456,7 @@ class RecordingsAPIHandler(BaseAPIHandler):
             ),
         },
         {
-            "requires_role": [Role.ADMIN, Role.WRITE],
+            "requires_role": [Role.ADMIN],
             "path_pattern": (
                 r"/recordings/(?P<camera_identifier>[A-Za-z0-9_]+)"
                 r"/people-counter/reset"
@@ -464,7 +470,7 @@ class RecordingsAPIHandler(BaseAPIHandler):
             ),
         },
         {
-            "requires_role": [Role.ADMIN, Role.WRITE],
+            "requires_permission": [PLAYBACK_VIEW],
             "path_pattern": (
                 r"/recordings/(?P<camera_identifier>[A-Za-z0-9_]+)"
                 r"/(?P<date>[0-9]{4}-[0-9]{2}-[0-9]{2})"
@@ -479,7 +485,7 @@ class RecordingsAPIHandler(BaseAPIHandler):
             ),
         },
         {
-            "requires_role": [Role.ADMIN, Role.WRITE],
+            "requires_permission": [PLAYBACK_VIEW],
             "path_pattern": r"/recordings/(?P<camera_identifier>[A-Za-z0-9_]+)",
             "supported_methods": ["GET"],
             "method": "get_recordings_camera",
@@ -509,8 +515,8 @@ class RecordingsAPIHandler(BaseAPIHandler):
                 ),
             ),
         },
-        {  # Delete a specific recording
-            "requires_role": [Role.ADMIN, Role.WRITE],
+        {
+            "requires_role": [Role.ADMIN],  # Delete a specific recording
             "path_pattern": (
                 r"/recordings/(?P<camera_identifier>[A-Za-z0-9_]+)"
                 r"/(?P<recording_id>[0-9]+)"
@@ -523,8 +529,10 @@ class RecordingsAPIHandler(BaseAPIHandler):
                 },
             ),
         },
-        {  # Delete all recordings for a specific camera and date
-            "requires_role": [Role.ADMIN, Role.WRITE],
+        {
+            "requires_role": [
+                Role.ADMIN
+            ],  # Delete all recordings for a specific camera and date
             "path_pattern": (
                 r"/recordings/(?P<camera_identifier>[A-Za-z0-9_]+)"
                 r"/(?P<date>[0-9]{4}-[0-9]{2}-[0-9]{2})"
@@ -540,8 +548,10 @@ class RecordingsAPIHandler(BaseAPIHandler):
                 },
             ),
         },
-        {  # Delete all recordings for a specific camera
-            "requires_role": [Role.ADMIN, Role.WRITE],
+        {
+            "requires_role": [
+                Role.ADMIN
+            ],  # Delete all recordings for a specific camera
             "path_pattern": r"/recordings/(?P<camera_identifier>[A-Za-z0-9_]+)",
             "supported_methods": ["DELETE"],
             "method": "delete_recording",

@@ -1,11 +1,11 @@
 import React from "react";
 
 import { Toast, toastIds } from "hooks/UseToast";
-import { BASE_PATH, clientId } from "lib/api/client";
+import { BASE_PATH } from "lib/api/client";
 import { sleep } from "lib/helpers";
 import { getDayjs } from "lib/helpers/dates";
 import * as messages from "lib/messages";
-import { authToken, loadTokens, tokenExpired } from "lib/tokens";
+import { loadTokens, refreshTokens, tokenExpired } from "lib/tokens";
 import * as types from "lib/types";
 
 const DEBUG = false;
@@ -54,7 +54,17 @@ export type SocketPromise = {
   system_information: types.SystemInformation;
 };
 
-export function createSocket(wsURL: string): Promise<SocketPromise> {
+// A refresh that got an HTTP answer was refused (dead session); anything else
+// is the server being unreachable, which the connect loop retries.
+const refreshErrorCode = (error: unknown): Error =>
+  (error as { response?: unknown } | null)?.response
+    ? ERR_INVALID_AUTH
+    : ERR_CANNOT_CONNECT;
+
+export function createSocket(
+  wsURL: string,
+  allowAuthRetry = true,
+): Promise<SocketPromise> {
   if (DEBUG) {
     console.debug("[Socket] Initializing", wsURL);
   }
@@ -71,6 +81,26 @@ export function createSocket(wsURL: string): Promise<SocketPromise> {
 
     let invalidAuth = false;
     let refreshToken = false;
+    let sentToken: string | undefined;
+
+    // The signature cookie is only sent on the handshake, so a refreshed token
+    // needs a new socket. The new socket gets no further retry.
+    const refreshAndReconnect = async (rejectedToken?: string) => {
+      refreshToken = true;
+      try {
+        await refreshTokens(rejectedToken);
+      } catch (error) {
+        socket.close();
+        promReject(refreshErrorCode(error));
+        return;
+      }
+      socket.close();
+      try {
+        promResolve(await createSocket(wsURL, false));
+      } catch (error) {
+        promReject(error as Error);
+      }
+    };
     const closeMessage = () => {
       socket.removeEventListener("close", closeMessage);
       if (refreshToken) {
@@ -86,7 +116,7 @@ export function createSocket(wsURL: string): Promise<SocketPromise> {
     };
 
     const handleMessage = async (event: MessageEvent) => {
-      let storedTokens = loadTokens();
+      const storedTokens = loadTokens();
       const message: types.WebSocketAuthResponse = JSON.parse(event.data);
 
       if (DEBUG) {
@@ -100,31 +130,11 @@ export function createSocket(wsURL: string): Promise<SocketPromise> {
             }
 
             // If we already tried to refresh the token, we should not try again.
-            if (refreshToken) {
+            if (refreshToken || !allowAuthRetry) {
               promReject(ERR_CANNOT_CONNECT);
               return;
             }
-
-            refreshToken = true;
-            await authToken({
-              grant_type: "refresh_token",
-              client_id: clientId(),
-            });
-            storedTokens = loadTokens();
-            // Since we authenticate by partly using cookies, we need to close the
-            // socket and open a new one so the refreshed signature_cookie is sent.
-            socket.close();
-            let newSocket: {
-              socket: WebSocket;
-              system_information: types.SystemInformation;
-            };
-            try {
-              newSocket = await createSocket(wsURL);
-            } catch (error) {
-              promReject(error as Error);
-              return;
-            }
-            promResolve(newSocket);
+            await refreshAndReconnect();
             return;
           }
           if (DEBUG) {
@@ -134,16 +144,17 @@ export function createSocket(wsURL: string): Promise<SocketPromise> {
             promReject(ERR_INVALID_AUTH);
             return;
           }
-          socket.send(
-            JSON.stringify(
-              messages.auth(`${storedTokens.header}.${storedTokens.payload}`),
-            ),
-          );
+          sentToken = `${storedTokens.header}.${storedTokens.payload}`;
+          socket.send(JSON.stringify(messages.auth(sentToken)));
           break;
 
         case MSG_TYPE_AUTH_INVALID:
           if (DEBUG) {
             console.debug("[Socket] Auth failed");
+          }
+          if (allowAuthRetry && !refreshToken && sentToken) {
+            await refreshAndReconnect(sentToken);
+            return;
           }
           invalidAuth = true;
           socket.close();

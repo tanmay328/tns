@@ -34,10 +34,10 @@ import { useContext } from "react";
 import { Link, Location, useLocation } from "react-router-dom";
 import TnsLogo from "svg/tns-logo.svg?react";
 
-import { useAuthContext } from "context/AuthContext";
+import { usePermissions } from "hooks/usePermissions";
+import { PERMISSIONS } from "lib/permissions";
 import { ViseronContext } from "context/ViseronContext";
 import { useCameras } from "lib/api/cameras";
-import * as types from "lib/types";
 
 type DrawerItemHeader = { type: "header"; title: string };
 
@@ -58,19 +58,16 @@ type DrawerSections = {
   bottomItems: Array<DrawerItemTypes>;
 };
 
-const getDrawerItems = (
-  auth: types.AuthEnabledResponse,
-  user: types.AuthUserResponse | null,
+export const getDrawerItems = (
+  isAdmin: boolean,
+  canPlayback: boolean,
   timelapseEnabled: boolean,
 ): DrawerSections => {
-  const isAdmin = !auth.enabled || (auth.enabled && user?.role === "admin");
-  const canPlayback =
-    !auth.enabled ||
-    (auth.enabled && (user?.role === "admin" || user?.role === "write"));
-
   const topItems: Array<DrawerItemTypes> = [
     { type: "header", title: "Pages" },
-    { type: "link", title: "Cameras", icon: Video, path: "/" },
+    ...(isAdmin
+      ? [{ type: "link", title: "Cameras", icon: Video, path: "/" } as const]
+      : []),
     ...(canPlayback
       ? [
           {
@@ -104,9 +101,14 @@ const getDrawerItems = (
         ]
       : []),
 
-    { type: "link", title: "Entities", icon: TableSplit, path: "/entities" },
     ...(isAdmin
       ? [
+          {
+            type: "link",
+            title: "Entities",
+            icon: TableSplit,
+            path: "/entities",
+          } as DrawerItemTypes,
           { type: "divider" } as DrawerItemTypes,
           { type: "header", title: "Administration" } as DrawerItemTypes,
           {
@@ -382,7 +384,7 @@ export default function AppDrawer({
   drawerOpen,
   setDrawerOpen,
 }: AppDrawerProps) {
-  const { auth, user } = useAuthContext();
+  const { isAdmin, can } = usePermissions();
   const location = useLocation();
   const cameras = useCameras({});
   const timelapseEnabled = Object.values(cameras.data ?? {}).some(
@@ -390,8 +392,8 @@ export default function AppDrawer({
   );
 
   const { topItems, bottomItems } = getDrawerItems(
-    auth,
-    user,
+    isAdmin,
+    can(PERMISSIONS.playbackView),
     timelapseEnabled,
   );
 

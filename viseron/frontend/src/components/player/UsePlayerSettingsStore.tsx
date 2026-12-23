@@ -29,6 +29,9 @@ interface PlayerSettingsState {
   setFlipView: (cameraId: string, value: boolean) => void;
   muteMap: Record<string, boolean>;
   setMute: (cameraId: string, value: boolean) => void;
+  // Missing means on: tripwire snapshot pop-ups are a live alert by default.
+  tripwirePopupMap: Record<string, boolean>;
+  setTripwirePopup: (cameraId: string, value: boolean) => void;
 }
 
 export const usePlayerSettingsStore = create<PlayerSettingsState>()(
@@ -98,6 +101,11 @@ export const usePlayerSettingsStore = create<PlayerSettingsState>()(
       setMute: (cameraId, value) =>
         set((state) => ({
           muteMap: { ...state.muteMap, [cameraId]: value },
+        })),
+      tripwirePopupMap: {},
+      setTripwirePopup: (cameraId, value) =>
+        set((state) => ({
+          tripwirePopupMap: { ...state.tripwirePopupMap, [cameraId]: value },
         })),
     }),
     { name: "player-settings-store", version: 1 },

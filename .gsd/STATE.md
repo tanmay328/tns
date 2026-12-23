@@ -1,5 +1,5 @@
 ---
-updated: 2026-12-22T17:30:00+05:30
+updated: 2026-12-23T12:00:00+05:30
 ---
 
 # Project State
@@ -8,8 +8,8 @@ updated: 2026-12-22T17:30:00+05:30
 
 **Milestone:** v1.0-native  
 **Completed Through:** Phase 5.10 (verified) + Post-Phase 5 Items 38–72 + **Phase 5.15 (executed, synthetic-verified; real-camera 16ch live-load confirmation deferred to on-site)**  
-**Active Phase:** Step L + Step 1 device tree + Step 1b detection-source selector **DONE (2026-12-22)**; remaining Step 1 hardening (image/OSD/NTP/PTZ reconcile, `control.*` capability gating, service user, mask push, GOP auto-apply) needs on-site hardware validation · then **Phase 5.11** Granular Per-User RBAC  
-**Sequence:** `Phase 5.10 → Phase 5.15 (DONE) → Camera Control Plane hardening (5.16) → Phase 5.11 (Granular RBAC) → Linux Verification Gate → Phase 6 (Electron Offline Installers)`
+**Active Phase:** **Phase 5.11** user roles & permissions **executed (2026-12-23)**: A0 secure first run, 3 roles + per-user switches, operator PTZ; plus Part C (tripwire snapshot pop-up, grid crop fix). Next: Step 3 (evidence export / backup-restore / audit trail), then Step 3b, Step 6, go2rtc lockdown, Step 2. Plan: `.gsd/phases/5.11/PLAN.md` + the session plan's Part B
+**Sequence:** `Phase 5.15 (DONE) → Phase 5.11 RBAC (DONE, on-site E2E owed) → Step 3 evidence/backup/audit → Step 3b service → Step 6 alarms + disk-full → go2rtc lockdown → Step 2 audio → Step 1/4 on-site → Linux Gate → Phase 6`
 
 ## Completed Phases Summary
 
@@ -20,7 +20,15 @@ updated: 2026-12-22T17:30:00+05:30
 - **Phase 5.10:** Global FFmpeg hwaccel + all-camera CPU fallback, nokey/GOP/scale guards, retention/download audit, async thumbnails + event coalescing, ONVIF `PullMessages` motion + demand-gated readers, YOLO tiering, health telemetry, 7-mode e2e.
 - **Note (2026-12-19):** Phase folders `.gsd/phases/5.12/`, `5.13/`, and `5.14/` were removed at user request. Uncommitted analytics/tripwire/compute/recordings code remains in `viseron/` untouched unless explicitly reverted.
 
-## This Session Summary (2026-12-22) — Phase 5.15 executed
+## This Session Summary (2026-12-23) — Phase 5.11 + Part C
+
+- **Phase 5.11 executed:** login always on (only `webserver: auth: false` disables it); first-run Super Admin from the local machine or with the one-time setup code (`<STORAGE_PATH>/setup_code.txt`, also logged); `python -m tns reset-admin`; `permissions.py` (roles admin/write/read + PTZ/Live snapshot/Export switches) enforced on REST (`requires_permission`), websocket and `/files`; operator PTZ API + pad; `usePermissions()` across the UI; Extra-permissions switches in the Users dialogs. Guard test over every route.
+- **Part C:** tripwire snapshot pop-ups on the camera's own tile (`TripwireSnapshotOverlay.tsx`, event now carries `snapshot_url`/`filename`/`seq`); grid presets no longer crop (`chooseObjectFit` in `video-rtc.js`, ≤ 8% trim or contain).
+- **Windows slowness + logouts fixed:** pages and the API took 1.5–12 s on Windows because every `/cameras` request made 16–32 blocking go2rtc `/api/streams` calls on the Tornado loop; it now serves a cached stream list refreshed off the loop, single flight every 2 s (`components/go2rtc/__init__.py`). Measured median 8 ms. The 'logged out after restart' symptom was really a refresh-token rotation race at the 30-minute refresh; fixed client-side in `lib/tokens.ts` `refreshTokens` (single-flight, Web Locks, 401 → one refresh + one retry, websocket shares it).
+- **Tests:** `tests/components/webserver` 644 passed; `tests/domains/object_detector` 134 passed; new frontend tests (permissions, usePermissions, ExtraPermissions, OperatorPtzController, TripwireSnapshotOverlay, videoFit).
+- **This machine:** auth store is empty, so the next TNS start shows **Create Super Admin** (open it on this PC). Not committed. On-site checks owed: log in as each role; operator PTZ on a PTZ camera; tripwire walk test with the pop-up; custom-layout picture check.
+
+## Previous Session Summary (2026-12-22) — Phase 5.15 executed
 
 - Executed all 5 Phase 5.15 plans (4 waves) from `.gsd/phases/5.15/`. New: `lifecycle_contract.py`, `helpers/resource_pool.py`, `domains/events/` registry + migration `a1b2c3d4e5f6` (`VARCHAR(64)` trigger types, single Alembic HEAD off `f3b8d5c2a1e4`), `domains/camera/lifecycle.py` (state machine + manager), read-only `camera_lifecycle` on `/system/health`, registry-driven recorder clip dirs + analytics-snapshot kind, dynamic `RecordingTypeFilter` via `useEventTypes()`, budget-driven bounded drop-aware `SerialDelivery`, webserver request-class executor pools (`hls_live`/`media_api`/`config_api`) + shared `run_background()`.
 - 33 new tests pass; existing camera/nvr/yolo/tripwire/analytics/data_stream/recordings suites remain green (6 pre-existing Windows-path/MagicMock failures in `test_camera.py` and 1 in `test_async_recorder_thumbnails.py` confirmed unrelated via stash). `dist/` rebuilt; tsc clean.
@@ -53,7 +61,7 @@ updated: 2026-12-22T17:30:00+05:30
 
 ## Blockers
 
-- None for starting Phase 5.11 planning.
+- None for Step 3 (offline-buildable).
 - Linux Verification Gate still required before Phase 6 packaging.
 
 ## Context Dump

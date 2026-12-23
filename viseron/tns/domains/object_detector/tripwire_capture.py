@@ -34,6 +34,7 @@ from tns.domains.object_detector.tripwire import (
     effective_line,
 )
 from tns.events import EventData
+from tns.helpers.platform import to_files_url
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
@@ -62,11 +63,18 @@ def _next_seq() -> int:
 
 @dataclass
 class TripwireCrossingEventData(EventData):
-    """Websocket notice that a crossing was saved (UI refreshes counters)."""
+    """Websocket notice that a crossing was saved.
+
+    The UI refreshes counters from it, and the live tile shows the saved
+    evidence snapshot (the same file Recordings lists) as a pop-up.
+    """
 
     camera_identifier: str
     direction: str | None
     crossed_at: float
+    snapshot_url: str | None = None
+    filename: str | None = None
+    seq: int | None = None
 
     def as_dict(self) -> dict[str, Any]:
         """Serialize for the websocket event stream."""
@@ -74,6 +82,9 @@ class TripwireCrossingEventData(EventData):
             "camera_identifier": self.camera_identifier,
             "direction": self.direction,
             "crossed_at": self.crossed_at,
+            "snapshot_url": self.snapshot_url,
+            "filename": self.filename,
+            "seq": self.seq,
         }
 
 
@@ -203,19 +214,24 @@ class TripwireCaptureWriter:
             )
             if folder
         ]
+        seq = _next_seq() if direction else None
         filename = (
-            tripwire_snapshot_filename(capture.timestamp, _next_seq(), direction)
-            if direction
+            tripwire_snapshot_filename(capture.timestamp, seq, direction)
+            if direction and seq is not None
             else None
         )
-        if _submit_thumbnail_future(self._write, capture, folders, filename) is None:
-            self._write(capture, folders, filename)
+        if (
+            _submit_thumbnail_future(self._write, capture, folders, filename, seq)
+            is None
+        ):
+            self._write(capture, folders, filename, seq)
 
     def _write(
         self,
         capture: PendingCrossingCapture,
         folders: list[str],
         filename: str | None,
+        seq: int | None = None,
     ) -> None:
         camera_id = getattr(self._camera, "identifier", "?")
         if self._get_session is not None and capture.events:
@@ -236,11 +252,18 @@ class TripwireCaptureWriter:
                     "Tripwire event row failed for %s", camera_id, exc_info=True
                 )
 
+        saved_path = None
         if folders and filename and capture.shared_frame is not None:
-            self._write_snapshot(capture, folders, filename, camera_id)
-        self._notify(capture, camera_id)
+            saved_path = self._write_snapshot(capture, folders, filename, camera_id)
+        self._notify(capture, camera_id, saved_path, seq)
 
-    def _notify(self, capture: PendingCrossingCapture, camera_id: str) -> None:
+    def _notify(
+        self,
+        capture: PendingCrossingCapture,
+        camera_id: str,
+        saved_path: str | None = None,
+        seq: int | None = None,
+    ) -> None:
         if self._vis is None:
             return
         try:
@@ -250,6 +273,10 @@ class TripwireCaptureWriter:
                     camera_identifier=camera_id,
                     direction=capture.direction,
                     crossed_at=capture.timestamp,
+                    # Without the subpath: the browser adds its own base path.
+                    snapshot_url=to_files_url("", saved_path) if saved_path else None,
+                    filename=os.path.basename(saved_path) if saved_path else None,
+                    seq=seq if saved_path else None,
                 ),
                 store=False,
             )
@@ -262,7 +289,8 @@ class TripwireCaptureWriter:
         folders: list[str],
         filename: str,
         camera_id: str,
-    ) -> None:
+    ) -> str | None:
+        """Write the snapshot to every folder; return the first saved path."""
         try:
             frame = self._camera.shared_frames.get_decoded_frame_rgb(
                 capture.shared_frame
@@ -272,16 +300,19 @@ class TripwireCaptureWriter:
             self._logger.warning(
                 "Tripwire snapshot render failed for %s", camera_id, exc_info=True
             )
-            return
+            return None
 
         from tns.domains.camera.recorder import _write_jpeg_atomic  # noqa: PLC0415
 
+        saved_path = None
         for folder in folders:
             path = os.path.join(folder, filename)
             try:
                 if _write_jpeg_atomic(path, frame, self._logger):
                     os.utime(path, (capture.timestamp, capture.timestamp))
+                    saved_path = saved_path or path
             except Exception:  # noqa: BLE001
                 self._logger.warning(
                     "Tripwire snapshot write failed: %s", path, exc_info=True
                 )
+        return saved_path

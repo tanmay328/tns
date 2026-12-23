@@ -5,6 +5,90 @@ created: 2026-12-09T13:07:36+05:30
 updated: 2026-12-09T13:14:00+05:30
 ---
 
+# Debug Session: SNAPSHOT-CACHE-401-WITH-AUTH (2026-12-23)
+
+## Symptoms
+- After the 13:12 restart: 43 × `401 POST /api/v1/camera/<id>/snapshot/cache` plus `Request with failed authentication` warnings in 3 minutes; the live-tile poster cache never updated.
+
+## Cause
+- `uploadCachedSnapshot` used raw `fetch` (cookies + XSRF only, no `Authorization`). Browser requests rebuild the JWT from the `Authorization` header plus `signature_cookie`; with no header there is nothing to rebuild, so the request is always 401. It was hidden while login defaulted to off; Phase 5.11 (A0) made login always on.
+
+## Resolution
+- Post through `viseronAPI` (auth header, XSRF header, 401 recovery). `LivePlayer.test.tsx` 15 passed; `tsc`/eslint clean; `dist/` rebuilt. Other raw `fetch` callers use camera-token URLs and are fine.
+
+---
+
+# Debug Session: SESSION-DROPS-AFTER-TOKEN-REFRESH (2026-12-23)
+
+## Symptoms
+- After a TNS restart the browser showed errors and then the login page; `tns.log` had `Access token not valid` on every request and no `/auth/token` call at all.
+
+## Evidence
+1. The second run's log shows the same thing **within one process**: at 12:01:55, two refreshes succeeded back to back (two auth-store writes each, R1→R2→R3), two more got `400 Invalid grant` (reuse grace), and the 401s continued until 12:02:03. So the token was rejected by the process that issued it; the restart was not the cause. The login was at 11:32:04, so 12:01:55 is exactly the 30 min − 10 s client refresh point.
+2. The auth store holds only R3 (`used_at` 12:01:55.785). The store writes synchronously (temp file + `os.replace`) and `cookie_secret` is persisted, so server state and signing were consistent.
+3. `lib/tokens.ts`: `isFetchingTokens` is never reset when a refresh throws, and the websocket called `authToken` on its own. With other tabs that makes up to three independent rotations. The client refreshes only on its stored expiry and had no 401 handling, so a dead `header.payload` + `signature_cookie` pairing persisted until the next expiry.
+
+## Resolution
+- `refreshTokens()` is single-flight, Web-Locks serialised and re-checks after waiting; a 401 forces one refresh + one retry; the websocket shares the path and retries once.
+- **Verification:** 12 new vitest cases (tokens 7, AuthContext 2, websocket 3) plus the related suites pass; `tsc` and eslint clean; `dist/` rebuilt. On-site check: keep two tabs and the live grid open across a 30-minute boundary and a TNS restart; neither should log out.
+
+---
+
+# Debug Session: WINDOWS-UI-STALLS-GO2RTC-ON-LOOP (2026-12-23)
+
+## Symptoms
+- On Windows every page and API call could take 1.5–12 s; the same build on Linux felt instant.
+
+## Evidence
+1. curl `/api/v1/auth/enabled`: connect about 1 ms, first byte 8 ms typically but 1.3–7.5 s in stalls, so the delay was server-side.
+2. py-spy dumps of the `Tornado Webserver` thread: `get_cameras_endpoint → camera.as_dict → live_stream_available → Go2RTC.configured_cameras → requests.get` (`urllib3 create_connection`, `http.client _read_status`). A 20 s profile put about 60 of 247 loop samples there; nothing else from TNS was close.
+3. go2rtc `/api/streams` itself answers in about 3 ms. The cost came from 16–32 blocking calls per request in a process with about 500 threads competing for the GIL.
+
+## Resolution
+- Cached stream list with off-loop single-flight refresh (2 s), refreshed on go2rtc ready and after live stream sync; failures keep the last list.
+- **Verification:** go2rtc suite 56 passed; live box `/api/v1/auth/enabled` median 8 ms / max 99 ms; `index.html` ≤ 10 ms.
+- Not fixed here: on one restart, TNS died about 30 s into startup with no log or crash event, right as OpenCV logged `OpenCL: Can't initialize OpenCL context` while YOLO loaded the OpenVINO model (likely native, iGPU). It did not recur on the next start (run with `PYTHONFAULTHANDLER=1` to capture it if it does).
+
+---
+
+# Debug Session: ROLE-PERMISSION-LEAKS (2026-12-23)
+
+## Symptoms
+- A "Live View + Playback" (write) user could Delete All, delete single or continuous recordings, reset the people counter, start manual recording and open folders on the server.
+- A "Live View Only" (read) user could reach recordings through the websocket (`subscribe_timespans`, `export_*`, `render_timelapse`) and `/files`/`/file` URLs, and could see `cameras/devices` (NVR host details).
+- With no `webserver.auth` key (every fresh install, and this machine), login was off and anyone on the LAN had Super Admin rights.
+- An empty camera assignment meant "no cameras" in some backend checks but "all cameras" in the UI.
+- Users page: creating a user returned 500.
+
+## Evidence
+1. Mixed routes were `[ADMIN, WRITE]`; routes with no `requires_role` fell back to `METHOD_ALLOWED_ROLES` (GET open to every logged-in user).
+2. Websocket commands and the static/file-key handlers checked camera assignment only, never role.
+3. `WebserverConfig.auth` defaulted to `None`; `DEFAULT_CONFIG` had no `webserver:` block.
+4. `auth_create` called `run_in_executor(..., assigned_cameras=..., permission_overrides=...)`, but `run_in_executor` accepts only positional args (`TypeError`).
+
+## Resolution
+- `permissions.py` + `requires_permission` + websocket `require_permission`; `/files` needs `playback.view` (fresh `tw_*` snapshot: `live.alerts`); bare camera tokens refused for gated content; guard test over every route.
+- Login on by default; first-run Super Admin limited to the local socket or the setup code; `reset-admin` for offline recovery.
+- `assigned_cameras` empty → `None` on store and load. `functools.partial` for `add_user`.
+- **Verification:** `tests/components/webserver` 644 passed (incl. `test_permissions.py`, `TestFirstRunSetup`, `test_reset_admin.py`). See WINDOWS_GUIDE §7.
+
+---
+
+# Debug Session: LIVE-GRID-PRESETS-CROP (2026-12-23)
+
+## Symptoms
+- On the 8/32/128/512 matrices and the custom layouts (`3plus1`, `lshape`, `square_center`, `2plus1`), live tiles showed only the middle of each picture.
+
+## Evidence
+1. `video-rtc.js` `oninit` hardcoded `this.video.style.objectFit = "cover"`. The host/wrapper `objectFit` styles never reach the inner `<video>`.
+2. On a 16:9 screen a 4x2 tile is about 0.89:1. A 16:9 camera under `cover` loses about 50% of its width. 8x6 loses about 25%; the 2x2/4x4/8x8 tiers lose about 0%.
+
+## Resolution
+- `chooseObjectFit` (cover only when it trims ≤ 8%, otherwise contain), re-checked on metadata/resize/ResizeObserver; `fit` attribute override; same rule for MJPEG (`useAdaptiveObjectFit`); black bars.
+- **Verification:** `videoFit.test.ts`, player suite 63 passed.
+
+---
+
 # Debug Session: DOWNLOAD-ALWAYS-MP4 (2026-12-23)
 
 ## Symptoms

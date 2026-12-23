@@ -9,9 +9,11 @@ import React from "react";
 import { useShallow } from "zustand/react/shallow";
 
 import { OnvifPtzController } from "components/actions/ptz/OnvifPtzController";
+import { OperatorPtzController } from "components/actions/ptz/OperatorPtzController";
 import { CustomFab } from "components/player/CustomControls";
 import { usePlayerSettingsStore } from "components/player/UsePlayerSettingsStore";
-import { useAuthContext } from "context/AuthContext";
+import { usePermissions } from "hooks/usePermissions";
+import { PERMISSIONS } from "lib/permissions";
 import type { LiveStreamQualityMode } from "lib/streamUtils";
 import * as types from "lib/types";
 
@@ -21,20 +23,21 @@ interface PlayerMenuProps {
 }
 
 export function PlayerMenu({ onMenuOpen, camera }: PlayerMenuProps) {
-  const { auth, user } = useAuthContext();
+  const { isAdmin, can } = usePermissions();
 
-  // Determine which PTZ controller to render based on ptz_support
+  // Super Admin gets the full controller (preset editing, patrols); operators
+  // with PTZ permission get move/zoom/home/go-to-preset only.
   const renderPtzController = () => {
-    if (auth.enabled && user?.role !== "admin") {
-      return null;
-    }
-
     if (!("ptz_support" in camera) || !camera.ptz_support) {
       return null;
     }
 
-    // Render PTZ controller based on ptz_support type
     if (camera.ptz_support.startsWith("onvif")) {
+      if (!isAdmin) {
+        return can(PERMISSIONS.livePtz) ? (
+          <OperatorPtzController cameraIdentifier={camera.identifier} />
+        ) : null;
+      }
       return (
         <OnvifPtzController
           cameraIdentifier={camera.identifier}
@@ -103,6 +106,8 @@ export function PlayerMenuItems({ camera }: PlayerMenuItemsProps) {
     setDrawZones,
     drawPostProcessorMask,
     setDrawPostProcessorMask,
+    tripwirePopup,
+    setTripwirePopup,
   } = usePlayerSettingsStore(
     useShallow((state) => ({
       effectiveStreamQuality:
@@ -126,8 +131,11 @@ export function PlayerMenuItems({ camera }: PlayerMenuItemsProps) {
       drawPostProcessorMask:
         state.drawPostProcessorMaskMap[camera.identifier] ?? false,
       setDrawPostProcessorMask: state.setDrawPostProcessorMask,
+      tripwirePopup: state.tripwirePopupMap[camera.identifier] ?? true,
+      setTripwirePopup: state.setTripwirePopup,
     })),
   );
+  const canAlerts = usePermissions().can(PERMISSIONS.liveAlerts);
 
   const showDualStreamSelector =
     camera.live_stream_available &&
@@ -166,6 +174,20 @@ export function PlayerMenuItems({ camera }: PlayerMenuItemsProps) {
           })}
           <Divider sx={{ my: 0.5 }} />
         </>
+      )}
+      {canAlerts && (
+        <MenuItem
+          onClick={() => setTripwirePopup(camera.identifier, !tripwirePopup)}
+          sx={{ minHeight: "auto", py: 0 }}
+        >
+          <ListItemIcon>
+            <Checkbox checked={tripwirePopup} />
+          </ListItemIcon>
+          <ListItemText
+            id="toggle-tripwire-popups"
+            primary="Tripwire snapshot pop-ups"
+          />
+        </MenuItem>
       )}
       {/* Parent MenuItem - Use MJPEG Player */}
       <MenuItem

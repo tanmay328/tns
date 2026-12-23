@@ -26,6 +26,7 @@ import {
   computeReconnectDelayMs,
   isLocalOrPrivateHost,
 } from "components/player/liveplayer/video-rtc.js";
+import { viseronAPI } from "lib/api/client";
 import {
   computeGridConnectDelayMs,
   resolveLiveStreamMedia,
@@ -222,10 +223,18 @@ describe("LivePlayer fullscreen and View-First snapshot upload", () => {
     const jpegBlob = new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xd9])], {
       type: "image/jpeg",
     });
+    const postSpy = vi.spyOn(viseronAPI, "post");
     const ok = await uploadCachedSnapshot("cam_alpha", jpegBlob);
     expect(ok).toBe(true);
     expect(capturedContentType).toBe("image/jpeg");
     expect(capturedBytes).toBe(4);
+    // The shared client is what attaches the auth header; a bare fetch was 401.
+    expect(postSpy).toHaveBeenCalledWith(
+      "/camera/cam_alpha/snapshot/cache",
+      jpegBlob,
+      expect.anything(),
+    );
+    postSpy.mockRestore();
 
     server.use(
       http.post(`${API_BASE_URL}/camera/cam_alpha/snapshot/cache`, () =>
@@ -260,11 +269,9 @@ describe("LivePlayer fullscreen and View-First snapshot upload", () => {
       return originalCreateElement(tagName);
     }) as typeof document.createElement);
 
-    const fetchSpy = vi
-      .spyOn(globalThis, "fetch")
-      .mockResolvedValue(
-        new Response(JSON.stringify({ success: true }), { status: 200 }),
-      );
+    const uploadSpy = vi
+      .spyOn(viseronAPI, "post")
+      .mockResolvedValue({ data: { success: true } });
 
     const { container, unmount } = renderWithContext(
       <LivePlayer camera={camera} src="/live?src=camera1" />,
@@ -282,10 +289,8 @@ describe("LivePlayer fullscreen and View-First snapshot upload", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(650);
     });
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
-    expect(fetchSpy.mock.calls[0][0]).toContain(
-      "/api/v1/camera/camera1/snapshot/cache",
-    );
+    expect(uploadSpy).toHaveBeenCalledTimes(1);
+    expect(uploadSpy.mock.calls[0][0]).toBe("/camera/camera1/snapshot/cache");
 
     // Unmounting <3s after settle upload skips duplicate upload
     await act(async () => {
@@ -295,7 +300,7 @@ describe("LivePlayer fullscreen and View-First snapshot upload", () => {
     await act(async () => {
       await Promise.resolve();
     });
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(uploadSpy).toHaveBeenCalledTimes(1);
 
     // Fresh mount: settle uploads at 600ms, then unmount after >=3s uploads final frame
     const secondMount = renderWithContext(
@@ -311,7 +316,7 @@ describe("LivePlayer fullscreen and View-First snapshot upload", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(650);
     });
-    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(uploadSpy).toHaveBeenCalledTimes(2);
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(3100);
@@ -321,10 +326,11 @@ describe("LivePlayer fullscreen and View-First snapshot upload", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect(fetchSpy).toHaveBeenCalledTimes(3);
+    expect(uploadSpy).toHaveBeenCalledTimes(3);
   });
 
   it("CustomControls shows Starting recording... feedback while manual recording wakes camera", () => {
+    // Manual recording changes server storage, so only a Super Admin sees it.
     const { rerender } = renderWithContext(
       <CustomControls
         isVisible
@@ -332,6 +338,16 @@ describe("LivePlayer fullscreen and View-First snapshot upload", () => {
         isRecording={false}
         manualRecordingLoading
       />,
+      {
+        user: {
+          id: "admin-1",
+          name: "Admin",
+          username: "admin",
+          role: "admin",
+          assigned_cameras: null,
+          preferences: null,
+        },
+      },
     );
     expect(screen.getByTestId("manual-recording-button")).toHaveAttribute(
       "aria-label",

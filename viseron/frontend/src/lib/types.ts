@@ -1,3 +1,4 @@
+import type { Permission, PermissionOverrides } from "lib/permissions";
 import { AxiosError } from "axios";
 import { Dayjs } from "dayjs";
 
@@ -103,6 +104,7 @@ export type APIErrorResponse = AxiosError<{
 export type AuthEnabledResponse = {
   enabled: boolean;
   onboarding_complete: boolean;
+  setup_code_required?: boolean;
 };
 
 export type AuthTokenResponse = {
@@ -138,6 +140,8 @@ export type AuthUserResponse = {
   role: "admin" | "read" | "write";
   assigned_cameras: string[] | null;
   preferences: UserPreferences | null;
+  permissions?: Permission[];
+  permission_overrides?: PermissionOverrides | null;
 };
 
 export type AuthUsersResponse = {

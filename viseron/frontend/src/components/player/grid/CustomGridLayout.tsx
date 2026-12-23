@@ -59,6 +59,7 @@ function CameraPlayerItem({
         ...style,
         position: "relative",
         overflow: "hidden",
+        backgroundColor: "#000000",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
@@ -73,7 +74,6 @@ function CameraPlayerItem({
           minWidth: 0,
           maxHeight: "100%",
           maxWidth: "100%",
-          objectFit: "cover",
         },
       }}
     >

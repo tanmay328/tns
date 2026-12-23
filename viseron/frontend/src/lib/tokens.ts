@@ -1,4 +1,3 @@
-import { InternalAxiosRequestConfig } from "axios";
 import { Dayjs } from "dayjs";
 
 import { clientId, viseronAPI } from "lib/api/client";
@@ -110,34 +109,60 @@ export async function authToken({
   return response.data;
 }
 
-let isFetchingTokens = false;
-let tokenPromise: Promise<types.AuthTokenResponse>;
-export const getToken = async (
-  axiosConfig?: InternalAxiosRequestConfig<any>,
-) => {
-  let storedTokens = loadTokens();
-  // Refresh expired token
-  if (!storedTokens || tokenExpired()) {
-    if (
-      !isFetchingTokens &&
-      (!axiosConfig || !(axiosConfig as any)._tokenRefreshed)
-    ) {
-      isFetchingTokens = true;
-      tokenPromise = authToken({
-        grant_type: "refresh_token",
-        client_id: clientId(),
-      });
-    }
-    const _token = await tokenPromise;
-    isFetchingTokens = false;
-    storedTokens = loadTokens();
-    if (axiosConfig) {
-      (axiosConfig as any)._tokenRefreshed = true;
-    }
-  }
+export const TOKEN_REFRESH_LOCK = "tns-auth-token-refresh";
 
-  if (storedTokens) {
-    return `${storedTokens.header}.${storedTokens.payload}`;
+const authHeaderOf = (tokens: types.StoredTokens | null): string | null =>
+  tokens ? `${tokens.header}.${tokens.payload}` : null;
+
+const runExclusive = <T>(task: () => Promise<T>): Promise<T> => {
+  const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
+  return locks?.request
+    ? (locks.request(TOKEN_REFRESH_LOCK, task) as Promise<T>)
+    : task();
+};
+
+let refreshPromise: Promise<types.StoredTokens | null> | null = null;
+
+// Every refresh rotates the refresh token and revokes the previous one. Two
+// refreshes racing (requests, the websocket, other tabs) leave the stored
+// header.payload and the signature cookie from different rotations, and every
+// request then fails until the next expiry. So refreshes run one at a time
+// (across tabs where Web Locks exist; LAN http has none) and re-check the
+// stored token after waiting, because another tab may already have refreshed.
+// Pass rejectedToken when the server refused it, to force a new one.
+export const refreshTokens = (
+  rejectedToken?: string,
+): Promise<types.StoredTokens | null> => {
+  if (!refreshPromise) {
+    refreshPromise = runExclusive(async () => {
+      const current = loadTokens();
+      const currentHeader = authHeaderOf(current);
+      if (current && !tokenExpired() && currentHeader !== rejectedToken) {
+        return current;
+      }
+      try {
+        await authToken({
+          grant_type: "refresh_token",
+          client_id: clientId(),
+        });
+      } catch (error) {
+        const latest = loadTokens();
+        if (latest && !tokenExpired() && authHeaderOf(latest) !== currentHeader) {
+          return latest;
+        }
+        throw error;
+      }
+      return loadTokens();
+    }).finally(() => {
+      refreshPromise = null;
+    });
   }
-  return null;
+  return refreshPromise;
+};
+
+export const getToken = async () => {
+  if (tokenExpired()) {
+    await refreshTokens();
+  }
+  return getAuthHeader();
 };

@@ -16,6 +16,7 @@ from tornado.ioloop import IOLoop
 from tns.components.nvr.const import DOMAIN as NVR_DOMAIN
 from tns.components.storage.const import COMPONENT as STORAGE_COMPONENT
 from tns.components.webserver.auth import Role
+from tns.components.webserver.permissions import has_permission
 from tns.components.webserver.const import COMPONENT
 from tns.domains.camera.const import DOMAIN as CAMERA_DOMAIN
 from tns.exceptions import DomainNotRegisteredError
@@ -449,7 +450,9 @@ class TNSRequestHandler(tornado.web.RequestHandler):
         """Get a database session."""
         return self._get_session()
 
-    def validate_camera_token(self, camera: AbstractCamera) -> bool:
+    def validate_camera_token(
+        self, camera: AbstractCamera, permission: str | None = None
+    ) -> bool:
         """Validate camera token.
 
         Accepts, in order:
@@ -457,12 +460,18 @@ class TNSRequestHandler(tornado.web.RequestHandler):
         2. Personal access token (PAT) via Authorization: Bearer <vpat_...>
            header. PATs respect the owning user's role and assigned_cameras.
         3. Cookie based session (refresh_token + static_asset_key).
+
+        With ``permission``, the caller must also hold it. The per-camera token
+        is not tied to a user, so it is refused for permission-gated content:
+        every user who can see the camera live receives that token.
         """
         if not self._webserver.auth:
             raise RuntimeError("Auth is not set up, cannot validate camera token.")
 
         access_token = self.get_argument("access_token", None, strip=True)
         if access_token:
+            if permission is not None:
+                return False
             return access_token in camera.access_tokens
 
         # Allow PAT via Authorization header for non-browser clients.
@@ -470,7 +479,9 @@ class TNSRequestHandler(tornado.web.RequestHandler):
         if auth_header and auth_header.startswith("Bearer "):
             token = auth_header[len("Bearer ") :].strip()
             if token.startswith("vpat_") and self._validate_camera_pat(token, camera):
-                return True
+                return permission is None or has_permission(
+                    self.current_user, permission
+                )
 
         # Access token query parameter not set, check cookies
         refresh_token_cookie = self.get_secure_cookie("refresh_token")
@@ -494,6 +505,14 @@ class TNSRequestHandler(tornado.web.RequestHandler):
                     LOGGER.debug(
                         "Cookie session user %s not permitted to access camera %s",
                         user.id,
+                        camera.identifier,
+                    )
+                    return False
+                if permission is not None and not has_permission(user, permission):
+                    LOGGER.debug(
+                        "Cookie session user %s lacks %s for camera %s",
+                        user.id,
+                        permission,
                         camera.identifier,
                     )
                     return False

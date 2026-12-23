@@ -7,6 +7,7 @@ import {
   DataBlob,
   Renew,
 } from "@carbon/icons-react";
+import Alert from "@mui/material/Alert";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import Card from "@mui/material/Card";
@@ -31,6 +32,7 @@ import Typography from "@mui/material/Typography";
 import { alpha, useTheme } from "@mui/material/styles";
 import { useState } from "react";
 
+import { useAuthContext } from "context/AuthContext";
 import { useTitle } from "hooks/UseTitle";
 import {
   CameraHealth,
@@ -313,6 +315,7 @@ export default function Health() {
   useTitle("System & Camera Health");
   const theme = useTheme();
   const [autoRefresh, setAutoRefresh] = useState(true);
+  const { auth } = useAuthContext();
 
   const { data, isLoading, isError, error, refetch, isFetching } =
     useSystemHealth(autoRefresh);
@@ -326,6 +329,13 @@ export default function Health() {
 
   return (
     <Container maxWidth="lg" sx={{ py: 4, px: { xs: 2, md: 4 }, pb: 10 }}>
+      {!auth.enabled ? (
+        <Alert severity="error" sx={{ mb: 3 }}>
+          Login is disabled (<code>webserver: auth: false</code> in the
+          configuration). Anyone who can reach this computer has full Super
+          Admin access. Remove that line and restart TNS to require login.
+        </Alert>
+      ) : null}
       <Stack
         direction={{ xs: "column", sm: "row" }}
         alignItems={{ xs: "flex-start", sm: "center" }}

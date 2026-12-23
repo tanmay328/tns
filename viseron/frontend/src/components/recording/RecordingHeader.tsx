@@ -10,7 +10,7 @@ import { alpha, useTheme } from "@mui/material/styles";
 import { DatePicker } from "@mui/x-date-pickers/DatePicker";
 import { Dayjs } from "dayjs";
 
-import { useAuthContext } from "context/AuthContext";
+import { usePermissions } from "hooks/usePermissions";
 import { useOpenNativeDirectory } from "lib/api/recording";
 import { DATE_FORMAT, getDisplayDateFormat } from "lib/helpers/dates";
 import * as types from "lib/types";
@@ -41,10 +41,9 @@ export function RecordingHeader({
   deleteAllPending = false,
 }: RecordingHeaderProps) {
   const theme = useTheme();
-  const { auth, user } = useAuthContext();
+  const { isAdmin } = usePermissions();
   const openNativeDirectory = useOpenNativeDirectory();
-  const canOpenFileExplorer =
-    !auth.enabled || user?.role === "admin" || user?.role === "write";
+  const canOpenFileExplorer = isAdmin;
 
   return (
     <Box

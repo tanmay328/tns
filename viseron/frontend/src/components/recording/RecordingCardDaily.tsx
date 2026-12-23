@@ -27,7 +27,8 @@ import {
   formatContinuousHours,
   summarizeContinuousBlocks,
 } from "components/recording/utils";
-import { useAuthContext } from "context/AuthContext";
+import { usePermissions } from "hooks/usePermissions";
+import { PERMISSIONS } from "lib/permissions";
 import { useExportRecording } from "hooks/UseExportRecording";
 import { useDeleteRecording } from "lib/api/recordings";
 import { formatBytes, objHasValues } from "lib/helpers";
@@ -55,7 +56,8 @@ export default function RecordingCardDaily({
   continuousBlocks = [],
 }: RecordingCardDailyProps) {
   const theme = useTheme();
-  const { user } = useAuthContext();
+  const { isAdmin, can } = usePermissions();
+  const canExport = can(PERMISSIONS.playbackExport);
   const deleteRecording = useDeleteRecording();
   const exportRecording = useExportRecording();
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -231,7 +233,7 @@ export default function RecordingCardDaily({
               </span>
             </Tooltip>
             <Tooltip title="Download Recording">
-              <span>
+              <span hidden={!canExport}>
                 <IconButton
                   disabled={!hasEventRecording}
                   aria-label={`Download recording for ${displayDate}`}
@@ -245,7 +247,7 @@ export default function RecordingCardDaily({
                 </IconButton>
               </span>
             </Tooltip>
-            {!user || user.role === "admin" || user.role === "write" ? (
+            {isAdmin ? (
               <>
                 <Tooltip title="Delete Day">
                   <span>

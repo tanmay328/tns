@@ -38,7 +38,8 @@ import {
   formatBlockTimeRange,
   formatDuration,
 } from "components/recording/utils";
-import { useAuthContext } from "context/AuthContext";
+import { usePermissions } from "hooks/usePermissions";
+import { PERMISSIONS } from "lib/permissions";
 import { useToast } from "hooks/UseToast";
 import {
   downloadContinuousRecording,
@@ -112,7 +113,8 @@ export default function ContinuousRecordingCard({
 }: ContinuousRecordingCardProps) {
   const theme = useTheme();
   const toast = useToast();
-  const { user } = useAuthContext();
+  const { isAdmin, can } = usePermissions();
+  const canExport = can(PERMISSIONS.playbackExport);
   const deleteContinuous = useDeleteContinuousRecording();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [playerOpen, setPlayerOpen] = useState(false);
@@ -126,7 +128,7 @@ export default function ContinuousRecordingCard({
     DOWNLOAD_CONTAINER_OPTIONS.find((item) => item.id === downloadContainer) ??
     DOWNLOAD_CONTAINER_OPTIONS[0];
 
-  const canDelete = !user || user.role === "admin" || user.role === "write";
+  const canDelete = isAdmin;
   const timeRange = formatBlockTimeRange(block);
   const durationLabel = formatDuration(block.duration_seconds);
   const sizeLabel = formatBytes(block.size_bytes);
@@ -541,7 +543,8 @@ export default function ContinuousRecordingCard({
             <Button
               size="small"
               variant="outlined"
-              disabled={downloadingFormat !== null}
+              sx={canExport ? undefined : { display: "none" }}
+              disabled={downloadingFormat !== null || !canExport}
               startIcon={
                 downloadingFormat !== null ? (
                   <CircularProgress size={14} color="inherit" />

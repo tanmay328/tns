@@ -24,6 +24,7 @@ from tns.components.storage.orphaned_cameras import (
 )
 from tns.components.webserver.api.handlers import BaseAPIHandler
 from tns.components.webserver.auth import Role
+from tns.components.webserver.permissions import LIVE_VIEW
 from tns.const import CONFIG_PATH
 from tns.helpers.camera_sources import (
     build_device_tree,
@@ -95,9 +96,7 @@ ADD_CAMERA_SCHEMA = vol.Schema(
 )
 
 
-def remove_cameras_from_config(
-    config_path: str, identifiers: list[str]
-) -> list[str]:
+def remove_cameras_from_config(config_path: str, identifiers: list[str]) -> list[str]:
     """Remove camera identifiers from every section of config.yaml.
 
     Args:
@@ -524,9 +523,7 @@ def _add_camera_to_config(
 
     motion_detector = payload.get("motion_detector", "none")
     effective_motion = (
-        "mog2"
-        if (motion_detector == "onvif" and not enable_onvif)
-        else motion_detector
+        "mog2" if (motion_detector == "onvif" and not enable_onvif) else motion_detector
     )
     md_cam = None
     if effective_motion in ("background_subtractor", "mog2", "onvif"):
@@ -572,11 +569,7 @@ def _add_camera_to_config(
             _build_stream_url(stream_format, host, port, path, username, password)
         ]
         go2rtc_sub_path = (
-            (
-                substream_path
-                if substream_path.startswith("/")
-                else f"/{substream_path}"
-            )
+            (substream_path if substream_path.startswith("/") else f"/{substream_path}")
             if substream_path
             else (infer_substream_path(path) if stream_format != "mjpeg" else "")
         )
@@ -646,6 +639,7 @@ class CamerasAPIHandler(BaseAPIHandler):
 
     routes = [
         {
+            "requires_permission": [LIVE_VIEW],
             "path_pattern": r"/cameras",
             "supported_methods": ["GET"],
             "method": "get_cameras_endpoint",
@@ -660,6 +654,7 @@ class CamerasAPIHandler(BaseAPIHandler):
         # Device routes must precede /cameras/<id>/credentials, which would
         # otherwise capture "devices" as a camera identifier.
         {
+            "requires_role": [Role.ADMIN],
             "path_pattern": r"/cameras/devices",
             "supported_methods": ["GET"],
             "method": "get_devices_endpoint",
@@ -701,6 +696,7 @@ class CamerasAPIHandler(BaseAPIHandler):
             "requires_role": [Role.ADMIN],
         },
         {
+            "requires_permission": [LIVE_VIEW],
             "path_pattern": r"/cameras/failed",
             "supported_methods": ["GET"],
             "method": "get_failed_cameras_endpoint",

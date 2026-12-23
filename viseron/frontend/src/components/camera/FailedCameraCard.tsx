@@ -21,7 +21,7 @@ import { Link } from "react-router-dom";
 
 import { EditCredentialsButton } from "components/camera/EditCredentialsDialog";
 import { RemoveCameraButton } from "components/camera/RemoveCameraButton";
-import { useAuthContext } from "context/AuthContext";
+import { usePermissions } from "hooks/usePermissions";
 import { useRetryCamera } from "lib/api/cameras";
 import { useOpenNativeDirectory } from "lib/api/recording";
 import * as types from "lib/types";
@@ -50,12 +50,11 @@ export function FailedCameraCard({
   onClick,
 }: FailedCameraCardProps) {
   const theme = useTheme();
-  const { auth, user } = useAuthContext();
   const retryCamera = useRetryCamera();
   const openNativeDirectory = useOpenNativeDirectory();
-  const canManageCameras = !auth.enabled || user?.role === "admin";
-  const canOpenFileExplorer =
-    !auth.enabled || user?.role === "admin" || user?.role === "write";
+  const { isAdmin } = usePermissions();
+  const canManageCameras = isAdmin;
+  const canOpenFileExplorer = isAdmin;
 
   const statusColor = failedCamera.retrying
     ? theme.palette.warning.main

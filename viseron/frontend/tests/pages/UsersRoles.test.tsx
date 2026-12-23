@@ -247,6 +247,7 @@ describe("3-Tier Roles, Access Requests, and Playback RBAC Guards", () => {
       expect(approvedPayload).toEqual({
         role: "write",
         assigned_cameras: ["camera1"],
+        permission_overrides: null,
       });
     });
 
@@ -370,10 +371,10 @@ describe("3-Tier Roles, Access Requests, and Playback RBAC Guards", () => {
     );
 
     expect(
-      await screen.findByRole("link", { name: "Cameras" }),
+      await screen.findByRole("link", { name: "Live View" }),
     ).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Live View" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Entities" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Cameras" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Entities" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Recordings" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Events" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Timeline" })).toBeNull();
@@ -402,6 +403,9 @@ describe("3-Tier Roles, Access Requests, and Playback RBAC Guards", () => {
       screen.getByRole("link", { name: "Recordings" }),
     ).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Events" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Live View" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Cameras" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Entities" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Timeline" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Components" })).toBeNull();
     expect(
@@ -425,6 +429,7 @@ describe("3-Tier Roles, Access Requests, and Playback RBAC Guards", () => {
     ).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Events" })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Timeline" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Cameras" })).toBeInTheDocument();
     expect(
       screen.getByRole("link", { name: "Components" }),
     ).toBeInTheDocument();

@@ -4,8 +4,10 @@ import Button from "@mui/material/Button";
 import Container from "@mui/material/Container";
 import Grid from "@mui/material/Grid";
 import Paper from "@mui/material/Paper";
+import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
 import { useTheme } from "@mui/material/styles";
+import { useState } from "react";
 import { Navigate } from "react-router-dom";
 import TnsLogo from "svg/tns-logo.svg?react";
 
@@ -18,10 +20,13 @@ import { useOnboarding } from "lib/api/onboarding";
 
 function FormFields({
   onboarding,
+  setupCodeRequired,
 }: {
   onboarding: ReturnType<typeof useOnboarding>;
+  setupCodeRequired: boolean;
 }) {
   const { inputState, dispatch, isFormValid } = useUserForm(false);
+  const [setupCode, setSetupCode] = useState("");
 
   return (
     <Grid container spacing={3} sx={{ padding: "15px" }}>
@@ -65,19 +70,36 @@ function FormFields({
           password
         />
       </Grid>
+      {setupCodeRequired ? (
+        <Grid size={12}>
+          <TextField
+            fullWidth
+            label="Setup code"
+            value={setupCode}
+            onChange={(e) => setSetupCode(e.target.value)}
+            helperText="You are not on the TNS computer. Enter the one-time setup code shown in the TNS console and log, or finish setup on the TNS computer."
+            slotProps={{ htmlInput: { autoCapitalize: "characters" } }}
+          />
+        </Grid>
+      ) : null}
       <Grid size={12}>
         <Button
           type="submit"
           fullWidth
           variant="contained"
           startIcon={<AddFilled size={16} />}
-          disabled={!isFormValid() || onboarding.isPending}
+          disabled={
+            !isFormValid() ||
+            onboarding.isPending ||
+            (setupCodeRequired && !setupCode.trim())
+          }
           onClick={() => {
             onboarding.mutate(
               {
                 name: inputState.displayName.value,
                 username: inputState.username.value,
                 password: inputState.password.value,
+                setupCode: setupCodeRequired ? setupCode.trim() : undefined,
               },
               {
                 onSuccess: async () => {
@@ -104,7 +126,7 @@ function FormFields({
             },
           }}
         >
-          SIGN UP
+          CREATE SUPER ADMIN
         </Button>
       </Grid>
     </Grid>
@@ -262,7 +284,16 @@ function Onboarding() {
               align="center"
               sx={{ paddingBottom: "15px", paddingTop: "5px" }}
             >
-              Create an Account
+              Create the Super Admin account
+            </Typography>
+            <Typography
+              variant="body2"
+              align="center"
+              color="text.secondary"
+              sx={{ pb: 1, px: 2 }}
+            >
+              This account has full control of TNS. Use at least 8 characters
+              with letters and numbers, and keep it safe.
             </Typography>
             {onboarding.isError ? (
               <Typography variant="h6" align="center" color="error">
@@ -274,7 +305,10 @@ function Onboarding() {
                 e.preventDefault();
               }}
             >
-              <FormFields onboarding={onboarding} />
+              <FormFields
+                onboarding={onboarding}
+                setupCodeRequired={Boolean(auth.setup_code_required)}
+              />
             </form>
           </Paper>
         </Box>

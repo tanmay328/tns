@@ -1,6 +1,6 @@
 import Container from "@mui/material/Container";
 import { styled } from "@mui/material/styles";
-import { Suspense, useRef } from "react";
+import { type ReactNode, Suspense, useRef } from "react";
 import { Navigate, Outlet, useLocation } from "react-router-dom";
 import { CSSTransition, SwitchTransition } from "react-transition-group";
 
@@ -11,7 +11,9 @@ import Header from "components/header/Header";
 import { Loading } from "components/loading/Loading";
 import { useAuthContext } from "context/AuthContext";
 import { FullscreenProvider } from "context/FullscreenContext";
+import { usePermissions } from "hooks/usePermissions";
 import { ViseronProvider } from "context/ViseronContext";
+import type { Permission } from "lib/permissions";
 import { sessionExpired } from "lib/tokens";
 import * as types from "lib/types";
 
@@ -132,4 +134,48 @@ export function RequireRole({ userRole }: RequireRoleProps) {
   }
 
   return <Outlet />;
+}
+
+function AccessDenied() {
+  return (
+    <Container
+      sx={{
+        display: "flex",
+        flexDirection: "column",
+        justifyContent: "center",
+        alignItems: "center",
+        gap: 2,
+      }}
+    >
+      <ErrorMessage
+        text="Access Denied"
+        subtext="You do not have permission to view this page."
+      />
+    </Container>
+  );
+}
+
+export function RequirePermission({ permission }: { permission: Permission }) {
+  const { auth, user } = useAuthContext();
+  const { can } = usePermissions();
+
+  if (!auth.enabled) {
+    return <Outlet />;
+  }
+  if (!user) {
+    return <Navigate to="/login" state={{ from: location.pathname }} />;
+  }
+  if (!can(permission)) {
+    return <AccessDenied />;
+  }
+  return <Outlet />;
+}
+
+// The Cameras page is a management screen; operators start on Live view.
+export function AdminHome({ children }: { children: ReactNode }) {
+  const { isAdmin } = usePermissions();
+  if (!isAdmin) {
+    return <Navigate to="/live" replace />;
+  }
+  return children;
 }

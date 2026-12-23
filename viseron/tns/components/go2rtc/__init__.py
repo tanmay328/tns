@@ -51,6 +51,10 @@ LOGGER = logging.getLogger(__name__)
 _READY_TIMEOUT_SECONDS = 10.0
 _READY_POLL_INTERVAL_SECONDS = 0.2
 _STOP_TIMEOUT_SECONDS = 5
+# Camera.as_dict() reads live_stream_available for every camera on every
+# /cameras request, on the Tornado loop. Serving a cached stream list (refreshed
+# off-thread once it is this old) keeps blocking HTTP off the event loop.
+STREAMS_CACHE_TTL_SECONDS = 2.0
 
 
 class Go2RTCRoot(ComponentRoot):
@@ -238,6 +242,9 @@ class Go2RTC:
         self._network_candidate_hits = 0
         self._network_watch_stop = threading.Event()
         self._network_watch_thread: threading.Thread | None = None
+        self._streams_cache: list[str] | None = None
+        self._streams_cache_at = 0.0
+        self._streams_refreshing = False
 
         self._create_config()
         self.restart()
@@ -348,7 +355,8 @@ class Go2RTC:
             self._network_candidate = None
             self._network_candidate_hits = 0
 
-        self._wait_for_ready(proc)
+        if self._wait_for_ready(proc):
+            self._refresh_streams_cache()
         self._start_network_watch()
 
     def configured_cameras(self) -> list[str]:
@@ -361,18 +369,52 @@ class Go2RTC:
         with self._lock:
             stopping = self._stopping
             proc = self._process
+            cached = self._streams_cache
+            stale = (
+                time.monotonic() - self._streams_cache_at >= STREAMS_CACHE_TTL_SECONDS
+            )
+            start_refresh = (
+                cached is not None and stale and not self._streams_refreshing
+            )
+            if start_refresh:
+                self._streams_refreshing = True
         if stopping or proc is None or proc.poll() is not None:
+            if start_refresh:
+                with self._lock:
+                    self._streams_refreshing = False
             return []
 
+        if cached is None:
+            return self._refresh_streams_cache()
+        if start_refresh:
+            threading.Thread(
+                target=self._refresh_streams_cache,
+                name="tns_go2rtc_streams_refresh",
+                daemon=True,
+            ).start()
+        return list(cached)
+
+    def _refresh_streams_cache(self) -> list[str]:
+        """Fetch the go2rtc stream list and store it for configured_cameras().
+
+        A failed fetch keeps the previous list (one slow or failed API call
+        must not make every camera look offline) and returns it.
+        """
         try:
             response = requests.get(f"{GO2RTC_API_URL}/api/streams", timeout=2)
             response.raise_for_status()
-        except requests.RequestException as err:
+            streams = list(response.json())
+        except (requests.RequestException, ValueError, TypeError) as err:
             LOGGER.warning("Failed to fetch cameras from go2rtc: %s", err)
-            return []
-
-        cameras = response.json()
-        return list(cameras)
+            with self._lock:
+                self._streams_refreshing = False
+                self._streams_cache_at = time.monotonic()
+                return list(self._streams_cache or [])
+        with self._lock:
+            self._streams_cache = streams
+            self._streams_cache_at = time.monotonic()
+            self._streams_refreshing = False
+        return list(streams)
 
     @property
     def is_running(self) -> bool:
@@ -506,6 +548,7 @@ class Go2RTC:
             )
             return False
 
+        self._refresh_streams_cache()
         return True
 
     def _start_network_watch(self) -> None:
@@ -592,11 +635,14 @@ class Go2RTC:
                 err,
             )
             proc.restart()
-            self._wait_for_ready(proc)
+            if self._wait_for_ready(proc):
+                self._refresh_streams_cache()
             return
 
         if response.status_code == HTTPStatus.OK:
             LOGGER.debug("Go2RTC restarted successfully")
+            if self._wait_for_ready(proc):
+                self._refresh_streams_cache()
             return
 
         LOGGER.warning(
@@ -605,7 +651,8 @@ class Go2RTC:
             response.text,
         )
         proc.restart()
-        self._wait_for_ready(proc)
+        if self._wait_for_ready(proc):
+            self._refresh_streams_cache()
 
     def stop(self) -> None:
         """Stop go2rtc cleanly and release log file handles."""

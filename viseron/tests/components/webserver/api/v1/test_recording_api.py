@@ -786,7 +786,8 @@ class TestRecordingAPI(TestAppBaseAuth):
                     "path": target,
                 },
             ) as mock_open:
-                # WRITE user opening assigned camera hits segments/cam_1.
+                # Opening a folder on the server is Super Admin only, even for
+                # a Live View + Playback user's own assigned camera.
                 write_cam1 = self._fetch_as_role(
                     Role.WRITE,
                     "/api/v1/recording/directories/open-native",
@@ -794,8 +795,17 @@ class TestRecordingAPI(TestAppBaseAuth):
                     method="POST",
                     body=json.dumps({"camera_identifier": "cam_1"}),
                 )
-                assert write_cam1.code == HTTPStatus.OK
-                assert json.loads(write_cam1.body) == {
+                assert write_cam1.code == HTTPStatus.FORBIDDEN
+                mock_open.assert_not_called()
+
+                # Admin opening a camera with recordings hits segments/cam_1.
+                admin_cam1 = self.fetch_with_auth(
+                    "/api/v1/recording/directories/open-native",
+                    method="POST",
+                    body=json.dumps({"camera_identifier": "cam_1"}),
+                )
+                assert admin_cam1.code == HTTPStatus.OK
+                assert json.loads(admin_cam1.body) == {
                     "supported": True,
                     "opened": True,
                     "path": cam1_segments,

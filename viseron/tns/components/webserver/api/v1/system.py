@@ -616,8 +616,7 @@ def _build_tns_camera_record(
     name = (
         raw_name
         if isinstance(raw_name, str) and raw_name.strip()
-        else (config.get("name") if isinstance(config, dict) else None)
-        or identifier
+        else (config.get("name") if isinstance(config, dict) else None) or identifier
     )
     is_loaded = state == DomainState.LOADED.value
     raw_connected = _read_field(camera_obj, "connected", False)
@@ -627,11 +626,7 @@ def _build_tns_camera_record(
         else False
     )
     raw_is_on = _read_field(camera_obj, "is_on", True)
-    is_on = (
-        (raw_is_on if isinstance(raw_is_on, bool) else True)
-        if is_loaded
-        else False
-    )
+    is_on = (raw_is_on if isinstance(raw_is_on, bool) else True) if is_loaded else False
     raw_is_recording = _read_field(camera_obj, "is_recording", False)
     is_recording = (
         (raw_is_recording if isinstance(raw_is_recording, bool) else False)
@@ -640,9 +635,7 @@ def _build_tns_camera_record(
     )
     raw_live = _read_field(camera_obj, "live_stream_available", False)
     live_stream_available = (
-        (raw_live if isinstance(raw_live, bool) else False)
-        if is_loaded
-        else False
+        (raw_live if isinstance(raw_live, bool) else False) if is_loaded else False
     )
     raw_view_first_idle = _read_field(camera_obj, "view_first_idle", False)
     view_first_idle = (raw_view_first_idle is True) if is_loaded else False
@@ -658,9 +651,7 @@ def _build_tns_camera_record(
     raw_decode_mode = _read_field(camera_obj, "decode_mode", None)
     decode_mode = (
         raw_decode_mode.strip()
-        if is_loaded
-        and isinstance(raw_decode_mode, str)
-        and raw_decode_mode.strip()
+        if is_loaded and isinstance(raw_decode_mode, str) and raw_decode_mode.strip()
         else "idle"
     )
 
@@ -701,11 +692,7 @@ def _resolve_camera_motion_backend(vis: TNS | None, identifier: str) -> str:
                 if isinstance(entry.state, DomainState)
                 else str(entry.state)
             )
-            instance = (
-                entry.instance
-                if state_val == DomainState.LOADED.value
-                else None
-            )
+            instance = entry.instance if state_val == DomainState.LOADED.value else None
             active = _read_field(instance, "active_motion_backend", None)
             if isinstance(active, str) and active.strip():
                 normalized = active.strip()
@@ -868,9 +855,7 @@ def _merge_substream_go2rtc_stats(
     else:
         producer_status = main_stats["producer_status"]
 
-    merged_codecs = list(
-        dict.fromkeys([*main_stats["codecs"], *sub_stats["codecs"]])
-    )
+    merged_codecs = list(dict.fromkeys([*main_stats["codecs"], *sub_stats["codecs"]]))
     return {
         "stream_registered": (
             main_stats["stream_registered"] or sub_stats["stream_registered"]
@@ -1042,9 +1027,7 @@ def _resolve_hwaccel_backend(vis: TNS | None) -> str:
     elif callable(probe_host_hwaccel_backend):
         # Allow direct monkeypatching in unit tests with plain callables.
         try:
-            ffmpeg_bin = (
-                os.getenv(ENV_FFMPEG_PATH) or find_ffmpeg_binary() or "ffmpeg"
-            )
+            ffmpeg_bin = os.getenv(ENV_FFMPEG_PATH) or find_ffmpeg_binary() or "ffmpeg"
             probed = probe_host_hwaccel_backend(ffmpeg_bin)
             if isinstance(probed, str) and probed.strip():
                 return probed.strip()

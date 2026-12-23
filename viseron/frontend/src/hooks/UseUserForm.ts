@@ -1,6 +1,7 @@
 import { useReducer } from "react";
 
 import { TextFieldItemState } from "components/TextFieldItem";
+import { passwordProblem } from "lib/passwordRules";
 
 export type InputState = {
   displayName: TextFieldItemState;
@@ -26,11 +27,8 @@ const initialState: InputState = {
 function reducer(state: InputState, action: InputAction): InputState {
   let error = null;
 
-  // Validate password length
-  if (action.type === "password") {
-    if (action.value && action.value.length < 6) {
-      error = "Password must be at least 6 characters.";
-    }
+  if (action.type === "password" && action.value) {
+    error = passwordProblem(action.value);
   }
 
   // Validate confirm password
@@ -70,8 +68,7 @@ export const useUserForm = (includeRole = false) => {
     !inputState.confirmPassword.error &&
     // Check passwords match
     inputState.password.value === inputState.confirmPassword.value &&
-    // Check password length
-    inputState.password.value.length >= 6 &&
+    passwordProblem(inputState.password.value) === null &&
     // Check role if included
     (!includeRole || (inputState.role?.value && !inputState.role?.error));
 

@@ -1,4 +1,9 @@
-import PrivateLayout, { RequireRole } from "layouts/PrivateLayout";
+import PrivateLayout, {
+  AdminHome,
+  RequirePermission,
+  RequireRole,
+} from "layouts/PrivateLayout";
+import { PERMISSIONS } from "lib/permissions";
 import { lazy } from "react";
 import { Navigate, useRoutes } from "react-router-dom";
 
@@ -41,7 +46,11 @@ function App() {
       children: [
         {
           path: "/",
-          element: <Cameras />,
+          element: (
+            <AdminHome>
+              <Cameras />
+            </AdminHome>
+          ),
         },
         {
           path: "/cameras",
@@ -59,7 +68,7 @@ function App() {
           ],
         },
         {
-          element: <RequireRole userRole={["admin", "write"]} />,
+          element: <RequirePermission permission={PERMISSIONS.playbackView} />,
           children: [
             {
               path: "/recordings",
@@ -95,16 +104,16 @@ function App() {
           element: <Live />,
         },
         {
-          path: "/entities",
-          element: <Entities />,
-        },
-        {
           path: "/profile",
           element: <Profile />,
         },
         {
           element: <RequireRole userRole={["admin"]} />,
           children: [
+            {
+              path: "/entities",
+              element: <Entities />,
+            },
             {
               path: "/components",
               element: <Components />,

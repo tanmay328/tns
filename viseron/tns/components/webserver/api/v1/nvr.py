@@ -58,9 +58,7 @@ PROBE_NVR_SCHEMA = vol.Schema(
         ),
         vol.Optional("path_template", default=""): vol.All(str, vol.Length(max=512)),
         vol.Optional("channel_paths"): vol.Maybe(
-            vol.Schema(
-                {vol.Any(int, str): vol.All(str, vol.Length(min=1, max=512))}
-            )
+            vol.Schema({vol.Any(int, str): vol.All(str, vol.Length(min=1, max=512))})
         ),
         vol.Optional("username", default=""): str,
         vol.Optional("password", default=""): str,
@@ -222,9 +220,7 @@ def _add_nvr_channels_to_config(
     )
     motion_detector = payload.get("motion_detector", "none")
     effective_motion = (
-        "mog2"
-        if (motion_detector == "onvif" and not enable_onvif)
-        else motion_detector
+        "mog2" if (motion_detector == "onvif" and not enable_onvif) else motion_detector
     )
     enable_yolo = bool(payload.get("enable_yolo", False))
     enable_go2rtc = bool(payload.get("enable_go2rtc", True))
@@ -482,8 +478,7 @@ class NvrAPIHandler(BaseAPIHandler):
                 self.response_error(
                     HTTPStatus.BAD_REQUEST,
                     reason=(
-                        f"Channel number out of range (1-{_MAX_NVR_CHANNELS}): "
-                        f"{ch_num}"
+                        f"Channel number out of range (1-{_MAX_NVR_CHANNELS}): {ch_num}"
                     ),
                 )
                 return

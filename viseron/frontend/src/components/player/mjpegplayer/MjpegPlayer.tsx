@@ -13,9 +13,11 @@ import {
   useStreamAutoRetry,
 } from "components/player/LiveUnavailableOverlay";
 import { ZoomPanOverlay } from "components/player/ZoomPanOverlay";
+import { useAdaptiveObjectFit } from "components/player/hooks/useAdaptiveObjectFit";
 import { useZoomPan } from "components/player/hooks/useZoomPan";
 import { useMjpegPlayerControls } from "components/player/mjpegplayer/useMjpegPlayerControls";
 import { useMjpegStreamMultipart } from "components/player/mjpegplayer/useMjpegStreamMultipart";
+import { TripwireSnapshotOverlay } from "components/player/liveplayer/TripwireSnapshotOverlay";
 import { useCanHover } from "lib/hooks/useCanHover";
 import * as types from "lib/types";
 
@@ -36,6 +38,7 @@ interface MjpegPlayerProps extends React.HTMLAttributes<HTMLElement> {
   onRetry?: () => void;
   onAutoRetry?: () => void;
   retrying?: boolean;
+  tripwirePopups?: boolean;
 }
 
 export function MjpegPlayer({
@@ -55,10 +58,12 @@ export function MjpegPlayer({
   onRetry,
   onAutoRetry,
   retrying = false,
+  tripwirePopups = false,
 }: MjpegPlayerProps) {
   const theme = useTheme();
   const canHover = useCanHover();
   const imgRef = useRef<HTMLImageElement>(null);
+  const imageFit = useAdaptiveObjectFit(imgRef);
   const containerRef = useRef<HTMLDivElement>(null);
 
   const {
@@ -268,8 +273,8 @@ export function MjpegPlayer({
           style={{
             width: "100%",
             height: "100%",
-            objectFit: "cover",
-            backgroundColor: theme.palette.background.default,
+            objectFit: imageFit,
+            backgroundColor: "#000000",
             userSelect: "none",
             pointerEvents: "none",
             transform: flipView ? "rotate(180deg)" : "none",
@@ -349,6 +354,9 @@ export function MjpegPlayer({
             : error || "MJPEG Stream"
         }
       />
+      {tripwirePopups && !camera.failed && (
+        <TripwireSnapshotOverlay cameraIdentifier={camera.identifier} />
+      )}
       <ZoomPanOverlay
         scale={scale}
         translateX={translateX}

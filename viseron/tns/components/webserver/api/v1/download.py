@@ -11,7 +11,7 @@ from tornado import iostream
 from tornado.web import StaticFileHandler
 
 from tns.components.webserver.api.handlers import BaseAPIHandler
-from tns.components.webserver.auth import Role
+from tns.components.webserver.permissions import PLAYBACK_EXPORT
 
 LOGGER = logging.getLogger(__name__)
 
@@ -28,7 +28,7 @@ class DownloadAPIHandler(BaseAPIHandler):
 
     routes = [
         {
-            "requires_role": [Role.ADMIN, Role.WRITE],
+            "requires_permission": [PLAYBACK_EXPORT],
             "path_pattern": r"/download",
             "supported_methods": ["GET"],
             "method": "download",

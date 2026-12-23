@@ -19,6 +19,7 @@ from tns.components.storage.models import (
 )
 from tns.components.webserver.api.handlers import BaseAPIHandler
 from tns.components.webserver.auth import Role
+from tns.components.webserver.permissions import LIVE_ALERTS, PLAYBACK_VIEW
 from tns.domains.events.registry import get_event_type_registry
 from tns.domains.face_recognition.const import DOMAIN as FACE_RECOGNITION_DOMAIN
 from tns.domains.image_classification.const import (
@@ -45,13 +46,13 @@ class EventsAPIHandler(BaseAPIHandler):
 
     routes = [
         {
-            "requires_role": [Role.ADMIN, Role.WRITE, Role.READ],
+            "requires_permission": [LIVE_ALERTS],
             "path_pattern": r"/events/types",
             "supported_methods": ["GET"],
             "method": "get_event_types",
         },
         {
-            "requires_role": [Role.ADMIN, Role.WRITE],
+            "requires_permission": [PLAYBACK_VIEW],
             "path_pattern": (r"/events/(?P<camera_identifier>[A-Za-z0-9_]+)"),
             "supported_methods": ["GET"],
             "method": "get_events",
@@ -68,13 +69,13 @@ class EventsAPIHandler(BaseAPIHandler):
             ),
         },
         {
-            "requires_role": [Role.ADMIN, Role.WRITE],
+            "requires_permission": [PLAYBACK_VIEW],
             "path_pattern": (r"/events/(?P<camera_identifier>[A-Za-z0-9_]+)/amount"),
             "supported_methods": ["GET"],
             "method": "get_events_amount",
         },
         {
-            "requires_role": [Role.ADMIN, Role.WRITE],
+            "requires_permission": [PLAYBACK_VIEW],
             "path_pattern": r"/events/amount",
             "supported_methods": ["POST"],
             "method": "post_events_amount_multiple",
@@ -85,7 +86,7 @@ class EventsAPIHandler(BaseAPIHandler):
             ),
         },
         {
-            "requires_role": [Role.ADMIN, Role.WRITE],
+            "requires_permission": [PLAYBACK_VIEW],
             "path_pattern": r"/events/dates_of_interest",
             "supported_methods": ["POST"],
             "method": "post_events_dates_of_interest",

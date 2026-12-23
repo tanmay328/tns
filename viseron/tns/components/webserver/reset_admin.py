@@ -67,9 +67,7 @@ def reset_admin(
             )
 
     normalized = username.strip().casefold()
-    existing = next(
-        (u for u in auth.users.values() if u.username == normalized), None
-    )
+    existing = next((u for u in auth.users.values() if u.username == normalized), None)
     if existing is not None:
         if existing.role != Role.ADMIN:
             raise ResetAdminError(
