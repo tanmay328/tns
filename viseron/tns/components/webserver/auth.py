@@ -87,6 +87,48 @@ class OnboardingCompleteError(TNSError):
     """Onboarding has already been completed."""
 
 
+class SetupCodeRequiredError(TNSError):
+    """A remote first-run setup needs the one-time setup code."""
+
+
+SETUP_CODE_FILENAME = "setup_code.txt"
+_SETUP_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+SETUP_CODE_GROUPS = 2
+SETUP_CODE_GROUP_LENGTH = 4
+
+
+MIN_PASSWORD_LENGTH = 8
+
+
+def password_problem(password: str) -> str | None:
+    """Return why ``password`` is too weak for an admin account, None if it is fine.
+
+    Mirrored by ``frontend/src/lib/passwordRules.ts``.
+    """
+    if len(password) < MIN_PASSWORD_LENGTH:
+        return f"Password must be at least {MIN_PASSWORD_LENGTH} characters."
+    if not any(ch.isalpha() for ch in password) or not any(
+        ch.isdigit() for ch in password
+    ):
+        return "Password must contain both letters and numbers."
+    return None
+
+
+def generate_setup_code() -> str:
+    """Return a random, easy-to-read one-time setup code like ``K7QM-2XPA``."""
+    return "-".join(
+        "".join(
+            secrets.choice(_SETUP_CODE_ALPHABET) for _ in range(SETUP_CODE_GROUP_LENGTH)
+        )
+        for _ in range(SETUP_CODE_GROUPS)
+    )
+
+
+def normalize_setup_code(code: str) -> str:
+    """Make a typed setup code comparable (case, spaces and dashes ignored)."""
+    return "".join(ch for ch in code.upper() if ch.isalnum())
+
+
 MAX_ACCESS_TOKENS_PER_USER = 20
 MAX_TOKEN_NAME_LENGTH = 100
 PAT_LAST_USED_SAVE_INTERVAL = datetime.timedelta(minutes=1)
@@ -412,6 +454,57 @@ class Auth:
             self.save()
         return user
 
+    def setup_code_path(self) -> str:
+        """Return the path of the one-time first-run setup code."""
+        return os.path.join(STORAGE_PATH, SETUP_CODE_FILENAME)
+
+    def ensure_setup_code(self) -> str | None:
+        """Create (once) and return the first-run setup code, None after onboarding.
+
+        The code lets a browser on another machine finish first-run setup; the TNS
+        machine itself never needs it.
+        """
+        with self._onboarding_lock:
+            path = self.setup_code_path()
+            if self.onboarding_complete():
+                self._remove_setup_code_file()
+                return None
+            try:
+                with open(path, encoding="utf-8") as code_file:
+                    existing = code_file.read().strip()
+                if existing:
+                    return existing
+            except OSError:
+                pass
+            code = generate_setup_code()
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as code_file:
+                code_file.write(code + "\n")
+            return code
+
+    def setup_code_matches(self, code: str | None) -> bool:
+        """Return True if ``code`` is the current first-run setup code."""
+        if not code:
+            return False
+        try:
+            with open(self.setup_code_path(), encoding="utf-8") as code_file:
+                expected = code_file.read().strip()
+        except OSError:
+            return False
+        if not expected:
+            return False
+        return hmac.compare_digest(
+            normalize_setup_code(code).encode(), normalize_setup_code(expected).encode()
+        )
+
+    def _remove_setup_code_file(self) -> None:
+        try:
+            os.remove(self.setup_code_path())
+        except FileNotFoundError:
+            pass
+        except OSError:
+            LOGGER.warning("Could not remove the first-run setup code file")
+
     def onboard_user(
         self,
         name: str,
@@ -428,6 +521,7 @@ class Auth:
                 raise OnboardingCompleteError("Onboarding has already been completed")
             user = self.add_user(name, username, password, Role.ADMIN)
             Path(self.onboarding_path()).touch()
+            self._remove_setup_code_file()
         return user
 
     def validate_user(self, username: str, password: str) -> User:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import ipaddress
 import logging
 from datetime import datetime, timedelta
 from http import HTTPStatus
@@ -90,6 +91,22 @@ class TNSRequestHandler(tornado.web.RequestHandler):
     @current_user.setter
     def current_user(self, value: User | None) -> None:
         self._current_user = value
+
+    def peer_is_local(self) -> bool:
+        """Return True when the TCP peer is this machine.
+
+        Uses the socket address, not ``remote_ip``: the server trusts X-Forwarded
+        headers, which a LAN client could set to 127.0.0.1.
+        """
+        context = getattr(self.request.connection, "context", None)
+        address = getattr(context, "address", None)
+        host = address[0] if isinstance(address, tuple) and address else None
+        if not isinstance(host, str) or not host:
+            return False
+        try:
+            return ipaddress.ip_address(host.split("%", 1)[0]).is_loopback
+        except ValueError:
+            return False
 
     @property
     def webserver(self) -> Webserver:

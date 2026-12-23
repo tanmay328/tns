@@ -45,7 +45,9 @@ from tns.events import EventEmptyData
 from tns.exceptions import DomainNotRegisteredError
 from tns.helpers.platform import to_files_url
 from tns.helpers.recording_config import (
+    DEFAULT_DOWNLOAD_CONTAINER,
     DEFAULT_RECORDING_FORMAT,
+    VALID_DOWNLOAD_CONTAINERS,
     VALID_RECORDING_FORMATS,
     detect_recording_format,
     get_max_analytics_snapshots,
@@ -307,6 +309,9 @@ class RecordingsAPIHandler(BaseAPIHandler):
                     vol.Optional("format", default=DEFAULT_RECORDING_FORMAT): vol.In(
                         VALID_RECORDING_FORMATS
                     ),
+                    vol.Optional(
+                        "container", default=DEFAULT_DOWNLOAD_CONTAINER
+                    ): vol.In(VALID_DOWNLOAD_CONTAINERS),
                     vol.Optional("failed", default=False): request_argument_bool,
                 },
             ),
@@ -983,6 +988,7 @@ class RecordingsAPIHandler(BaseAPIHandler):
             return
 
         requested_format = cast("str", self.request_arguments["format"])
+        container = cast("str", self.request_arguments["container"])
         stored_format = _camera_recording_format(camera)
         segments_folder = str(getattr(camera, "segments_folder", "") or "")
 
@@ -998,8 +1004,12 @@ class RecordingsAPIHandler(BaseAPIHandler):
                     stored_format=stored_format,
                     utc_offset=self.utc_offset,
                     segments_folder=segments_folder,
+                    container=container,
                 )
             )
+        except ValueError as err:
+            self.response_error(HTTPStatus.BAD_REQUEST, reason=str(err))
+            return
         except RuntimeError as err:
             LOGGER.error(
                 "Continuous recording download failed for %s: %s",
@@ -1021,7 +1031,7 @@ class RecordingsAPIHandler(BaseAPIHandler):
 
         try:
             file_size = os.path.getsize(artifact.file_path)
-            self.set_header("Content-Type", "video/mp4")
+            self.set_header("Content-Type", artifact.content_type)
             self.set_header("Content-Length", str(file_size))
             self.set_header(
                 "Content-Disposition",

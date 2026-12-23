@@ -130,6 +130,12 @@ def _supervise() -> int:
 def init() -> int:
     """Initialize."""
     if __name__ == "__main__":
+        if sys.argv[1:2] == ["reset-admin"]:
+            from tns.components.webserver import (  # noqa: PLC0415
+                reset_admin,
+            )
+
+            return reset_admin.run(sys.argv[2:])
         if not os.environ.get(SUPERVISED_CHILD_ENV) and not os.environ.get(
             "TNS_NO_SUPERVISOR"
         ):

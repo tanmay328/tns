@@ -1166,7 +1166,73 @@ class TestContinuousAndDeleteAllAPI(TestAppBaseNoAuth):
             assert probe.returncode == 0
             assert probe.stdout.strip() == "h264"
 
-        # 4. Invalid format -> 400; inverted timestamps -> 400; empty range -> 404
+        # 4. Container selection produces a real file type, not always MP4
+        resp_mkv = self.fetch(
+            f"/api/v1/recordings/continuous/cam1/download"
+            f"?start_timestamp={start_ts}&end_timestamp={end_ts}"
+            "&format=copy&container=mkv",
+            headers={"X-Client-UTC-Offset": "0"},
+        )
+        assert resp_mkv.code == HTTPStatus.OK
+        assert resp_mkv.headers["Content-Type"] == "video/x-matroska"
+        assert (
+            'filename="cam1_2025-08-10_14-00_original.mkv"'
+            in resp_mkv.headers["Content-Disposition"]
+        )
+        if ffprobe_bin:
+            probe_mkv = os.path.join(self.tmp_dir.name, "probed.mkv")
+            with open(probe_mkv, "wb") as out_handle:
+                out_handle.write(resp_mkv.body)
+            mkv_probe = sp.run(
+                [
+                    ffprobe_bin,
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "format=format_name:stream=codec_name",
+                    "-of",
+                    "default=noprint_wrappers=1:nokey=1",
+                    probe_mkv,
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert mkv_probe.returncode == 0
+            assert "matroska" in mkv_probe.stdout
+            assert "hevc" in mkv_probe.stdout
+
+        resp_avi_h264 = self.fetch(
+            f"/api/v1/recordings/continuous/cam1/download"
+            f"?start_timestamp={start_ts}&end_timestamp={end_ts}"
+            "&format=mp4&container=avi",
+            headers={"X-Client-UTC-Offset": "0"},
+        )
+        assert resp_avi_h264.code == HTTPStatus.OK
+        assert resp_avi_h264.headers["Content-Type"] == "video/x-msvideo"
+        assert (
+            'filename="cam1_2025-08-10_14-00_h264.avi"'
+            in resp_avi_h264.headers["Content-Disposition"]
+        )
+
+        # HEVC cannot go into AVI, whether re-encoded or stream-copied
+        for fmt in ("h265", "copy"):
+            resp_avi_hevc = self.fetch(
+                f"/api/v1/recordings/continuous/cam1/download"
+                f"?start_timestamp={start_ts}&end_timestamp={end_ts}"
+                f"&format={fmt}&container=avi",
+            )
+            assert resp_avi_hevc.code == HTTPStatus.BAD_REQUEST
+            assert b"HEVC" in resp_avi_hevc.body
+
+        resp_bad_container = self.fetch(
+            f"/api/v1/recordings/continuous/cam1/download"
+            f"?start_timestamp={start_ts}&end_timestamp={end_ts}"
+            "&format=copy&container=wmv",
+        )
+        assert resp_bad_container.code == HTTPStatus.BAD_REQUEST
+
+        # 5. Invalid format -> 400; inverted timestamps -> 400; empty range -> 404
         resp_bad_fmt = self.fetch(
             f"/api/v1/recordings/continuous/cam1/download"
             f"?start_timestamp={start_ts}&end_timestamp={end_ts}&format=avi",

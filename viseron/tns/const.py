@@ -14,75 +14,12 @@ SECRETS_PATH = os.path.join(CONFIG_DIR, "secrets.yaml")
 STORAGE_PATH = os.path.join(CONFIG_DIR, ".tns")
 TNS_LOG_PATH = os.path.join(CONFIG_DIR, "tns.log")
 TEMP_DIR = get_default_temp_dir()
-DEFAULT_CONFIG = """# Thanks for trying out TNS!
-# This is a small walkthrough of the configuration to get you started.
-# There are far more components and options available than what is listed here.
-# See the documentation for the full list of configuration options.
-
-## Start by adding some cameras
-ffmpeg:
-  camera:
-    camera_1:  # This value has to be unique across all cameras
-      name: <camera friendly name>
-      host: <ip address or hostname of camera>
-      port: <port the camera listens on>
-      path: <URL path to the stream>
-      username: <if auth is enabled>
-      password: <if auth is enabled>
-
-    camera_2:  # This value has to be unique across all cameras
-      name: <camera friendly name>
-      host: <ip address or hostname of camera>
-      port: <port the camera listens on>
-      path: <URL path to the stream>
-      username: <if auth is enabled>
-      password: <if auth is enabled>
-
-
-## Then add an object detector
-darknet:
-  object_detector:
-    cameras:
-      camera_1:  # Attach detector to the configured camera_1 above
-        fps: 1
-        scan_on_motion_only: false  # Scan for objects even when there is no motion
-        labels:
-          - label: person
-            confidence: 0.75
-            trigger_event_recording: true
-
-      camera_2:  # Attach detector to the configured camera_2 above
-        fps: 1
-        labels:
-          - label: person
-            confidence: 0.75
-            trigger_event_recording: true
-
-
-## You can also use motion detection
-mog2:
-  motion_detector:
-    cameras:
-      camera_2:  # Attach detector to the configured camera_2 above
-        fps: 1
-
-
-## To tie everything together we need to configure one more component.
-nvr:
-  camera_1:  # Run NVR for camera_1
-  camera_2:  # Run NVR for camera_2
-
-
-## If you want true live streaming, configure go2rtc as well
-go2rtc:
-  streams:
-    camera_1: # This must match the camera_1 identifier used in the ffmpeg configuration
-      - <full stream URL for camera_1, e.g. rtsp://user:pass@192.168.XX.X:554/Streaming/Channels/101/>
-    camera_2: # This must match the camera_2 identifier used in the ffmpeg configuration
-      - <full stream URL for camera_2, e.g. rtsp://user:pass@192.168.XX.X:554/Streaming/Channels/101/>
-
-# Now you can restart or reload TNS and you should be good to go!
-
+DEFAULT_CONFIG = """# TNS Surveillance configuration.
+#
+# Cameras, NVRs/DVRs, recording and users are managed from the TNS web UI
+# (open http://<this computer>:8888). You do not need to edit this file.
+#
+# On first start TNS asks you to create the Super Admin account.
 """
 
 CAMERA_INPUT_ARGS = [

@@ -152,6 +152,50 @@ RECORDING_FORMAT_PRESETS: dict[str, dict[str, Any]] = {
     },
 }
 
+DEFAULT_DOWNLOAD_CONTAINER = "mp4"
+
+DOWNLOAD_CONTAINER_PRESETS: dict[str, dict[str, Any]] = {
+    "mp4": {
+        "id": "mp4",
+        "label": "MP4",
+        "muxer": "mp4",
+        "extension": "mp4",
+        "content_type": "video/mp4",
+        "output_args": ["-movflags", "+faststart"],
+        "supports_hevc": True,
+    },
+    "mkv": {
+        "id": "mkv",
+        "label": "MKV",
+        "muxer": "matroska",
+        "extension": "mkv",
+        "content_type": "video/x-matroska",
+        "output_args": [],
+        "supports_hevc": True,
+    },
+    "ts": {
+        "id": "ts",
+        "label": "MPEG-TS",
+        "muxer": "mpegts",
+        "extension": "ts",
+        "content_type": "video/mp2t",
+        "output_args": [],
+        "supports_hevc": True,
+    },
+    # HEVC-in-AVI is non-standard and unplayable in most players.
+    "avi": {
+        "id": "avi",
+        "label": "AVI",
+        "muxer": "avi",
+        "extension": "avi",
+        "content_type": "video/x-msvideo",
+        "output_args": [],
+        "supports_hevc": False,
+    },
+}
+
+VALID_DOWNLOAD_CONTAINERS: tuple[str, ...] = tuple(DOWNLOAD_CONTAINER_PRESETS)
+
 _MANAGED_FORMAT_CODECS = frozenset(
     {"copy", "libx264", "h264", "libx265", "hevc", "h265"}
 )

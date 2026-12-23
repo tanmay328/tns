@@ -5,6 +5,22 @@ created: 2026-12-09T13:07:36+05:30
 updated: 2026-12-09T13:14:00+05:30
 ---
 
+# Debug Session: DOWNLOAD-ALWAYS-MP4 (2026-12-23)
+
+## Symptoms
+- Any option in the continuous-recording Download menu produced a `.mp4` file.
+
+## Evidence
+1. The built bundle sends `format`; the backend schema accepts it; FFmpeg has libx264/libx265, so codecs were really re-encoded.
+2. `prepare_continuous_download` hardcoded `-f mp4`, `_sanitize_download_filename` forced `.mp4`, and the API hardcoded `Content-Type: video/mp4`. The options were codecs only, so the container could never change.
+3. The instant path used `requested_format in ("copy", stored_format)`, where `stored_format` comes from the camera's current config. Stored footage on site is mixed per channel (HEVC: ch1/3/6/7/9/10; H.264: the rest), so the config is not a reliable description of a file.
+
+## Resolution
+- Container registry + `container` arg; instant path decided by ffprobe; HEVC-in-AVI → 400. See WINDOWS_GUIDE §7.
+- **Verification:** backend + frontend tests; real-footage export of ch1 (HEVC) and ch11 (H.264) in every codec × container, checked with ffprobe and SSIM/PSNR against the original.
+
+---
+
 # Debug Session: TRIPWIRE-PHANTOM-IN-FROM-REVEALED-LEGS (2026-12-22)
 
 ## Symptoms

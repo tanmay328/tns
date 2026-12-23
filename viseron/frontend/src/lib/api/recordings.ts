@@ -378,6 +378,7 @@ export type DownloadContinuousRecordingParams = {
   start_timestamp: number;
   end_timestamp: number;
   format: types.RecordingFormatId;
+  container?: types.DownloadContainerId;
   date?: string;
   failed?: boolean;
 };
@@ -635,11 +636,28 @@ export const useAnalyticsSnapshots = ({
   });
 };
 
+// Blob responses hide the JSON error body; recover the server's reason.
+async function readBlobErrorReason(error: unknown): Promise<string | null> {
+  const data = (error as { response?: { data?: unknown } })?.response?.data;
+  if (!(data instanceof Blob)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(await data.text()) as { error?: unknown };
+    return typeof parsed.error === "string" && parsed.error
+      ? parsed.error
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function downloadContinuousRecording({
   camera_identifier,
   start_timestamp,
   end_timestamp,
   format,
+  container = "mp4",
   date,
   failed,
 }: DownloadContinuousRecordingParams): Promise<string> {
@@ -647,27 +665,38 @@ export async function downloadContinuousRecording({
     start_timestamp,
     end_timestamp,
     format,
+    container,
   };
   if (failed) {
     params.failed = true;
   }
 
-  const response = await viseronAPI.get(
-    `recordings/continuous/${camera_identifier}/download`,
-    {
-      params,
-      responseType: "blob",
-    },
-  );
+  let response;
+  try {
+    response = await viseronAPI.get(
+      `recordings/continuous/${camera_identifier}/download`,
+      {
+        params,
+        responseType: "blob",
+      },
+    );
+  } catch (error) {
+    const reason = await readBlobErrorReason(error);
+    if (reason) {
+      throw new Error(reason);
+    }
+    throw error;
+  }
 
-  const fallbackName = `${camera_identifier}_${date ?? start_timestamp}_${format}.mp4`;
+  const fallbackName = `${camera_identifier}_${date ?? start_timestamp}_${format}.${container}`;
   const filename = extractDownloadFilename(
     response.headers["content-disposition"],
     fallbackName,
   );
   const contentType = response.headers["content-type"];
   const blob = new Blob([response.data], {
-    type: typeof contentType === "string" ? contentType : "video/mp4",
+    type:
+      typeof contentType === "string" ? contentType : "application/octet-stream",
   });
   const url = window.URL.createObjectURL(blob);
   const link = document.createElement("a");

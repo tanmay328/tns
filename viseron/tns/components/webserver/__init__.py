@@ -354,6 +354,12 @@ class Webserver(threading.Thread):
             self._remove_session_revoked_listener = (
                 self._auth.add_session_revoked_listener(self._close_revoked_sessions)
             )
+            self._announce_first_run_setup()
+        else:
+            LOGGER.warning(
+                "Login is DISABLED (webserver auth: false). Anyone who can reach this"
+                " server has full Super Admin access."
+            )
 
         # Schedule periodic cleanup of expired public images (every hour)
         self._cleanup_task: asyncio.Task | None = None
@@ -435,6 +441,24 @@ class Webserver(threading.Thread):
     def port(self) -> int:
         """Return the port the webserver is listening on."""
         return self._port
+
+    def _announce_first_run_setup(self) -> None:
+        """Log the one-time setup code while no Super Admin exists yet."""
+        assert self._auth is not None  # noqa: S101
+        try:
+            code = self._auth.ensure_setup_code()
+        except OSError:
+            LOGGER.exception("Could not create the first-run setup code")
+            return
+        if code is None:
+            return
+        LOGGER.warning(
+            "First-run setup: no Super Admin exists yet. Open TNS on this computer "
+            "to create one. From another device, use setup code %s (also saved in "
+            "%s).",
+            code,
+            self._auth.setup_code_path(),
+        )
 
     @property
     def auth(self) -> Auth | None:

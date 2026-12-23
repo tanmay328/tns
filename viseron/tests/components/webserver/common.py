@@ -140,7 +140,7 @@ class TestAppBase(AsyncHTTPTestCase):
 class TestAppBaseNoAuth(TestAppBase):
     """Base class for testing the API without auth."""
 
-    config = {"webserver": None}
+    config = {"webserver": {"auth": False}}
 
 
 class TestAppBaseAuth(TestAppBase):

@@ -707,12 +707,13 @@ describe("Continuous 24/7 recordings and delete workflows", () => {
           ({ request }) => {
             const url = new URL(request.url);
             const fmt = url.searchParams.get("format") ?? "missing";
-            requestedDownloadFormats.push(fmt);
+            const container = url.searchParams.get("container") ?? "missing";
+            requestedDownloadFormats.push(`${fmt}:${container}`);
             return new HttpResponse(new Uint8Array([0, 0, 0, 24]), {
               status: 200,
               headers: {
                 "Content-Type": "video/mp4",
-                "Content-Disposition": `attachment; filename="camera3_2026-04-10_14-00_${fmt}.mp4"`,
+                "Content-Disposition": `attachment; filename="camera3_2026-04-10_14-00_${fmt}.${container}"`,
               },
             });
           },
@@ -793,7 +794,10 @@ describe("Continuous 24/7 recordings and delete workflows", () => {
       ).toHaveTextContent("Stream Copy (Original)");
       expect(
         within(formatMenu).getByTestId("download-format-option-mp4"),
-      ).toHaveTextContent("MP4 (H.264)");
+      ).toHaveTextContent("H.264");
+      expect(
+        within(formatMenu).getByTestId("download-container-option-mp4"),
+      ).toHaveAttribute("aria-pressed", "true");
       expect(
         within(formatMenu).getByTestId("download-format-option-h265"),
       ).toHaveTextContent("H.265 (HEVC)");
@@ -806,19 +810,45 @@ describe("Continuous 24/7 recordings and delete workflows", () => {
       // Select H.265+ download
       fireEvent.click(h265PlusOption);
       await waitFor(() => {
-        expect(requestedDownloadFormats).toEqual(["h265_plus"]);
+        expect(requestedDownloadFormats).toEqual(["h265_plus:mp4"]);
         expect(downloadMenuBtn).toBeEnabled();
       });
 
-      // Re-open menu and select MP4 (H.264) download
+      // Re-open menu, switch file type to MKV, and download H.265
       fireEvent.click(downloadMenuBtn);
-      const mp4Option = await screen.findByTestId("download-format-option-mp4");
-      fireEvent.click(mp4Option);
+      fireEvent.click(
+        await screen.findByTestId("download-container-option-mkv"),
+      );
+      fireEvent.click(await screen.findByTestId("download-format-option-h265"));
       await waitFor(() => {
-        expect(requestedDownloadFormats).toEqual(["h265_plus", "mp4"]);
+        expect(requestedDownloadFormats).toEqual(["h265_plus:mp4", "h265:mkv"]);
         expect(downloadMenuBtn).toBeEnabled();
       });
-      expect(anchorClickSpy).toHaveBeenCalledTimes(2);
+
+      // AVI cannot hold HEVC: H.265 options are disabled, H.264 still works
+      fireEvent.click(downloadMenuBtn);
+      fireEvent.click(
+        await screen.findByTestId("download-container-option-avi"),
+      );
+      expect(
+        screen.getByTestId("download-format-option-h265"),
+      ).toHaveAttribute("aria-disabled", "true");
+      expect(
+        screen.getByTestId("download-format-option-h265_plus"),
+      ).toHaveAttribute("aria-disabled", "true");
+      expect(
+        screen.getByTestId("download-format-option-h265"),
+      ).toHaveTextContent("AVI does not support HEVC");
+      fireEvent.click(screen.getByTestId("download-format-option-mp4"));
+      await waitFor(() => {
+        expect(requestedDownloadFormats).toEqual([
+          "h265_plus:mp4",
+          "h265:mkv",
+          "mp4:avi",
+        ]);
+        expect(downloadMenuBtn).toBeEnabled();
+      });
+      expect(anchorClickSpy).toHaveBeenCalledTimes(3);
     } finally {
       createObjectURLSpy.mockRestore();
       revokeObjectURLSpy.mockRestore();

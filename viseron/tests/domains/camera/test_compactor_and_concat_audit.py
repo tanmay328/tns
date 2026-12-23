@@ -538,3 +538,242 @@ def test_fragmenter_real_ffmpeg_subclips_hourly_and_chunks_mp4(tmp_path: Path) -
         name.endswith(".concat.txt") or "_part_" in name
         for name in os.listdir(temp_dir)
     )
+
+
+def _single_hour_row(
+    tmp_path: Path, get_db_session: Callable[[], Session], camera_identifier: str
+) -> tuple[str, datetime.datetime]:
+    hour_10 = datetime.datetime(2026, 12, 14, 10, 0, 0, tzinfo=datetime.timezone.utc)
+    seg_dir = tmp_path / "segments" / camera_identifier
+    seg_dir.mkdir(parents=True, exist_ok=True)
+    path_10 = str(seg_dir / "2026-12-14_10-00.mp4")
+    with open(path_10, "wb") as handle:
+        handle.write(b"HOUR_10")
+    with get_db_session() as session:
+        _insert_segment_row(
+            session,
+            camera_identifier=camera_identifier,
+            tier_path=str(tmp_path),
+            path=path_10,
+            orig_ctime=hour_10,
+            duration=3600.0,
+        )
+        session.commit()
+    return path_10, hour_10
+
+
+def _fake_export_into(seen_cmds: list[list[str]]) -> Callable[..., bool]:
+    def _fake_export(
+        ffmpeg_cmd: list[str], output_path: str, **_kwargs: object
+    ) -> bool:
+        seen_cmds.append(ffmpeg_cmd)
+        with open(output_path, "wb") as out_f:
+            out_f.write(b"EXPORTED")
+        return True
+
+    return _fake_export
+
+
+@pytest.mark.parametrize(
+    ("container", "muxer", "extension", "content_type"),
+    [
+        ("mp4", "mp4", "mp4", "video/mp4"),
+        ("mkv", "matroska", "mkv", "video/x-matroska"),
+        ("ts", "mpegts", "ts", "video/mp2t"),
+        ("avi", "avi", "avi", "video/x-msvideo"),
+    ],
+)
+def test_prepare_continuous_download_container_sets_muxer_and_extension(
+    tmp_path: Path,
+    get_db_session: Callable[[], Session],
+    container: str,
+    muxer: str,
+    extension: str,
+    content_type: str,
+) -> None:
+    """Each container writes its own muxer, file extension and content type."""
+    _path, hour_10 = _single_hour_row(tmp_path, get_db_session, "cam_box")
+    seen_cmds: list[list[str]] = []
+    with (
+        patch(
+            "tns.domains.camera.hourly_compactor._run_ffmpeg_export",
+            side_effect=_fake_export_into(seen_cmds),
+        ),
+        patch(
+            "tns.domains.camera.hourly_compactor._probe_video_codec",
+            return_value="hevc",
+        ),
+    ):
+        artifact = prepare_continuous_download(
+            get_db_session,
+            "cam_box",
+            int((hour_10 + datetime.timedelta(minutes=15)).timestamp()),
+            int((hour_10 + datetime.timedelta(minutes=30)).timestamp()),
+            requested_format="mp4",
+            stored_format="copy",
+            utc_offset=datetime.timedelta(0),
+            temp_dir=str(tmp_path / "tmp"),
+            container=container,
+        )
+
+    assert artifact is not None
+    assert artifact.content_type == content_type
+    assert artifact.download_filename.endswith(f"_h264.{extension}")
+    assert artifact.file_path.endswith(f".{extension}")
+    cmd = seen_cmds[0]
+    assert cmd[cmd.index("-f") + 1] == muxer
+    assert ("+faststart" in cmd) is (container == "mp4")
+
+
+@pytest.mark.parametrize("container", ["mkv", "ts"])
+def test_hevc_export_strips_mp4_only_codec_tag(
+    tmp_path: Path, get_db_session: Callable[[], Session], container: str
+) -> None:
+    """The MP4-only hvc1 FourCC tag is dropped for non-MP4 containers."""
+    _path, hour_10 = _single_hour_row(tmp_path, get_db_session, "cam_tag")
+    seen_cmds: list[list[str]] = []
+    with patch(
+        "tns.domains.camera.hourly_compactor._run_ffmpeg_export",
+        side_effect=_fake_export_into(seen_cmds),
+    ):
+        prepare_continuous_download(
+            get_db_session,
+            "cam_tag",
+            int(hour_10.timestamp()),
+            int((hour_10 + datetime.timedelta(hours=1)).timestamp()),
+            requested_format="h265",
+            stored_format="copy",
+            utc_offset=datetime.timedelta(0),
+            temp_dir=str(tmp_path / "tmp"),
+            container=container,
+        )
+    cmd = seen_cmds[0]
+    assert "libx265" in cmd
+    assert "-tag:v" not in cmd
+
+
+@pytest.mark.parametrize(
+    ("requested_format", "probed"),
+    [("h265", None), ("h265_plus", None), ("copy", "hevc")],
+)
+def test_avi_rejects_hevc_output(
+    tmp_path: Path,
+    get_db_session: Callable[[], Session],
+    requested_format: str,
+    probed: str | None,
+) -> None:
+    """AVI cannot hold HEVC, whether re-encoded or stream-copied."""
+    _path, hour_10 = _single_hour_row(tmp_path, get_db_session, "cam_avi")
+    with (
+        patch(
+            "tns.domains.camera.hourly_compactor._run_ffmpeg_export"
+        ) as mock_export,
+        patch(
+            "tns.domains.camera.hourly_compactor._probe_video_codec",
+            return_value=probed,
+        ),
+        pytest.raises(ValueError, match="HEVC"),
+    ):
+        prepare_continuous_download(
+            get_db_session,
+            "cam_avi",
+            int(hour_10.timestamp()),
+            int((hour_10 + datetime.timedelta(hours=1)).timestamp()),
+            requested_format=requested_format,
+            stored_format="copy",
+            utc_offset=datetime.timedelta(0),
+            temp_dir=str(tmp_path / "tmp"),
+            container="avi",
+        )
+    mock_export.assert_not_called()
+
+
+def test_instant_path_skipped_when_probe_disagrees_with_config(
+    tmp_path: Path, get_db_session: Callable[[], Session]
+) -> None:
+    """Config says H.264 but the file is HEVC: transcode, never mislabel."""
+    path_10, hour_10 = _single_hour_row(tmp_path, get_db_session, "cam_lie")
+    seen_cmds: list[list[str]] = []
+    with (
+        patch(
+            "tns.domains.camera.hourly_compactor._run_ffmpeg_export",
+            side_effect=_fake_export_into(seen_cmds),
+        ),
+        patch(
+            "tns.domains.camera.hourly_compactor._probe_video_codec",
+            return_value="hevc",
+        ),
+    ):
+        artifact = prepare_continuous_download(
+            get_db_session,
+            "cam_lie",
+            int(hour_10.timestamp()),
+            int((hour_10 + datetime.timedelta(hours=1)).timestamp()),
+            requested_format="mp4",
+            stored_format="mp4",
+            utc_offset=datetime.timedelta(0),
+            temp_dir=str(tmp_path / "tmp"),
+        )
+    assert artifact is not None
+    assert artifact.file_path != path_10
+    assert artifact.delete_after_send is True
+    assert "libx264" in seen_cmds[0]
+
+
+def test_instant_path_used_when_probe_matches_even_if_config_is_copy(
+    tmp_path: Path, get_db_session: Callable[[], Session]
+) -> None:
+    """A native H.264 recording is served as-is for an H.264 MP4 request."""
+    path_10, hour_10 = _single_hour_row(tmp_path, get_db_session, "cam_native")
+    with (
+        patch(
+            "tns.domains.camera.hourly_compactor._run_ffmpeg_export"
+        ) as mock_export,
+        patch(
+            "tns.domains.camera.hourly_compactor._probe_video_codec",
+            return_value="h264",
+        ),
+    ):
+        artifact = prepare_continuous_download(
+            get_db_session,
+            "cam_native",
+            int(hour_10.timestamp()),
+            int((hour_10 + datetime.timedelta(hours=1)).timestamp()),
+            requested_format="mp4",
+            stored_format="copy",
+            utc_offset=datetime.timedelta(0),
+            temp_dir=str(tmp_path / "tmp"),
+        )
+    mock_export.assert_not_called()
+    assert artifact is not None
+    assert artifact.file_path == path_10
+    assert artifact.download_filename == "cam_native_2026-12-14_10-00_h264.mp4"
+
+
+def test_copy_into_mkv_remuxes_without_reencoding(
+    tmp_path: Path, get_db_session: Callable[[], Session]
+) -> None:
+    """Stream Copy into a non-MP4 container is a cheap remux, not the raw file."""
+    path_10, hour_10 = _single_hour_row(tmp_path, get_db_session, "cam_remux")
+    seen_cmds: list[list[str]] = []
+    with patch(
+        "tns.domains.camera.hourly_compactor._run_ffmpeg_export",
+        side_effect=_fake_export_into(seen_cmds),
+    ):
+        artifact = prepare_continuous_download(
+            get_db_session,
+            "cam_remux",
+            int(hour_10.timestamp()),
+            int((hour_10 + datetime.timedelta(hours=1)).timestamp()),
+            requested_format="copy",
+            stored_format="copy",
+            utc_offset=datetime.timedelta(0),
+            temp_dir=str(tmp_path / "tmp"),
+            container="mkv",
+        )
+    assert artifact is not None
+    assert artifact.file_path != path_10
+    assert artifact.download_filename == "cam_remux_2026-12-14_10-00_original.mkv"
+    cmd = seen_cmds[0]
+    assert cmd[cmd.index("-c:v") + 1] == "copy"
+    assert cmd[cmd.index("-f") + 1] == "matroska"

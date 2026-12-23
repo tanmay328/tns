@@ -200,13 +200,19 @@ class AuthAPIHandler(BaseAPIHandler):
 
     async def auth_enabled(self) -> None:
         """Return if auth is enabled."""
+        onboarding_complete = (
+            await self.run_in_executor(self._webserver.auth.onboarding_complete)
+            if self._webserver.auth
+            else False
+        )
         response = {
             "enabled": bool(self._webserver.auth) if self._webserver.auth else False,
-            "onboarding_complete": await self.run_in_executor(
-                self._webserver.auth.onboarding_complete
-            )
-            if self._webserver.auth
-            else False,
+            "onboarding_complete": onboarding_complete,
+            "setup_code_required": bool(
+                self._webserver.auth
+                and not onboarding_complete
+                and not self.peer_is_local()
+            ),
         }
         await self.response_success(response=response)
 

@@ -15,7 +15,7 @@ import os
 import re
 import subprocess as sp
 import threading
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 import uuid
 
 from sqlalchemy import delete, func, select, update
@@ -30,7 +30,11 @@ from tns.const import CAMERA_SEGMENT_DURATION, TEMP_DIR
 from tns.domains.camera.const import CHUNKS_DIR_NAME
 from tns.domains.camera.fragmenter import Fragment, generate_playlist
 from tns.helpers import utcnow
-from tns.helpers.platform import find_ffmpeg_binary, hide_path
+from tns.helpers.platform import (
+    find_ffmpeg_binary,
+    find_ffprobe_binary,
+    hide_path,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -579,6 +583,19 @@ DOWNLOAD_FORMAT_SUFFIXES: dict[str, str] = {
     "h265_plus": "h265_plus",
 }
 
+# Stored continuous segments and hourly files are always fragmented/standard MP4,
+# so only an MP4 download can be served straight from disk without remuxing.
+STORED_RECORDING_MUXER = "mp4"
+FFPROBE_CODEC_TIMEOUT = 5
+
+_ENCODER_CODEC_FAMILY: dict[str, str] = {
+    "libx264": "h264",
+    "h264": "h264",
+    "libx265": "hevc",
+    "hevc": "hevc",
+    "h265": "hevc",
+}
+
 
 @dataclass(frozen=True)
 class ContinuousDownloadArtifact:
@@ -587,9 +604,45 @@ class ContinuousDownloadArtifact:
     file_path: str
     download_filename: str
     delete_after_send: bool
+    content_type: str = "video/mp4"
 
 
-def _video_codec_args(requested_format: str) -> list[str]:
+def _container_preset(container: str) -> dict[str, Any]:
+    """Return the download container preset, falling back to the default."""
+    from tns.helpers.recording_config import (  # noqa: PLC0415
+        DEFAULT_DOWNLOAD_CONTAINER,
+        DOWNLOAD_CONTAINER_PRESETS,
+    )
+
+    return DOWNLOAD_CONTAINER_PRESETS.get(
+        container, DOWNLOAD_CONTAINER_PRESETS[DEFAULT_DOWNLOAD_CONTAINER]
+    )
+
+
+def _container_output_args(container: str) -> list[str]:
+    """Build FFmpeg muxer arguments for a download container preset."""
+    preset = _container_preset(container)
+    return [
+        *[str(arg) for arg in preset.get("output_args", [])],
+        "-f",
+        str(preset["muxer"]),
+    ]
+
+
+def _strip_arg_pairs(args: list[str], flag: str) -> list[str]:
+    """Remove every ``flag value`` pair from an FFmpeg argument list."""
+    stripped: list[str] = []
+    idx = 0
+    while idx < len(args):
+        if args[idx] == flag and idx + 1 < len(args):
+            idx += 2
+            continue
+        stripped.append(args[idx])
+        idx += 1
+    return stripped
+
+
+def _video_codec_args(requested_format: str, container: str = "mp4") -> list[str]:
     """Build FFmpeg video encoder arguments for a recording format preset."""
     from tns.helpers.recording_config import (  # noqa: PLC0415
         DEFAULT_RECORDING_FORMAT,
@@ -602,16 +655,78 @@ def _video_codec_args(requested_format: str) -> list[str]:
     codec = preset.get("codec")
     if not codec:
         return ["-c:v", "copy"]
-    return ["-c:v", str(codec), *[str(arg) for arg in preset.get("output_args", [])]]
+    args = [str(arg) for arg in preset.get("output_args", [])]
+    # FourCC tags such as hvc1 are MP4/MOV-only; other muxers reject them.
+    if _container_preset(container)["muxer"] != STORED_RECORDING_MUXER:
+        args = _strip_arg_pairs(args, "-tag:v")
+    return ["-c:v", str(codec), *args]
 
 
-def _sanitize_download_filename(filename: str) -> str:
-    """Return a header-safe download filename ending in .mp4."""
+def _format_output_codec(requested_format: str) -> str | None:
+    """Return the codec family a format preset encodes to, or None for copy."""
+    from tns.helpers.recording_config import RECORDING_FORMAT_PRESETS  # noqa: PLC0415
+
+    preset = RECORDING_FORMAT_PRESETS.get(requested_format) or {}
+    codec = preset.get("codec")
+    if not codec:
+        return None
+    return _ENCODER_CODEC_FAMILY.get(str(codec).lower())
+
+
+def _probe_video_codec(path: str) -> str | None:
+    """Return the first video stream's codec name via ffprobe, or None."""
+    ffprobe_bin = find_ffprobe_binary() or "ffprobe"
+    cmd = [
+        ffprobe_bin,
+        "-v",
+        "error",
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "stream=codec_name",
+        "-of",
+        "default=noprint_wrappers=1:nokey=1",
+        path,
+    ]
+    try:
+        proc = sp.run(  # noqa: S603
+            cmd,
+            check=False,
+            capture_output=True,
+            timeout=FFPROBE_CODEC_TIMEOUT,
+        )
+    except (OSError, sp.SubprocessError):
+        return None
+    if proc.returncode != 0 or not proc.stdout:
+        return None
+    lines = proc.stdout.decode("utf-8", errors="ignore").strip().splitlines()
+    codec = lines[0].strip().lower() if lines else ""
+    return codec or None
+
+
+def _can_serve_original(
+    requested_format: str, stored_format: str, source_codec: str | None
+) -> bool:
+    """Return True when the stored file already is the requested codec."""
+    if requested_format == "copy":
+        return True
+    target_codec = _format_output_codec(requested_format)
+    if target_codec is None or source_codec != target_codec:
+        return False
+    # H.265 vs H.265+ is indistinguishable by probing; trust the config only here.
+    if requested_format == "h265_plus":
+        return stored_format == "h265_plus"
+    return True
+
+
+def _sanitize_download_filename(filename: str, extension: str = "mp4") -> str:
+    """Return a header-safe download filename ending in the given extension."""
+    ext = extension.lstrip(".").lower() or "mp4"
     cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", filename).strip("._")
     if not cleaned:
-        return "recording.mp4"
-    if not cleaned.lower().endswith(".mp4"):
-        cleaned = f"{cleaned}.mp4"
+        return f"recording.{ext}"
+    if not cleaned.lower().endswith(f".{ext}"):
+        cleaned = f"{cleaned}.{ext}"
     return cleaned
 
 
@@ -623,6 +738,7 @@ def _build_download_filename(
     *,
     req_start: datetime.datetime | None = None,
     is_subrange: bool = False,
+    extension: str = "mp4",
 ) -> str:
     """Build a descriptive attachment filename for a downloaded continuous block."""
     if (
@@ -639,7 +755,9 @@ def _build_download_filename(
         local_dt = earliest_utc + utc_offset
         stem = local_dt.strftime("%Y-%m-%d_%H-%M")
     suffix = DOWNLOAD_FORMAT_SUFFIXES.get(requested_format, "original")
-    return _sanitize_download_filename(f"{camera_identifier}_{stem}_{suffix}.mp4")
+    return _sanitize_download_filename(
+        f"{camera_identifier}_{stem}_{suffix}", extension
+    )
 
 
 def _run_ffmpeg_export(
@@ -683,6 +801,7 @@ def _transcode_single_file(
     *,
     seek_offset: float | None = None,
     clip_duration: float | None = None,
+    container: str = "mp4",
 ) -> bool:
     """Transcode or trim a single MP4 recording into output_path using video_args."""
     input_args: list[str] = []
@@ -705,10 +824,7 @@ def _transcode_single_file(
             *video_args,
             "-c:a",
             audio_codec,
-            "-movflags",
-            "+faststart",
-            "-f",
-            "mp4",
+            *_container_output_args(container),
             "-y",
             output_path,
         ]
@@ -735,6 +851,7 @@ def _merge_and_encode_multiple(
     *,
     req_start: datetime.datetime | None = None,
     req_end: datetime.datetime | None = None,
+    container: str = "mp4",
 ) -> bool:
     """Merge multiple continuous segments into output_path with video_args."""
     has_compacted = any(_is_compacted_or_multi_segment(row) for row in rows)
@@ -775,10 +892,7 @@ def _merge_and_encode_multiple(
                 *video_args,
                 "-c:a",
                 audio_codec,
-                "-movflags",
-                "+faststart",
-                "-f",
-                "mp4",
+                *_container_output_args(container),
                 "-y",
                 output_path,
             ]
@@ -851,10 +965,7 @@ def _merge_and_encode_multiple(
                 *video_args,
                 "-c:a",
                 audio_codec,
-                "-movflags",
-                "+faststart",
-                "-f",
-                "mp4",
+                *_container_output_args(container),
                 "-y",
                 output_path,
             ]
@@ -878,12 +989,15 @@ def prepare_continuous_download(
     utc_offset: datetime.timedelta | None = None,
     segments_folder: str = "",
     temp_dir: str = TEMP_DIR,
+    container: str = "mp4",
 ) -> ContinuousDownloadArtifact | None:
     """Resolve or transcode a continuous recording block for download.
 
-    Uses zero-CPU direct file streaming when a single file already matches the
-    requested format (or ``"copy"`` is requested), and invokes FFmpeg using
-    ``RECORDING_FORMAT_PRESETS`` when transcoding or segment merging is needed.
+    Uses zero-CPU direct file streaming when a single stored MP4 already is the
+    requested codec (verified with ffprobe, not assumed from the camera config)
+    and an MP4 is requested. Otherwise invokes FFmpeg using
+    ``RECORDING_FORMAT_PRESETS`` for the codec and ``DOWNLOAD_CONTAINER_PRESETS``
+    for the container when transcoding, remuxing or segment merging is needed.
 
     Args:
         get_session: Callable returning a SQLAlchemy database session.
@@ -895,12 +1009,14 @@ def prepare_continuous_download(
         utc_offset: Local timezone offset for generating the download filename.
         segments_folder: Optional camera segments directory for locating init.mp4.
         temp_dir: Scratch directory for temporary transcoded downloads.
+        container: One of ``VALID_DOWNLOAD_CONTAINERS`` (file type to produce).
 
     Returns:
         ``ContinuousDownloadArtifact`` when matching footage exists, or ``None``
         if no segments were found on disk for the requested window.
 
     Raises:
+        ValueError: If the container cannot hold the resulting video codec.
         RuntimeError: If FFmpeg fails to produce the requested output file.
     """
     resolved_offset = _resolve_utc_offset(utc_offset)
@@ -970,6 +1086,30 @@ def prepare_continuous_download(
                 1.0, (overlap_end - overlap_start).total_seconds()
             )
 
+    container_preset = _container_preset(container)
+    extension = str(container_preset["extension"])
+    content_type = str(container_preset["content_type"])
+    supports_hevc = bool(container_preset.get("supports_hevc", True))
+    target_codec = _format_output_codec(requested_format)
+    is_direct_candidate = (
+        len(existing_rows) == 1
+        and not is_subrange
+        and container_preset["muxer"] == STORED_RECORDING_MUXER
+    )
+
+    source_codec: str | None = None
+    if (is_direct_candidate and requested_format != "copy") or (
+        not supports_hevc and target_codec is None
+    ):
+        source_codec = _probe_video_codec(existing_rows[0].path)
+
+    output_codec = target_codec or source_codec
+    if output_codec == "hevc" and not supports_hevc:
+        raise ValueError(
+            f"{container_preset.get('label', container)} cannot hold H.265/HEVC "
+            "video; choose H.264 or a different file type"
+        )
+
     download_filename = _build_download_filename(
         camera_identifier,
         existing_rows,
@@ -977,24 +1117,25 @@ def prepare_continuous_download(
         requested_format,
         req_start=req_start,
         is_subrange=is_subrange,
+        extension=extension,
     )
 
-    # Zero-CPU fast path when a single full MP4 already matches the requested codec
-    if (
-        len(existing_rows) == 1
-        and not is_subrange
-        and requested_format in ("copy", stored_format)
+    if is_direct_candidate and _can_serve_original(
+        requested_format, stored_format, source_codec
     ):
         return ContinuousDownloadArtifact(
             file_path=existing_rows[0].path,
             download_filename=download_filename,
             delete_after_send=False,
+            content_type=content_type,
         )
 
     os.makedirs(temp_dir, exist_ok=True)
-    output_path = os.path.join(temp_dir, f"tns_download_{uuid.uuid4().hex}.mp4")
+    output_path = os.path.join(
+        temp_dir, f"tns_download_{uuid.uuid4().hex}.{extension}"
+    )
     ffmpeg_bin = find_ffmpeg_binary() or "ffmpeg"
-    video_args = _video_codec_args(requested_format)
+    video_args = _video_codec_args(requested_format, container)
 
     if len(existing_rows) == 1:
         ok = _transcode_single_file(
@@ -1004,6 +1145,7 @@ def prepare_continuous_download(
             output_path,
             seek_offset=seek_offset,
             clip_duration=clip_duration,
+            container=container,
         )
     else:
         ok = _merge_and_encode_multiple(
@@ -1015,6 +1157,7 @@ def prepare_continuous_download(
             output_path,
             req_start=req_start,
             req_end=req_end,
+            container=container,
         )
 
     if not ok:
@@ -1027,4 +1170,5 @@ def prepare_continuous_download(
         file_path=output_path,
         download_filename=download_filename,
         delete_after_send=True,
+        content_type=content_type,
     )

@@ -17,11 +17,14 @@ import CircularProgress from "@mui/material/CircularProgress";
 import Dialog from "@mui/material/Dialog";
 import DialogContent from "@mui/material/DialogContent";
 import DialogTitle from "@mui/material/DialogTitle";
+import Divider from "@mui/material/Divider";
 import IconButton from "@mui/material/IconButton";
 import ListItemText from "@mui/material/ListItemText";
 import Menu from "@mui/material/Menu";
 import MenuItem from "@mui/material/MenuItem";
 import Stack from "@mui/material/Stack";
+import ToggleButton from "@mui/material/ToggleButton";
+import ToggleButtonGroup from "@mui/material/ToggleButtonGroup";
 import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
 import { useTheme } from "@mui/material/styles";
@@ -67,7 +70,7 @@ const DOWNLOAD_FORMAT_OPTIONS: Array<{
   },
   {
     id: "mp4",
-    label: "MP4 (H.264)",
+    label: "H.264",
     description: "Maximum browser & media player compatibility",
   },
   {
@@ -81,6 +84,22 @@ const DOWNLOAD_FORMAT_OPTIONS: Array<{
     description: "Long-GOP HEVC for minimum file size",
   },
 ];
+
+const DOWNLOAD_CONTAINER_OPTIONS: Array<{
+  id: types.DownloadContainerId;
+  label: string;
+  supportsHevc: boolean;
+}> = [
+  { id: "mp4", label: "MP4", supportsHevc: true },
+  { id: "mkv", label: "MKV", supportsHevc: true },
+  { id: "ts", label: "TS", supportsHevc: true },
+  { id: "avi", label: "AVI", supportsHevc: false },
+];
+
+const HEVC_FORMATS: ReadonlySet<types.RecordingFormatId> = new Set([
+  "h265",
+  "h265_plus",
+]);
 
 interface ContinuousRecordingCardProps {
   camera: types.Camera | types.FailedCamera;
@@ -101,6 +120,11 @@ export default function ContinuousRecordingCard({
     useState<HTMLElement | null>(null);
   const [downloadingFormat, setDownloadingFormat] =
     useState<types.RecordingFormatId | null>(null);
+  const [downloadContainer, setDownloadContainer] =
+    useState<types.DownloadContainerId>("mp4");
+  const containerOption =
+    DOWNLOAD_CONTAINER_OPTIONS.find((item) => item.id === downloadContainer) ??
+    DOWNLOAD_CONTAINER_OPTIONS[0];
 
   const canDelete = !user || user.role === "admin" || user.role === "write";
   const timeRange = formatBlockTimeRange(block);
@@ -135,8 +159,9 @@ export default function ContinuousRecordingCard({
     }
 
     const option = DOWNLOAD_FORMAT_OPTIONS.find((item) => item.id === format);
-    const label = option?.label ?? format;
+    const label = `${option?.label ?? format} ${containerOption.label}`;
     const isInstant =
+      downloadContainer === "mp4" &&
       block.consolidated === true &&
       (format === "copy" || format === block.recording_format);
     const toastId = toast.info(
@@ -153,6 +178,7 @@ export default function ContinuousRecordingCard({
         start_timestamp: block.start_timestamp,
         end_timestamp: block.end_timestamp,
         format,
+        container: downloadContainer,
         date: block.date,
         failed: camera.failed,
       });
@@ -537,17 +563,58 @@ export default function ContinuousRecordingCard({
               onClose={handleCloseDownloadMenu}
               data-testid="continuous-download-format-menu"
             >
+              <Box sx={{ px: 2, pt: 0.5, pb: 1 }}>
+                <Typography
+                  variant="caption"
+                  color="text.secondary"
+                  component="div"
+                  sx={{ mb: 0.5 }}
+                >
+                  File type
+                </Typography>
+                <ToggleButtonGroup
+                  size="small"
+                  exclusive
+                  fullWidth
+                  value={downloadContainer}
+                  onChange={(_event, value: types.DownloadContainerId | null) => {
+                    if (value) {
+                      setDownloadContainer(value);
+                    }
+                  }}
+                  aria-label="Download file type"
+                  data-testid="download-container-toggle"
+                >
+                  {DOWNLOAD_CONTAINER_OPTIONS.map((item) => (
+                    <ToggleButton
+                      key={item.id}
+                      value={item.id}
+                      data-testid={`download-container-option-${item.id}`}
+                    >
+                      {item.label}
+                    </ToggleButton>
+                  ))}
+                </ToggleButtonGroup>
+              </Box>
+              <Divider />
               {DOWNLOAD_FORMAT_OPTIONS.map((option) => {
                 const isRecordedFormat = block.recording_format === option.id;
-                const secondaryText =
-                  option.id === "copy" && formatLabel && block.recording_format !== "copy"
-                    ? `Original (${formatLabel}) — instant, no re-encoding`
-                    : isRecordedFormat
+                const showInstant = downloadContainer === "mp4";
+                const unsupported =
+                  !containerOption.supportsHevc && HEVC_FORMATS.has(option.id);
+                const secondaryText = unsupported
+                  ? `${containerOption.label} does not support HEVC`
+                  : option.id === "copy" &&
+                      formatLabel &&
+                      block.recording_format !== "copy"
+                    ? `Original (${formatLabel})${showInstant ? " — instant" : ""}, no re-encoding`
+                    : isRecordedFormat && showInstant
                       ? `${option.description} — instant`
                       : option.description;
                 return (
                   <MenuItem
                     key={option.id}
+                    disabled={unsupported}
                     onClick={() => {
                       handleDownloadFormat(option.id);
                     }}

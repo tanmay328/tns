@@ -561,9 +561,19 @@ def test_all_4_recording_formats_stream_and_download_e2e(
         )
         session.commit()
 
-    with patch(
-        "tns.domains.camera.hourly_compactor._run_ffmpeg_export"
-    ) as mock_fast_export:
+    # The instant path is decided by the file's probed codec, not the config.
+    probed_codec = {"mp4": "h264", "h265": "hevc", "h265_plus": "hevc"}.get(
+        recording_format
+    )
+    with (
+        patch(
+            "tns.domains.camera.hourly_compactor._run_ffmpeg_export"
+        ) as mock_fast_export,
+        patch(
+            "tns.domains.camera.hourly_compactor._probe_video_codec",
+            return_value=probed_codec,
+        ),
+    ):
         fast_artifact = prepare_continuous_download(
             get_db_session,
             "onvif_nvr_ch1",
