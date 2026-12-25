@@ -19,6 +19,8 @@ from tns.components.storage.models import (
 )
 from tns.components.webserver.api.handlers import BaseAPIHandler
 from tns.components.webserver.auth import Role
+from tns.components.webserver.permissions import LIVE_ALERTS, PLAYBACK_VIEW
+from tns.domains.events.registry import get_event_type_registry
 from tns.domains.face_recognition.const import DOMAIN as FACE_RECOGNITION_DOMAIN
 from tns.domains.image_classification.const import (
     DOMAIN as IMAGE_CLASSIFICATION_DOMAIN,
@@ -26,7 +28,7 @@ from tns.domains.image_classification.const import (
 from tns.domains.license_plate_recognition.const import (
     DOMAIN as LICENSE_PLATE_RECOGNITION_DOMAIN,
 )
-from tns.helpers import daterange_to_utc
+from tns.helpers import daterange_to_utc, utc_from_timestamp
 from tns.helpers.platform import to_files_url
 
 if TYPE_CHECKING:
@@ -44,7 +46,13 @@ class EventsAPIHandler(BaseAPIHandler):
 
     routes = [
         {
-            "requires_role": [Role.ADMIN, Role.WRITE],
+            "requires_permission": [LIVE_ALERTS],
+            "path_pattern": r"/events/types",
+            "supported_methods": ["GET"],
+            "method": "get_event_types",
+        },
+        {
+            "requires_permission": [PLAYBACK_VIEW],
             "path_pattern": (r"/events/(?P<camera_identifier>[A-Za-z0-9_]+)"),
             "supported_methods": ["GET"],
             "method": "get_events",
@@ -61,13 +69,13 @@ class EventsAPIHandler(BaseAPIHandler):
             ),
         },
         {
-            "requires_role": [Role.ADMIN, Role.WRITE],
+            "requires_permission": [PLAYBACK_VIEW],
             "path_pattern": (r"/events/(?P<camera_identifier>[A-Za-z0-9_]+)/amount"),
             "supported_methods": ["GET"],
             "method": "get_events_amount",
         },
         {
-            "requires_role": [Role.ADMIN, Role.WRITE],
+            "requires_permission": [PLAYBACK_VIEW],
             "path_pattern": r"/events/amount",
             "supported_methods": ["POST"],
             "method": "post_events_amount_multiple",
@@ -78,7 +86,7 @@ class EventsAPIHandler(BaseAPIHandler):
             ),
         },
         {
-            "requires_role": [Role.ADMIN, Role.WRITE],
+            "requires_permission": [PLAYBACK_VIEW],
             "path_pattern": r"/events/dates_of_interest",
             "supported_methods": ["POST"],
             "method": "post_events_dates_of_interest",
@@ -90,6 +98,24 @@ class EventsAPIHandler(BaseAPIHandler):
         },
     ]
 
+    async def get_event_types(self) -> None:
+        """Return all registered event/trigger types (built-in + dynamic)."""
+        registry = get_event_type_registry()
+        event_types = [
+            {
+                "event_type": spec.event_type,
+                "display_name": spec.display_name,
+                "category": spec.category,
+                "storage_subdir": spec.storage_subdir,
+                "source_component": spec.source_component,
+                "supports_snapshots": spec.supports_snapshots,
+                "supports_direction": spec.supports_direction,
+                "default_enabled": spec.default_enabled,
+            }
+            for spec in registry.list_all()
+        ]
+        await self.response_success(response={"event_types": event_types})
+
     def _motion_events(
         self,
         get_session: Callable[[], Session],
@@ -99,12 +125,8 @@ class EventsAPIHandler(BaseAPIHandler):
         subpath: str,
     ) -> list:
         """Select motion events from database."""
-        time_from_datetime = datetime.datetime.fromtimestamp(
-            time_from, tz=datetime.timezone.utc
-        )
-        time_to_datetime = datetime.datetime.fromtimestamp(
-            time_to, tz=datetime.timezone.utc
-        )
+        time_from_datetime = utc_from_timestamp(time_from)
+        time_to_datetime = utc_from_timestamp(time_to)
         with get_session() as session:
             stmt = (
                 select(Motion)
@@ -149,12 +171,8 @@ class EventsAPIHandler(BaseAPIHandler):
         subpath: str,
     ):
         """Select object events from database."""
-        time_from_datetime = datetime.datetime.fromtimestamp(
-            time_from, tz=datetime.timezone.utc
-        )
-        time_to_datetime = datetime.datetime.fromtimestamp(
-            time_to, tz=datetime.timezone.utc
-        )
+        time_from_datetime = utc_from_timestamp(time_from)
+        time_to_datetime = utc_from_timestamp(time_to)
         with get_session() as session:
             stmt = (
                 select(Objects)
@@ -193,12 +211,8 @@ class EventsAPIHandler(BaseAPIHandler):
         subpath: str,
     ) -> list:
         """Select recording events from database."""
-        time_from_datetime = datetime.datetime.fromtimestamp(
-            time_from, tz=datetime.timezone.utc
-        )
-        time_to_datetime = datetime.datetime.fromtimestamp(
-            time_to, tz=datetime.timezone.utc
-        )
+        time_from_datetime = utc_from_timestamp(time_from)
+        time_to_datetime = utc_from_timestamp(time_to)
         with get_session() as session:
             stmt = (
                 select(Recordings)
@@ -229,6 +243,11 @@ class EventsAPIHandler(BaseAPIHandler):
                             f"{subpath}/api/v1/hls/"
                             f"{event.camera_identifier}/{event.id}/index.m3u8"
                         ),
+                        "video_url": (
+                            to_files_url(subpath, event.clip_path)
+                            if event.clip_path
+                            else None
+                        ),
                         "thumbnail_path": to_files_url(subpath, event.thumbnail_path)
                         if event.thumbnail_path
                         else None,
@@ -248,12 +267,8 @@ class EventsAPIHandler(BaseAPIHandler):
         subpath: str,
     ) -> list:
         """Select post processor events from database."""
-        time_from_datetime = datetime.datetime.fromtimestamp(
-            time_from, tz=datetime.timezone.utc
-        )
-        time_to_datetime = datetime.datetime.fromtimestamp(
-            time_to, tz=datetime.timezone.utc
-        )
+        time_from_datetime = utc_from_timestamp(time_from)
+        time_to_datetime = utc_from_timestamp(time_to)
         with get_session() as session:
             stmt = (
                 select(PostProcessorResults)

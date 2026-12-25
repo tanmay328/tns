@@ -23,7 +23,8 @@ export interface ProbeNvrPayload {
   host: string;
   port: number;
   stream_format: "rtsp" | "rtmp" | "mjpeg";
-  path_template: string;
+  path_template?: string;
+  channel_paths?: Record<string, string>;
   username: string;
   password: string;
   channels: number[];
@@ -51,7 +52,12 @@ export interface BulkNvrChannelSpec {
   channel: number;
   name?: string;
   identifier?: string;
+  path?: string;
+  substream_path?: string;
+  port?: number;
 }
+
+export type BulkNvrChannelPayload = BulkNvrChannelSpec;
 
 export interface BulkNvrPayload {
   nvr_name: string;
@@ -60,20 +66,24 @@ export interface BulkNvrPayload {
   host: string;
   port: number;
   stream_format: "rtsp" | "rtmp" | "mjpeg";
-  path_template: string;
-  substream_path_template: string;
+  path_template?: string;
+  substream_path_template?: string;
   use_substream: boolean;
   username: string;
   password: string;
   channels: BulkNvrChannelSpec[];
   enable_go2rtc: boolean;
-  motion_detector: "background_subtractor" | "mog2" | "none";
+  motion_detector: "onvif" | "mog2" | "background_subtractor" | "none";
   enable_yolo: boolean;
   trigger_motion_recording?: boolean;
   continuous_recording?: boolean;
   lookback?: number;
   idle_timeout?: number;
   create_event_clip?: boolean;
+  enable_onvif?: boolean;
+  onvif_port?: "auto" | number;
+  onvif_username?: string;
+  onvif_password?: string;
 }
 
 export interface BulkNvrResponse {
@@ -90,6 +100,8 @@ export interface BulkNvrResponse {
     reason: string;
   }>;
   message: string;
+  onvif_enabled?: boolean;
+  onvif_port?: number | null;
 }
 
 export const FALLBACK_NVR_PRESETS: NvrBrandPreset[] = [
@@ -168,7 +180,7 @@ export const FALLBACK_NVR_PRESETS: NvrBrandPreset[] = [
     label: "Custom NVR / DVR Template",
     vendor_group: "Custom",
     main_path_template: "/video/live?channel={ch}&subtype=0",
-    sub_path_template: "",
+    sub_path_template: "/video/live?channel={ch}&subtype=1",
     default_port: 554,
     default_stream_format: "rtsp",
     notes: "Use {ch} for 1, 2, 3... or {ch:02d} for 01, 02, 03...",

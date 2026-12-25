@@ -17,6 +17,7 @@ EVENT_OBJECT_DETECTOR_RESULT = "object_detector/{camera_identifier}/result"
 # Event topic constants
 EVENT_OBJECTS_IN_FOV = "{camera_identifier}/objects"
 EVENT_OBJECTS_IN_ZONE = "{camera_identifier}/zone/{zone_name}/objects"
+EVENT_TRIPWIRE_CROSSING = "{camera_identifier}/tripwire/crossing"
 
 
 # LABEL_SCHEMA
@@ -114,6 +115,7 @@ CONFIG_LOG_ALL_OBJECTS = "log_all_objects"
 CONFIG_MASK = "mask"
 CONFIG_ZONES = "zones"
 CONFIG_COORDINATES = "coordinates"
+CONFIG_TRIPWIRE = "tripwire"
 
 DEFAULT_FPS = 1
 DEFAULT_SCAN_ON_MOTION_ONLY = True
@@ -153,6 +155,10 @@ DESC_ZONES = (
     "look for certain objects (labels)."
 )
 DESC_COORDINATES = "List of X and Y coordinates to form a polygon"
+DESC_TRIPWIRE = (
+    "Tripwire line used for trespass detection and people counting "
+    "(normalized 0-1 coordinates)."
+)
 
 # ZONE_SCHEMA constants
 CONFIG_ZONE_NAME = "name"

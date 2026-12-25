@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import re
 import threading
 import time
+import urllib.parse
+from contextlib import suppress
+from dataclasses import dataclass
 from datetime import timedelta
 from queue import Queue
 from threading import Timer
@@ -19,6 +23,7 @@ from watchdog.events import (
     FileCreatedEvent,
     FileDeletedEvent,
     FileModifiedEvent,
+    FileMovedEvent,
     FileSystemEvent,
     FileSystemEventHandler,
 )
@@ -26,6 +31,7 @@ from watchdog.observers import Observer
 from watchdog.observers.polling import PollingObserverVFS
 
 from tns.components.storage.const import (
+    ANALYTICS_EVENT_CLIP_KINDS,
     COMPONENT,
     EVENT_CHECK_TIER,
     EVENT_FILE_CREATED,
@@ -61,6 +67,7 @@ from tns.components.storage.storage_subprocess import (
 from tns.components.storage.util import (
     EventFileCreated,
     EventFileDeleted,
+    get_analytics_event_clips_path,
     get_event_clips_path,
     get_segments_path,
     get_thumbnails_path,
@@ -76,6 +83,7 @@ from tns.domains.camera.const import (
     CONFIG_SCHEDULE,
     CONFIG_SCHEDULE_CONTINUOUS,
 )
+from tns.domains.camera.hourly_compactor import migrate_legacy_chunks_to_hidden_dir
 from tns.domains.camera.schedule import resolve_timezone
 from tns.events import Event, EventEmptyData
 from tns.helpers import utcnow
@@ -90,6 +98,7 @@ if TYPE_CHECKING:
     import numpy as np
     from sqlalchemy.orm import Session
     from sqlalchemy.sql.dml import ReturningDelete
+    from watchdog.observers.api import BaseObserver
 
     from tns import TNS
     from tns.components.storage import Storage
@@ -103,6 +112,13 @@ if TYPE_CHECKING:
     from tns.domains.camera import AbstractCamera
 
 
+LOGGER = logging.getLogger(__name__)
+_POLLING_INTERVAL_SECONDS = 1
+_INOTIFY_FALLBACK_ERRNOS: frozenset[int] = frozenset(
+    {errno.EMFILE, errno.ENOSPC, errno.ENOMEM}
+)
+
+
 def _src_path(event: FileSystemEvent) -> str:
     """Return the source path of a watchdog event as a str.
 
@@ -110,6 +126,226 @@ def _src_path(event: FileSystemEvent) -> str:
     given as bytes. TNS always schedules str paths, so it is always a str.
     """
     return cast("str", event.src_path)
+
+
+def _is_temp_staging_file(path: str) -> bool:
+    """Return True if path is an atomic-write staging or temporary file."""
+    name = os.path.basename(path)
+    return name.endswith(".tmp") or ".tmp." in name
+
+
+def _normalize_watch_path(path: str) -> str:
+    """Normalize a watch path for consistent prefix matching across OSes."""
+    return os.path.normcase(os.path.normpath(os.path.abspath(path)))
+
+
+def _event_matches_prefix(
+    path: str,
+    prefix_norm: str,
+    prefix_with_sep: str,
+) -> bool:
+    """Return True when path equals prefix_norm or resides directly under it."""
+    norm = _normalize_watch_path(path)
+    return norm == prefix_norm or norm.startswith(prefix_with_sep)
+
+
+def _stop_and_join_observer(observer: BaseObserver | None) -> None:
+    """Stop and join a watchdog observer cleanly without failing if unstarted."""
+    if observer is None:
+        return
+    with suppress(Exception):
+        observer.stop()
+    if observer.is_alive():
+        with suppress(RuntimeError, OSError):
+            observer.join(timeout=5)
+
+
+def _is_inotify_limit_error(err: BaseException) -> bool:
+    """Return True when an OSError indicates OS inotify watch/instance exhaustion."""
+    return isinstance(err, OSError) and (
+        err.errno in _INOTIFY_FALLBACK_ERRNOS
+        or "inotify" in str(err).lower()
+    )
+
+
+def _build_and_start_observer(
+    event_handler: FileSystemEventHandler,
+    watch_path: str,
+    *,
+    poll: bool,
+    logger: logging.Logger,
+) -> BaseObserver:
+    """Create, schedule, and start a watchdog observer with EMFILE polling fallback."""
+    os.makedirs(watch_path, exist_ok=True)
+    if poll:
+        observer: BaseObserver = PollingObserverVFS(
+            stat=os.stat,
+            listdir=os.scandir,
+            polling_interval=_POLLING_INTERVAL_SECONDS,
+        )
+        observer.schedule(event_handler, watch_path, recursive=True)
+        observer.start()
+        return observer
+
+    native_observer: BaseObserver = Observer()
+    native_observer.schedule(event_handler, watch_path, recursive=True)
+    try:
+        native_observer.start()
+    except OSError as err:
+        _stop_and_join_observer(native_observer)
+        if not _is_inotify_limit_error(err):
+            raise
+        logger.warning(
+            "OS inotify limit reached watching %s (%s); falling back to "
+            "PollingObserverVFS(interval=%ss). On Linux, raise "
+            "fs.inotify.max_user_instances via sysctl if needed.",
+            watch_path,
+            err,
+            _POLLING_INTERVAL_SECONDS,
+        )
+        fallback_observer: BaseObserver = PollingObserverVFS(
+            stat=os.stat,
+            listdir=os.scandir,
+            polling_interval=_POLLING_INTERVAL_SECONDS,
+        )
+        fallback_observer.schedule(event_handler, watch_path, recursive=True)
+        fallback_observer.start()
+        return fallback_observer
+    return native_observer
+
+
+class _CategoryDispatchHandler(FileSystemEventHandler):
+    """Routes events from one shared category Observer to matching TierHandlers."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._lock = threading.RLock()
+        self._routes: dict[int, tuple[list[tuple[str, str]], TierHandler]] = {}
+
+    def register(self, handler: TierHandler, path: str) -> None:
+        """Register handler for events under path."""
+        norm = _normalize_watch_path(path)
+        prefix = norm if norm.endswith(os.sep) else f"{norm}{os.sep}"
+        with self._lock:
+            existing = self._routes.get(id(handler))
+            if existing is None:
+                self._routes[id(handler)] = ([(norm, prefix)], handler)
+            else:
+                paths = existing[0]
+                if (norm, prefix) not in paths:
+                    paths.append((norm, prefix))
+
+    def unregister(self, handler: TierHandler) -> int:
+        """Unregister handler and return remaining route count."""
+        with self._lock:
+            self._routes.pop(id(handler), None)
+            return len(self._routes)
+
+    def on_any_event(self, event: FileSystemEvent) -> None:
+        """Dispatch filesystem event to TierHandler(s) whose path matches."""
+        with self._lock:
+            routes = [
+                (list(paths), handler) for paths, handler in self._routes.values()
+            ]
+        src = _src_path(event)
+        dest = (
+            cast("str", event.dest_path)
+            if isinstance(event, FileMovedEvent)
+            else None
+        )
+        for paths, handler in routes:
+            if any(
+                _event_matches_prefix(src, norm, prefix)
+                or (dest is not None and _event_matches_prefix(dest, norm, prefix))
+                for norm, prefix in paths
+            ):
+                handler.on_any_event(event)
+
+
+@dataclass
+class _SharedObserverBucket:
+    """Single shared Observer and dispatch router for one category tree."""
+
+    observer: BaseObserver
+    dispatcher: _CategoryDispatchHandler
+
+
+class TierObserverManager:
+    """Shares one watchdog Observer per parent directory (tier/subcategory, poll).
+
+    Without sharing, each camera creates 8 separate watchdog Observers (each
+    opening its own Linux kernel inotify instance), exhausting Linux's default
+    fs.inotify.max_user_instances=128 around 12-16 cameras. Sharing one
+    Observer per parent directory (segments, event_clips, thumbnails, and each
+    snapshots domain) keeps TNS at <=8 inotify instances total regardless of
+    camera count.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._buckets: dict[tuple[str, bool], _SharedObserverBucket] = {}
+        self._handler_keys: dict[int, tuple[str, bool]] = {}
+
+    @property
+    def bucket_count(self) -> int:
+        """Return count of active shared category observers."""
+        with self._lock:
+            return len(self._buckets)
+
+    def register(
+        self,
+        handler: TierHandler,
+        *,
+        watch_root: str,
+        handler_path: str,
+        poll: bool,
+    ) -> BaseObserver:
+        """Register handler under the shared observer for watch_root."""
+        os.makedirs(handler_path, exist_ok=True)
+        root_abs = os.path.abspath(watch_root)
+        key = (_normalize_watch_path(root_abs), bool(poll))
+        with self._lock:
+            bucket = self._buckets.get(key)
+            if bucket is None:
+                dispatcher = _CategoryDispatchHandler()
+                observer = _build_and_start_observer(
+                    dispatcher,
+                    root_abs,
+                    poll=bool(poll),
+                    logger=LOGGER,
+                )
+                bucket = _SharedObserverBucket(
+                    observer=observer,
+                    dispatcher=dispatcher,
+                )
+                self._buckets[key] = bucket
+            bucket.dispatcher.register(handler, handler_path)
+            self._handler_keys[id(handler)] = key
+            return bucket.observer
+
+    def unregister(self, handler: TierHandler) -> None:
+        """Unregister handler and stop the shared observer if no handlers remain."""
+        observer_to_stop: BaseObserver | None = None
+        with self._lock:
+            key = self._handler_keys.pop(id(handler), None)
+            if key is None:
+                return
+            bucket = self._buckets.get(key)
+            if bucket is None:
+                return
+            if bucket.dispatcher.unregister(handler) == 0:
+                self._buckets.pop(key, None)
+                observer_to_stop = bucket.observer
+        _stop_and_join_observer(observer_to_stop)
+
+    def stop_all(self) -> None:
+        """Stop and join all active shared observers."""
+        with self._lock:
+            buckets = list(self._buckets.values())
+            self._buckets.clear()
+            self._handler_keys.clear()
+        for bucket in buckets:
+            _stop_and_join_observer(bucket.observer)
 
 
 class TierHandler(FileSystemEventHandler):
@@ -141,17 +377,23 @@ class TierHandler(FileSystemEventHandler):
         self._next_tier = next_tier
 
         self.initialize()
-        vis.register_signal_handler(TNS_SIGNAL_LAST_WRITE, self._shutdown)
-        vis.register_signal_handler(TNS_SIGNAL_STOPPING, self._stop_observer)
-        vis.listen_event(
-            EVENT_CHECK_TIER.format(
-                camera_identifier=camera.identifier,
-                tier_id=tier_id,
-                category=category,
-                subcategory=subcategory,
+        self._stop_lock = threading.Lock()
+        self._stopped = False
+        self._observer_manager: TierObserverManager | None = None
+        self._observer: BaseObserver | None = None
+        self._unsubscribes: list[Callable[[], None]] = [
+            vis.register_signal_handler(TNS_SIGNAL_LAST_WRITE, self._shutdown),
+            vis.register_signal_handler(TNS_SIGNAL_STOPPING, self._stop_observer),
+            vis.listen_event(
+                EVENT_CHECK_TIER.format(
+                    camera_identifier=camera.identifier,
+                    tier_id=tier_id,
+                    category=category,
+                    subcategory=subcategory,
+                ),
+                self._check_tier_event_handler,
             ),
-            self._check_tier_event_handler,
-        )
+        ]
         self._check_tier_lock = threading.Lock()
         self._tier_check_in_progress = False
 
@@ -169,18 +411,35 @@ class TierHandler(FileSystemEventHandler):
         self._time_of_last_call = utcnow() - self._throttle_period
 
         self._logger.debug("Tier %s monitoring path: %s", tier_id, self._path)
-        os.makedirs(self._path, exist_ok=True)
-        self._observer = (
-            PollingObserverVFS(stat=os.stat, listdir=os.scandir, polling_interval=1)
-            if tier.poll
-            else Observer()
-        )
-        self._observer.schedule(
-            self,
-            self._path,
-            recursive=True,
-        )
-        self._observer.start()
+        try:
+            watch_paths = self._watched_paths()
+            for watch_path in watch_paths:
+                os.makedirs(watch_path, exist_ok=True)
+            manager = getattr(self._storage, "observer_manager", None)
+            if isinstance(manager, TierObserverManager):
+                self._observer_manager = manager
+                # Always watch the immediate parent of self._path (e.g.,
+                # <tier.path>/segments, <tier.path>/event_clips,
+                # <tier.path>/thumbnails, or <tier.path>/snapshots/<domain>)
+                # because recorder handlers omit <category> in self._path.
+                watch_root = os.path.dirname(os.path.abspath(self._path))
+                for watch_path in watch_paths:
+                    self._observer = manager.register(
+                        self,
+                        watch_root=watch_root,
+                        handler_path=watch_path,
+                        poll=bool(tier.poll),
+                    )
+            else:
+                self._observer = _build_and_start_observer(
+                    self,
+                    self._path,
+                    poll=bool(tier.poll),
+                    logger=self._logger,
+                )
+        except Exception:
+            self._stop_observer()
+            raise
 
     @property
     def tier(self) -> Tier:
@@ -209,6 +468,10 @@ class TierHandler(FileSystemEventHandler):
             self._category,
             self._subcategory,
         )
+
+    def _watched_paths(self) -> list[str]:
+        """Return all directories monitored by this tier handler."""
+        return [self._path]
 
     def initialize(self) -> None:
         """Tier handler specific initialization."""
@@ -351,14 +614,39 @@ class TierHandler(FileSystemEventHandler):
                 self._on_created(event)
             elif isinstance(event, FileModifiedEvent):
                 self._on_modified(event)
+            elif isinstance(event, FileMovedEvent):
+                self._on_moved(event)
+
+    def _is_ignored_path(self, path: str) -> bool:
+        """Return True if path should be ignored by tier file tracking."""
+        return (
+            os.path.basename(path) in self._storage.ignored_files
+            or _is_temp_staging_file(path)
+        )
 
     def on_any_event(self, event: FileSystemEvent) -> None:
         """Handle file system events."""
-        src_path = _src_path(event)
+        if isinstance(event, FileMovedEvent):
+            src_path = _src_path(event)
+            dest_path = cast("str", event.dest_path)
+            if self._is_ignored_path(src_path) and self._is_ignored_path(dest_path):
+                return
+            self._event_queue.put(event)
+            return
 
-        if os.path.basename(src_path) in self._storage.ignored_files:
+        src_path = _src_path(event)
+        if self._is_ignored_path(src_path):
             return
         self._event_queue.put(event)
+
+    def _on_moved(self, event: FileMovedEvent) -> None:
+        """Handle atomic rename/move events within the watched directory."""
+        src_path = _src_path(event)
+        dest_path = cast("str", event.dest_path)
+        if not self._is_ignored_path(src_path):
+            self._on_deleted(FileDeletedEvent(src_path))
+        if not self._is_ignored_path(dest_path):
+            self._on_created(FileCreatedEvent(dest_path))
 
     def _on_created(self, event: FileCreatedEvent) -> None:
         """Insert into database when file is created."""
@@ -366,7 +654,11 @@ class TierHandler(FileSystemEventHandler):
 
         self._logger.debug("File created: %s", src_path)
         file_meta = self._storage.temporary_files_meta.pop(src_path, None)
-        size = os.path.getsize(src_path)
+        try:
+            size = os.path.getsize(src_path)
+        except FileNotFoundError:
+            self._logger.debug("File not found: %s", src_path)
+            return
         with self._storage.get_session() as session:
             _lock_path(session, src_path)
             stmt = (
@@ -495,14 +787,31 @@ class TierHandler(FileSystemEventHandler):
             )
 
     def _stop_observer(self) -> None:
-        """Stop the observer."""
+        """Stop the observer, event thread, and signal subscriptions."""
+        with self._stop_lock:
+            if self._stopped:
+                return
+            self._stopped = True
+
         self._logger.debug("Stopping observer")
+        for unsubscribe in self._unsubscribes:
+            with suppress(Exception):
+                unsubscribe()
+        self._unsubscribes.clear()
+
         for pending_update in self._pending_updates.copy().values():
-            pending_update.join()
+            pending_update.cancel()
+            if pending_update.is_alive():
+                with suppress(RuntimeError):
+                    pending_update.join(timeout=2)
         self._event_queue.put(None)
-        self._event_thread.join()
-        self._observer.stop()
-        self._observer.join()
+        if self._event_thread.is_alive():
+            with suppress(RuntimeError):
+                self._event_thread.join(timeout=5)
+        if self._observer_manager is not None:
+            self._observer_manager.unregister(self)
+        else:
+            _stop_and_join_observer(self._observer)
 
 
 class RetentionTierHandler(TierHandler):
@@ -552,6 +861,11 @@ class SegmentsTierHandler(TierHandler):
     def initialize(self) -> None:
         """Initialize recorder tier."""
         self._path = get_segments_path(self._tier, self._camera)
+        migrate_legacy_chunks_to_hidden_dir(
+            self._storage.get_session,
+            self._camera.identifier,
+            self._path,
+        )
 
         continuous = self._tier.continuous
         self._continuous_max_bytes = continuous.max_size.to_bytes()
@@ -944,7 +1258,10 @@ class SnapshotTierHandler(RetentionTierHandler):
 
     def _follow_move(self, src_path: str, pending_move: PendingMove) -> None:
         """Point detector rows at the new location of a snapshot that moved tier."""
-        model = SNAPSHOT_REFERENCE_MODELS[self._subcategory]
+        model = SNAPSHOT_REFERENCE_MODELS.get(self._subcategory)
+        if model is None:
+            # Analytics stills are listed from their folder, no row points at them.
+            return
         with self._storage.get_session() as session:
             session.execute(
                 update(model)
@@ -1023,12 +1340,24 @@ class EventClipTierHandler(TierHandler):
 
     _tier: RecorderTier
 
+    def _watched_paths(self) -> list[str]:
+        """Return standard and analytics event-clip directories for this camera."""
+        return [
+            self._path,
+            *(
+                get_analytics_event_clips_path(self._tier, self._camera, kind)
+                for kind in ANALYTICS_EVENT_CLIP_KINDS
+            ),
+        ]
+
     def initialize(self) -> None:
         """Initialize event clips tier."""
         self._path = get_event_clips_path(self._tier, self._camera)
-        self.add_file_handler(
-            self._path, rf"{self._path}/(.*.{self._camera.identifier}$)"
-        )
+        raw_ext = getattr(self._camera, "extension", None)
+        ext = raw_ext if isinstance(raw_ext, str) and raw_ext else "mp4"
+        ext_pattern = re.escape(ext)
+        for clip_path in self._watched_paths():
+            self.add_file_handler(clip_path, rf"{clip_path}/(.*\.{ext_pattern}$)")
 
     def check_tier(self) -> None:
         """Do nothing, as we move event clips manually."""
@@ -1037,13 +1366,18 @@ class EventClipTierHandler(TierHandler):
         src_path = _src_path(event)
 
         try:
+            date_dir = os.path.basename(os.path.dirname(src_path))
+            filename = os.path.basename(src_path)
             with self._storage.get_session() as session:
                 stmt = (
                     update(Recordings)
                     .where(Recordings.camera_identifier == self._camera.identifier)
                     .where(
-                        Recordings.clip_path.like(
-                            f"%{src_path.split('/')[-2]}/{os.path.basename(src_path)}"
+                        Recordings.clip_path.endswith(
+                            f"/{date_dir}/{filename}", autoescape=True
+                        )
+                        | Recordings.clip_path.endswith(
+                            f"\\{date_dir}\\{filename}", autoescape=True
                         )
                     )
                     .values(clip_path=src_path)
@@ -1405,6 +1739,21 @@ def force_move_files(
         session.commit()
 
 
+def _escape_url_path_prefix(normalized_prefix: str) -> str:
+    """Escape a URL path prefix while matching raw and percent-encoded chars."""
+    parts: list[str] = []
+    for ch in normalized_prefix:
+        if ch == " ":
+            parts.append("(?: |%20)")
+            continue
+        quoted = urllib.parse.quote(ch, safe="/:")
+        if quoted != ch:
+            parts.append(f"(?:{re.escape(ch)}|{re.escape(quoted)})")
+        else:
+            parts.append(re.escape(ch))
+    return "".join(parts)
+
+
 def _normalize_file_handler_pattern(path: str, pattern: str) -> str:
     """Escape filesystem path prefixes and normalize separators for Tornado regexes."""
     if path and pattern.startswith(path):
@@ -1412,7 +1761,7 @@ def _normalize_file_handler_pattern(path: str, pattern: str) -> str:
         normalized_prefix = path.replace("\\", "/")
         if not normalized_prefix.startswith("/"):
             normalized_prefix = f"/{normalized_prefix}"
-        return f"{re.escape(normalized_prefix)}{suffix}"
+        return f"{_escape_url_path_prefix(normalized_prefix)}{suffix}"
     normalized = pattern.replace("\\", "/")
     if not normalized.startswith("/"):
         normalized = f"/{normalized}"

@@ -16,6 +16,7 @@ from tornado.ioloop import IOLoop
 
 from tns.components.go2rtc.const import GO2RTC_API_PORT
 from tns.components.webserver.request_handler import TNSRequestHandler
+from tns.helpers.go2rtc_streams import strip_substream_suffix
 
 if TYPE_CHECKING:
     from tns import TNS
@@ -89,10 +90,16 @@ class LiveStreamProxyHandler(TNSRequestHandler, tornado.websocket.WebSocketHandl
 
         if self._webserver.auth:
             camera = await self.run_in_executor(self._get_camera, src)
+            target_identifier = src
+            if not camera:
+                base_id, is_sub = strip_substream_suffix(src)
+                if is_sub:
+                    target_identifier = base_id
+                    camera = await self.run_in_executor(self._get_camera, base_id)
             if not camera:
                 self.set_status(
                     HTTPStatus.NOT_FOUND,
-                    reason=f"Camera {src} not found",
+                    reason=f"Camera {target_identifier} not found",
                 )
                 self.finish()
                 return
@@ -124,11 +131,18 @@ class LiveStreamProxyHandler(TNSRequestHandler, tornado.websocket.WebSocketHandl
             tornado.httpclient.HTTPClientError,
             tornado.websocket.WebSocketError,
         ) as err:
-            LOGGER.warning(
-                "Failed to connect to upstream go2rtc WebSocket %s: %s",
-                upstream_url,
-                err,
-            )
+            if self._closed or isinstance(err, ConnectionAbortedError):
+                LOGGER.debug(
+                    "Aborted upstream go2rtc WebSocket handshake %s: %s",
+                    upstream_url,
+                    err,
+                )
+            else:
+                LOGGER.warning(
+                    "Failed to connect to upstream go2rtc WebSocket %s: %s",
+                    upstream_url,
+                    err,
+                )
             self._closed = True
             self._connected_event.set()
             self._deregister()
@@ -164,7 +178,20 @@ class LiveStreamProxyHandler(TNSRequestHandler, tornado.websocket.WebSocketHandl
                     close_reason = upstream_ws.close_reason
                     break
                 try:
-                    await self.write_message(msg, binary=isinstance(msg, bytes))
+                    # Bound slow clients without asyncio.wait_for cancel — cancelling
+                    # write_message mid-flight makes Tornado log CancelledError from
+                    # iostream done callbacks (seen as asyncio ERROR in tns.log).
+                    write_task = asyncio.ensure_future(
+                        self.write_message(msg, binary=isinstance(msg, bytes))
+                    )
+                    done, _pending = await asyncio.wait({write_task}, timeout=2.0)
+                    if write_task not in done:
+                        LOGGER.warning(
+                            "Live proxy client write timed out; closing slow connection"
+                        )
+                        self._closed = True
+                        break
+                    await write_task
                 except (
                     tornado.websocket.WebSocketClosedError,
                     tornado.iostream.StreamClosedError,
@@ -174,7 +201,9 @@ class LiveStreamProxyHandler(TNSRequestHandler, tornado.websocket.WebSocketHandl
                     )
                     break
         except asyncio.CancelledError:
-            raise
+            # Expected when on_close cancels the relay; do not re-raise (avoids
+            # noisy asyncio ERROR spam for intentional teardown).
+            return
         except (
             tornado.websocket.WebSocketError,
             tornado.iostream.StreamClosedError,

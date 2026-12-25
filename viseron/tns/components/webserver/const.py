@@ -63,7 +63,10 @@ DEFAULT_RATE_LIMIT_LOGIN_MAX_ATTEMPTS: Final = 10
 DEFAULT_RATE_LIMIT_TOKEN_MAX_ATTEMPTS: Final = 30
 DEFAULT_RATE_LIMIT_ONBOARDING_MAX_ATTEMPTS: Final = 5
 
-DESC_AUTH = "Authentication configuration."
+DESC_AUTH = (
+    "Authentication configuration. Login is always enabled; set to false only for"
+    " an isolated lab or kiosk."
+)
 DESC_SESSION_EXPIRY = (
     "Session expiry time. After this time the user will be logged out. By default the"
     " sessions are infinite."

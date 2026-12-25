@@ -1,15 +1,20 @@
 import { GlobalFilters } from "@carbon/icons-react";
 import Checkbox from "@mui/material/Checkbox";
+import Divider from "@mui/material/Divider";
 import ListItemIcon from "@mui/material/ListItemIcon";
 import ListItemText from "@mui/material/ListItemText";
 import MenuItem from "@mui/material/MenuItem";
+import Radio from "@mui/material/Radio";
 import React from "react";
 import { useShallow } from "zustand/react/shallow";
 
 import { OnvifPtzController } from "components/actions/ptz/OnvifPtzController";
+import { OperatorPtzController } from "components/actions/ptz/OperatorPtzController";
 import { CustomFab } from "components/player/CustomControls";
 import { usePlayerSettingsStore } from "components/player/UsePlayerSettingsStore";
-import { useAuthContext } from "context/AuthContext";
+import { usePermissions } from "hooks/usePermissions";
+import { PERMISSIONS } from "lib/permissions";
+import type { LiveStreamQualityMode } from "lib/streamUtils";
 import * as types from "lib/types";
 
 interface PlayerMenuProps {
@@ -18,20 +23,21 @@ interface PlayerMenuProps {
 }
 
 export function PlayerMenu({ onMenuOpen, camera }: PlayerMenuProps) {
-  const { auth, user } = useAuthContext();
+  const { isAdmin, can } = usePermissions();
 
-  // Determine which PTZ controller to render based on ptz_support
+  // Super Admin gets the full controller (preset editing, patrols); operators
+  // with PTZ permission get move/zoom/home/go-to-preset only.
   const renderPtzController = () => {
-    if (auth.enabled && user?.role !== "admin") {
-      return null;
-    }
-
     if (!("ptz_support" in camera) || !camera.ptz_support) {
       return null;
     }
 
-    // Render PTZ controller based on ptz_support type
     if (camera.ptz_support.startsWith("onvif")) {
+      if (!isAdmin) {
+        return can(PERMISSIONS.livePtz) ? (
+          <OperatorPtzController cameraIdentifier={camera.identifier} />
+        ) : null;
+      }
       return (
         <OnvifPtzController
           cameraIdentifier={camera.identifier}
@@ -60,8 +66,32 @@ interface PlayerMenuItemsProps {
   camera: types.Camera | types.FailedCamera;
 }
 
+const STREAM_QUALITY_OPTIONS: ReadonlyArray<{
+  value: LiveStreamQualityMode;
+  label: string;
+  secondary: string;
+}> = [
+  {
+    value: "auto",
+    label: "Stream: Auto (HD / SD)",
+    secondary: "SD in multi-grid, HD on 1–4 / fullscreen / zoom",
+  },
+  {
+    value: "main",
+    label: "Stream: HD (Main)",
+    secondary: "Full resolution — heavy load with more than 4 channels",
+  },
+  {
+    value: "sub",
+    label: "Stream: SD (Sub)",
+    secondary: "Low bandwidth substream",
+  },
+];
+
 export function PlayerMenuItems({ camera }: PlayerMenuItemsProps) {
   const {
+    effectiveStreamQuality,
+    setStreamQuality,
     mjpegPlayer,
     setMjpegPlayer,
     drawObjects,
@@ -76,8 +106,13 @@ export function PlayerMenuItems({ camera }: PlayerMenuItemsProps) {
     setDrawZones,
     drawPostProcessorMask,
     setDrawPostProcessorMask,
+    tripwirePopup,
+    setTripwirePopup,
   } = usePlayerSettingsStore(
     useShallow((state) => ({
+      effectiveStreamQuality:
+        state.streamQualityMap[camera.identifier] ?? state.globalStreamQuality,
+      setStreamQuality: state.setStreamQuality,
       // mjpegPlayer defaults to true if live_stream_available is false, otherwise false
       mjpegPlayer: !camera.live_stream_available
         ? true
@@ -96,11 +131,64 @@ export function PlayerMenuItems({ camera }: PlayerMenuItemsProps) {
       drawPostProcessorMask:
         state.drawPostProcessorMaskMap[camera.identifier] ?? false,
       setDrawPostProcessorMask: state.setDrawPostProcessorMask,
+      tripwirePopup: state.tripwirePopupMap[camera.identifier] ?? true,
+      setTripwirePopup: state.setTripwirePopup,
     })),
   );
+  const canAlerts = usePermissions().can(PERMISSIONS.liveAlerts);
+
+  const showDualStreamSelector =
+    camera.live_stream_available &&
+    !mjpegPlayer &&
+    camera.live_substream_available !== false;
 
   return (
     <>
+      {showDualStreamSelector && (
+        <>
+          {STREAM_QUALITY_OPTIONS.map((option) => {
+            const selected = effectiveStreamQuality === option.value;
+            return (
+              <MenuItem
+                key={option.value}
+                onClick={() => setStreamQuality(camera.identifier, option.value)}
+                sx={{
+                  backgroundColor: selected ? "action.selected" : "transparent",
+                  minHeight: "auto",
+                  py: 0.25,
+                }}
+              >
+                <ListItemIcon>
+                  <Radio checked={selected} size="small" />
+                </ListItemIcon>
+                <ListItemText
+                  primary={option.label}
+                  secondary={option.secondary}
+                  slotProps={{
+                    primary: { sx: { fontSize: "0.85rem", fontWeight: 600 } },
+                    secondary: { sx: { fontSize: "0.7rem" } },
+                  }}
+                />
+              </MenuItem>
+            );
+          })}
+          <Divider sx={{ my: 0.5 }} />
+        </>
+      )}
+      {canAlerts && (
+        <MenuItem
+          onClick={() => setTripwirePopup(camera.identifier, !tripwirePopup)}
+          sx={{ minHeight: "auto", py: 0 }}
+        >
+          <ListItemIcon>
+            <Checkbox checked={tripwirePopup} />
+          </ListItemIcon>
+          <ListItemText
+            id="toggle-tripwire-popups"
+            primary="Tripwire snapshot pop-ups"
+          />
+        </MenuItem>
+      )}
       {/* Parent MenuItem - Use MJPEG Player */}
       <MenuItem
         onClick={() => {

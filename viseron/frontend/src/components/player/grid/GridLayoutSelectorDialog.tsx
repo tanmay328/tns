@@ -16,6 +16,8 @@ import {
   GRID_LAYOUT_NAMES,
   type GridLayoutType,
   NUMERIC_GRID_LAYOUT_TYPES,
+  NUMERIC_GRID_TIERS,
+  type NumericGridLayoutType,
   isNumericGridLayout,
 } from "types/GridLayoutTypes";
 
@@ -25,7 +27,7 @@ import * as types from "lib/types";
 interface GridLayoutSelectorDialogProps {
   open: boolean;
   onClose: () => void;
-  cameras: types.Cameras;
+  cameras: types.CamerasOrFailedCameras;
 }
 
 const ADAPTIVE_AND_CUSTOM_LAYOUTS: ReadonlyArray<GridLayoutType> = [
@@ -36,14 +38,24 @@ const ADAPTIVE_AND_CUSTOM_LAYOUTS: ReadonlyArray<GridLayoutType> = [
   "2plus1",
 ];
 
+const HIGH_DENSITY_TIER_COUNT = 64;
+
+const NUMERIC_LAYOUT_DESCRIPTIONS = Object.fromEntries(
+  NUMERIC_GRID_TIERS.map((tier) => [
+    String(tier.count),
+    `Paginated ${tier.cols}×${tier.rows}${
+      tier.count >= HIGH_DENSITY_TIER_COUNT ? " high-density" : ""
+    } surveillance matrix showing up to ${tier.count} live cameras per page${
+      tier.count > HIGH_DENSITY_TIER_COUNT
+        ? " (tiles forced to SD substream for performance)"
+        : ""
+    }.`,
+  ]),
+) as Record<NumericGridLayoutType, string>;
+
 const LAYOUT_DESCRIPTIONS: Record<GridLayoutType, string> = {
   auto: "Cameras will automatically arrange in an optimal grid based on available space and aspect ratios.",
-  "4": "Paginated 2×2 surveillance matrix showing up to 4 live cameras per page.",
-  "8": "Paginated 4×2 surveillance matrix showing up to 8 live cameras per page.",
-  "16": "Paginated 4×4 surveillance matrix showing up to 16 live cameras per page.",
-  "32": "Paginated 8×4 surveillance matrix showing up to 32 live cameras per page.",
-  "48": "Paginated 8×6 surveillance matrix showing up to 48 live cameras per page.",
-  "64": "Paginated 8×8 high-density surveillance matrix showing up to 64 live cameras per page.",
+  ...NUMERIC_LAYOUT_DESCRIPTIONS,
   "3plus1":
     "Three cameras in a vertical column with one large main camera taking up the remaining space.",
   lshape:

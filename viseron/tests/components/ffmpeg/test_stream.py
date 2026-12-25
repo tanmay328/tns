@@ -252,10 +252,10 @@ class TestStream:
     @pytest.mark.parametrize(
         "stream_format, jetson_nano, expected_timeout_option",
         [
-            ("rtsp", True, ["-stimeout", "5000000"]),
+            ("rtsp", True, ["-stimeout", "15000000"]),
             ("mjpeg", True, ["-timeout", "5000000"]),
             ("rtmp", True, ["-rw_timeout", "5000000"]),
-            ("rtsp", False, ["-timeout", "5000000"]),
+            ("rtsp", False, ["-timeout", "15000000"]),
         ],
     )
     def test_stream_command_jetson_nano_timeout_option(
@@ -370,6 +370,36 @@ class TestStream:
             mock_ffprobe.stream_information.assert_called_once_with(
                 "test_stream_url", ANY
             )
+
+    def test_ffprobe_stream_information_r_frame_rate_fallback(self):
+        """Fall back to r_frame_rate when FFprobe reports avg_frame_rate='0/1'."""
+        ffprobe = FFprobe(CONFIG, "test_camera_identifier", attempt=1)
+        mock_output = {
+            "streams": [
+                {
+                    "codec_type": "video",
+                    "codec_name": "h264",
+                    "width": 1280,
+                    "height": 720,
+                    "avg_frame_rate": "0/1",
+                    "r_frame_rate": "25/1",
+                }
+            ]
+        }
+        with patch.object(
+            FFprobe, "run_ffprobe", MagicMock(return_value=mock_output)
+        ):
+            width, height, fps, codec, audio_codec = ffprobe.stream_information(
+                "rtsp://test_host:554/unicast/c13/s0/live", CONFIG
+            )
+
+        assert (width, height, fps, codec, audio_codec) == (
+            1280,
+            720,
+            25,
+            "h264",
+            None,
+        )
 
     @pytest.mark.parametrize(
         "stream_format, stream_codec, recorder_codec, expected_args",

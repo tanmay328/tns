@@ -8,7 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from sqlalchemy import ColumnElement, and_, desc, distinct, func, or_, select
+from sqlalchemy import ColumnElement, and_, desc, distinct, func, literal, or_, select
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.functions import coalesce
 
@@ -18,8 +18,8 @@ from tns.components.storage.const import (
     TIER_SUBCATEGORY_SEGMENTS,
     TIER_SUBCATEGORY_TIMELAPSE,
 )
-from tns.components.storage.models import Files, Recordings
-from tns.helpers import utcnow
+from tns.components.storage.models import Files, Recordings, UTCDateTime
+from tns.helpers import utc_from_timestamp, utcnow
 
 LOGGER = logging.getLogger(__name__)
 
@@ -59,7 +59,13 @@ def get_recording_fragments(
                 # Fetch all files that start within the recording
                 Files.orig_ctime.between(
                     Recordings.start_time - datetime.timedelta(seconds=lookback),
-                    coalesce(Recordings.end_time, now if now else utcnow()),
+                    coalesce(
+                        Recordings.end_time,
+                        literal(
+                            now if now else utcnow(),
+                            type_=UTCDateTime(timezone=False),
+                        ),
+                    ),
                 ),
                 # Fetch the first file that starts before the recording but
                 # ends during the recording
@@ -101,9 +107,9 @@ def get_time_period_fragments(
     now=None,
 ):
     """Return a list of files for the requested time period."""
-    start = datetime.datetime.fromtimestamp(start_timestamp, tz=datetime.timezone.utc)
+    start = utc_from_timestamp(start_timestamp)
     if end_timestamp:
-        end = datetime.datetime.fromtimestamp(end_timestamp, tz=datetime.timezone.utc)
+        end = utc_from_timestamp(end_timestamp)
     else:
         end = now if now else utcnow()
 
@@ -211,8 +217,8 @@ def get_timelapse_frames(
     in_range = (
         *_timelapse_filter([camera_identifier]),
         Files.orig_ctime.between(
-            datetime.datetime.fromtimestamp(start_timestamp, tz=datetime.timezone.utc),
-            datetime.datetime.fromtimestamp(end_timestamp, tz=datetime.timezone.utc),
+            utc_from_timestamp(start_timestamp),
+            utc_from_timestamp(end_timestamp),
         ),
     )
     with get_session() as session:

@@ -34,6 +34,11 @@ from tns.const import ENV_FFMPEG_BACKEND, ENV_JETSON_NANO, ENV_RASPBERRYPI3
 
 LOGGER = logging.getLogger(__name__)
 
+POSIX_ONLY = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Orin rawvideo FD transport is Linux-only (pass_fds, /proc, forkserver)",
+)
+
 
 def _stream(orin: bool) -> Stream:
     stream = Stream.__new__(Stream)
@@ -169,6 +174,7 @@ def test_read_failure_and_abnormal_exit() -> None:
     assert pipe.poll() == 17
 
 
+@POSIX_ONLY
 def test_real_decoder_stdout_isolation_restart_and_fd_cleanup() -> None:
     """Unused stdout cannot contaminate fragmented frames on the dedicated FD."""
     before = _fd_count()
@@ -191,6 +197,7 @@ def test_real_decoder_stdout_isolation_restart_and_fd_cleanup() -> None:
     assert len(fds) == 3  # Each start installed a new pipe, even if OS numbers recur.
 
 
+@POSIX_ONLY
 def test_partial_frame_real_child_and_exit() -> None:
     """A child exiting mid-frame returns EOF without exposing partial bytes."""
     pipe = FFmpegPipe(
@@ -210,6 +217,7 @@ def test_partial_frame_real_child_and_exit() -> None:
         pipe.close()
 
 
+@POSIX_ONLY
 def test_spawn_failure_after_segment_start_rolls_back() -> None:
     """A decoder spawn error terminates an already started segment process."""
     before = _fd_count()
@@ -237,6 +245,7 @@ def test_spawn_failure_after_segment_start_rolls_back() -> None:
     assert _fd_count() == before
 
 
+@POSIX_ONLY
 def test_pass_fds_contains_only_rawvideo_writer() -> None:
     """The decoder inherits the write end alone; the child retains the reader."""
     with patch("tns.components.ffmpeg.pipe.RestartablePopen") as popen:
@@ -273,6 +282,7 @@ def _forkserver_reader(result_queue: mp.Queue) -> None:
         pipe.close()
 
 
+@POSIX_ONLY
 def test_forkserver_child_owns_rawvideo_pipe() -> None:
     """Pickled command crosses forkserver; child creates FD and spawns decoder."""
     context = mp.get_context("forkserver")
@@ -294,6 +304,7 @@ def test_frame_reader_config_serializes_orin_selection() -> None:
     assert pickle.loads(pickle.dumps(config)) == config  # noqa: S301
 
 
+@POSIX_ONLY
 def test_run_frame_reader_over_forkserver() -> None:
     """The production entrypoint queues only raw FD bytes from a real decoder."""
     context = mp.get_context("forkserver")

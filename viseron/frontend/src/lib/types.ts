@@ -1,3 +1,4 @@
+import type { Permission, PermissionOverrides } from "lib/permissions";
 import { AxiosError } from "axios";
 import { Dayjs } from "dayjs";
 
@@ -103,6 +104,7 @@ export type APIErrorResponse = AxiosError<{
 export type AuthEnabledResponse = {
   enabled: boolean;
   onboarding_complete: boolean;
+  setup_code_required?: boolean;
 };
 
 export type AuthTokenResponse = {
@@ -138,6 +140,8 @@ export type AuthUserResponse = {
   role: "admin" | "read" | "write";
   assigned_cameras: string[] | null;
   preferences: UserPreferences | null;
+  permissions?: Permission[];
+  permission_overrides?: PermissionOverrides | null;
 };
 
 export type AuthUsersResponse = {
@@ -185,9 +189,13 @@ export interface Recording {
   end_time: string;
   end_timestamp: number;
   trigger_type: string;
+  initial_trigger_type?: string | null;
+  trigger_direction?: "in" | "out" | "both" | null;
   trigger_id: number | null;
   thumbnail_path: string;
   hls_url: string;
+  /** Direct MP4 event clip when available — preferred over HLS segments. */
+  video_url?: string | null;
 }
 
 export interface RecordingsAll {
@@ -204,9 +212,62 @@ export interface RecordingsCamera {
   };
 }
 
+export type RecordingFormatId = "copy" | "mp4" | "h265" | "h265_plus";
+
+export type DownloadContainerId = "mp4" | "mkv" | "ts" | "avi";
+
+export interface ContinuousRecordingBlock {
+  id: string;
+  camera_identifier: string;
+  date: string;
+  hour: number;
+  start_time: string;
+  end_time: string;
+  start_timestamp: number;
+  end_timestamp: number;
+  duration_seconds: number;
+  segment_count: number;
+  size_bytes: number;
+  hls_url: string;
+  thumbnail_path: string;
+  consolidated?: boolean;
+  in_progress?: boolean;
+  video_url?: string | null;
+  recording_format?: RecordingFormatId;
+}
+
+export type ContinuousRecordingsByDate = Record<
+  string,
+  ContinuousRecordingBlock[]
+>;
+
+export type ContinuousRecordingsAll = Record<
+  string,
+  ContinuousRecordingsByDate
+>;
+
+export interface DeleteContinuousRecordingResponse {
+  deleted_segments: number;
+  deleted_files_on_disk: number;
+}
+
+export interface DeleteAllRecordingsResponse {
+  deleted_recordings: number;
+  deleted_segments: number;
+  deleted_files_on_disk: number;
+  deleted_snapshots?: number;
+  deleted_motion?: number;
+  deleted_objects?: number;
+  deleted_post_processor_results?: number;
+  wiped_leftover_files?: number;
+}
+
+export type CameraSourceType = "camera" | "nvr";
+
 export interface Camera {
   identifier: string;
   name: string;
+  source_type?: CameraSourceType;
   width: number;
   height: number;
   access_token: string;
@@ -223,7 +284,10 @@ export interface Camera {
   failed: false;
   is_on: boolean;
   connected: boolean;
+  connected_since?: number | null;
+  view_first_idle?: boolean;
   live_stream_available: boolean;
+  live_substream_available?: boolean;
   is_recording: boolean;
   is_manual_recording: boolean;
   ptz_support?: string | null;
@@ -243,6 +307,7 @@ export interface Cameras {
 export interface FailedCamera {
   identifier: string;
   name: string;
+  source_type?: CameraSourceType;
   width: number;
   height: number;
   mainstream: {
@@ -250,6 +315,7 @@ export interface FailedCamera {
     height: number;
   };
   live_stream_available: boolean;
+  live_substream_available?: boolean;
   error: string;
   retrying: boolean;
   failed: true;

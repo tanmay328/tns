@@ -11,12 +11,16 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
 from tns.helpers.go2rtc_streams import build_stream_url
+from tns.helpers.rtsp_throttle import acquire_host_slot
 
 LOGGER = logging.getLogger(__name__)
 
 _CH_PLACEHOLDER_RE = re.compile(r"\{ch(?::0(\d+)d)?\}")
 _NON_ID_RE = re.compile(r"[^a-z0-9]+")
 _CRED_MASK_RE = re.compile(r"(rtsp|rtsps|rtmp|http|https)://[^@\s/]+@")
+_PROBE_HOST_CONCURRENCY = 3
+_LARGE_PROBE_CHANNEL_THRESHOLD = 8
+_LARGE_PROBE_TIMEOUT_CAP = 3.0
 
 NVR_BRAND_PRESETS: list[dict[str, Any]] = [
     {
@@ -156,7 +160,7 @@ NVR_BRAND_PRESETS: list[dict[str, Any]] = [
         "label": "Custom NVR / DVR Template",
         "vendor_group": "Custom",
         "main_path_template": "/video/live?channel={ch}&subtype=0",
-        "sub_path_template": "",
+        "sub_path_template": "/video/live?channel={ch}&subtype=1",
         "default_port": 554,
         "default_stream_format": "rtsp",
         "notes": "Use {ch} for 1, 2, 3... or {ch:02d} for 01, 02, 03...",
@@ -204,15 +208,18 @@ def _probe_single_channel(
     stream_format: str,
     host: str,
     port: int,
-    path_template: str,
+    path: str,
     username: str,
     password: str,
     timeout_seconds: float,
     ffprobe_bin: str,
 ) -> dict[str, Any]:
     """Probe a single NVR channel using ffprobe."""
-    path = render_channel_path(path_template, channel)
-    url = build_stream_url(stream_format, host, port, path, username, password)
+    cleaned = path.strip()
+    normalized_path = cleaned if cleaned.startswith("/") else f"/{cleaned}"
+    url = build_stream_url(
+        stream_format, host, port, normalized_path, username, password
+    )
     cmd = [
         ffprobe_bin,
         "-v",
@@ -227,17 +234,18 @@ def _probe_single_channel(
     cmd.append(url)
 
     try:
-        completed = subprocess.run(  # noqa: S603
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=timeout_seconds,
-            check=False,
-        )
+        with acquire_host_slot(host, _PROBE_HOST_CONCURRENCY):
+            completed = subprocess.run(  # noqa: S603
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=timeout_seconds,
+                check=False,
+            )
     except subprocess.TimeoutExpired:
         return {
             "channel": channel,
-            "path": path,
+            "path": normalized_path,
             "status": "offline",
             "codec": None,
             "width": None,
@@ -247,7 +255,7 @@ def _probe_single_channel(
     except OSError as err:
         return {
             "channel": channel,
-            "path": path,
+            "path": normalized_path,
             "status": "offline",
             "codec": None,
             "width": None,
@@ -266,7 +274,7 @@ def _probe_single_channel(
             if video:
                 return {
                     "channel": channel,
-                    "path": path,
+                    "path": normalized_path,
                     "status": "online",
                     "codec": video.get("codec_name"),
                     "width": video.get("width"),
@@ -296,7 +304,7 @@ def _probe_single_channel(
 
     return {
         "channel": channel,
-        "path": path,
+        "path": normalized_path,
         "status": status,
         "codec": None,
         "width": None,
@@ -310,18 +318,69 @@ def probe_nvr_channels(
     host: str,
     port: int,
     stream_format: str,
-    path_template: str,
-    username: str,
-    password: str,
+    path_template: str = "",
+    username: str = "",
+    password: str = "",
     channels: list[int],
+    channel_paths: dict[str | int, str] | None = None,
     timeout_seconds: float = 5.0,
     max_workers: int = 8,
 ) -> dict[str, Any]:
-    """Concurrently probe multiple NVR channels and return sorted status list."""
+    """Concurrently probe multiple NVR channels and return sorted status list.
+
+    Args:
+        host: NVR/DVR hostname or IP address.
+        port: Stream port (typically ``554`` for RTSP).
+        stream_format: Stream protocol (``"rtsp"``, ``"rtmp"``, or ``"mjpeg"``).
+        path_template: Optional fallback path template containing ``{ch}``.
+        username: Optional stream username.
+        password: Optional stream password.
+        channels: Channel numbers to probe.
+        channel_paths: Optional explicit path mapping keyed by channel number.
+        timeout_seconds: Per-channel ``ffprobe`` timeout in seconds.
+        max_workers: Maximum concurrent probe worker threads.
+
+    Returns:
+        Summary dict containing ``channels``, ``online_count``, ``total_probed``,
+        and ``auth_failed``.
+
+    Raises:
+        ValueError: If any requested channel lacks both an explicit path in
+            ``channel_paths`` and a non-empty ``path_template``.
+    """
     ffprobe_bin = shutil.which("ffprobe") or "ffprobe"
     unique_channels = sorted({int(ch) for ch in channels})
+
+    resolved_explicit: dict[int, str] = {}
+    if channel_paths:
+        for raw_ch, raw_path in channel_paths.items():
+            ch_num = int(raw_ch)
+            cleaned_path = str(raw_path).strip()
+            if not cleaned_path:
+                continue
+            resolved_explicit[ch_num] = (
+                cleaned_path if cleaned_path.startswith("/") else f"/{cleaned_path}"
+            )
+
+    template_cleaned = (path_template or "").strip()
+    resolved_paths: dict[int, str] = {}
+    for ch in unique_channels:
+        ch_path = resolved_explicit.get(ch) or (
+            render_channel_path(template_cleaned, ch) if template_cleaned else ""
+        )
+        if not ch_path:
+            raise ValueError(
+                f"Channel {ch} has no explicit path and no path_template was provided"
+            )
+        resolved_paths[ch] = ch_path
+
     results: list[dict[str, Any]] = []
 
+    effective_timeout = (
+        min(timeout_seconds, _LARGE_PROBE_TIMEOUT_CAP)
+        if len(unique_channels) > _LARGE_PROBE_CHANNEL_THRESHOLD
+        else timeout_seconds
+    )
     worker_count = max(1, min(max_workers, len(unique_channels)))
     with ThreadPoolExecutor(max_workers=worker_count) as pool:
         futures = {
@@ -331,10 +390,10 @@ def probe_nvr_channels(
                 stream_format,
                 host,
                 port,
-                path_template,
+                resolved_paths[ch],
                 username,
                 password,
-                timeout_seconds,
+                effective_timeout,
                 ffprobe_bin,
             ): ch
             for ch in unique_channels
@@ -348,7 +407,7 @@ def probe_nvr_channels(
                 results.append(
                     {
                         "channel": ch,
-                        "path": render_channel_path(path_template, ch),
+                        "path": resolved_paths[ch],
                         "status": "offline",
                         "codec": None,
                         "width": None,

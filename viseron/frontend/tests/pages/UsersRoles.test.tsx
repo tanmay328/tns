@@ -247,6 +247,7 @@ describe("3-Tier Roles, Access Requests, and Playback RBAC Guards", () => {
       expect(approvedPayload).toEqual({
         role: "write",
         assigned_cameras: ["camera1"],
+        permission_overrides: null,
       });
     });
 
@@ -370,15 +371,19 @@ describe("3-Tier Roles, Access Requests, and Playback RBAC Guards", () => {
     );
 
     expect(
-      await screen.findByRole("link", { name: "Cameras" }),
+      await screen.findByRole("link", { name: "Live View" }),
     ).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Live View" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Entities" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Cameras" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Entities" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Recordings" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Events" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Timeline" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Timelapse" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Components" })).toBeNull();
+    expect(
+      screen.queryByRole("link", { name: "Recording & Storage" }),
+    ).toBeNull();
+    expect(screen.queryByRole("link", { name: "Configuration" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Settings" })).toBeNull();
     unmountRead();
 
@@ -398,12 +403,19 @@ describe("3-Tier Roles, Access Requests, and Playback RBAC Guards", () => {
       screen.getByRole("link", { name: "Recordings" }),
     ).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Events" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Timeline" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Live View" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Cameras" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Entities" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Timeline" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Components" })).toBeNull();
+    expect(
+      screen.queryByRole("link", { name: "Recording & Storage" }),
+    ).toBeNull();
+    expect(screen.queryByRole("link", { name: "Configuration" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Settings" })).toBeNull();
     unmountWrite();
 
-    // 3. auth.enabled === false preserves unrestricted navigation (including Components & Settings)
+    // 3. auth.enabled === false preserves unrestricted navigation (including admin drawer sections)
     renderWithContext(<AppDrawer drawerOpen setDrawerOpen={() => {}} />, {
       auth: { enabled: false, onboarding_complete: false },
       user: null,
@@ -416,10 +428,18 @@ describe("3-Tier Roles, Access Requests, and Playback RBAC Guards", () => {
       screen.getByRole("link", { name: "Recordings" }),
     ).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Events" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Timeline" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Cameras" })).toBeInTheDocument();
     expect(
       screen.getByRole("link", { name: "Components" }),
     ).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Settings" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "Recording & Storage" }),
+    ).toHaveAttribute("href", "/settings/recording");
+    expect(
+      screen.getByRole("link", { name: "Configuration" }),
+    ).toHaveAttribute("href", "/settings/configuration");
+    expect(screen.queryByRole("link", { name: "Settings" })).toBeNull();
   });
 
   test("App.tsx wraps /recordings, /events, and /timelapse in RequireRole(['admin', 'write']) while preserving auth.enabled === false", async () => {

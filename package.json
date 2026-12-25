@@ -1,0 +1,13 @@
+{
+  "name": "tns-surveillance",
+  "version": "1.0.0",
+  "private": true,
+  "description": "TNS Surveillance — Native Windows & Ubuntu NVR and AI Computer Vision",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "dev:ui": "npm --prefix viseron/frontend run dev",
+    "build": "npm --prefix viseron/frontend run build",
+    "test:ui": "npm --prefix viseron/frontend run test",
+    "changelog:rotate": "node scripts/rotate-changelog.mjs"
+  }
+}

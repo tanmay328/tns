@@ -15,7 +15,7 @@ from tns.const import RESTART_EXIT_CODE
 from tns.helpers import kill_zombie_processes
 from tns.helpers.logs import enable_logging
 from tns.helpers.named_timer import NamedTimer
-from tns.helpers.platform import force_exit_process
+from tns.helpers.platform import attach_windows_job_object, force_exit_process
 from tns.reload import reload_config
 
 LOGGER = logging.getLogger("tns.main")
@@ -71,9 +71,10 @@ def main() -> int:
     if hasattr(signal, "SIGHUP"):
         signal.signal(signal.SIGHUP, signal_hup)
 
+    attach_windows_job_object()
+    kill_zombie_processes()
     tns = TNS()
     enable_logging()
-    kill_zombie_processes()
     setup_tns(tns)
 
     # Keep the process alive until a shutdown signal is received. A SIGHUP
@@ -129,6 +130,12 @@ def _supervise() -> int:
 def init() -> int:
     """Initialize."""
     if __name__ == "__main__":
+        if sys.argv[1:2] == ["reset-admin"]:
+            from tns.components.webserver import (  # noqa: PLC0415
+                reset_admin,
+            )
+
+            return reset_admin.run(sys.argv[2:])
         if not os.environ.get(SUPERVISED_CHILD_ENV) and not os.environ.get(
             "TNS_NO_SUPERVISOR"
         ):

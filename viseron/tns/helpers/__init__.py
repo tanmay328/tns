@@ -51,6 +51,19 @@ def utcnow() -> datetime.datetime:
     return datetime.datetime.now(tz=datetime.timezone.utc)
 
 
+_UTC_EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
+
+
+def utc_from_timestamp(timestamp: float) -> datetime.datetime:
+    """Return an aware UTC datetime for a POSIX timestamp.
+
+    Unlike datetime.fromtimestamp, this does not go through the platform C library,
+    which on Windows rejects negative timestamps and anything past year 3000 that
+    Linux accepts.
+    """
+    return _UTC_EPOCH + datetime.timedelta(seconds=timestamp)
+
+
 def get_utc_offset() -> datetime.timedelta:
     """Return the current UTC offset."""
     return datetime.timedelta(seconds=time.localtime().tm_gmtoff)
@@ -241,8 +254,14 @@ def put_object_label_relative(
     obj: DetectedObject,
     frame_res: tuple[int, int],
     color: tuple[int, int, int] = (255, 0, 0),
+    show_filter: bool = True,
 ) -> None:
-    """Draw a label using relative coordinates."""
+    """Draw a label using relative coordinates.
+
+    When ``show_filter`` is ``False``, the optional second-line ``Filter: <name>``
+    label is omitted even if ``obj.filter_hit`` is set (used by saved analytics
+    snapshots so only the clean ``Label <conf>%`` text is shown).
+    """
     coordinates = (
         math.floor(obj.rel_x1 * frame_res[0]),
         (math.floor(obj.rel_y1 * frame_res[1])) - 5,
@@ -264,7 +283,8 @@ def put_object_label_relative(
     )[0]
 
     filter_text = ""
-    if obj.filter_hit:
+    draw_filter = bool(obj.filter_hit) and show_filter
+    if draw_filter:
         filter_text = f"Filter: {obj.filter_hit.value}"
         (filter_text_width, filter_text_height) = cv2.getTextSize(
             text=filter_text,
@@ -281,7 +301,7 @@ def put_object_label_relative(
     )
 
     cv2.rectangle(frame, box_coords[0], box_coords[1], color, cv2.FILLED)
-    if obj.filter_hit:
+    if draw_filter:
         cv2.putText(
             img=frame,
             text=text,
@@ -313,9 +333,18 @@ def put_object_label_relative(
 
 
 def draw_object(
-    frame, obj, camera_resolution: tuple[int, int], color=(150, 0, 0), thickness=1
+    frame,
+    obj,
+    camera_resolution: tuple[int, int],
+    color=(150, 0, 0),
+    thickness=1,
+    show_filter: bool = True,
 ) -> None:
-    """Draw a single object on supplied frame."""
+    """Draw a single object on supplied frame.
+
+    When ``show_filter`` is ``False``, the ``Filter: <name>`` second-line label
+    is omitted — used by saved analytics snapshots.
+    """
     if obj.relevant:
         color = (0, 150, 0)
     frame = draw_bounding_box_relative(
@@ -330,7 +359,9 @@ def draw_object(
         color=color,
         thickness=thickness,
     )
-    put_object_label_relative(frame, obj, camera_resolution, color=color)
+    put_object_label_relative(
+        frame, obj, camera_resolution, color=color, show_filter=show_filter
+    )
 
 
 def _annotate_frame(
@@ -374,10 +405,12 @@ def annotate_frame(
     )
 
 
-def _get_object_text(detected_object: DetectedObject) -> str:
+def _get_object_text(
+    detected_object: DetectedObject, show_filter: bool = True
+) -> str:
     """Return text to be displayed for an object."""
     text = f"{detected_object.label.title()} {int(detected_object.confidence * 100)}%"
-    if detected_object.filter_hit:
+    if detected_object.filter_hit and show_filter:
         text += f"\nFilter: {detected_object.filter_hit.value}"
     return text
 
@@ -386,8 +419,14 @@ def draw_objects(
     frame: np.ndarray,
     detected_objects: list[DetectedObject],
     resolution: tuple[int, int] | None = None,
+    show_filter: bool = True,
 ) -> None:
-    """Draw objects on supplied frame."""
+    """Draw objects on supplied frame.
+
+    When ``show_filter`` is ``False`` (used by saved analytics snapshots), the
+    optional ``Filter: <name>`` second-line label is omitted so the JPEG shows
+    only the clean ``Label <conf>%`` text per bounding box.
+    """
     if resolution:
         bounding_boxes = np.array(
             [
@@ -418,8 +457,173 @@ def draw_objects(
             ]
         )
     class_id = np.array([index for index, _ in enumerate(detected_objects)])
-    labels = [_get_object_text(detected_object) for detected_object in detected_objects]
+    labels = [
+        _get_object_text(detected_object, show_filter=show_filter)
+        for detected_object in detected_objects
+    ]
     _annotate_frame(frame, bounding_boxes, class_id, labels)
+
+
+# Tripwire snapshot colors in BGR: decoded analytics frames are BGR in practice
+# (the "rgb" color model uses a BGR converter) and are written with cv2.imwrite.
+_TRIPWIRE_LINE_COLOR = (0, 191, 255)  # amber line
+_FADED_OBJECT_COLOR = (150, 140, 130)  # faint gray context boxes
+_CROSS_IN_COLOR = (0, 200, 0)  # green = stepping IN
+_CROSS_OUT_COLOR = (0, 0, 230)  # red = stepping OUT
+
+
+def _crossing_color(direction: str | None) -> tuple[int, int, int]:
+    return _CROSS_IN_COLOR if (direction or "").lower() == "in" else _CROSS_OUT_COLOR
+
+
+def _draw_dashed_line(
+    frame: np.ndarray,
+    pt1: tuple[int, int],
+    pt2: tuple[int, int],
+    color: tuple[int, int, int],
+    thickness: int,
+    dash: int,
+) -> None:
+    length = math.hypot(pt2[0] - pt1[0], pt2[1] - pt1[1])
+    if length < 1:
+        return
+    steps = max(1, int(length // dash))
+    for i in range(0, steps, 2):
+        t0, t1 = i / steps, min(1.0, (i + 1) / steps)
+        start = (
+            int(round(pt1[0] + (pt2[0] - pt1[0]) * t0)),
+            int(round(pt1[1] + (pt2[1] - pt1[1]) * t0)),
+        )
+        end = (
+            int(round(pt1[0] + (pt2[0] - pt1[0]) * t1)),
+            int(round(pt1[1] + (pt2[1] - pt1[1]) * t1)),
+        )
+        cv2.line(frame, start, end, color, thickness, lineType=cv2.LINE_AA)
+
+
+def draw_tripwire_line(
+    frame: np.ndarray,
+    line: tuple[tuple[float, float], tuple[float, float]],
+    resolution: tuple[int, int] | None = None,
+    extended_line: tuple[tuple[float, float], tuple[float, float]] | None = None,
+) -> None:
+    """Draw the tripwire line from normalized 0-1 endpoints onto the frame.
+
+    When ``extended_line`` is given (detection uses the line carried to the
+    frame edges) the extension beyond the drawn endpoints is drawn dashed.
+    """
+    if resolution is not None:
+        width, height = resolution
+    else:
+        height, width = frame.shape[:2]
+
+    def _px(pt: tuple[float, float]) -> tuple[int, int]:
+        return (int(round(pt[0] * width)), int(round(pt[1] * height)))
+
+    pt1, pt2 = _px(line[0]), _px(line[1])
+    thickness = max(2, round(width / 400))
+    if extended_line is not None:
+        ext1, ext2 = _px(extended_line[0]), _px(extended_line[1])
+        dash = max(8, round(width / 80))
+        # Each extension end attaches to whichever drawn endpoint is nearer.
+        for ext in (ext1, ext2):
+            near = min(
+                (pt1, pt2),
+                key=lambda p, e=ext: (p[0] - e[0]) ** 2 + (p[1] - e[1]) ** 2,
+            )
+            _draw_dashed_line(
+                frame, near, ext, _TRIPWIRE_LINE_COLOR, max(1, thickness - 1), dash
+            )
+    cv2.line(
+        frame, pt1, pt2, _TRIPWIRE_LINE_COLOR, thickness, lineType=cv2.LINE_AA
+    )
+
+
+def draw_faded_objects(
+    frame: np.ndarray,
+    detected_objects: list[DetectedObject],
+    resolution: tuple[int, int] | None = None,
+) -> None:
+    """Draw non-crossing objects as faint, unlabeled context boxes."""
+    frame_res = resolution if resolution else (frame.shape[1], frame.shape[0])
+    for obj in detected_objects:
+        draw_bounding_box_relative(
+            frame,
+            (obj.rel_x1, obj.rel_y1, obj.rel_x2, obj.rel_y2),
+            frame_res,
+            color=_FADED_OBJECT_COLOR,
+            thickness=1,
+        )
+
+
+def draw_crossing_highlight(
+    frame: np.ndarray,
+    bbox: tuple[float, float, float, float],
+    direction: str | None,
+    resolution: tuple[int, int] | None = None,
+) -> None:
+    """Highlight the crossing person with a bold box + IN/OUT label.
+
+    ``bbox`` is normalized (x1, y1, x2, y2). Used by trespass snapshots so the
+    saved still unambiguously shows who crossed and in which direction.
+    """
+    if resolution is not None:
+        width, height = resolution
+    else:
+        height, width = frame.shape[:2]
+    norm_dir = (direction or "").lower()
+    color = _crossing_color(norm_dir)
+    x1, y1, x2, y2 = bbox
+    topleft = (int(round(x1 * width)), int(round(y1 * height)))
+    bottomright = (int(round(x2 * width)), int(round(y2 * height)))
+    thickness = max(2, round(width / 250))
+    cv2.rectangle(frame, topleft, bottomright, color, thickness)
+
+    label = norm_dir.upper() if norm_dir in ("in", "out") else "CROSS"
+    (text_width, text_height) = cv2.getTextSize(
+        text=label,
+        fontFace=tns.const.FONT,
+        fontScale=tns.const.FONT_SIZE,
+        thickness=tns.const.FONT_THICKNESS,
+    )[0]
+    label_org = (topleft[0], max(text_height + 6, topleft[1] - 6))
+    cv2.rectangle(
+        frame,
+        (label_org[0], label_org[1] - text_height - 6),
+        (label_org[0] + text_width + 8, label_org[1]),
+        color,
+        cv2.FILLED,
+    )
+    cv2.putText(
+        img=frame,
+        text=label,
+        org=(label_org[0] + 4, label_org[1] - 4),
+        fontFace=tns.const.FONT,
+        fontScale=tns.const.FONT_SIZE,
+        color=(255, 255, 255),
+        thickness=tns.const.FONT_THICKNESS,
+    )
+
+
+def draw_co_crosser(
+    frame: np.ndarray,
+    bbox: tuple[float, float, float, float],
+    direction: str | None,
+    resolution: tuple[int, int] | None = None,
+) -> None:
+    """Mark another person crossing in the same frame: thin box, direction color."""
+    if resolution is not None:
+        width, height = resolution
+    else:
+        height, width = frame.shape[:2]
+    x1, y1, x2, y2 = bbox
+    cv2.rectangle(
+        frame,
+        (int(round(x1 * width)), int(round(y1 * height))),
+        (int(round(x2 * width)), int(round(y2 * height))),
+        _crossing_color(direction),
+        max(1, round(width / 640)),
+    )
 
 
 def draw_zones(frame, zones) -> None:
@@ -963,16 +1167,25 @@ def caller_name(skip=2) -> str:
     return ".".join(name)
 
 
+_MP_PARENT_PID_RE = re.compile(r"parent_pid=(\d+)")
+
+
 def kill_zombie_processes():
     """Kill any leftover processes.
 
     If TNS crashes or is forcefully stopped, child processes
-    (e.g., ffmpeg, gstreamer) might be left running. This function
-    scans for such processes and kills them.
+    (e.g., ffmpeg, gstreamer, multiprocessing workers) might be left running.
+    This function scans for such processes and kills them.
     """
     current_pid = os.getpid()
+    is_win = sys.platform == "win32"
+    current_cwd = os.path.normcase(os.path.realpath(os.getcwd())) if is_win else ""
+    temp_dir_norm = (
+        os.path.normcase(os.path.abspath(tns.const.TEMP_DIR)) if is_win else ""
+    )
+    killed: list[psutil.Process] = []
 
-    for proc in psutil.process_iter(["pid", "name", "cmdline"]):
+    for proc in psutil.process_iter(["pid", "ppid", "name", "cmdline"]):
         try:
             # Skip current process
             if proc.info["pid"] == current_pid:
@@ -982,7 +1195,7 @@ def kill_zombie_processes():
             cmdline = " ".join(proc.info["cmdline"] or [])
 
             should_kill = False
-            # Check name-based patterns
+            # Check name-based patterns (POSIX setproctitle)
             if (
                 cmdline.startswith("ffmpeg_")
                 or cmdline.startswith("gstreamer_")
@@ -992,18 +1205,60 @@ def kill_zombie_processes():
                 should_kill = True
 
             # Check cmdline python processes spawned by TNS
-            if "python" in name and cmdline.startswith("tns"):
+            if "python" in name.lower() and cmdline.startswith("tns"):
                 should_kill = True
+
+            # On Windows, setproctitle does not rewrite Win32 CommandLine; detect
+            # orphaned multiprocessing.spawn workers & ffmpeg writing to TEMP_DIR
+            # whose parent process is no longer alive.
+            if not should_kill and is_win:
+                if "python" in name.lower() and "--multiprocessing-fork" in cmdline:
+                    match = _MP_PARENT_PID_RE.search(cmdline)
+                    if match:
+                        parent_pid = int(match.group(1))
+                        if parent_pid != current_pid and not psutil.pid_exists(
+                            parent_pid
+                        ):
+                            try:
+                                proc_cwd = os.path.normcase(
+                                    os.path.realpath(proc.cwd())
+                                )
+                            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                                proc_cwd = ""
+                            if proc_cwd == current_cwd:
+                                should_kill = True
+                elif (
+                    "ffmpeg" in name.lower()
+                    and temp_dir_norm
+                    and temp_dir_norm in os.path.normcase(cmdline)
+                ):
+                    ppid = proc.info.get("ppid")
+                    if ppid and ppid != current_pid and not psutil.pid_exists(ppid):
+                        should_kill = True
 
             if should_kill:
                 LOGGER.warning(
                     f"Killing leftover process {proc.info['pid']}: {cmdline}"
                 )
+                for child in proc.children(recursive=True):
+                    try:
+                        child.kill()
+                        killed.append(child)
+                    except (
+                        psutil.NoSuchProcess,
+                        psutil.AccessDenied,
+                        psutil.ZombieProcess,
+                    ):
+                        pass
                 proc.kill()
+                killed.append(proc)
 
         except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
             # Process might have already died or we don't have permission
             pass
+
+    if killed:
+        psutil.wait_procs(killed, timeout=2.0)
 
 
 def find_file(name: str, paths: list[str]):

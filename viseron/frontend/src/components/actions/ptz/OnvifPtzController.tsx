@@ -92,12 +92,13 @@ export function OnvifPtzController({
     resetPosition,
   } = useDraggable();
 
-  const { data: nodesData } = useGetPtzNodes(cameraIdentifier);
+  const { data: nodesData, isError: nodesError } =
+    useGetPtzNodes(cameraIdentifier);
 
   // Extract capabilities from nodes
   const ptzNode = nodesData?.nodes?.[0];
   const supportsPresets =
-    ptzNode?.MaximumNumberOfPresets && ptzNode.MaximumNumberOfPresets > 0;
+    !!ptzNode?.MaximumNumberOfPresets && ptzNode.MaximumNumberOfPresets > 0;
   const supportsHome = ptzNode?.HomeSupported === true;
   const supportsAbsoluteMove =
     !!ptzNode?.SupportedPTZSpaces?.AbsolutePanTiltPositionSpace?.length; // To determine whether Absolute Move is supported by the device for user-defined PTZ presets
@@ -135,7 +136,7 @@ export function OnvifPtzController({
 
   const { data: presetsData, refetch: refetchPresets } = useGetPtzPresets(
     cameraIdentifier,
-    "onvif",
+    supportsPresets ? "onvif" : null,
   );
 
   // Determine if this is manual mode (auto-config is disabled) (requires user_config)
@@ -213,6 +214,17 @@ export function OnvifPtzController({
     handleStop();
     resetPosition();
   }, [handleStop, resetPosition]);
+
+  const hasPtzCapabilities = Boolean(
+    supportsPresets ||
+    supportsHome ||
+    supportsAbsoluteMove ||
+    supportsZoom ||
+    panTiltSpace,
+  );
+  if (nodesError || (nodesData !== undefined && !hasPtzCapabilities)) {
+    return null;
+  }
 
   return (
     <>

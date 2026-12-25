@@ -7,12 +7,14 @@ import multiprocessing as mp
 import os
 import pickle
 import queue
+import sys
 from contextlib import ExitStack
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from tns.helpers.child_process_context import CHILD_PROCESS_START_METHOD
 from tns.helpers.child_process_worker import (
     LOGGER,
     ChildProcessWork,
@@ -95,7 +97,14 @@ class _LegacyWorker(ChildProcessWorker):
     name="worker",
     params=[
         pytest.param(_Worker, id="work"),
-        pytest.param(_LegacyWorker, id="legacy"),
+        pytest.param(
+            _LegacyWorker,
+            id="legacy",
+            marks=pytest.mark.skipif(
+                sys.platform == "win32",
+                reason="legacy workers pickle themselves, which only fork avoids",
+            ),
+        ),
     ],
 )
 def fixture_worker(
@@ -162,9 +171,12 @@ def test_work_runs_in_a_child(worker: _Worker | _LegacyWorker) -> None:
 
 
 @pytest.mark.parametrize("worker", [_Worker], indirect=True)
-def test_work_runs_in_a_forkserver_child(worker: _Worker) -> None:
-    """Work is handed over to a child created with forkserver."""
-    assert worker._process_frames_proc._ctx.get_start_method() == "forkserver"
+def test_work_runs_in_the_child_process_context(worker: _Worker) -> None:
+    """Work is handed over to a child created with forkserver (spawn on Windows)."""
+    assert (
+        worker._process_frames_proc._ctx.get_start_method()
+        == CHILD_PROCESS_START_METHOD
+    )
 
 
 @pytest.mark.parametrize("worker", [_Worker], indirect=True)

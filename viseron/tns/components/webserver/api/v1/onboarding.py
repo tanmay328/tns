@@ -10,6 +10,7 @@ import voluptuous as vol
 from tns.components.webserver.api.handlers import BaseAPIHandler, require_auth
 from tns.components.webserver.auth import (
     OnboardingCompleteError,
+    password_problem,
     token_response,
 )
 
@@ -32,6 +33,7 @@ class OnboardingAPIHandler(BaseAPIHandler):
                     vol.Required("name"): str,
                     vol.Required("username"): str,
                     vol.Required("password"): str,
+                    vol.Optional("setup_code", default=None): vol.Maybe(str),
                 }
             ),
         },
@@ -40,6 +42,20 @@ class OnboardingAPIHandler(BaseAPIHandler):
     @require_auth
     async def onboarding(self) -> None:
         """Onboard the first user."""
+        if not self.peer_is_local() and not await self.run_in_executor(
+            self.auth.setup_code_matches, self.json_body["setup_code"]
+        ):
+            self.response_error(
+                HTTPStatus.FORBIDDEN,
+                reason=(
+                    "Finish setup on the TNS computer, or enter the setup code shown"
+                    " in the TNS console and log."
+                ),
+            )
+            return
+        if problem := password_problem(self.json_body["password"]):
+            self.response_error(HTTPStatus.BAD_REQUEST, reason=problem)
+            return
         try:
             user = await self.run_in_executor(
                 self.auth.onboard_user,

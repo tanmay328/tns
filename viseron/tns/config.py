@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import os
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -50,6 +51,51 @@ def load_secrets():
         return None
 
 
+def _migrate_legacy_compute_block(config_data: dict) -> dict:
+    """Remove top-level compute: so it is not loaded as a component.
+
+    Prefs live in .tns/recording_settings; a leftover compute: key causes
+    ``No module named 'tns.components.compute'`` on startup.
+    """
+    if not isinstance(config_data, dict) or "compute" not in config_data:
+        return config_data
+    try:
+        from tns.helpers.compute_config import (  # noqa: PLC0415
+            default_compute_config,
+            normalize_compute_payload,
+        )
+        from tns.helpers.storage import Storage  # noqa: PLC0415
+
+        legacy = config_data.pop("compute", None)
+        if isinstance(legacy, dict):
+            prefs = normalize_compute_payload(legacy, default_compute_config())
+            store = Storage(None, "recording_settings")  # type: ignore[arg-type]
+            stored = store.load()
+            if not isinstance(stored, dict):
+                stored = {}
+            stored["compute"] = prefs
+            store.save(stored)
+            # Persist stripped YAML
+            from ruamel.yaml import YAML  # noqa: PLC0415
+
+            yaml_rt = YAML(typ="rt")
+            yaml_rt.preserve_quotes = True
+            with open(CONFIG_PATH, encoding="utf-8") as config_file:
+                disk = yaml_rt.load(config_file) or {}
+            if isinstance(disk, dict) and "compute" in disk:
+                disk.pop("compute", None)
+                with open(CONFIG_PATH, "w", encoding="utf-8") as config_file:
+                    yaml_rt.dump(disk, config_file)
+            LOGGER.warning(
+                "Removed legacy top-level compute: from config.yaml "
+                "(moved into recording settings store)"
+            )
+    except Exception:  # noqa: BLE001
+        LOGGER.exception("Failed migrating legacy compute: block; removing from config")
+        config_data.pop("compute", None)
+    return config_data
+
+
 def load_config(create_default=True):
     """Return contents of config.yaml."""
     secrets = load_secrets()
@@ -81,6 +127,9 @@ def load_config(create_default=True):
                 f"Creating a default one in {CONFIG_PATH}. "
                 f"Navigate to the Web UI running on port {DEFAULT_PORT} and fill it in"
             )
+            config_dir = os.path.dirname(CONFIG_PATH)
+            if config_dir:
+                os.makedirs(config_dir, exist_ok=True)
             create_default_config(CONFIG_PATH)
             return load_config(create_default=False)
         raise error
@@ -97,6 +146,7 @@ def load_config(create_default=True):
     # fail loudly instead of silently enabling a component with default config.
     for key, value in yaml_config.items():
         yaml_config[key] = {} if value is None else value
+    yaml_config = _migrate_legacy_compute_block(yaml_config)
     return sync_go2rtc_streams(yaml_config)
 
 

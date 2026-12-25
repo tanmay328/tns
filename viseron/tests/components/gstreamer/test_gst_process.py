@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import pickle
 
 from tns.components.gstreamer import gst_process, stream
@@ -35,7 +36,7 @@ def test_config_is_picklable() -> None:
 def test_segment_location_uses_temp_folder_and_extension() -> None:
     """Segment paths come from the payload."""
     location = gst_process.segment_location(_config())
-    assert location.startswith("/tmp/segments/")
+    assert location.startswith(os.path.join("/tmp/segments", ""))
     assert location.endswith(".mp4")
 
 

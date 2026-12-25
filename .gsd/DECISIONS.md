@@ -165,4 +165,171 @@ All future commits (backend, frontend, tests, `.gsd/`, rules, installers) happen
 
 ---
 
-*Last updated: 2026-12-04*
+## [DECISION-009] Post-5.9 Execution Sequence & Option C View-First Default
+**Date**: 2026-12-11
+**Status**: Accepted
+
+### Context
+With core NVR onboarding, ONVIF discovery, and Option C View-First scalability verified through Phase 5.9, three major goals remain before shipping installable software: solving all recording pipeline issues, adding configurable per-user RBAC permissions, and packaging offline Windows & Ubuntu installers.
+
+### Decision
+Execute in strict dependency order:
+1. **Phase 5.10:** End-to-end Recording Pipeline Audit & Fixes (all 7 modes, FFmpeg/fragmenter/hourly `.mp4` compactor, retention cleanup, playback/timeline, format transcoding, and Option C idle wake-up).
+2. **Phase 5.11:** Granular Per-User Role-Based Access Control (so every recording, playback, download, delete, camera, and settings control receives accurate enforcement).
+3. **Linux Verification Gate:** Pull onto Ubuntu Linux, rebuild `viseron/frontend/dist/`, and verify `.gsd/LINUX_VERIFICATION.md` + recording + RBAC live.
+4. **Phase 6:** Electron Desktop App & 100% Offline Windows / Ubuntu Installers.
+Keep **View-First Smart Idle (`Off` by default)** for fresh installs and newly added cameras/NVRs so multi-channel boot stays `<1s`, while users enable recording globally or per-camera in **Settings -> Recording & Storage**.
+
+### Rationale
+Recording stability precedes permission enforcement, and both must be verified across Windows and Ubuntu before bundling large offline installers.
+
+---
+
+## [DECISION-010] 3-Tier Base Roles + Per-User Granular Permission Checkboxes
+**Date**: 2026-12-11
+**Status**: Accepted
+
+### Context
+Phase 5 established 3 fixed roles (`admin` / Super Admin, `write` / Live View + Playback, `read` / Live View Only) plus `assigned_cameras`, which does not allow toggling individual capabilities (e.g., granting playback without delete, or manual record without settings admin).
+
+### Decision
+- Retain the **3 fixed base roles** (`admin`, `write`, `read`) as preset templates rather than introducing arbitrary custom role objects.
+- Add **per-user permission checkboxes** on top of the selected role (pre-filled from role presets and customizable per user): `live_view`, `ptz_control`, `playback`, `download_recordings`, `delete_recordings`, `manual_recording`, `manage_cameras`, `view_logs_health`, `recording_settings`, and `admin_system` (Users/Config/Components).
+- **Super Admin (`admin`) protection:** Super Admin always retains full access (self-lockout prevented). Non-admin user permissions remain strictly scoped to `assigned_cameras`.
+
+### Rationale
+Gives administrators exact "who has access to what" control without over-complicating user management with nested role-hierarchy CRUD.
+
+---
+
+## [DECISION-011] Electron Desktop App + Electron-Managed Backend + 100% Offline OS Bundles
+**Date**: 2026-12-11
+**Status**: Accepted (Supersedes Inno Setup / `systemd`-only installer assumptions in `REQ-13`/`REQ-14`)
+
+### Context
+The application must ship as installable desktop software on both Windows 10/11 and Ubuntu Linux with consistent WebRTC/MSE/H.264/H.265 playback, zero internet dependency after installation, and full local AI (`yolo`) support including NVIDIA CUDA fallback-to-CPU.
+
+### Decision
+- Use **Electron (`electron-builder`)** as the unified desktop shell, system tray controller, and installer builder outputting Windows NSIS `.exe` (built on Windows) and Ubuntu `.deb` / `.AppImage` (built on Ubuntu Linux).
+- Run the TNS backend (`python -m tns` with `TNS_NO_SUPERVISOR=1`) as an **Electron-managed child process** (`127.0.0.1:8888`, tray minimize keeps 24/7 recording alive while Electron runs, quitting Electron sends graceful `SIGINT`/`SIGTERM` to cleanly stop FFmpeg, `go2rtc`, and PostgreSQL `55432`).
+- Package **100% offline self-contained bundles** on both OSes containing: Electron + portable Python 3.12 + full **NVIDIA CUDA PyTorch wheels** (falling back to CPU when no GPU is present) + pre-cached `yolov8n.pt` + OpenCV/FastALPR/ONVIF/`dlib` wheel + PostgreSQL 16 binaries + FFmpeg/FFprobe + `go2rtc` + built `viseron/frontend/dist/`.
+
+### Rationale
+Chromium inside Electron avoids Linux WebKitGTK codec/WebRTC inconsistencies, while 100% offline CUDA-ready bundles allow air-gapped surveillance deployments out of the box.
+
+---
+
+## [DECISION-012] Consolidate Changelog into OS Guides & `DEBUG.md`
+**Date**: 2026-12-11
+**Status**: Accepted
+
+### Context
+Maintaining `.gsd/POST_PHASE_5_CHANGES.md` alongside `.gsd/LINUX_GUIDE.md`, `.gsd/WINDOWS_GUIDE.md`, `.gsd/DEBUG.md`, and `.gsd/phases/` caused triple-entry duplication and stale Phase 6 notes.
+
+### Decision
+Remove `.gsd/POST_PHASE_5_CHANGES.md`; keep `.gsd/LINUX_GUIDE.md` and `.gsd/WINDOWS_GUIDE.md` as the two living OS references (synced on every code/config/dependency change) and `.gsd/DEBUG.md` as the cross-OS bug root-cause index.
+
+---
+
+## [DECISION-013] Compute Prefs Live in Recording Settings Store (Not YAML Root)
+**Date**: 2026-12-16
+**Status**: Accepted
+
+### Context
+An early Compute & Accelerators design wrote a top-level `compute:` block into `config.yaml`. TNS treats top-level keys as component modules and attempted to import `tns.components.compute`, breaking setup / saves.
+
+### Decision
+Persist accelerator preferences under the **recording settings store** as `compute:` (alongside `playback` / `defaults`), apply resolved device fields into real component YAML sections (`yolo`, `ffmpeg`, etc.) when enabling/applying, and migrate/strip any legacy top-level YAML `compute:` on load (`config.py`).
+
+### Rationale
+Keeps UI prefs durable without inventing a fake component package, matching how playback settings already work.
+
+### Consequences
+Agents must not reintroduce root `compute:` in `config.yaml`. See `helpers/compute_config.py` and `recording_config.py`.
+
+---
+
+## [DECISION-014] Tripwire / Idle Snapshots Must Be Clean Frames Only
+**Date**: 2026-12-17
+**Status**: Accepted
+
+### Context
+`?hd=1` and cached snapshot fallbacks briefly served object-detector annotated JPEGs (`Person XX%` boxes), polluting tripwire draw and home idle cards.
+
+### Decision
+`GET /api/v1/camera/<id>/snapshot?hd=1` and `get_cached_snapshot_path()` may only use mainstream grabs, still URLs, clean snapshot folders / temp segments, or clean live memory frames. Paths under `object_detector` / annotated analytics folders are forbidden as fallbacks. Annotated stills remain valid for the Recordings **Snapshots** UI only.
+
+### Rationale
+Operators must draw tripwires on an unmarked scene; detection overlays belong in analytics galleries.
+
+### Consequences
+If mainstream grab fails and no clean cache exists, the UI may blank until Refresh after the stream is warm — prefer that over annotated poison.
+
+---
+
+## [DECISION-015] Camera Storage Folders Keep Identifiers (No Display-Name Rename)
+**Date**: 2026-12-16
+**Status**: Accepted (revert of short-lived experiment)
+
+### Context
+A change tried to rename on-disk recording folders to ONVIF/channel display names (e.g. `GREEN ROOM`). That conflicted with identifier-keyed go2rtc/ffmpeg/NVR wiring and risked messy migrations.
+
+### Decision
+Keep all storage / segments / event_clips folder names as **camera identifiers** (`cp_vnr_3216_ch5`, etc.). Display names stay UI-only. The rename work was fully reverted; no disk migration was applied.
+
+### Rationale
+Identifiers are stable across renames and match stream keys; display names change often.
+
+### Consequences
+Do not reintroduce display-name folder renames without an explicit new decision and migration plan.
+
+---
+
+## [DECISION-016] Commercial VMS Standard: Zero Camera Hardcoding & Component Isolation (Cross-IDE Mandatory Rule)
+**Date**: 2026-12-19
+**Status**: Accepted
+
+### Context
+TNS Surveillance is intended to ship as commercial VMS/NVR software comparable to CP Plus, Hikvision, Dahua, and Axis. Developers use multiple IDE agents (Antigravity, Cursor, Claude Code, Copilot, Codex/Windsurf, etc.), and a rule placed in only one IDE's directory risks being missed by other agents.
+
+### Decision
+1. Add **Section 6: Commercial VMS / Zero-Hardcoding & Component-Isolation Rule (MANDATORY)** directly into `.agents/rules/viseron-native.md` (single source of truth, auto-included in root `GEMINI.md`), and summarize it in `PROJECT_RULES.md` (Override #6) and `GEMINI.md`.
+2. Deduplicate `.gemini/GEMINI.md` and `.gemini/rules/viseron-native.md` into thin pointers to `.agents/rules/viseron-native.md`, trim obsolete boilerplate from `PROJECT_RULES.md`, and remove stale paths/contradictions (dual-repo note, hardcoded local path, nonexistent `installers/`/`native/`/`viseron_old/`/`docs/` references, Linux `init.mp4`, `.mp4` fragmenter note) plus obsolete `adapters/`.
+3. Add thin, always-on cross-IDE adapter entry points containing the concise non-negotiable mandate and links back to the canonical source:
+   - `AGENTS.md` (universal cross-IDE standard: Antigravity, Codex, Cursor, Windsurf, Cline, Zed, OpenCode)
+   - `.cursor/rules/production-camera-architecture.mdc` (`alwaysApply: true` for Cursor IDE)
+   - `CLAUDE.md` (Claude Code / Claude IDE extensions)
+   - `.github/copilot-instructions.md` (GitHub Copilot)
+
+### Rationale
+A single canonical rule file prevents long-term drift and cuts token bloat, while thin always-on IDE adapters guarantee that every agent automatically enforces zero camera hardcoding, dynamic `0`/`1`/`N` add/remove lifecycle safety, per-camera fault isolation, clean-install portability, and strict isolation from preexisting or future user-enabled components — even when an agent does not auto-follow Markdown links.
+
+### Consequences
+- Every agent session across supported IDEs loads the mandate automatically before planning or editing.
+- Maintain TNS-specific rules only in `.agents/rules/viseron-native.md` (no duplicate mirror to sync).
+
+---
+
+## [DECISION-017] Collapse Rule Mirrors into a Single Canonical `CLAUDE.md` (+ `.gsd/ARCHITECTURE.md`)
+**Date**: 2026-12-21
+**Status**: Accepted (Supersedes the multi-file layout of [DECISION-016] parts 1–3; the mandate itself is unchanged)
+
+### Context
+The cross-IDE adapter strategy from [DECISION-016] spread the same Commercial VMS / Zero-Hardcoding mandate across five full-or-partial copies (`CLAUDE.md`, `AGENTS.md`, `PROJECT_RULES.md`, `.agents/rules/viseron-native.md`, `.github/copilot-instructions.md`) plus two Gemini pointer stubs. In practice this caused rule drift and measurable token/hallucination cost, and the workflow is now Claude-primary with Gemini/Antigravity secondary.
+
+### Decision
+1. **`CLAUDE.md` is the single canonical source** for all TNS engineering rules (full VMS mandate + pre-completion self-check, hard conventions, native cross-platform invariants). `.gsd/ARCHITECTURE.md` remains the architecture / "where to change X" reference; `.gsd/STATE.md` the live phase state.
+2. **Deleted** the duplicate rule files: `AGENTS.md`, `PROJECT_RULES.md`, `.agents/rules/viseron-native.md`, `.github/copilot-instructions.md`, and `.cursor/rules/` (now empty).
+3. **Kept** the Gemini entry files (`GEMINI.md`, `.gemini/GEMINI.md`, `.gemini/rules/viseron-native.md`) as thin pointers that now target `CLAUDE.md` + `.gsd/ARCHITECTURE.md` (removed the `@[viseron-native]` auto-include of the deleted file).
+4. **Left the GSD methodology toolkit untouched** (`GSD-STYLE.md`, `.agents/skills/`, `.agent/workflows/`, `.agents/agents/`); only repointed their dead rule-links from `PROJECT_RULES.md` / `viseron-native.md` → `CLAUDE.md`.
+
+### Rationale
+One rules file eliminates drift and token bloat outright. Other IDEs can still be onboarded later by adding a thin pointer file; the mandate content lives in exactly one place.
+
+### Consequences
+- Agents read `CLAUDE.md` (+ `.gsd/`) only — no mirror set to keep in sync.
+- **Known residual:** the GSD framework `install`/`update` workflows/skills still copy a template `PROJECT_RULES.md` from their download temp dir; a future `/update` run could re-create it. Re-delete if it reappears, or trim those framework templates separately.
+
+---
+
+*Last updated: 2026-12-21*

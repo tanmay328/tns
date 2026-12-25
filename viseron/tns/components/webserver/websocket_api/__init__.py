@@ -319,7 +319,16 @@ class WebSocketHandler(TNSRequestHandler, tornado.websocket.WebSocketHandler):
                 )
             )
             return
-        await self.handle_message(message_data)
+        except asyncio.CancelledError:
+            if self._force_closing or self.vis.shutdown_event.is_set():
+                return
+            raise
+        try:
+            await self.handle_message(message_data)
+        except asyncio.CancelledError:
+            if self._force_closing or self.vis.shutdown_event.is_set():
+                return
+            raise
 
     def revoke_session(self) -> None:
         """Close the connection because its session was revoked.

@@ -20,7 +20,7 @@ from tns.components.storage.models import Base
 from tns.components.webserver import COMPONENT as WEBSERVER, Webserver
 from tns.const import FAILED, LOADED, LOADING
 
-from tests.common import MockCamera
+from tests.common import MockCamera, patch_storage_path
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Iterator
@@ -103,6 +103,36 @@ def patch_tier_check_worker() -> Iterator[None]:
     """Patch TierCheckWorker to prevent real subprocesses from spawning in tests."""
     with patch("tns.components.storage.TierCheckWorker"):
         yield
+
+
+@pytest.fixture(autouse=True)
+def isolate_storage_path() -> Iterator[str]:
+    """Give every test its own .tns store.
+
+    Without this, code that loads persisted settings (recording defaults, camera
+    source metadata, auth) reads and writes the developer machine's real store,
+    making results depend on whoever ran TNS on that box. Tests that patch
+    storage themselves still win because their patch is applied inside this one.
+    """
+    with patch_storage_path() as storage_dir:
+        yield storage_dir
+
+
+@pytest.fixture(autouse=True)
+def isolate_inference_probe() -> Iterator[None]:
+    """Hide the host's real OpenVINO devices from tests.
+
+    Otherwise YOLO tier selection would follow whatever GPU the test machine has
+    (and trigger a real OpenVINO export). Tests that exercise OpenVINO patch
+    ``accelerators._probe_openvino`` themselves; CUDA still follows the
+    (usually faked) ``torch`` module.
+    """
+    from tns.helpers import accelerators  # noqa: PLC0415
+
+    accelerators.reset_probe_cache()
+    with patch.object(accelerators, "_probe_openvino", return_value=[]):
+        yield
+    accelerators.reset_probe_cache()
 
 
 @pytest.fixture(scope="session", autouse=True)

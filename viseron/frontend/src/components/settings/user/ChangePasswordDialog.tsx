@@ -9,6 +9,7 @@ import {
 import { useReducer } from "react";
 
 import { useAuthAdminChangePassword } from "lib/api/auth";
+import { passwordProblem } from "lib/passwordRules";
 import * as types from "lib/types";
 
 interface ChangePasswordDialogProps {
@@ -33,6 +34,9 @@ const initialState: InputState = {
 
 function reducer(state: InputState, action: InputAction): InputState {
   let error = null;
+  if (action.type === "newPassword" && action.value) {
+    error = passwordProblem(action.value);
+  }
   if (action.type === "confirmPassword") {
     if (state.newPassword.value !== action.value) {
       error = "Passwords do not match.";

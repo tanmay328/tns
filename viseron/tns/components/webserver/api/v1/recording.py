@@ -3,16 +3,35 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 import logging
+import os
+import re
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
 
 import voluptuous as vol
 
+from tns.components.storage.const import TIER_SUBCATEGORY_SEGMENTS
 from tns.components.webserver.api.handlers import BaseAPIHandler
 from tns.components.webserver.auth import Role
+from tns.components.webserver.permissions import PLAYBACK_VIEW
+from tns.components.yolo.const import (
+    DEFAULT_CPU_THREADS,
+    DEFAULT_INFERENCE_CONCURRENCY,
+)
+from tns.components.yolo.object_detector import (
+    get_yolo_warmup_status,
+    trigger_yolo_warmup,
+)
 from tns.const import CONFIG_PATH
-from tns.helpers.filesystem_browser import browse_directory, create_directory_safe
+from tns.helpers.filesystem_browser import (
+    browse_directory,
+    create_directory_safe,
+    open_native_directory_dialog,
+    open_native_directory_in_explorer,
+)
+from tns.helpers.platform import get_default_data_dir
 from tns.helpers.recording_config import (
     ALLOWED_PLAYBACK_SPEEDS,
     ALLOWED_PLAYBACK_TABS,
@@ -87,6 +106,7 @@ PLAYBACK_SETTINGS_SCHEMA = vol.Schema(
 _COMMON_PROFILE_FIELDS = {
     vol.Optional("mode"): vol.Maybe(str),
     vol.Optional("mode_label"): vol.Maybe(str),
+    vol.Optional("recording_format"): vol.Maybe(str),
     vol.Optional("recorder"): dict,
     vol.Optional("continuous_recording"): vol.Maybe(bool),
     vol.Optional("lookback"): vol.Maybe(_non_bool_int(min_value=0)),
@@ -96,25 +116,62 @@ _COMMON_PROFILE_FIELDS = {
     vol.Optional("save_thumbnail"): vol.Maybe(bool),
     vol.Optional("motion_detector"): dict,
     vol.Optional("yolo"): dict,
+    vol.Optional("analytics"): dict,
     vol.Optional("schedule"): dict,
 }
+
+COMPUTE_SETTINGS_SCHEMA = vol.Schema(
+    {
+        vol.Optional("apply_recommended"): bool,
+        vol.Optional("prefs"): dict,
+        vol.Optional("global_ai_device"): vol.Maybe(str),
+        vol.Optional("ffmpeg_hwaccel"): vol.Maybe(str),
+        vol.Optional("components"): dict,
+    }
+)
 
 RECORDING_SETTINGS_SCHEMA = vol.Schema(
     {
         **_COMMON_PROFILE_FIELDS,
         vol.Optional("apply_to_all_cameras"): bool,
+        vol.Optional("preserve_camera_analytics"): bool,
         vol.Optional("storage"): dict,
         vol.Optional("recorder_path"): str,
         vol.Optional("snapshots_path"): str,
         vol.Optional("sync_snapshots_path"): bool,
+        vol.Optional("snapshots_same_as_recorder"): bool,
         vol.Optional("playback"): PLAYBACK_SETTINGS_SCHEMA,
+        vol.Optional("compute"): COMPUTE_SETTINGS_SCHEMA,
     }
 )
+
+BROWSE_NATIVE_DIRECTORY_SCHEMA = vol.Schema(
+    {
+        vol.Optional("initial_dir"): vol.Maybe(str),
+        vol.Optional("path"): vol.Maybe(str),
+    }
+)
+
+OPEN_NATIVE_DIRECTORY_SCHEMA = vol.Schema(
+    {
+        vol.Optional("camera_identifier"): vol.Maybe(str),
+        vol.Optional("path"): vol.Maybe(str),
+    }
+)
+
+_CAMERA_ID_RE = re.compile(r"^[A-Za-z0-9_]+$")
 
 CAMERA_RECORDING_SCHEMA = vol.Schema(
     {
         **_COMMON_PROFILE_FIELDS,
         vol.Optional("reset_to_defaults"): bool,
+    }
+)
+
+YOLO_WARMUP_SCHEMA = vol.Schema(
+    {
+        vol.Optional("model_path"): vol.Maybe(str),
+        vol.Optional("device"): vol.Maybe(str),
     }
 )
 
@@ -132,6 +189,32 @@ def _get_current_storage_path(vis: TNS, config_path: str) -> str | None:
     return None
 
 
+def _resolve_open_native_target(
+    vis: TNS,
+    config_path: str,
+    camera_identifier: str | None,
+    requested_path: str | None,
+) -> str:
+    """Resolve the target directory for POST /recording/directories/open-native."""
+    if camera_identifier:
+        recorder_path = os.path.normpath(
+            _get_current_storage_path(vis, config_path) or get_default_data_dir()
+        )
+        camera_segments_dir = os.path.join(
+            recorder_path, TIER_SUBCATEGORY_SEGMENTS, camera_identifier
+        )
+        if os.path.isdir(camera_segments_dir):
+            return camera_segments_dir
+        return recorder_path
+
+    if requested_path:
+        return requested_path
+
+    return os.path.normpath(
+        _get_current_storage_path(vis, config_path) or get_default_data_dir()
+    )
+
+
 def _format_reload_errors_text(errors: list[Any]) -> str:
     """Join reload error messages into a readable summary string."""
     messages = [
@@ -146,6 +229,18 @@ class RecordingAPIHandler(BaseAPIHandler):
     """Handler for recording configuration, filesystem browser, and playback APIs."""
 
     routes = [
+        {
+            "path_pattern": r"/recording/directories/browse-native",
+            "supported_methods": ["POST"],
+            "method": "post_browse_native_directory_endpoint",
+            "requires_role": [Role.ADMIN],
+        },
+        {
+            "requires_role": [Role.ADMIN],
+            "path_pattern": r"/recording/directories/open-native",
+            "supported_methods": ["POST"],
+            "method": "post_open_native_directory_endpoint",
+        },
         {
             "path_pattern": r"/recording/directories/create",
             "supported_methods": ["POST"],
@@ -181,10 +276,10 @@ class RecordingAPIHandler(BaseAPIHandler):
             "json_body_schema": CAMERA_RECORDING_SCHEMA,
         },
         {
+            "requires_permission": [PLAYBACK_VIEW],
             "path_pattern": r"/recording/playback",
             "supported_methods": ["GET"],
             "method": "get_playback_endpoint",
-            "requires_role": [Role.ADMIN, Role.WRITE],
         },
         {
             "path_pattern": r"/recording/playback",
@@ -192,6 +287,19 @@ class RecordingAPIHandler(BaseAPIHandler):
             "method": "put_playback_endpoint",
             "requires_role": [Role.ADMIN],
             "json_body_schema": PLAYBACK_SETTINGS_SCHEMA,
+        },
+        {
+            "path_pattern": r"/recording/yolo/warmup",
+            "supported_methods": ["POST"],
+            "method": "post_yolo_warmup_endpoint",
+            "requires_role": [Role.ADMIN],
+            "json_body_schema": YOLO_WARMUP_SCHEMA,
+        },
+        {
+            "path_pattern": r"/recording/yolo/status",
+            "supported_methods": ["GET"],
+            "method": "get_yolo_status_endpoint",
+            "requires_role": [Role.ADMIN],
         },
     ]
 
@@ -267,6 +375,128 @@ class RecordingAPIHandler(BaseAPIHandler):
             return
 
         await self.response_success(status=HTTPStatus.CREATED, response=result)
+
+    async def post_browse_native_directory_endpoint(self) -> None:
+        """Open the host OS native folder picker dialog for recording storage."""
+        initial_dir: str | None = None
+        raw_body = (self.request.body or b"").strip()
+        if raw_body:
+            try:
+                parsed = json.loads(raw_body)
+            except json.JSONDecodeError:
+                self.response_error(
+                    HTTPStatus.BAD_REQUEST,
+                    reason="Invalid JSON in request body",
+                )
+                return
+            try:
+                validated = BROWSE_NATIVE_DIRECTORY_SCHEMA(parsed)
+            except vol.Invalid as error:
+                self.response_error(HTTPStatus.BAD_REQUEST, reason=str(error))
+                return
+            initial_dir = validated.get("initial_dir") or validated.get("path")
+
+        if not initial_dir:
+            initial_dir = await self.run_in_executor(
+                _get_current_storage_path, self._vis, CONFIG_PATH
+            )
+
+        try:
+            result = await self.run_in_executor(
+                open_native_directory_dialog, initial_dir
+            )
+        except ValueError as error:
+            self.response_error(HTTPStatus.BAD_REQUEST, reason=str(error))
+            return
+        except OSError as error:
+            LOGGER.error("Failed opening native folder picker: %s", error)
+            self.response_error(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                reason="Failed to open native folder picker",
+            )
+            return
+
+        await self.response_success(response=result)
+
+    async def post_open_native_directory_endpoint(self) -> None:
+        """Open the recordings folder (or camera subfolder) in the host OS explorer."""
+        camera_identifier: str | None = None
+        requested_path: str | None = None
+
+        raw_body = (self.request.body or b"").strip()
+        if raw_body:
+            try:
+                parsed = json.loads(raw_body)
+            except json.JSONDecodeError:
+                self.response_error(
+                    HTTPStatus.BAD_REQUEST,
+                    reason="Invalid JSON in request body",
+                )
+                return
+            try:
+                validated = OPEN_NATIVE_DIRECTORY_SCHEMA(parsed)
+            except vol.Invalid as error:
+                self.response_error(HTTPStatus.BAD_REQUEST, reason=str(error))
+                return
+
+            raw_cam = validated.get("camera_identifier")
+            if isinstance(raw_cam, str) and raw_cam.strip():
+                camera_identifier = raw_cam.strip()
+            raw_path = validated.get("path")
+            if isinstance(raw_path, str) and raw_path.strip():
+                requested_path = raw_path.strip()
+
+        is_admin = not self.current_user or self.current_user.role == Role.ADMIN
+
+        if camera_identifier is not None:
+            if not _CAMERA_ID_RE.match(camera_identifier):
+                self.response_error(
+                    HTTPStatus.BAD_REQUEST,
+                    reason=f"Invalid camera_identifier '{camera_identifier}'",
+                )
+                return
+            if (
+                not is_admin
+                and self.current_user is not None
+                and self.current_user.assigned_cameras is not None
+                and camera_identifier not in self.current_user.assigned_cameras
+            ):
+                self.response_error(
+                    HTTPStatus.FORBIDDEN,
+                    reason=f"Access denied for camera '{camera_identifier}'",
+                )
+                return
+        elif requested_path is not None and not is_admin:
+            self.response_error(
+                HTTPStatus.FORBIDDEN,
+                reason="Only admins can open arbitrary directory paths",
+            )
+            return
+
+        target_dir = await self.run_in_executor(
+            _resolve_open_native_target,
+            self._vis,
+            CONFIG_PATH,
+            camera_identifier,
+            requested_path,
+        )
+
+        try:
+            result = await self.run_in_executor(
+                open_native_directory_in_explorer, target_dir
+            )
+        except ValueError as error:
+            self.response_error(HTTPStatus.BAD_REQUEST, reason=str(error))
+            return
+        except OSError as error:
+            LOGGER.error("Failed opening native file explorer: %s", error)
+            self.response_error(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                reason="Failed to open native file explorer",
+            )
+            return
+
+        await self.response_success(response=result)
 
     async def get_settings_endpoint(self) -> None:
         """Return active recording modes, storage tiers, per-camera config, playback."""
@@ -444,3 +674,50 @@ class RecordingAPIHandler(BaseAPIHandler):
                 "restart_required": False,
             }
         )
+
+    def _start_yolo_warmup(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Resolve configured model/device defaults and trigger background YOLO warmup."""
+        settings = get_recording_settings(self._vis, CONFIG_PATH)
+        yolo_cfg = settings.get("yolo") or {}
+        raw_model = payload.get("model_path")
+        model_path = (
+            raw_model.strip()
+            if isinstance(raw_model, str) and raw_model.strip()
+            else yolo_cfg.get("model_path")
+        )
+        raw_device = payload.get("device")
+        device = (
+            raw_device.strip()
+            if isinstance(raw_device, str) and raw_device.strip()
+            else yolo_cfg.get("device")
+        )
+        if not device:
+            compute_prefs = (settings.get("compute") or {}).get("prefs") or {}
+            yolo_pref = (compute_prefs.get("components") or {}).get("yolo") or {}
+            pref_dev = yolo_pref.get("device")
+            if isinstance(pref_dev, str) and pref_dev.strip() and pref_dev != "inherit":
+                device = pref_dev.strip()
+            elif isinstance(compute_prefs.get("global_ai_device"), str):
+                device = compute_prefs["global_ai_device"].strip() or None
+
+        return trigger_yolo_warmup(
+            self._vis,
+            model_path=model_path,
+            device=device,
+            inference_concurrency=int(
+                yolo_cfg.get("inference_concurrency") or DEFAULT_INFERENCE_CONCURRENCY
+            ),
+            cpu_threads=yolo_cfg.get("cpu_threads") or DEFAULT_CPU_THREADS,
+        )
+
+    async def post_yolo_warmup_endpoint(self) -> None:
+        """Start background YOLO warmup immediately when YOLO is enabled in Settings."""
+        status_payload = await self.run_in_executor(
+            self._start_yolo_warmup, self.json_body
+        )
+        await self.response_success(response=status_payload)
+
+    async def get_yolo_status_endpoint(self) -> None:
+        """Return live YOLO model warmup and active pool state."""
+        status_payload = await self.run_in_executor(get_yolo_warmup_status, self._vis)
+        await self.response_success(response=status_payload)

@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import datetime
 import logging
 import os
 import pathlib
+import threading
 import time
 from typing import TYPE_CHECKING, Any, Literal, TypedDict, overload
 
 from alembic import command, script
 from alembic.config import Config
 from alembic.migration import MigrationContext
+from apscheduler.jobstores.base import JobLookupError
 from pydantic import TypeAdapter
 from sqlalchemy import select, text, update
 from sqlalchemy.exc import OperationalError
@@ -39,7 +42,6 @@ from tns.components.storage.const import (
     CONFIG_TIERS,
     CONFIG_TIMELAPSE,
     DEFAULT_TIER_PATH,
-    ENGINE,
     TIER_CATEGORY_RECORDER,
     TIER_CATEGORY_SNAPSHOTS,
     TIER_CATEGORY_TIMELAPSE,
@@ -50,11 +52,16 @@ from tns.components.storage.const import (
     TIER_SUBCATEGORY_MOTION_DETECTOR,
     TIER_SUBCATEGORY_OBJECT_DETECTOR,
     TIER_SUBCATEGORY_SEGMENTS,
+    TIER_SUBCATEGORY_SNAPSHOT_LICENSE_PLATE,
+    TIER_SUBCATEGORY_SNAPSHOT_PEOPLE_COUNTER,
+    TIER_SUBCATEGORY_SNAPSHOT_TRESPASS,
     TIER_SUBCATEGORY_THUMBNAILS,
     TIER_SUBCATEGORY_TIMELAPSE,
     TIMELAPSE_RENDER_MANAGER,
     TIMELAPSE_SEGMENT_CACHE_PATH,
     TIMELAPSE_SEGMENT_ENCODER,
+    dispose_engines,
+    get_engine,
 )
 from tns.components.storage.jobs import CleanupManager
 from tns.components.storage.models import (
@@ -72,6 +79,7 @@ from tns.components.storage.tier_handler import (
     SegmentsTierHandler,
     SnapshotTierHandler,
     ThumbnailTierHandler,
+    TierObserverManager,
     TimelapseTierHandler,
     _matches_tier_prefix,
     _swap_tier_prefix,
@@ -80,15 +88,21 @@ from tns.components.storage.timelapse_render import TimelapseRenderManager
 from tns.components.storage.timelapse_segments import TimelapseSegmentEncoder
 from tns.components.storage.util import (
     RequestedFilesCount,
+    get_analytics_event_clips_path,
     get_event_clips_path,
     get_segments_path,
     get_snapshots_path,
     get_thumbnails_path,
     get_timelapse_path,
 )
-from tns.const import EVENT_DOMAIN_REGISTERED, TNS_SIGNAL_STOPPING
+from tns.const import (
+    EVENT_DOMAIN_REGISTERED,
+    TNS_SIGNAL_LAST_WRITE,
+    TNS_SIGNAL_STOPPING,
+)
 from tns.domains.camera.const import CONFIG_STORAGE, DOMAIN as CAMERA_DOMAIN
-from tns.exceptions import ComponentNotReady
+from tns.domains.camera.hourly_compactor import compact_completed_hours
+from tns.exceptions import ComponentNotReady, DomainNotRegisteredError
 from tns.helpers import utcnow
 from tns.helpers.logs import StreamToLogger
 
@@ -172,6 +186,18 @@ TIER_CATEGORIES: TierCategories = {
             "subcategory": TIER_SUBCATEGORY_MOTION_DETECTOR,
             "tier_handler": SnapshotTierHandler,
         },
+        {
+            "subcategory": TIER_SUBCATEGORY_SNAPSHOT_TRESPASS,
+            "tier_handler": SnapshotTierHandler,
+        },
+        {
+            "subcategory": TIER_SUBCATEGORY_SNAPSHOT_PEOPLE_COUNTER,
+            "tier_handler": SnapshotTierHandler,
+        },
+        {
+            "subcategory": TIER_SUBCATEGORY_SNAPSHOT_LICENSE_PLATE,
+            "tier_handler": SnapshotTierHandler,
+        },
     ],
     TIER_CATEGORY_TIMELAPSE: [
         {
@@ -220,11 +246,13 @@ def setup(vis: TNS, config: StorageRoot) -> bool:
 
     # Check database readiness before initializing storage
     try:
-        ready = _check_database_readiness(ENGINE)
+        ready = _check_database_readiness(get_engine())
     except Exception:
+        dispose_engines()
         postgres_manager.stop()
         raise
     if not ready:
+        dispose_engines()
         postgres_manager.stop()
         raise ComponentNotReady("Database is not ready for connections")
 
@@ -237,6 +265,7 @@ def setup(vis: TNS, config: StorageRoot) -> bool:
         vis.data.pop(COMPONENT, None)
         if storage is not None and getattr(storage, "engine", None):
             storage.engine.dispose()
+        dispose_engines()
         postgres_manager.stop()
         raise
     return True
@@ -244,6 +273,58 @@ def setup(vis: TNS, config: StorageRoot) -> bool:
 
 def startup_chores(get_session: Callable[[], Session]) -> None:
     """Various database startup chores."""
+    with get_session() as session:
+        bind = session.get_bind()
+        dialect_name = getattr(getattr(bind, "dialect", None), "name", "")
+        if dialect_name == "postgresql":
+            session.execute(
+                text(
+                    "DO $$ BEGIN "
+                    "IF NOT EXISTS ("
+                    "  SELECT 1 FROM information_schema.columns "
+                    "  WHERE table_name = 'recordings' "
+                    "  AND column_name = 'initial_trigger_type'"
+                    ") THEN "
+                    "  ALTER TABLE recordings "
+                    "  ADD COLUMN initial_trigger_type triggertypes; "
+                    "END IF; "
+                    "IF NOT EXISTS ("
+                    "  SELECT 1 FROM information_schema.columns "
+                    "  WHERE table_name = 'recordings' "
+                    "  AND column_name = 'trigger_direction'"
+                    ") THEN "
+                    "  ALTER TABLE recordings "
+                    "  ADD COLUMN trigger_direction VARCHAR(8); "
+                    "END IF; "
+                    "END $$;"
+                )
+            )
+            session.execute(
+                text(
+                    "CREATE TABLE IF NOT EXISTS tripwire_events ("
+                    "  id SERIAL PRIMARY KEY, "
+                    "  camera_identifier VARCHAR NOT NULL, "
+                    "  recording_id INTEGER REFERENCES recordings(id) "
+                    "    ON DELETE SET NULL, "
+                    "  direction VARCHAR(8) NOT NULL, "
+                    "  label VARCHAR(64) NOT NULL DEFAULT 'person', "
+                    "  crossed_at TIMESTAMP NOT NULL"
+                    ");"
+                )
+            )
+            session.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS idx_tripwire_events_camera_time_dir "
+                    "ON tripwire_events (camera_identifier, crossed_at, direction);"
+                )
+            )
+            session.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS idx_tripwire_events_recording_id "
+                    "ON tripwire_events (recording_id);"
+                )
+            )
+            session.commit()
     # Set Recordings.end_time and Motion.end_time on startup in case of crashes
     with get_session() as session:
         stmt = (
@@ -261,6 +342,24 @@ def startup_chores(get_session: Callable[[], Session]) -> None:
         )
         session.execute(stmt)
         session.commit()
+    with get_session() as session:
+        bind = session.get_bind()
+        dialect_name = getattr(getattr(bind, "dialect", None), "name", "")
+        if dialect_name == "postgresql":
+            session.execute(
+                text(
+                    "DO $$ BEGIN "
+                    "IF EXISTS ("
+                    "  SELECT 1 FROM information_schema.columns "
+                    "  WHERE table_name = 'files' AND column_name = 'size' "
+                    "  AND data_type = 'integer'"
+                    ") THEN "
+                    "  ALTER TABLE files ALTER COLUMN size TYPE BIGINT; "
+                    "END IF; "
+                    "END $$;"
+                )
+            )
+            session.commit()
 
 
 class Storage:
@@ -300,15 +399,22 @@ class Storage:
         self.camera_requested_files_count: dict[str, RequestedFilesCount] = {}
 
         self.ignored_files: list[str] = []
-        self.engine = ENGINE
+        self.engine = get_engine()
         self._get_session: Callable[[], Session] | None = None
 
         self.temporary_files_meta: dict[str, FilesMeta] = {}
         # Keyed by the source path
         self.pending_moves: dict[str, PendingMove] = {}
+        self.observer_manager = TierObserverManager()
 
         self.cleanup_manager = CleanupManager(vis, self)
         self.cleanup_manager.start()
+
+        self._hourly_compaction_lock = threading.Lock()
+        self._hourly_compaction_job_id = "storage_hourly_segment_compactor"
+        self._hourly_compaction_startup_job_id = (
+            "storage_hourly_segment_compactor_startup"
+        )
 
         self.tier_check_worker = TierCheckWorker(
             vis, config.tier_check_cpu_limit, config.tier_check_workers
@@ -352,7 +458,86 @@ class Storage:
             EVENT_DOMAIN_REGISTERED.format(domain=CAMERA_DOMAIN),
             self._camera_registered,
         )
+        self._vis.register_signal_handler(
+            TNS_SIGNAL_LAST_WRITE, self._stop_timelapse
+        )
         self._vis.register_signal_handler(TNS_SIGNAL_STOPPING, self._shutdown)
+        self._schedule_hourly_compaction()
+
+    def _schedule_hourly_compaction(self) -> None:
+        """Schedule periodic and startup hourly segment compaction jobs."""
+        scheduler = getattr(self._vis, "background_scheduler", None)
+        if scheduler is None or not hasattr(scheduler, "add_job"):
+            return
+        try:
+            scheduler.add_job(
+                self.compact_all_cameras,
+                "interval",
+                minutes=5,
+                id=self._hourly_compaction_job_id,
+                name=self._hourly_compaction_job_id,
+                max_instances=1,
+                coalesce=True,
+                replace_existing=True,
+            )
+            startup_run_date = utcnow() + datetime.timedelta(seconds=20)
+            scheduler.add_job(
+                self.compact_all_cameras,
+                "date",
+                run_date=startup_run_date,
+                id=self._hourly_compaction_startup_job_id,
+                name=self._hourly_compaction_startup_job_id,
+                max_instances=1,
+                coalesce=True,
+                replace_existing=True,
+            )
+        except Exception:  # pylint: disable=broad-except
+            LOGGER.debug(
+                "Skipping hourly segment compaction scheduling", exc_info=True
+            )
+
+    def compact_all_cameras(self) -> dict[str, dict[str, int]]:
+        """Compact completed hourly segment buckets for all registered cameras."""
+        if self._get_session is None or self._vis.shutdown_event.is_set():
+            return {}
+        if not self._hourly_compaction_lock.acquire(blocking=False):
+            return {}
+
+        results: dict[str, dict[str, int]] = {}
+        try:
+            try:
+                cameras = self._vis.get_registered_identifiers(CAMERA_DOMAIN) or {}
+            except DomainNotRegisteredError:
+                cameras = {}
+
+            for camera_id, camera in cameras.items():
+                if self._vis.shutdown_event.is_set():
+                    break
+                segments_folder = getattr(camera, "segments_folder", None)
+                if not segments_folder:
+                    try:
+                        segments_folder = self.get_segments_path(camera)
+                    except Exception:  # pylint: disable=broad-except
+                        LOGGER.debug(
+                            "Could not resolve segments_folder for camera %s",
+                            camera_id,
+                            exc_info=True,
+                        )
+                        continue
+                try:
+                    results[camera_id] = compact_completed_hours(
+                        self.get_session,
+                        camera_id,
+                        segments_folder,
+                        temporary_files_meta=self.temporary_files_meta,
+                    )
+                except Exception:  # pylint: disable=broad-except
+                    LOGGER.exception(
+                        "Hourly segment compaction failed for camera %s", camera_id
+                    )
+        finally:
+            self._hourly_compaction_lock.release()
+        return results
 
     def _get_alembic_config(self) -> Config:
         base_path = pathlib.Path(__file__).parent.resolve()
@@ -481,6 +666,19 @@ class Storage:
                 TIER_CATEGORY_RECORDER
             ]
         ]
+
+    def get_analytics_event_clips_path(
+        self, camera: AbstractCamera, kind: str
+    ) -> str:
+        """Get analytics event-clip folder for a camera and kind."""
+        self.create_tier_handlers(camera)
+        return get_analytics_event_clips_path(
+            self._camera_tier_handlers[camera.identifier][TIER_CATEGORY_RECORDER][0][
+                TIER_SUBCATEGORY_EVENT_CLIPS
+            ].tier,
+            camera,
+            kind,
+        )
 
     @overload
     def get_segments_path(self, camera: AbstractCamera) -> str: ...
@@ -635,11 +833,14 @@ class Storage:
             )
             candidates = session.execute(stmt).all()
 
+        # The handler joins a URL path onto its root, so on Windows the path mixes
+        # separators while relpath() below always returns native ones.
+        norm_path = os.path.normpath(path)
         for candidate, tier_path in candidates:
             # Filenames are only unique per folder, event clips are split by date
             if (
-                candidate != path
-                and path.endswith(os.sep + os.path.relpath(candidate, tier_path))
+                os.path.normpath(candidate) != norm_path
+                and norm_path.endswith(os.sep + os.path.relpath(candidate, tier_path))
                 and os.path.exists(candidate)
             ):
                 LOGGER.debug(f"Found file in database: {candidate}")
@@ -735,9 +936,21 @@ class Storage:
                             next_tier,
                         )
         except Exception:
-            self._camera_tier_handlers.pop(camera.identifier, None)
+            self.stop_tier_handlers(camera.identifier)
             self.camera_requested_files_count.pop(camera.identifier, None)
             raise
+
+    def stop_tier_handlers(self, camera_identifier: str) -> None:
+        """Stop and remove all tier handlers registered for camera_identifier."""
+        categories = self._camera_tier_handlers.pop(camera_identifier, None)
+        if not categories:
+            return
+        for tier_list in categories.values():
+            for subcategory_map in tier_list:
+                for handler in subcategory_map.values():
+                    stop_fn = getattr(handler, "_stop_observer", None)
+                    if callable(stop_fn):
+                        stop_fn()
 
     @overload
     def tier_check_worker_send_command(
@@ -768,12 +981,37 @@ class Storage:
         """Send command to tier check worker."""
         self.tier_check_worker.send_command(item, callback)
 
-    def _shutdown(self) -> None:
-        """Shutdown."""
+    def _stop_timelapse(self) -> None:
+        """Stop timelapse executors before final database shutdown."""
         self._timelapse_render_manager.stop()
         self._timelapse_segment_encoder.stop()
+
+    def _shutdown(self) -> None:
+        """Shutdown."""
+        scheduler = getattr(self._vis, "background_scheduler", None)
+        if scheduler is not None and hasattr(scheduler, "remove_job"):
+            for job_id in (
+                self._hourly_compaction_job_id,
+                self._hourly_compaction_startup_job_id,
+            ):
+                try:
+                    scheduler.remove_job(job_id)
+                except JobLookupError:
+                    pass
+                except Exception:  # pylint: disable=broad-except
+                    LOGGER.debug("Failed removing compaction job %s", job_id)
+        self._timelapse_render_manager.stop()
+        self._timelapse_segment_encoder.stop()
+        self.observer_manager.stop_all()
+        if self._get_session is not None and hasattr(self._get_session, "remove"):
+            self._get_session.remove()
+        if getattr(self, "_get_session_expire", None) is not None and hasattr(
+            self._get_session_expire, "remove"
+        ):
+            self._get_session_expire.remove()
         if self.engine:
             self.engine.dispose()
+        dispose_engines()
         if self._postgres_manager:
             self._postgres_manager.stop()
 

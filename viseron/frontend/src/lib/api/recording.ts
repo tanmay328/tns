@@ -23,6 +23,40 @@ export interface RecordingModeOption {
   yolo_enabled: boolean;
 }
 
+export type RecordingFormat = "copy" | "mp4" | "h265" | "h265_plus";
+
+export interface RecordingFormatOption {
+  id: RecordingFormat;
+  label: string;
+  description: string;
+  codec: string | null;
+}
+
+export interface BrowseNativeDirectoryPayload {
+  initial_dir?: string;
+}
+
+export interface BrowseNativeDirectoryResponse {
+  supported: boolean;
+  cancelled: boolean;
+  path: string | null;
+  writable?: boolean;
+  disk?: DiskMetrics | null;
+  error?: string;
+}
+
+export interface OpenNativeDirectoryPayload {
+  camera_identifier?: string;
+  path?: string;
+}
+
+export interface OpenNativeDirectoryResponse {
+  supported: boolean;
+  opened: boolean;
+  path: string;
+  error?: string;
+}
+
 export interface DiskMetrics {
   total_gb: number;
   used_gb: number;
@@ -96,6 +130,7 @@ export interface StorageRetentionConfig {
   recorder_path: string;
   snapshots_path: string;
   sync_snapshots_path: boolean;
+  snapshots_same_as_recorder?: boolean;
   continuous: StorageContinuousRetentionConfig;
   events: StorageEventsRetentionConfig;
   snapshots: StorageSnapshotsRetentionConfig;
@@ -105,7 +140,8 @@ export interface StorageRetentionConfig {
   disk: DiskMetrics;
 }
 
-export type MotionDetectorEngine = "background_subtractor" | "mog2" | "none";
+export type MotionDetectorEngine =
+  "onvif" | "mog2" | "background_subtractor" | "none";
 
 export interface MotionDetectorConfig {
   engine: MotionDetectorEngine;
@@ -114,6 +150,39 @@ export interface MotionDetectorConfig {
   trigger_event_recording: boolean;
   recorder_keepalive: boolean;
   max_recorder_keepalive: number;
+  fallback_to_mog2?: boolean;
+}
+
+export type DetectionSource = "camera_first" | "camera_only" | "tns";
+
+const TNS_MOTION_ENGINES: MotionDetectorEngine[] = [
+  "mog2",
+  "background_subtractor",
+];
+
+export function deriveDetectionSource(
+  motion: Pick<MotionDetectorConfig, "engine" | "fallback_to_mog2">,
+): DetectionSource | null {
+  if (motion.engine === "onvif") {
+    return motion.fallback_to_mog2 === false ? "camera_only" : "camera_first";
+  }
+  return TNS_MOTION_ENGINES.includes(motion.engine) ? "tns" : null;
+}
+
+export function applyDetectionSource(
+  motion: MotionDetectorConfig,
+  source: DetectionSource,
+): MotionDetectorConfig {
+  if (source === "tns") {
+    return TNS_MOTION_ENGINES.includes(motion.engine)
+      ? motion
+      : { ...motion, engine: "mog2" };
+  }
+  return {
+    ...motion,
+    engine: "onvif",
+    fallback_to_mog2: source === "camera_first",
+  };
 }
 
 export interface YoloLabelConfig {
@@ -130,10 +199,104 @@ export interface YoloConfig {
   min_confidence: number;
   iou: number;
   device: string | null;
+  inference_concurrency?: number;
+  cpu_threads?: number | "auto";
   fps: number;
   scan_on_motion_only: boolean;
   labels: YoloLabelConfig[];
 }
+
+export type YoloWarmupState = "idle" | "warming_up" | "ready" | "failed";
+
+export interface YoloActiveModelStatus {
+  model_path: string;
+  accelerator_tier: string;
+  device: string;
+  half_precision: boolean;
+  status: YoloWarmupState;
+  error?: string | null;
+  holders: number;
+  concurrency: number;
+  ready_at?: number | null;
+}
+
+export interface YoloWarmupStatus {
+  status: YoloWarmupState;
+  model_path: string | null;
+  device: string | null;
+  accelerator_tier?: string | null;
+  half_precision?: boolean;
+  error?: string | null;
+  started_at?: number | null;
+  ready_at?: number | null;
+  active_models?: YoloActiveModelStatus[];
+}
+
+export interface TriggerYoloWarmupPayload {
+  model_path?: string | null;
+  device?: string | null;
+}
+
+export interface TripwirePoint {
+  x: number;
+  y: number;
+}
+
+export type TripwireDirection = "both" | "in" | "out";
+
+/** "segment" = only the drawn line counts; "extended" = carried to frame edges. */
+export type TripwireLineMode = "segment" | "extended";
+
+export const TRIPWIRE_JITTER_MIN = 1;
+export const TRIPWIRE_JITTER_MAX = 100;
+export const TRIPWIRE_JITTER_DEFAULT = 50;
+
+export interface TrespassAnalyticsConfig {
+  enabled: boolean;
+  line: TripwirePoint[];
+  label: string;
+  direction: TripwireDirection;
+  trigger_event_recording: boolean;
+  line_mode?: TripwireLineMode;
+  /** 1 (ignore hovering on the line) … 100 (catch brief/fast crossings). */
+  jitter_sensitivity?: number;
+}
+
+export interface PeopleCounterAnalyticsConfig {
+  enabled: boolean;
+  trigger_event_recording: boolean;
+}
+
+export interface LprAnalyticsConfig {
+  enabled: boolean;
+  trigger_event_recording: boolean;
+}
+
+export interface AnalyticsConfig {
+  trespass: TrespassAnalyticsConfig;
+  people_counter: PeopleCounterAnalyticsConfig;
+  lpr: LprAnalyticsConfig;
+}
+
+export const DEFAULT_ANALYTICS_CONFIG: AnalyticsConfig = {
+  trespass: {
+    enabled: false,
+    line: [],
+    label: "person",
+    direction: "both",
+    trigger_event_recording: true,
+    line_mode: "segment",
+    jitter_sensitivity: TRIPWIRE_JITTER_DEFAULT,
+  },
+  people_counter: {
+    enabled: false,
+    trigger_event_recording: true,
+  },
+  lpr: {
+    enabled: false,
+    trigger_event_recording: true,
+  },
+};
 
 export interface ScheduleEntry {
   start: string;
@@ -148,6 +311,7 @@ export interface RecordingScheduleConfig {
 }
 
 export interface RecorderSettingsConfig {
+  recording_format?: RecordingFormat;
   continuous_recording: boolean;
   lookback: number;
   idle_timeout: number;
@@ -161,6 +325,7 @@ export interface CameraRecordingConfig {
   name: string;
   mode: RecordingModeId;
   mode_label: string;
+  recording_format?: RecordingFormat;
   continuous_recording: boolean;
   effective_continuous_recording: boolean;
   lookback: number;
@@ -169,8 +334,12 @@ export interface CameraRecordingConfig {
   create_event_clip: boolean;
   save_thumbnail: boolean;
   nvr_enabled: boolean;
+  detection_source?: DetectionSource | null;
+  detection_source_available?: boolean;
+  effective_detection_source?: DetectionSource | null;
   motion_detector: MotionDetectorConfig;
   yolo: YoloConfig;
+  analytics?: AnalyticsConfig;
   schedule: RecordingScheduleConfig;
 }
 
@@ -183,6 +352,7 @@ export interface PlaybackSettings {
   lookback_adjust: boolean;
   group_cameras: boolean;
   show_mode_banner: boolean;
+  max_analytics_snapshots?: number;
 }
 
 export interface PlaybackCameraModeSummary {
@@ -215,23 +385,112 @@ export interface UpdatePlaybackSettingsResponse extends RecordingPlaybackRespons
   restart_required: boolean;
 }
 
+export type ComputeBadge =
+  "on" | "starting" | "failed" | "missing_deps" | "off_needs_config" | "remote";
+
+export interface ComputeDeviceOption {
+  value: string;
+  label: string;
+}
+
+export interface ComputeComponentPrefs {
+  device?: string;
+  model?: string;
+  hwaccel?: string;
+  dnn_backend?: string;
+  dnn_target?: string;
+  [key: string]: string | undefined;
+}
+
+export interface ComputePrefs {
+  global_ai_device: string;
+  ffmpeg_hwaccel: string;
+  components: Record<string, ComputeComponentPrefs>;
+}
+
+export interface ComputeInventoryRow {
+  name: string;
+  title: string;
+  remote: boolean;
+  badge: ComputeBadge;
+  features: string[];
+  domains: string[];
+  runtime: string | null;
+  warning: string | null;
+  configured: boolean;
+  state?: string | null;
+  raw_state?: string | null;
+  device_key: string | null;
+  extra_keys: string[];
+  current_device: string | null;
+  prefs: ComputeComponentPrefs;
+  options: ComputeDeviceOption[];
+  configure_path: string;
+}
+
+export interface ComputeSummary {
+  on: number;
+  starting: number;
+  failed: number;
+  missing_deps: number;
+  off_needs_config: number;
+  remote: number;
+  needs_attention: number;
+}
+
+export interface ComputeHardwareInfo {
+  cuda_available: boolean;
+  openvino_available?: boolean;
+  ai_accelerator?: string;
+  hwaccel_backend?: string;
+  ffmpeg_hwaccel_candidates?: string[];
+  cuda_device_name?: string | null;
+  cuda_device_count?: number | null;
+}
+
+export interface ComputeInventory {
+  prefs: ComputePrefs;
+  rows: ComputeInventoryRow[];
+  summary: ComputeSummary;
+  recommended?: ComputePrefs;
+  hardware?: ComputeHardwareInfo;
+  catalog?: Array<{
+    name: string;
+    title: string;
+    remote: boolean;
+    domains: string[];
+    device_key: string | null;
+    extra_keys: string[];
+  }>;
+}
+
 export interface RecordingSettingsResponse {
   modes: RecordingModeOption[];
   mode: RecordingModeId;
   mode_label: string;
+  recording_format?: RecordingFormat;
+  recording_formats?: RecordingFormatOption[];
   storage: StorageRetentionConfig;
   recorder: RecorderSettingsConfig;
   motion_detector: MotionDetectorConfig;
+  detection_source?: DetectionSource | null;
+  detection_sources?: DetectionSource[];
+  default_detection_source?: DetectionSource;
+  detection_source_available?: boolean;
   yolo: YoloConfig;
+  analytics?: AnalyticsConfig;
   schedule: RecordingScheduleConfig;
   playback: PlaybackSettings;
   cameras: Record<string, CameraRecordingConfig>;
+  compute?: ComputeInventory;
+  yolo_status?: YoloWarmupStatus;
 }
 
 export interface UpdateStoragePayload {
   recorder_path?: string;
   snapshots_path?: string;
   sync_snapshots_path?: boolean;
+  snapshots_same_as_recorder?: boolean;
   continuous?: Partial<StorageContinuousRetentionConfig>;
   events?: Partial<StorageEventsRetentionConfig>;
   snapshots?: Partial<StorageSnapshotsRetentionConfig>;
@@ -240,6 +499,7 @@ export interface UpdateStoragePayload {
 export interface CommonRecordingProfilePayload {
   mode?: RecordingModeId | null;
   mode_label?: string | null;
+  recording_format?: RecordingFormat | null;
   recorder?: Partial<RecorderSettingsConfig>;
   continuous_recording?: boolean | null;
   lookback?: number | null;
@@ -249,7 +509,16 @@ export interface CommonRecordingProfilePayload {
   save_thumbnail?: boolean | null;
   motion_detector?: Partial<MotionDetectorConfig>;
   yolo?: Partial<YoloConfig>;
+  analytics?: Partial<AnalyticsConfig>;
   schedule?: Partial<RecordingScheduleConfig>;
+}
+
+export interface UpdateComputePayload {
+  apply_recommended?: boolean;
+  prefs?: Partial<ComputePrefs>;
+  global_ai_device?: string;
+  ffmpeg_hwaccel?: string;
+  components?: Record<string, ComputeComponentPrefs>;
 }
 
 export interface UpdateRecordingSettingsPayload extends CommonRecordingProfilePayload {
@@ -258,7 +527,9 @@ export interface UpdateRecordingSettingsPayload extends CommonRecordingProfilePa
   recorder_path?: string;
   snapshots_path?: string;
   sync_snapshots_path?: boolean;
+  snapshots_same_as_recorder?: boolean;
   playback?: Partial<PlaybackSettings>;
+  compute?: UpdateComputePayload;
 }
 
 export interface UpdateRecordingSettingsResponse {
@@ -319,6 +590,38 @@ export const useRecordingPlayback = (enabled = true) =>
     enabled,
   });
 
+export const useYoloWarmupStatus = (enabled = true) =>
+  useQuery<YoloWarmupStatus, types.APIErrorResponse>({
+    queryKey: ["recording", "yolo", "status"],
+    queryFn: async () => {
+      const response = await viseronAPI.get<YoloWarmupStatus>(
+        "/recording/yolo/status",
+      );
+      return response.data;
+    },
+    enabled,
+    refetchInterval: (query) =>
+      query.state.data?.status === "warming_up" ? 1000 : false,
+  });
+
+export const useTriggerYoloWarmup = () =>
+  useMutation<
+    YoloWarmupStatus,
+    types.APIErrorResponse,
+    TriggerYoloWarmupPayload | undefined
+  >({
+    mutationFn: async (body) => {
+      const response = await viseronAPI.post<YoloWarmupStatus>(
+        "/recording/yolo/warmup",
+        body ?? {},
+      );
+      return response.data;
+    },
+    onSuccess: (data) => {
+      queryClient.setQueryData(["recording", "yolo", "status"], data);
+    },
+  });
+
 export const useBrowseDirectories = (path: string, enabled = true) =>
   useQuery<BrowseDirectoriesResponse, types.APIErrorResponse>({
     queryKey: ["recording", "directories", path],
@@ -333,6 +636,61 @@ export const useBrowseDirectories = (path: string, enabled = true) =>
     },
     enabled,
   });
+
+export const useBrowseNativeDirectory = () => {
+  const toast = useToast();
+  return useMutation<
+    BrowseNativeDirectoryResponse,
+    types.APIErrorResponse,
+    BrowseNativeDirectoryPayload | undefined
+  >({
+    mutationFn: async (body) => {
+      const response = await viseronAPI.post<BrowseNativeDirectoryResponse>(
+        "/recording/directories/browse-native",
+        body ?? {},
+      );
+      return response.data;
+    },
+    onError: (error) => {
+      toast.error(
+        getApiErrorMessage(error, "Failed to open native folder browser"),
+      );
+    },
+  });
+};
+
+export const useOpenNativeDirectory = () => {
+  const toast = useToast();
+  return useMutation<
+    OpenNativeDirectoryResponse,
+    types.APIErrorResponse,
+    OpenNativeDirectoryPayload | undefined
+  >({
+    mutationFn: async (body) => {
+      const response = await viseronAPI.post<OpenNativeDirectoryResponse>(
+        "/recording/directories/open-native",
+        body ?? {},
+      );
+      return response.data;
+    },
+    onSuccess: (data) => {
+      if (!data.opened) {
+        toast.warning(
+          data.error ||
+            `Could not open File Explorer for ${data.path || "recordings folder"}`,
+        );
+      }
+    },
+    onError: (error) => {
+      toast.error(
+        getApiErrorMessage(
+          error,
+          "Failed to open recordings folder in File Explorer",
+        ),
+      );
+    },
+  });
+};
 
 export const useCreateDirectory = () => {
   const toast = useToast();
@@ -383,6 +741,9 @@ export const useUpdateRecordingSettings = () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["recording", "settings"] }),
         queryClient.invalidateQueries({ queryKey: ["recording", "playback"] }),
+        queryClient.invalidateQueries({
+          queryKey: ["recording", "yolo", "status"],
+        }),
         queryClient.invalidateQueries({ queryKey: ["cameras"] }),
         queryClient.invalidateQueries({ queryKey: ["config"] }),
       ]);
@@ -418,6 +779,9 @@ export const useUpdateCameraRecording = (cameraIdentifier: string) => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["recording", "settings"] }),
         queryClient.invalidateQueries({ queryKey: ["recording", "playback"] }),
+        queryClient.invalidateQueries({
+          queryKey: ["recording", "yolo", "status"],
+        }),
         queryClient.invalidateQueries({ queryKey: ["cameras"] }),
       ]);
     },

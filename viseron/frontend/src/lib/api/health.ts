@@ -60,9 +60,12 @@ export interface CameraHealth {
   component?: string | null;
   connected?: boolean;
   reconnecting?: boolean;
+  view_first_idle?: boolean;
   is_on?: boolean;
   is_recording?: boolean;
   live_stream_available?: boolean;
+  decode_mode?: string;
+  motion_backend?: string;
   codec?: string | null;
   codecs?: string[];
   width?: number | null;
@@ -82,11 +85,26 @@ export interface CameraSummary {
   go2rtc_error?: string | null;
 }
 
+export interface HardwareTelemetry {
+  hwaccel_backend: string;
+  global_hwaccel_fallback: boolean;
+  global_hwaccel_fallback_reason?: string | null;
+  ai_accelerator: "cuda" | "openvino" | "cpu" | string;
+  cuda_available: boolean;
+  openvino_available?: boolean;
+  cuda_device_count?: number | null;
+  cuda_device_name?: string | null;
+  recommended_ai_device?: string | null;
+  ai_device_name?: string | null;
+  active_frame_readers: number;
+}
+
 export interface SystemHealthResponse {
   status: "healthy" | "degraded" | "critical" | "unknown";
   host: HostMetrics;
   storage: StorageMetrics;
   services: ServicesMap;
+  hardware?: HardwareTelemetry;
   cameras: CameraHealth[];
   camera_summary: CameraSummary;
   timestamp: number;
@@ -97,10 +115,7 @@ export async function getSystemHealth(): Promise<SystemHealthResponse> {
   return response.data;
 }
 
-export const useSystemHealth = (
-  liveRefresh = true,
-  refetchIntervalMs = 2000,
-) =>
+export const useSystemHealth = (liveRefresh = true, refetchIntervalMs = 2000) =>
   useQuery({
     queryKey: ["system", "health"],
     queryFn: getSystemHealth,

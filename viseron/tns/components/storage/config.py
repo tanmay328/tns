@@ -135,6 +135,9 @@ from tns.components.storage.const import (
     TIER_SUBCATEGORY_MOTION_DETECTOR,
     TIER_SUBCATEGORY_OBJECT_DETECTOR,
     TIER_SUBCATEGORY_SEGMENTS,
+    TIER_SUBCATEGORY_SNAPSHOT_LICENSE_PLATE,
+    TIER_SUBCATEGORY_SNAPSHOT_PEOPLE_COUNTER,
+    TIER_SUBCATEGORY_SNAPSHOT_TRESPASS,
     TIER_SUBCATEGORY_THUMBNAILS,
 )
 from tns.config import UNSUPPORTED
@@ -403,7 +406,8 @@ def _check_path_exists(path: str, category: str) -> None:
         if not os.path.exists(folder):
             raise _tier_error(
                 folder,
-                "The {path} folder does not exist. Please mount it to the container.",
+                "The {path} folder does not exist. Create it or choose an existing "
+                "storage path in Settings → Recording & Storage.",
             )
 
 
@@ -488,6 +492,9 @@ SNAPSHOT_DOMAINS: Final = (
     TIER_SUBCATEGORY_OBJECT_DETECTOR,
     TIER_SUBCATEGORY_LICENSE_PLATE_RECOGNITION,
     TIER_SUBCATEGORY_MOTION_DETECTOR,
+    TIER_SUBCATEGORY_SNAPSHOT_TRESPASS,
+    TIER_SUBCATEGORY_SNAPSHOT_PEOPLE_COUNTER,
+    TIER_SUBCATEGORY_SNAPSHOT_LICENSE_PLATE,
 )
 
 
@@ -521,10 +528,21 @@ class SnapshotsConfig(ConfigModel):
     motion_detector: DomainTiers | None = Field(
         default=DEFAULT_MOTION_DETECTOR, description=DESC_MOTION_DETECTOR
     )
+    trespass: DomainTiers | None = Field(
+        default=None, description="Optional tiers for trespass analytics snapshots."
+    )
+    people_counter: DomainTiers | None = Field(
+        default=None,
+        description="Optional tiers for people-counter analytics snapshots.",
+    )
+    license_plate: DomainTiers | None = Field(
+        default=None,
+        description="Optional tiers for license-plate analytics snapshots.",
+    )
 
     def domain_tiers(self, domain: str) -> list[SnapshotsTier]:
         """Return the tiers of a domain, which are the common tiers if not set."""
-        domain_config: DomainTiers | None = getattr(self, domain)
+        domain_config: DomainTiers | None = getattr(self, domain, None)
         return domain_config.tiers if domain_config else self.tiers
 
     def tier_lists(self) -> list[list[SnapshotsTier]]:

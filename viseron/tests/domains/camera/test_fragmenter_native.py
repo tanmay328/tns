@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import datetime
-import ntpath
 import os
 import shutil
 import sys
+import time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Literal
 from unittest.mock import MagicMock, patch
@@ -24,12 +24,14 @@ from tns.domains.camera.const import (
     CONFIG_STORAGE,
     CONFIG_URL,
 )
+from tns.domains.camera import fragmenter_process
 from tns.domains.camera.fragmenter import Fragment, Fragmenter
 from tns.domains.camera.fragmenter_process import (
     FragmenterWork,
     _extract_program_date_time,
+    SEGMENT_QUIET_SECONDS,
+    _finished_by_quiet_period,
     _get_mp4_files_to_fragment,
-    _get_open_files,
     _get_orig_ctime,
     _read_segment_payload,
 )
@@ -42,7 +44,6 @@ from tns.helpers.platform import (
     find_mp4box_binary,
     get_default_data_dir,
     get_default_tier_path,
-    is_windows,
     sanitize_filename,
 )
 
@@ -145,12 +146,13 @@ def test_get_default_data_dir_windows_and_posix(
 
 
 def test_get_default_tier_path(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Tier path defaults to '/' in containers/mount setups and data dir natively."""
+    """Tier path defaults to '/' in containers and data dir on bare metal."""
     monkeypatch.setenv("TNS_DATA_DIR", "/native/tns/data")
 
     monkeypatch.setattr(platform_helpers, "is_container", lambda: True)
     assert get_default_tier_path() == "/"
 
+    # Host folders like /segments must NOT force container layout on bare metal.
     monkeypatch.setattr(platform_helpers, "is_container", lambda: False)
     monkeypatch.setattr(platform_helpers, "is_windows", lambda: False)
     real_isdir = os.path.isdir
@@ -158,13 +160,6 @@ def test_get_default_tier_path(monkeypatch: pytest.MonkeyPatch) -> None:
         os.path,
         "isdir",
         lambda path: True if path == "/segments" else real_isdir(path),
-    )
-    assert get_default_tier_path() == "/"
-
-    monkeypatch.setattr(
-        os.path,
-        "isdir",
-        lambda path: False if path == "/segments" else real_isdir(path),
     )
     assert get_default_tier_path() == "/native/tns/data"
 
@@ -336,50 +331,38 @@ def test_camera_temp_folders_use_os_path_join(vis: TNS, tmp_path) -> None:
     assert ":" not in cam.temp_timelapse_folder[2:]
 
 
-def test_get_open_files_windows_case_insensitive_paths(
-    monkeypatch: pytest.MonkeyPatch,
+def test_finished_by_quiet_period_keeps_newest_until_quiet(tmp_path) -> None:
+    """Every file but the newest is finished; the newest once it goes quiet."""
+    now = 10_000.0
+    for name, mtime in (("1.mp4", now - 20), ("2.mp4", now - 10), ("3.mp4", now - 1)):
+        path = tmp_path / name
+        path.write_bytes(b"data")
+        os.utime(path, (mtime, mtime))
+    assert sorted(
+        _finished_by_quiet_period(str(tmp_path), ["1.mp4", "2.mp4", "3.mp4"], now)
+    ) == ["1.mp4", "2.mp4"]
+    later = now - 1 + SEGMENT_QUIET_SECONDS
+    assert sorted(
+        _finished_by_quiet_period(str(tmp_path), ["1.mp4", "2.mp4", "3.mp4"], later)
+    ) == ["1.mp4", "2.mp4", "3.mp4"]
+    assert _finished_by_quiet_period(str(tmp_path), ["missing.mp4"], now) == []
+
+
+def test_get_mp4_files_to_fragment_without_playlist_never_queries_open_files(
+    tmp_path,
 ) -> None:
-    """_get_open_files matches Windows backslash paths case-insensitively."""
-    monkeypatch.setattr("tns.domains.camera.fragmenter_process.os.path", ntpath)
-    monkeypatch.setattr("tns.domains.camera.fragmenter_process.os.sep", "\\")
-
-    proc = MagicMock()
-    proc.open_files.return_value = [
-        SimpleNamespace(path=r"C:\Temp\seg\1.m4s"),
-        SimpleNamespace(path=r"C:\Temp\seg_other\2.m4s"),
-        SimpleNamespace(path=r"D:\Other\3.m4s"),
-    ]
-    assert _get_open_files(r"c:\temp\seg", proc) == ["1.m4s"]
+    """No index.m3u8 (e.g. just after a purge): decide from mtimes, never psutil."""
+    assert not hasattr(fragmenter_process, "psutil")
+    now = time.time()
+    for name, age in (("init.mp4", 100), ("1.m4s", 40), ("2.m4s", 1)):
+        path = tmp_path / name
+        path.write_bytes(b"data")
+        os.utime(path, (now - age, now - age))
+    assert _get_mp4_files_to_fragment(str(tmp_path)) == ["1.m4s"]
 
 
-def test_get_mp4_files_to_fragment_detects_ffmpeg_exe(
-    monkeypatch: pytest.MonkeyPatch, tmp_path
-) -> None:
-    """_get_mp4_files_to_fragment recognizes ffmpeg.exe and skips open files."""
-    for name in ("init.mp4", "1.m4s", "2.m4s"):
-        (tmp_path / name).write_bytes(b"data")
-
-    open_path = os.path.join(
-        str(tmp_path).upper() if is_windows() else str(tmp_path), "1.m4s"
-    )
-    ffmpeg_proc = MagicMock()
-    ffmpeg_proc.name.return_value = "ffmpeg.exe"
-    ffmpeg_proc.open_files.return_value = [SimpleNamespace(path=open_path)]
-
-    other_proc = MagicMock()
-    other_proc.name.return_value = "python.exe"
-
-    monkeypatch.setattr(
-        "tns.domains.camera.fragmenter_process.psutil.process_iter",
-        lambda: [other_proc, ffmpeg_proc],
-    )
-    assert _get_mp4_files_to_fragment(str(tmp_path)) == ["2.m4s"]
-
-
-def test_get_mp4_files_to_fragment_uses_m3u8_fast_path(
-    monkeypatch: pytest.MonkeyPatch, tmp_path
-) -> None:
-    """When index.m3u8 exists, finished .m4s segments are selected without psutil."""
+def test_get_mp4_files_to_fragment_uses_m3u8_fast_path(tmp_path) -> None:
+    """When index.m3u8 exists, finished .m4s segments come from the playlist."""
     for name in ("init.mp4", "1.m4s", "2.m4s", "in_progress.m4s"):
         (tmp_path / name).write_bytes(b"data")
     (tmp_path / "index.m3u8").write_text(
@@ -387,14 +370,11 @@ def test_get_mp4_files_to_fragment_uses_m3u8_fast_path(
         encoding="utf-8",
     )
 
-    def _fail_process_iter():
-        raise AssertionError("psutil.process_iter should not be called")
-
-    monkeypatch.setattr(
-        "tns.domains.camera.fragmenter_process.psutil.process_iter",
-        _fail_process_iter,
-    )
     assert sorted(_get_mp4_files_to_fragment(str(tmp_path))) == ["1.m4s", "2.m4s"]
+
+    # Empty index.m3u8 during FFmpeg restart: wait for the playlist for .m4s
+    (tmp_path / "index.m3u8").write_text("", encoding="utf-8")
+    assert _get_mp4_files_to_fragment(str(tmp_path)) == []
 
 
 def test_get_orig_ctime_and_program_date_time() -> None:
@@ -545,3 +525,45 @@ def test_fragmenter_concatenate_fragments_uses_find_ffmpeg_binary(
     )
     assert result
     assert called_cmd[0] == "/custom/bin/ffmpeg"
+
+
+def test_read_m3u8_retries_permission_error_and_defer_preserves_m4s(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """Transient PermissionError retries succeed; persistent lock keeps .m4s file."""
+    from unittest.mock import MagicMock  # noqa: PLC0415
+
+    from tns.domains.camera.fragmenter_process import (  # noqa: PLC0415
+        FragmenterWork,
+        _read_text_with_retry,
+    )
+
+    m3u8_path = tmp_path / "index.m3u8"
+    m3u8_path.write_text("#EXTM3U\n#EXTINF:5.0,\n1.m4s\n", encoding="utf-8")
+
+    real_open = open
+    attempts = {"count": 0}
+
+    def _flaky_open(path, *args, **kwargs):
+        if str(path) == str(m3u8_path) and attempts["count"] < 2:
+            attempts["count"] += 1
+            raise PermissionError("locked")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", _flaky_open)
+    monkeypatch.setattr(
+        "tns.domains.camera.fragmenter_process.time.sleep", lambda _: None
+    )
+    assert "1.m4s" in _read_text_with_retry(str(m3u8_path), retries=4, base_delay=0.0)
+    assert attempts["count"] == 2
+
+    temp_dir = tmp_path / "temp"
+    temp_dir.mkdir()
+    seg_path = temp_dir / "20261211164208.m4s"
+    seg_path.write_bytes(b"valid-m4s")
+    work = object.__new__(FragmenterWork)
+    work.temp_segments_folder = str(temp_dir)
+    work._logger = MagicMock()
+    work._read_m3u8 = MagicMock(side_effect=PermissionError("still locked"))
+    work._handle_m4s("20261211164208.m4s")
+    assert seg_path.exists()

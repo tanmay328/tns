@@ -1,6 +1,8 @@
 import {
   Demo,
+  FolderOpen,
   IntrusionPrevention,
+  Renew,
   Roadmap,
   SettingsAdjust,
   VideoChat,
@@ -13,7 +15,6 @@ import Box from "@mui/material/Box";
 import Card from "@mui/material/Card";
 import CardActionArea from "@mui/material/CardActionArea";
 import CardActions from "@mui/material/CardActions";
-import CardContent from "@mui/material/CardContent";
 import CardMedia from "@mui/material/CardMedia";
 import Chip from "@mui/material/Chip";
 import CircularProgress from "@mui/material/CircularProgress";
@@ -30,11 +31,15 @@ import { CameraNameOverlay } from "components/camera/CameraNameOverlay";
 import { CameraUptime } from "components/camera/CameraUptime";
 import { EditCredentialsButton } from "components/camera/EditCredentialsDialog";
 import { FailedCameraCard } from "components/camera/FailedCameraCard";
+import { RemoveCameraButton } from "components/camera/RemoveCameraButton";
 import { useAuthContext } from "context/AuthContext";
+import { usePermissions } from "hooks/usePermissions";
 import { ViseronContext } from "context/ViseronContext";
 import useOnScreen from "hooks/UseOnScreen";
 import { useCamera, useCameraStartStop } from "lib/api/camera";
+import { useRetryCamera } from "lib/api/cameras";
 import { BASE_PATH } from "lib/api/client";
+import { useOpenNativeDirectory } from "lib/api/recording";
 import * as types from "lib/types";
 
 type OnClick = (
@@ -50,34 +55,47 @@ type FailedOnClick = (
 interface SuccessCameraCardProps {
   camera: types.Camera;
   buttons?: boolean;
-  compact?: boolean;
   onClick?: OnClick;
   border?: string;
 }
 
 interface CameraCardProps {
   camera_identifier: string;
+  initialCamera?: types.Camera | types.FailedCamera;
   buttons?: boolean;
-  compact?: boolean;
   onClick?: OnClick | FailedOnClick;
   border?: string;
 }
 
+const CARD_ASPECT_RATIO = 16 / 9;
+
+const compactActionIconStyle = {
+  width: "clamp(15px, 2.2vw, 18px)",
+  height: "clamp(15px, 2.2vw, 18px)",
+};
+
+const compactIconButtonSx = {
+  p: 0.5,
+};
+
 function SuccessCameraCard({
   camera,
   buttons = true,
-  compact = false,
   onClick,
   border,
 }: SuccessCameraCardProps) {
   const { connected } = useContext(ViseronContext);
   const { auth, user } = useAuthContext();
+  const { isAdmin } = usePermissions();
   const theme = useTheme();
   const ref: any = useRef<HTMLDivElement>(undefined);
   const onScreen = useOnScreen<HTMLDivElement>(ref);
   const isVisible = usePageVisibility();
 
   const cameraStartStop = useCameraStartStop();
+  const retryCamera = useRetryCamera();
+  const openNativeDirectory = useOpenNativeDirectory();
+  const canOpenFileExplorer = isAdmin;
 
   const generateSnapshotURL = useCallback(
     (width = null) =>
@@ -88,6 +106,9 @@ function SuccessCameraCard({
         .substring(7)}${width ? `&width=${Math.trunc(width)}` : ""}`,
     [camera.identifier],
   );
+  const isViewFirstIdle = Boolean(camera.view_first_idle);
+  const objectUrlRef = useRef<string | null>(null);
+  const viewFirstAttemptedKeyRef = useRef<string | null>(null);
   const [snapshotURL, setSnapshotURL] = useState<{
     // null until the first snapshot has been requested
     url: string | null;
@@ -116,7 +137,118 @@ function SuccessCameraCard({
     });
   }, [generateSnapshotURL]);
 
+  useEffect(
+    () => () => {
+      if (
+        objectUrlRef.current &&
+        typeof URL !== "undefined" &&
+        typeof URL.revokeObjectURL === "function"
+      ) {
+        URL.revokeObjectURL(objectUrlRef.current);
+        objectUrlRef.current = null;
+      }
+    },
+    [],
+  );
+
   useEffect(() => {
+    if (isViewFirstIdle) {
+      if (updateSnapshot.current) {
+        clearInterval(updateSnapshot.current);
+        updateSnapshot.current = null;
+      }
+
+      if (
+        !onScreen ||
+        !isVisible ||
+        !connected ||
+        !camera.still_image.available
+      ) {
+        return undefined;
+      }
+
+      const attemptKey = `${camera.identifier}:${camera.still_image.available}`;
+      if (viewFirstAttemptedKeyRef.current === attemptKey) {
+        return undefined;
+      }
+      viewFirstAttemptedKeyRef.current = attemptKey;
+
+      const controller = new AbortController();
+      let settled = false;
+
+      const clearSnapshot = () => {
+        setSnapshotURL({
+          url: null,
+          disableSpinner: false,
+          disableTransition: false,
+          loading: false,
+        });
+      };
+
+      const loadSnapshot = async () => {
+        const width = ref.current ? ref.current.offsetWidth : null;
+        const url = generateSnapshotURL(width);
+        try {
+          const response = await fetch(url, {
+            credentials: "include",
+            signal: controller.signal,
+          });
+          if (!response.ok) {
+            if (!controller.signal.aborted) {
+              settled = true;
+              clearSnapshot();
+            }
+            return;
+          }
+          const blob = await response.blob();
+          if (controller.signal.aborted) {
+            return;
+          }
+          settled = true;
+          if (blob.size === 0) {
+            clearSnapshot();
+            return;
+          }
+          const nextUrl =
+            typeof URL !== "undefined" &&
+            typeof URL.createObjectURL === "function"
+              ? URL.createObjectURL(blob)
+              : url;
+          if (
+            objectUrlRef.current &&
+            objectUrlRef.current !== nextUrl &&
+            typeof URL !== "undefined" &&
+            typeof URL.revokeObjectURL === "function"
+          ) {
+            URL.revokeObjectURL(objectUrlRef.current);
+          }
+          objectUrlRef.current = nextUrl.startsWith("blob:") ? nextUrl : null;
+          setSnapshotURL({
+            url: nextUrl,
+            disableSpinner: true,
+            disableTransition: true,
+            loading: false,
+          });
+        } catch {
+          if (!controller.signal.aborted) {
+            settled = true;
+            clearSnapshot();
+          }
+        }
+      };
+
+      loadSnapshot().catch(() => {});
+
+      return () => {
+        controller.abort();
+        if (!settled) {
+          viewFirstAttemptedKeyRef.current = null;
+        }
+      };
+    }
+
+    viewFirstAttemptedKeyRef.current = null;
+
     // If element is on screen and browser is visible, start interval to fetch images
     if (onScreen && isVisible && connected && camera.still_image.available) {
       updateImage();
@@ -139,21 +271,111 @@ function SuccessCameraCard({
       }
     };
   }, [
-    updateImage,
-    isVisible,
-    onScreen,
-    connected,
+    camera.identifier,
     camera.still_image.available,
     camera.still_image.refresh_interval,
+    connected,
+    generateSnapshotURL,
+    isViewFirstIdle,
+    isVisible,
+    onScreen,
+    updateImage,
   ]);
 
   const mediaPlaceholderSx = {
-    aspectRatio: camera.still_image.width / camera.still_image.height,
+    aspectRatio: "16 / 9",
     backgroundColor: theme.palette.background.default,
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
   };
+
+  const cardMediaContent = (
+    <CardMedia>
+      {!camera.connected ? (
+        <Box sx={mediaPlaceholderSx}>
+          <VideoOff
+            size={48}
+            style={{
+              color: theme.palette.text.secondary,
+              opacity: 0.5,
+            }}
+          />
+        </Box>
+      ) : isViewFirstIdle && snapshotURL.url === null ? (
+        <Box
+          sx={{
+            ...mediaPlaceholderSx,
+            flexDirection: "column",
+            gap: 1,
+            px: 2,
+            textAlign: "center",
+            color: theme.palette.text.secondary,
+          }}
+          data-testid="camera-view-first-placeholder"
+        >
+          <VideoChat
+            size={36}
+            style={{
+              color: theme.palette.primary.main,
+              opacity: 0.85,
+            }}
+          />
+          <Typography variant="body2" fontWeight={600} color="text.primary">
+            Live View Ready
+          </Typography>
+        </Box>
+      ) : snapshotURL.url === null ? (
+        // No snapshot requested yet, card is off screen or disconnected
+        <Box sx={mediaPlaceholderSx} data-testid="camera-snapshot-loading">
+          {camera.still_image.available ? (
+            <CircularProgress enableTrackSlot />
+          ) : null}
+        </Box>
+      ) : (
+        <Image
+          src={snapshotURL.url}
+          disableSpinner={snapshotURL.disableSpinner}
+          disableTransition={snapshotURL.disableTransition}
+          animationDuration={1000}
+          aspectRatio={CARD_ASPECT_RATIO}
+          imageStyle={{ objectFit: "fill" }}
+          color={theme.palette.background.default}
+          loading={<CircularProgress enableTrackSlot />}
+          onLoad={() => {
+            setSnapshotURL((prevSnapshotURL) => ({
+              ...prevSnapshotURL,
+              disableSpinner: true,
+              disableTransition: true,
+              loading: false,
+            }));
+          }}
+          errorIcon={
+            !isViewFirstIdle && camera.still_image.available ? (
+              <CircularProgress enableTrackSlot />
+            ) : null
+          }
+          onError={() => {
+            if (isViewFirstIdle) {
+              setSnapshotURL({
+                url: null,
+                disableSpinner: false,
+                disableTransition: false,
+                loading: false,
+              });
+              return;
+            }
+            setSnapshotURL((prevSnapshotURL) => ({
+              ...prevSnapshotURL,
+              disableSpinner: false,
+              disableTransition: false,
+              loading: false,
+            }));
+          }}
+        />
+      )}
+    </CardMedia>
+  );
 
   return (
     <div
@@ -171,94 +393,71 @@ function SuccessCameraCard({
             flexDirection: "column",
             justifyContent: "space-between",
             height: "100%",
+            position: "relative",
           },
-          compact ? { position: "relative" } : null,
           border ? { border } : null,
         ]}
       >
-        {compact ? (
-          <CameraNameOverlay
-            camera_identifier={camera.identifier}
-            notificationsPause={buttons}
+        <CameraNameOverlay
+          camera_identifier={camera.identifier}
+          notificationsPause={buttons}
+        />
+        <Box sx={{ position: "relative" }}>
+          <Chip
+            data-testid="camera-mode-badge"
+            label={isViewFirstIdle ? "Live Only" : "Active"}
+            size="small"
+            variant={isViewFirstIdle ? "outlined" : "filled"}
+            color={isViewFirstIdle ? "default" : "success"}
+            sx={{
+              position: "absolute",
+              top: 8,
+              left: 8,
+              zIndex: 3,
+              pointerEvents: "none",
+              height: 22,
+              fontSize: "0.7rem",
+              fontWeight: 600,
+              ...(isViewFirstIdle
+                ? {
+                    bgcolor: "rgba(18, 22, 30, 0.72)",
+                    color: "text.primary",
+                    borderColor: "rgba(255, 255, 255, 0.28)",
+                  }
+                : {}),
+            }}
           />
-        ) : (
-          <CardContent>
-            <Typography variant="h5" align="center">
-              {camera.name}
-            </Typography>
-          </CardContent>
-        )}
-        <CardActionArea
-          onClick={
-            onClick ? (event) => (onClick as OnClick)(event, camera) : undefined
-          }
-          sx={onClick ? null : { pointerEvents: "none" }}
-        >
-          <CardMedia>
-            {!camera.connected ? (
-              <Box sx={mediaPlaceholderSx}>
-                <VideoOff
-                  size={48}
-                  style={{
-                    color: theme.palette.text.secondary,
-                    opacity: 0.5,
-                  }}
-                />
-              </Box>
-            ) : snapshotURL.url === null ? (
-              // No snapshot requested yet, card is off screen or disconnected
-              <Box
-                sx={mediaPlaceholderSx}
-                data-testid="camera-snapshot-loading"
-              >
-                {camera.still_image.available ? (
-                  <CircularProgress enableTrackSlot />
-                ) : null}
-              </Box>
-            ) : (
-              <Image
-                src={snapshotURL.url}
-                disableSpinner={snapshotURL.disableSpinner}
-                disableTransition={snapshotURL.disableTransition}
-                animationDuration={1000}
-                aspectRatio={
-                  camera.still_image.width / camera.still_image.height
-                }
-                color={theme.palette.background.default}
-                loading={<CircularProgress enableTrackSlot />}
-                onLoad={() => {
-                  setSnapshotURL((prevSnapshotURL) => ({
-                    ...prevSnapshotURL,
-                    disableSpinner: true,
-                    disableTransition: true,
-                    loading: false,
-                  }));
-                }}
-                errorIcon={
-                  camera.still_image.available ? (
-                    <CircularProgress enableTrackSlot />
-                  ) : null
-                }
-                onError={() => {
-                  setSnapshotURL((prevSnapshotURL) => ({
-                    ...prevSnapshotURL,
-                    disableSpinner: false,
-                    disableTransition: false,
-                    loading: false,
-                  }));
-                }}
-              />
-            )}
-          </CardMedia>
-        </CardActionArea>
+          {onClick ? (
+            <CardActionArea
+              onClick={(event) => (onClick as OnClick)(event, camera)}
+            >
+              {cardMediaContent}
+            </CardActionArea>
+          ) : isViewFirstIdle ? (
+            <CardActionArea
+              component={Link}
+              to={`/live?camera=${camera.identifier}`}
+            >
+              {cardMediaContent}
+            </CardActionArea>
+          ) : (
+            <CardActionArea sx={{ pointerEvents: "none" }}>
+              {cardMediaContent}
+            </CardActionArea>
+          )}
+        </Box>
         {buttons && (
-          <CardActions>
+          <CardActions sx={{ px: 1, py: 0.75 }}>
             <Stack
               direction="row"
-              spacing={1}
-              sx={{ width: "100%", alignItems: "center" }}
+              spacing={0.5}
+              sx={{ width: "100%", alignItems: "center", minWidth: 0 }}
             >
-              <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+              <Stack
+                direction="row"
+                spacing={0.5}
+                sx={{ alignItems: "center", flexShrink: 0 }}
+              >
                 {(!auth.enabled || user?.role === "admin") && (
                   <Tooltip
                     title={camera.is_on ? "Stop Camera" : "Start Camera"}
@@ -269,15 +468,15 @@ function SuccessCameraCard({
                         camera.is_on ? (
                           <ViewOffFilled
                             style={{
-                              width: "clamp(16px, 3vw, 18px)",
-                              height: "clamp(16px, 3vw, 18px)",
+                              width: "clamp(15px, 2.2vw, 17px)",
+                              height: "clamp(15px, 2.2vw, 17px)",
                             }}
                           />
                         ) : (
                           <ViewFilled
                             style={{
-                              width: "clamp(16px, 3vw, 18px)",
-                              height: "clamp(16px, 3vw, 18px)",
+                              width: "clamp(15px, 2.2vw, 17px)",
+                              height: "clamp(15px, 2.2vw, 17px)",
                             }}
                           />
                         )
@@ -287,9 +486,9 @@ function SuccessCameraCard({
                       color={camera.is_on ? "error" : "primary"}
                       size="small"
                       sx={{
-                        height: 30,
+                        height: 28,
                         borderRadius: 1.2,
-                        px: 1.5,
+                        px: 1.25,
                         "& .MuiChip-icon": {
                           margin: 0,
                         },
@@ -314,65 +513,91 @@ function SuccessCameraCard({
                     <CameraUptime
                       cameraIdentifier={camera.identifier}
                       isConnected={camera.connected}
-                      compact
+                      connectedSince={camera.connected_since}
                     />
                   </div>
                 </Tooltip>
               </Stack>
-              <Box sx={{ flexGrow: 1 }} />
-              <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+              <Box sx={{ flexGrow: 1, minWidth: 4 }} />
+              <Stack
+                direction="row"
+                spacing={0.25}
+                sx={{ alignItems: "center", flexShrink: 0 }}
+              >
                 <Tooltip title="Events">
                   <IconButton
+                    size="small"
+                    sx={compactIconButtonSx}
                     component={Link}
                     to={`/events?camera=${camera.identifier}&tab=events`}
                   >
-                    <IntrusionPrevention
-                      style={{
-                        width: "clamp(16px, 3vw, 20px)",
-                        height: "clamp(16px, 3vw, 20px)",
-                      }}
-                    />
+                    <IntrusionPrevention style={compactActionIconStyle} />
                   </IconButton>
                 </Tooltip>
                 <Tooltip title="Timeline">
                   <IconButton
+                    size="small"
+                    sx={compactIconButtonSx}
                     component={Link}
                     to={`/events?camera=${camera.identifier}&tab=timeline`}
                   >
-                    <Roadmap
-                      style={{
-                        width: "clamp(16px, 3vw, 20px)",
-                        height: "clamp(16px, 3vw, 20px)",
-                      }}
-                    />
+                    <Roadmap style={compactActionIconStyle} />
                   </IconButton>
                 </Tooltip>
                 <Tooltip title="Recordings">
                   <IconButton
+                    size="small"
+                    sx={compactIconButtonSx}
                     component={Link}
                     to={`/recordings/${camera.identifier}`}
                   >
-                    <Demo
-                      style={{
-                        width: "clamp(16px, 3vw, 20px)",
-                        height: "clamp(16px, 3vw, 20px)",
-                      }}
-                    />
+                    <Demo style={compactActionIconStyle} />
                   </IconButton>
                 </Tooltip>
+                {canOpenFileExplorer && (
+                  <Tooltip title="Open recordings folder in File Explorer">
+                    <span>
+                      <IconButton
+                        size="small"
+                        sx={compactIconButtonSx}
+                        data-testid="open-file-explorer-button"
+                        disabled={openNativeDirectory.isPending}
+                        aria-label={`Open recordings folder for ${camera.name} in File Explorer`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openNativeDirectory.mutate({
+                            camera_identifier: camera.identifier,
+                          });
+                        }}
+                      >
+                        <FolderOpen style={compactActionIconStyle} />
+                      </IconButton>
+                    </span>
+                  </Tooltip>
+                )}
                 <Tooltip title="Live View">
                   <IconButton
+                    size="small"
+                    sx={compactIconButtonSx}
                     component={Link}
                     to={`/live?camera=${camera.identifier}`}
                   >
-                    <VideoChat
-                      style={{
-                        width: "clamp(16px, 3vw, 20px)",
-                        height: "clamp(16px, 3vw, 20px)",
-                      }}
-                    />
+                    <VideoChat style={compactActionIconStyle} />
                   </IconButton>
                 </Tooltip>
+                {(!auth.enabled || user?.role === "admin") && (
+                  <Tooltip title="Retry Connection">
+                    <IconButton
+                      size="small"
+                      sx={compactIconButtonSx}
+                      data-testid="camera-retry-button"
+                      disabled={retryCamera.isPending}
+                      onClick={() => retryCamera.mutate(camera.identifier)}
+                    >
+                      <Renew style={compactActionIconStyle} />
+                    </IconButton>
+                  </Tooltip>
+                )}
                 <EditCredentialsButton
                   cameraIdentifier={camera.identifier}
                   cameraName={camera.name}
@@ -380,19 +605,21 @@ function SuccessCameraCard({
                 {(!auth.enabled || user?.role === "admin") && (
                   <Tooltip title="Camera Tuning">
                     <IconButton
+                      size="small"
+                      sx={compactIconButtonSx}
                       data-testid="camera-tuning-button"
                       component={Link}
                       to={`/cameras/${camera.identifier}`}
                     >
-                      <SettingsAdjust
-                        style={{
-                          width: "clamp(16px, 3vw, 20px)",
-                          height: "clamp(16px, 3vw, 20px)",
-                        }}
-                      />
+                      <SettingsAdjust style={compactActionIconStyle} />
                     </IconButton>
                   </Tooltip>
                 )}
+                <RemoveCameraButton
+                  cameraIdentifier={camera.identifier}
+                  cameraName={camera.name}
+                  sourceType={camera.source_type}
+                />
               </Stack>
             </Stack>
           </CardActions>
@@ -403,8 +630,8 @@ function SuccessCameraCard({
 }
 export function CameraCard({
   camera_identifier,
+  initialCamera,
   buttons = true,
-  compact = false,
   onClick,
   border,
 }: CameraCardProps) {
@@ -412,23 +639,23 @@ export function CameraCard({
   const cameraQuery = useCamera(camera_identifier, true, {
     enabled: connected,
   });
-  if (!cameraQuery.data) {
+  const cameraData = cameraQuery.data ?? initialCamera;
+  if (!cameraData) {
     return null;
   }
-  if (cameraQuery.data.failed) {
+  if (cameraData.failed) {
     return (
       <FailedCameraCard
-        failedCamera={cameraQuery.data}
-        compact={compact}
+        failedCamera={cameraData}
+        buttons={buttons}
         onClick={(onClick as FailedOnClick) || undefined}
       />
     );
   }
   return (
     <SuccessCameraCard
-      camera={cameraQuery.data}
+      camera={cameraData}
       buttons={buttons}
-      compact={compact}
       onClick={onClick as OnClick | undefined}
       border={border}
     />

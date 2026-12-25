@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from functools import partial
 from http import HTTPStatus
 from typing import Any, Literal
 
@@ -43,10 +44,13 @@ class AuthAPIHandler(BaseAPIHandler):
                     vol.Required("username"): str,
                     vol.Required("password"): str,
                     vol.Required("role"): vol.In([e.value for e in Role]),
+                    vol.Optional("assigned_cameras", default=None): vol.Maybe([str]),
+                    vol.Optional("permission_overrides", default=None): vol.Maybe(dict),
                 }
             ),
         },
         {
+            "requires_role": [Role.ADMIN, Role.WRITE, Role.READ],
             "path_pattern": r"/auth/user/(?P<user_id>[A-Za-z0-9_]+)",
             "supported_methods": ["GET"],
             "method": "auth_user",
@@ -122,6 +126,7 @@ class AuthAPIHandler(BaseAPIHandler):
                     vol.Required("username"): str,
                     vol.Required("role"): vol.In([e.value for e in Role]),
                     vol.Required("assigned_cameras"): vol.Maybe(list),
+                    vol.Optional("permission_overrides"): vol.Maybe(dict),
                 }
             ),
         },
@@ -180,6 +185,7 @@ class AuthAPIHandler(BaseAPIHandler):
                         )
                     ),
                     vol.Optional("assigned_cameras"): vol.Maybe([str]),
+                    vol.Optional("permission_overrides"): vol.Maybe(dict),
                 }
             ),
         },
@@ -192,6 +198,7 @@ class AuthAPIHandler(BaseAPIHandler):
             "method": "auth_reject_access_request",
         },
         {
+            "requires_role": [Role.ADMIN, Role.WRITE, Role.READ],
             "path_pattern": r"/auth/request",
             "supported_methods": ["GET"],
             "method": "auth_request",
@@ -200,13 +207,19 @@ class AuthAPIHandler(BaseAPIHandler):
 
     async def auth_enabled(self) -> None:
         """Return if auth is enabled."""
+        onboarding_complete = (
+            await self.run_in_executor(self._webserver.auth.onboarding_complete)
+            if self._webserver.auth
+            else False
+        )
         response = {
             "enabled": bool(self._webserver.auth) if self._webserver.auth else False,
-            "onboarding_complete": await self.run_in_executor(
-                self._webserver.auth.onboarding_complete
-            )
-            if self._webserver.auth
-            else False,
+            "onboarding_complete": onboarding_complete,
+            "setup_code_required": bool(
+                self._webserver.auth
+                and not onboarding_complete
+                and not self.peer_is_local()
+            ),
         }
         await self.response_success(response=response)
 
@@ -215,13 +228,17 @@ class AuthAPIHandler(BaseAPIHandler):
         """Create a new user."""
         try:
             await self.run_in_executor(
-                self.auth.add_user,
-                self.json_body["name"].strip(),
-                self.json_body["username"].strip().casefold(),
-                self.json_body["password"],
-                Role(self.json_body["role"]),
+                partial(
+                    self.auth.add_user,
+                    self.json_body["name"].strip(),
+                    self.json_body["username"].strip().casefold(),
+                    self.json_body["password"],
+                    Role(self.json_body["role"]),
+                    assigned_cameras=self.json_body["assigned_cameras"],
+                    permission_overrides=self.json_body["permission_overrides"],
+                )
             )
-        except UserExistsError as error:
+        except (UserExistsError, ValueError) as error:
             self.response_error(HTTPStatus.BAD_REQUEST, reason=str(error))
             return
         await self.response_success()
@@ -445,6 +462,7 @@ class AuthAPIHandler(BaseAPIHandler):
                 self.json_body["username"],
                 Role(self.json_body["role"]),
                 self.json_body["assigned_cameras"],
+                self.json_body.get("permission_overrides", ...),
             )
         except UserDoesNotExistError as error:
             self.response_error(HTTPStatus.NOT_FOUND, reason=str(error))
@@ -517,11 +535,12 @@ class AuthAPIHandler(BaseAPIHandler):
                 request_id,
                 assigned_cameras,
                 role,
+                self.json_body.get("permission_overrides"),
             )
         except UserDoesNotExistError as err:
             self.response_error(HTTPStatus.NOT_FOUND, reason=str(err))
             return
-        except (UserExistsError, InvalidRoleError) as err:
+        except (UserExistsError, InvalidRoleError, ValueError) as err:
             self.response_error(HTTPStatus.BAD_REQUEST, reason=str(err))
             return
 

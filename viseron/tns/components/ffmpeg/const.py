@@ -5,6 +5,7 @@ import os
 from typing import Final
 
 from tns.const import CONFIG_DIR
+from tns.helpers.platform import is_container
 
 COMPONENT = "ffmpeg"
 
@@ -24,7 +25,7 @@ DEFAULT_RESTART_DELAY = 5
 MAX_RESTART_DELAY = 60
 
 STREAM_FORMAT_MAP = {
-    "rtsp": {"protocol": "rtsp", "timeout_option": ["-timeout", "5000000"]},
+    "rtsp": {"protocol": "rtsp", "timeout_option": ["-timeout", "15000000"]},
     "rtmp": {"protocol": "rtmp", "timeout_option": ["-rw_timeout", "5000000"]},
     "mjpeg": {"protocol": "http", "timeout_option": ["-timeout", "5000000"]},
 }
@@ -108,6 +109,7 @@ CONFIG_RTSP_TRANSPORT = "rtsp_transport"
 CONFIG_VIDEO_FILTERS = "video_filters"
 CONFIG_PIX_FMT = "pix_fmt"
 CONFIG_FRAME_TIMEOUT = "frame_timeout"
+CONFIG_SKIP_NON_KEYFRAMES = "skip_non_keyframes"
 
 DEFAULT_STREAM_FORMAT = "rtsp"
 DEFAULT_PROTOCOL: Final = None
@@ -122,6 +124,7 @@ DEFAULT_RTSP_TRANSPORT = "tcp"
 DEFAULT_VIDEO_FILTERS: list[str] = []
 DEFAULT_PIX_FMT = "nv12"
 DEFAULT_FRAME_TIMEOUT = 60
+DEFAULT_SKIP_NON_KEYFRAMES = "auto"
 
 DESC_STREAM_FORMAT = "FFmpeg stream format."
 DESC_PROTOCOL = "Stream protocol."
@@ -169,6 +172,13 @@ DESC_FRAME_TIMEOUT = (
     "A timeout in seconds. If a frame has not been received in this "
     "time period FFmpeg will be restarted."
 )
+DESC_SKIP_NON_KEYFRAMES = (
+    "Skip decoding non-keyframe P/B frames for pure analysis streams. "
+    "<code>auto</code> enables <code>-skip_frame nokey</code> when "
+    "<code>output_fps &lt;= 1.5</code> on H.264/HEVC streams without attached "
+    "recording segments (with automatic long-GOP fallback); set to "
+    "<code>true</code> or <code>false</code> to override."
+)
 
 # RECORDER_SCHEMA constants
 CONFIG_RECORDER_HWACCEL_ARGS = "hwaccel_args"
@@ -186,7 +196,7 @@ DEFAULT_RECORDER_AUDIO_FILTERS: list[str] = []
 DEFAULT_RECORDER_OUTPUT_ARGS: list[str] = []
 DEFAULT_SEGMENTS_FOLDER = os.getenv(
     "TNS_SEGMENTS_DIR",
-    "/segments" if os.path.isdir("/segments") else os.path.join(CONFIG_DIR, "segments"),
+    "/segments" if is_container() else os.path.join(CONFIG_DIR, "segments"),
 )
 
 DESC_RECORDER_HWACCEL_ARGS = "FFmpeg encoder hardware acceleration arguments."
@@ -247,9 +257,15 @@ DEFAULT_FFMPEG_RECOVERABLE_ERRORS = [
     "no frame!",
     "decode_slice_header error",
     "failed to delete old segment",
+    "failed to rename file",
     "Could not find ref with POC",
     "Error constructing the frame RPS",
     "First slice in a frame missing",
+    "SEI type 5 size",
+    "PPS id out of range",
+    "Missing reference picture",
+    "reference picture missing during reorder",
+    "bad cseq",
 ]
 DEFAULT_FFPROBE_LOGLEVEL = "error"
 DEFAULT_RAW_COMMAND: Final = None

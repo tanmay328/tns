@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import os
 from concurrent.futures import Future
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -332,7 +333,7 @@ class TestGetEntities:
 
 def test_export_timespan_filename() -> None:
     """The exported file keeps a single dot before the extension."""
-    connection = _connection(_user())
+    connection = _connection(_user(Role.WRITE))
     connection.get_camera.return_value.identifier = "cam_a"
     connection.get_camera.return_value.fragmenter.concatenate_fragments.return_value = (
         "/tmp/abc.mp4"
@@ -367,7 +368,7 @@ def test_export_timespan_filename() -> None:
 
     (token,) = connection.webserver.download_tokens.values()
     time_string = datetime.datetime.fromtimestamp(start).strftime("%Y-%m-%d-%H-%M-%S")
-    assert token.filename.endswith(f"/cam_a-{time_string}.mp4")
+    assert os.path.basename(token.filename) == f"cam_a-{time_string}.mp4"
 
 
 async def _wait_for_render_tasks() -> None:
@@ -393,7 +394,8 @@ class TestRenderTimelapse:
         }
 
     def _connection(self) -> tuple[MagicMock, Future[str], MagicMock]:
-        connection = _connection(_user())
+        # Rendering a timelapse is an export (playback.export).
+        connection = _connection(_user(Role.WRITE))
         connection.get_camera.return_value.identifier = "cam_a"
         connection.get_camera.return_value.timelapse_folder = "/timelapse/cam_a"
         connection.webserver.download_tokens = {}
@@ -438,8 +440,8 @@ class TestRenderTimelapse:
             datetime.datetime.fromtimestamp(timestamp).strftime("%Y-%m-%d-%H-%M-%S")
             for timestamp in (self.START, self.START + 3600)
         )
-        assert token.filename.endswith(
-            f"/cam_a-timelapse-{start_string}-{end_string}-{token.token[:8]}.mp4"
+        assert os.path.basename(token.filename) == (
+            f"cam_a-timelapse-{start_string}-{end_string}-{token.token[:8]}.mp4"
         )
         assert token.delete_after_download
         move.assert_called_once_with("/tmp/tns/timelapse-abc.mp4", token.filename)

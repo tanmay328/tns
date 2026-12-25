@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime
 import logging
 import os
+import re
 import shutil
 import threading
 from typing import TYPE_CHECKING, cast
@@ -13,11 +14,13 @@ import numpy as np
 from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.orm import scoped_session, sessionmaker
 
-from tns.components.storage.const import ENGINE
+from tns.components.storage.const import TIER_SUBCATEGORY_EVENT_CLIPS, get_worker_engine
 from tns.components.storage.models import Files, Recordings
 from tns.const import CAMERA_SEGMENT_DURATION
+from tns.domains.camera.const import CHUNKS_DIR_NAME
 from tns.domains.camera.schedule import schedule_state_changes
 from tns.helpers import utcnow
+from tns.helpers.platform import hide_path
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -36,6 +39,7 @@ LOGGER = logging.getLogger(__name__)
 # Upper bound on the schedule windows the fast-path gate resolves before giving
 # up and letting the full check decide.
 MAX_SCHEDULE_CHANGES = 100
+_HOURLY_FILENAME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}_\d{2}-00\.mp4$")
 
 FILES_DTYPE = np.dtype(
     [
@@ -44,8 +48,37 @@ FILES_DTYPE = np.dtype(
         ("orig_ctime", np.int64),
         ("path", "U512"),
         ("tier_path", "U512"),
+        ("duration", np.float64),
     ]
 )
+
+
+def _get_file_durations(
+    data: np.ndarray, segment_length: float = CAMERA_SEGMENT_DURATION
+) -> np.ndarray:
+    """Return per-file durations in seconds, defaulting missing/zero values."""
+    if data.size == 0:
+        return np.empty(0, dtype=np.float64)
+    if "duration" in (data.dtype.names or ()):
+        durations = data["duration"].astype(np.float64)
+        return np.where(
+            np.isnan(durations) | (durations <= 0),
+            float(segment_length),
+            durations,
+        )
+    return np.full(data.shape[0], float(segment_length), dtype=np.float64)
+
+
+def _get_file_end_timestamps(
+    data: np.ndarray, segment_length: float = CAMERA_SEGMENT_DURATION
+) -> np.ndarray:
+    """Return end-of-footage timestamps for age and schedule eviction checks."""
+    if data.size == 0:
+        return np.empty(0, dtype=np.float64)
+    durations = _get_file_durations(data, segment_length)
+    return data["orig_ctime"].astype(np.float64) + np.maximum(
+        durations - float(segment_length), 0.0
+    )
 
 RECORDINGS_DTYPE = np.dtype(
     [
@@ -76,7 +109,7 @@ class Worker:
         self,
     ) -> None:
         self._get_session: Callable[[], Session] = scoped_session(
-            sessionmaker(bind=ENGINE)
+            sessionmaker(bind=get_worker_engine())
         )
         self._last_call: dict[str, float] = {}
         self._check_locks: dict[str, threading.Lock] = {}
@@ -150,11 +183,15 @@ class Worker:
         if not inactive_windows:
             return False
 
-        return (
+        short_inactive = (
             session.execute(
                 select(Files.id)
                 .where(
                     *self._tier_files_filter(item),
+                    or_(
+                        Files.duration.is_(None),
+                        Files.duration <= CAMERA_SEGMENT_DURATION,
+                    ),
                     or_(
                         *[
                             and_(
@@ -169,6 +206,29 @@ class Worker:
             ).first()
             is not None
         )
+        if short_inactive:
+            return True
+
+        long_rows = session.execute(
+            select(Files.orig_ctime, Files.duration).where(
+                *self._tier_files_filter(item),
+                Files.duration > CAMERA_SEGMENT_DURATION,
+                Files.orig_ctime < cutoff,
+            )
+        ).all()
+        for orig_ctime, duration in long_rows:
+            file_start = (
+                orig_ctime.replace(tzinfo=datetime.timezone.utc)
+                if orig_ctime.tzinfo is None
+                else orig_ctime.astimezone(datetime.timezone.utc)
+            )
+            file_end = file_start + datetime.timedelta(
+                seconds=max(float(duration) - CAMERA_SEGMENT_DURATION, 0.0)
+            )
+            for window_start, window_end in inactive_windows:
+                if window_start <= file_start and file_end < window_end:
+                    return True
+        return False
 
     def _should_check_tier_files(self, item: DataItem) -> bool:
         """Quick aggregate check if tier actually needs processing.
@@ -520,7 +580,12 @@ def load_tier(
     """Load the tier files data for the camera."""
     with get_session() as session:
         stmt = select(
-            Files.id, Files.size, Files.orig_ctime, Files.path, Files.tier_path
+            Files.id,
+            Files.size,
+            Files.orig_ctime,
+            Files.path,
+            Files.tier_path,
+            Files.duration,
         ).where(
             Files.camera_identifier == camera_identifier,
             Files.tier_id == tier_id,
@@ -535,6 +600,11 @@ def load_tier(
                 int(row.orig_ctime.timestamp()),
                 row.path,
                 row.tier_path,
+                (
+                    float(row.duration)
+                    if row.duration is not None and row.duration > 0
+                    else float(CAMERA_SEGMENT_DURATION)
+                ),
             )
             for row in result
         ]
@@ -605,18 +675,19 @@ def get_files_to_move(
 
     # Calculate cumulative size
     cumulative_size = np.cumsum(data["size"])
+    file_ends = _get_file_end_timestamps(data)
 
     # Find indices where cumulative size exceeds the tier size
     bytes_indices_to_move = np.empty(0, dtype=np.int64)
     if max_bytes > 0:
         bytes_indices_to_move = np.where(
-            (cumulative_size >= max_bytes) & (data["orig_ctime"] <= min_age_timestamp)
+            (cumulative_size >= max_bytes) & (file_ends <= min_age_timestamp)
         )[0]
 
     age_indices_to_move = np.empty(0, dtype=np.int64)
     if max_age_timestamp > 0:
         age_indices_to_move = np.where(
-            (data["orig_ctime"] < max_age_timestamp) & (cumulative_size >= min_bytes)
+            (file_ends < max_age_timestamp) & (cumulative_size >= min_bytes)
         )[0]
 
     rows_to_move = np.empty(0, dtype=data.dtype)
@@ -633,7 +704,7 @@ def get_files_to_move(
             rows_to_move = data[indices_to_move]
 
         rows_to_move = rows_to_move[
-            rows_to_move["orig_ctime"] <= file_min_age_timestamp
+            _get_file_end_timestamps(rows_to_move) <= file_min_age_timestamp
         ]
 
     stripped_rows = rows_to_move[["id", "path", "tier_path"]]
@@ -681,15 +752,26 @@ def get_continuous_files_to_move(
     # flips where a cron fires, so the range the files span is resolved once and
     # each file is bisected into it.
     ctimes = data["orig_ctime"]
+    file_ends = _get_file_end_timestamps(data)
     changes = schedule_state_changes(
         schedule_entries,
         cast("str", timezone),
         datetime.datetime.fromtimestamp(int(ctimes.min()), tz=datetime.timezone.utc),
-        datetime.datetime.fromtimestamp(int(ctimes.max()), tz=datetime.timezone.utc),
+        datetime.datetime.fromtimestamp(
+            int(max(float(file_ends.max()), float(ctimes.max()))),
+            tz=datetime.timezone.utc,
+        ),
     )
-    boundaries = np.array([timestamp for timestamp, _ in changes])
+    boundaries = np.array([timestamp for timestamp, _ in changes], dtype=np.float64)
     states = np.array([active for _, active in changes], dtype=bool)
-    active_mask = states[np.searchsorted(boundaries, ctimes, side="right") - 1]
+    start_indices = np.searchsorted(boundaries, ctimes, side="right") - 1
+    active_at_start = states[start_indices]
+    has_next_boundary = (start_indices + 1) < boundaries.size
+    next_boundary_idx = np.minimum(start_indices + 1, boundaries.size - 1)
+    turns_active_before_end = has_next_boundary & (
+        boundaries[next_boundary_idx] <= file_ends
+    )
+    active_mask = active_at_start | turns_active_before_end
 
     active_rows = get_files_to_move(
         data=data[active_mask],
@@ -739,19 +821,43 @@ def get_recordings_to_move(
     recordings_size = np.zeros(len(recordings_data), dtype=np.int64)
     associated_files_data_list = []
 
+    if files_data.size > 0:
+        file_starts = files_data["orig_ctime"].astype(np.float64)
+        file_durations = _get_file_durations(files_data, segment_length)
+        file_overlap_ends = np.where(
+            file_durations > float(segment_length),
+            file_starts + file_durations,
+            file_starts,
+        )
+        file_age_ends = _get_file_end_timestamps(files_data, segment_length)
+        file_age_end_map = {
+            int(fid): float(fend)
+            for fid, fend in zip(files_data["id"], file_age_ends, strict=True)
+        }
+        compact_file_ids = {
+            int(file_row["id"])
+            for file_row, dur in zip(files_data, file_durations, strict=True)
+            if float(dur) > float(segment_length)
+            or bool(_HOURLY_FILENAME_RE.match(os.path.basename(str(file_row["path"]))))
+        }
+    else:
+        file_starts = np.empty(0, dtype=np.float64)
+        file_overlap_ends = np.empty(0, dtype=np.float64)
+        file_age_end_map = {}
+        compact_file_ids = set()
+
     for i, recording in enumerate(recordings_data):
         if files_data.size > 0:
             start_time_search = recording["adjusted_start_time"]
             end_time_search = recording["end_time"] + segment_length
-
-            # Find relevant files using searchsorted
-            start_idx = np.searchsorted(
-                files_data["orig_ctime"], start_time_search, side="left"
+            end_idx = int(
+                np.searchsorted(file_starts, end_time_search, side="right")
             )
-            end_idx = np.searchsorted(
-                files_data["orig_ctime"], end_time_search, side="right"
-            )
-            relevant_files_for_recording = files_data[start_idx:end_idx]
+            if end_idx > 0:
+                overlap_mask = file_overlap_ends[:end_idx] >= start_time_search
+                relevant_files_for_recording = files_data[:end_idx][overlap_mask]
+            else:
+                relevant_files_for_recording = np.empty(0, dtype=files_data.dtype)
         else:
             relevant_files_for_recording = np.empty(0, dtype=files_data.dtype)
 
@@ -830,25 +936,39 @@ def get_recordings_to_move(
             )
         )
 
-        files_to_move_list = []
-
+        moved_recording_ids: set[int] = set()
         if recording_indices_to_move.size > 0:
-            moved_recording_ids = recordings_data[recording_indices_to_move]["id"]
-            # Select files associated with these moved recordings
-            for r_file in recordings_files:
-                if r_file["recording_id"] in moved_recording_ids:
-                    if r_file["orig_ctime"] <= file_min_age_timestamp:
-                        files_to_move_list.append(r_file)
-                elif r_file["recording_id"] == -1:  # Always consider "other" files
-                    if r_file["orig_ctime"] <= file_min_age_timestamp:
-                        files_to_move_list.append(r_file)
-        elif files_data.size > 0:  # No recordings to move, but check "other" files
-            for r_file in recordings_files:
-                if (
-                    r_file["recording_id"] == -1
-                    and r_file["orig_ctime"] <= file_min_age_timestamp
-                ):
-                    files_to_move_list.append(r_file)
+            moved_recording_ids = {
+                int(rec_id)
+                for rec_id in recordings_data[recording_indices_to_move]["id"].tolist()
+            }
+        kept_recording_ids = {
+            int(rec_id)
+            for rec_id in recordings_data["id"].tolist()
+            if int(rec_id) not in moved_recording_ids
+        }
+        protected_file_ids: set[int] = (
+            {
+                int(r_file["id"])
+                for r_file in recordings_files
+                if int(r_file["recording_id"]) in kept_recording_ids
+                and int(r_file["id"]) in compact_file_ids
+            }
+            if kept_recording_ids and compact_file_ids
+            else set()
+        )
+
+        files_to_move_list = []
+        for r_file in recordings_files:
+            rec_id = int(r_file["recording_id"])
+            file_id = int(r_file["id"])
+            if file_id in protected_file_ids:
+                continue
+            if (rec_id in moved_recording_ids or rec_id == -1) and (
+                file_age_end_map.get(file_id, float(r_file["orig_ctime"]))
+                <= file_min_age_timestamp
+            ):
+                files_to_move_list.append(r_file)
 
         if not files_to_move_list:
             return np.empty(0, dtype=RECORDINGS_FILES_DTYPE)
@@ -868,9 +988,19 @@ def get_recordings_to_move(
         ["recording_id", "id", "path", "tier_path"]
     ]
 
-    # Remove any files that are not m4s
+    # Keep only segment files (.m4s and .mp4, excluding init.mp4 and event clips)
+    normalized_paths = np.char.replace(stripped_files_to_move["path"], "\\", "/")
+    is_segment_ext = np.char.endswith(normalized_paths, ".m4s") | np.char.endswith(
+        normalized_paths, ".mp4"
+    )
+    is_init_segment = (normalized_paths == "init.mp4") | np.char.endswith(
+        normalized_paths, "/init.mp4"
+    )
+    is_event_clip = (
+        np.char.find(normalized_paths, f"/{TIER_SUBCATEGORY_EVENT_CLIPS}/") >= 0
+    )
     stripped_files_to_move = stripped_files_to_move[
-        np.char.endswith(stripped_files_to_move["path"], ".m4s")
+        is_segment_ext & ~is_init_segment & ~is_event_clip
     ]
     return stripped_files_to_move
 
@@ -880,7 +1010,13 @@ def delete_file(
     path: str,
     logger: logging.Logger,
 ) -> None:
-    """Delete file."""
+    """Delete file.
+
+    Missing files are treated as success: the DB row is removed and no error is
+    raised. Tier checks can hand us numpy scalar paths (``np.str_``); coerce to
+    ``str`` so SQLAlchemy path matching and ``os.remove`` behave consistently.
+    """
+    path = str(path)
     logger.debug("Deleting file %s", path)
     with get_session() as session:
         stmt = delete(Files).where(Files.path == path)
@@ -890,8 +1026,9 @@ def delete_file(
     try:
         os.remove(path)
     except FileNotFoundError as error:
-        logger.debug(f"Failed to delete file {path}: {error}")
-        raise error
+        # Already gone on disk (manual delete, prior cleanup, or race). DB row
+        # was removed above — do not re-raise or storage_subprocess logs ERROR.
+        logger.debug("File already missing, DB row cleaned: %s (%s)", path, error)
 
 
 def move_file(
@@ -908,7 +1045,10 @@ def move_file(
     """
     logger.debug("Moving file from %s to %s", src, dst)
     try:
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        dst_dir = os.path.dirname(dst)
+        os.makedirs(dst_dir, exist_ok=True)
+        if os.path.basename(dst_dir) == CHUNKS_DIR_NAME:
+            hide_path(dst_dir)
         shutil.copy(src, dst)
         os.remove(src)
     except FileNotFoundError as error:

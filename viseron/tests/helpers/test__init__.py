@@ -301,6 +301,30 @@ def test_extreme_offset():
     assert time_to == datetime(2024, 1, 1, 9, 59, 59, 999999, tzinfo=timezone.utc)
 
 
+@pytest.mark.parametrize(
+    ("timestamp", "expected"),
+    [
+        pytest.param(0, datetime(1970, 1, 1, tzinfo=timezone.utc), id="epoch"),
+        pytest.param(
+            1719316800.25,
+            datetime(2024, 6, 25, 12, 0, 0, 250000, tzinfo=timezone.utc),
+            id="fractional",
+        ),
+        pytest.param(
+            100000000000,
+            datetime(5138, 11, 16, 9, 46, 40, tzinfo=timezone.utc),
+            id="past_year_3000",
+        ),
+        pytest.param(
+            -86400, datetime(1969, 12, 31, tzinfo=timezone.utc), id="negative"
+        ),
+    ],
+)
+def test_utc_from_timestamp(timestamp: float, expected: datetime) -> None:
+    """Timestamps a client may send convert the same on Windows and Linux."""
+    assert helpers.utc_from_timestamp(timestamp) == expected
+
+
 def test_microsecond_precision():
     """Test that microsecond precision is maintained."""
     date = "2024-01-01"

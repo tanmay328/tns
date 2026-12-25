@@ -15,6 +15,10 @@ from voluptuous.humanize import humanize_error
 
 from tns.components.webserver.api.const import API_BASE
 from tns.components.webserver.auth import Role
+from tns.components.webserver.permissions import (
+    effective_permissions,
+    has_all_permissions,
+)
 from tns.components.webserver.request_handler import TNSRequestHandler
 from tns.helpers.json import JSONEncoder
 
@@ -47,6 +51,7 @@ class Route(TypedDict):
     requires_auth: NotRequired[bool]
     requires_camera_token: NotRequired[bool]
     requires_role: NotRequired[list[Role]]
+    requires_permission: NotRequired[list[str]]
     allow_token_parameter: NotRequired[bool]
     json_body_schema: NotRequired[Schema]
     request_arguments_schema: NotRequired[Schema]
@@ -155,7 +160,7 @@ class BaseAPIHandler(TNSRequestHandler):
             for header, value in headers.items():
                 await self.run_in_executor(self.set_header, header, value)
 
-        if isinstance(response, dict):
+        if isinstance(response, (dict, list)):
             self.set_header("Content-Type", "application/json")
             self.finish(await self.run_in_executor(_json_dumps))
             return
@@ -340,6 +345,20 @@ class BaseAPIHandler(TNSRequestHandler):
                         )
                         return None
 
+                    requires_permission = route.get("requires_permission", None)
+                    if requires_permission and not has_all_permissions(
+                        self.current_user, requires_permission
+                    ):
+                        LOGGER.debug(
+                            "Request with insufficient permissions, endpoint requires"
+                            f" {requires_permission}, user {self.current_user.username}"
+                            f" has {sorted(effective_permissions(self.current_user))}"
+                        )
+                        self.response_error(
+                            HTTPStatus.FORBIDDEN, reason="Insufficient permissions"
+                        )
+                        return None
+
                     if requires_role := route.get("requires_role", None):
                         if self.current_user.role not in requires_role:
                             LOGGER.debug(
@@ -351,7 +370,7 @@ class BaseAPIHandler(TNSRequestHandler):
                                 HTTPStatus.FORBIDDEN, reason="Insufficient permissions"
                             )
                             return None
-                    elif (
+                    elif not requires_permission and (
                         self.current_user.role
                         not in METHOD_ALLOWED_ROLES[self.request.method]
                     ):
@@ -414,8 +433,14 @@ class BaseAPIHandler(TNSRequestHandler):
                         )
                         return None
 
-                    if not await self.run_in_executor(
-                        self.validate_camera_token, camera
+                    camera_permissions = route.get("requires_permission") or [None]
+                    if not all(
+                        [
+                            await self.run_in_executor(
+                                self.validate_camera_token, camera, permission
+                            )
+                            for permission in camera_permissions
+                        ]
                     ):
                         self.response_error(
                             HTTPStatus.UNAUTHORIZED,

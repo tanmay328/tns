@@ -23,16 +23,19 @@ const MAX_FRAME_SIZE_BYTES = 10 * 1024 * 1024;
 export function useMjpegStreamMultipart(
   imgRef: React.RefObject<HTMLImageElement | null>,
   src: string,
+  retryTrigger = 0,
 ): { error: string | null; isLoading: boolean } {
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const abortRef = useRef<AbortController | null>(null);
   const prevBlobUrl = useRef<string | null>(null);
   const prevSrcRef = useRef<string>(src);
+  const prevRetryRef = useRef<number>(retryTrigger);
 
-  // Reset state synchronously during render when src changes
-  if (prevSrcRef.current !== src) {
+  // Reset state synchronously during render when src or retryTrigger changes
+  if (prevSrcRef.current !== src || prevRetryRef.current !== retryTrigger) {
     prevSrcRef.current = src;
+    prevRetryRef.current = retryTrigger;
     if (error !== null) setError(null);
     if (!isLoading) setIsLoading(true);
   }
@@ -109,7 +112,7 @@ export function useMjpegStreamMultipart(
         prevBlobUrl.current = null;
       }
     };
-  }, [imgRef, src]);
+  }, [imgRef, src, retryTrigger]);
 
   return { error, isLoading };
 }

@@ -1,7 +1,16 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
+import type { LiveStreamQualityMode } from "lib/streamUtils";
+
 interface PlayerSettingsState {
+  globalStreamQuality: LiveStreamQualityMode;
+  setGlobalStreamQuality: (mode: LiveStreamQualityMode) => void;
+  streamQualityMap: Record<string, LiveStreamQualityMode | undefined>;
+  setStreamQuality: (
+    cameraId: string,
+    mode: LiveStreamQualityMode | undefined,
+  ) => void;
   mjpegPlayerMap: Record<string, boolean>;
   setMjpegPlayer: (cameraId: string, value: boolean) => void;
   drawObjectsMap: Record<string, boolean>;
@@ -20,11 +29,31 @@ interface PlayerSettingsState {
   setFlipView: (cameraId: string, value: boolean) => void;
   muteMap: Record<string, boolean>;
   setMute: (cameraId: string, value: boolean) => void;
+  // Missing means on: tripwire snapshot pop-ups are a live alert by default.
+  tripwirePopupMap: Record<string, boolean>;
+  setTripwirePopup: (cameraId: string, value: boolean) => void;
 }
 
 export const usePlayerSettingsStore = create<PlayerSettingsState>()(
   persist(
     (set) => ({
+      globalStreamQuality: "auto",
+      setGlobalStreamQuality: (mode) =>
+        set(() => ({
+          globalStreamQuality: mode,
+          streamQualityMap: {},
+        })),
+      streamQualityMap: {},
+      setStreamQuality: (cameraId, mode) =>
+        set((state) => {
+          const nextMap = { ...state.streamQualityMap };
+          if (mode === undefined) {
+            delete nextMap[cameraId];
+          } else {
+            nextMap[cameraId] = mode;
+          }
+          return { streamQualityMap: nextMap };
+        }),
       mjpegPlayerMap: {},
       setMjpegPlayer: (cameraId, value) =>
         set((state) => ({
@@ -72,6 +101,11 @@ export const usePlayerSettingsStore = create<PlayerSettingsState>()(
       setMute: (cameraId, value) =>
         set((state) => ({
           muteMap: { ...state.muteMap, [cameraId]: value },
+        })),
+      tripwirePopupMap: {},
+      setTripwirePopup: (cameraId, value) =>
+        set((state) => ({
+          tripwirePopupMap: { ...state.tripwirePopupMap, [cameraId]: value },
         })),
     }),
     { name: "player-settings-store", version: 1 },

@@ -1,61 +1,116 @@
 ---
-updated: 2026-12-05T10:15:00+05:30
+updated: 2026-12-23T12:00:00+05:30
 ---
 
 # Project State
 
 ## Current Position
 
-**Milestone:** v1.0-native
-**Phase:** 6 - Windows & Ubuntu Linux Installers (Phase 5.6 Complete)
-**Status:** Phase 5.6 complete (Plans 5.6.1–5.6.7 implemented & verified); ready for `/plan 6` (or `gsd-verifier` on 5.6 -> `/plan 6`)
-**Plan:** Phase 6 (next up)
+**Milestone:** v1.0-native  
+**Completed Through:** Phase 5.10 (verified) + Post-Phase 5 Items 38–72 + **Phase 5.15 (executed, synthetic-verified; real-camera 16ch live-load confirmation deferred to on-site)**  
+**Active Phase:** **Phase 5.11** user roles & permissions **executed (2026-12-23)**: A0 secure first run, 3 roles + per-user switches, operator PTZ; plus Part C (tripwire snapshot pop-up, grid crop fix). Next: Step 3 (evidence export / backup-restore / audit trail), then Step 3b, Step 6, go2rtc lockdown, Step 2. Plan: `.gsd/phases/5.11/PLAN.md` + the session plan's Part B
+**Sequence:** `Phase 5.15 (DONE) → Phase 5.11 RBAC (DONE, on-site E2E owed) → Step 3 evidence/backup/audit → Step 3b service → Step 6 alarms + disk-full → go2rtc lockdown → Step 2 audio → Step 1/4 on-site → Linux Gate → Phase 6`
 
-## Last Action
+## Completed Phases Summary
 
-- Phase 5 (`5-1` through `5-5`) completed and independently verified (`gsd-verifier`: `10/10` must-haves PASS in `.gsd/phases/5/VERIFICATION.md`):
-  - Wave 1 (`bf01c77`, `c743fac5`, `e463c636`): `SurveillanceGridMatrix` `4/8/16/32/48/64` in `Live.tsx`, backend `[Role.ADMIN, Role.WRITE]` playback RBAC + `access_requests` APIs, enhanced `Logs.tsx` filters & Live Refresh.
-  - Wave 2 (`bf658705`, `46e44a29`, `f9ccd2f0`): Frontend `Super Admin` / `Live View + Playback` / `Live View Only` labels, `RequestAccessDialog`, `ApproveRequestDialog`, `Users` Access Requests tab, `Drawer` & `App` playback guards.
-  - Wave 3 (`c7936d13`, `5605cf37`, `89eb9ad8`): Native `/api/v1/system/health` & `/api/v1/health`, `Health.tsx` dashboard, `Header.tsx` offline camera counter, full backend/frontend verification + `viseron/frontend/dist` build.
+- **Phases 1–4:** Backend rebrand (`viseron` → `tns`/`TNS`), cross-platform multiprocessing & paths, native Tornado `:8888` + `go2rtc` `:1984` + managed PostgreSQL `55432`, 25 components + 8 domains, `"TNS Surveillance"` frontend, `/components` explorer.
+- **Phase 5:** Live Grid Matrix, 3-tier RBAC + Access Requests, Enhanced Logs, `/settings/health`.
+- **Phases 5.5–5.8:** Multi-vendor NVR/DVR presets + hot-add, Recording & Storage (7 modes), LAN ONVIF, Stream-Through-ONVIF, exclusive ONVIF mode, OSD channel names.
+- **Phase 5.9 & Items 38–67:** Lazy SQLAlchemy pools, in-process Fragmenter/`frame_reader`, RTSP throttle, Option C View-First Smart Idle, canvas JPEG cache, card unification, virtual fMP4 HLS, MSE watchdog, ONVIF encoder, live auto-retry.
+- **Phase 5.10:** Global FFmpeg hwaccel + all-camera CPU fallback, nokey/GOP/scale guards, retention/download audit, async thumbnails + event coalescing, ONVIF `PullMessages` motion + demand-gated readers, YOLO tiering, health telemetry, 7-mode e2e.
+- **Note (2026-12-19):** Phase folders `.gsd/phases/5.12/`, `5.13/`, and `5.14/` were removed at user request. Uncommitted analytics/tripwire/compute/recordings code remains in `viseron/` untouched unless explicitly reverted.
 
-- **Phase 5.6 Complete (`Recording, Storage Directory & Playback Settings`, Plans `5.6.1`–`5.6.7`):**
-  - Wave 1 (`c2186dc`, `32e7301`, `2244515`): Cross-platform `filesystem_browser.py`, 7-mode `recording_config.py`, `.tns/recording_settings` store, and `test_recording_config.py`.
-  - Wave 2 (`2544319`, `0e72b0a`, `2d08d53`, `59a2a16`, `525ad31`, `4c2f3e6`, `c9e3061`): `RecordingAPIHandler` (`/api/v1/recording/*`), camera/NVR default trigger sync, Tornado API tests, frontend API hooks, `DirectoryPickerDialog`, `RecordingScheduleSection`, and MSW handlers.
-  - Wave 3 (`17de1c3`, `1448194`, `631db58`, `622b402`, `6b98b00`, `b3651b2`, `0840c9a`, `a94cbc7`): `RecordingSettings.tsx` (`/settings/recording` + Settings card), `RecordingModeBanner.tsx`, playback defaults & smart empty-state/disabled-recording guidance on `Events.tsx`/`PlayerCard.tsx`/`EventTable.tsx`/`TimelineTable.tsx`/`Recordings.tsx`, and synced defaults/mode switches in `AddCameraDialog.tsx` and `AddNvrDialog.tsx`.
-  - Wave 4 (`056c82d` + doc sync): Added `RecordingSettings.test.tsx` & `PlaybackGuidance.test.tsx`, passed all `45/45` frontend Vitest files (`265/265` tests), `tsc --noEmit`, `npm run build` (fresh `viseron/frontend/dist/`), `ruff check tns tests`, and `97/97` Phase 5.6/reload backend pytest tests (full suite: `2,183` passed, with `47` failures / `5` errors in pre-existing Linux-only `forkserver`/`SIGHUP`/`NamedTemporaryFile`/POSIX-slash tests and missing optional `pytest_alembic`/`hailo_platform`).
-  - Documented full file list & Phase 6 installer notes in `.gsd/POST_PHASE_5_CHANGES.md` (Item 15).
-- **Platform-Specific GSD Guides Created (Item 17):** Added dedicated `.gsd/LINUX_GUIDE.md` and `.gsd/WINDOWS_GUIDE.md` documenting OS setup, paths, env vars, ports, all 25 components, all features through Phase 5.6, and test/verification procedures, and bound them into `.gemini/rules/viseron-native.md` so every future change updates both OS guides alongside `.gsd/POST_PHASE_5_CHANGES.md`.
+## This Session Summary (2026-12-23) — Phase 5.11 + Part C
+
+- **Phase 5.11 executed:** login always on (only `webserver: auth: false` disables it); first-run Super Admin from the local machine or with the one-time setup code (`<STORAGE_PATH>/setup_code.txt`, also logged); `python -m tns reset-admin`; `permissions.py` (roles admin/write/read + PTZ/Live snapshot/Export switches) enforced on REST (`requires_permission`), websocket and `/files`; operator PTZ API + pad; `usePermissions()` across the UI; Extra-permissions switches in the Users dialogs. Guard test over every route.
+- **Part C:** tripwire snapshot pop-ups on the camera's own tile (`TripwireSnapshotOverlay.tsx`, event now carries `snapshot_url`/`filename`/`seq`); grid presets no longer crop (`chooseObjectFit` in `video-rtc.js`, ≤ 8% trim or contain).
+- **Windows slowness + logouts fixed:** pages and the API took 1.5–12 s on Windows because every `/cameras` request made 16–32 blocking go2rtc `/api/streams` calls on the Tornado loop; it now serves a cached stream list refreshed off the loop, single flight every 2 s (`components/go2rtc/__init__.py`). Measured median 8 ms. The 'logged out after restart' symptom was really a refresh-token rotation race at the 30-minute refresh; fixed client-side in `lib/tokens.ts` `refreshTokens` (single-flight, Web Locks, 401 → one refresh + one retry, websocket shares it).
+- **Tests:** `tests/components/webserver` 644 passed; `tests/domains/object_detector` 134 passed; new frontend tests (permissions, usePermissions, ExtraPermissions, OperatorPtzController, TripwireSnapshotOverlay, videoFit).
+- **This machine:** auth store is empty, so the next TNS start shows **Create Super Admin** (open it on this PC). Not committed. On-site checks owed: log in as each role; operator PTZ on a PTZ camera; tripwire walk test with the pop-up; custom-layout picture check.
+
+## Previous Session Summary (2026-12-22) — Phase 5.15 executed
+
+- Executed all 5 Phase 5.15 plans (4 waves) from `.gsd/phases/5.15/`. New: `lifecycle_contract.py`, `helpers/resource_pool.py`, `domains/events/` registry + migration `a1b2c3d4e5f6` (`VARCHAR(64)` trigger types, single Alembic HEAD off `f3b8d5c2a1e4`), `domains/camera/lifecycle.py` (state machine + manager), read-only `camera_lifecycle` on `/system/health`, registry-driven recorder clip dirs + analytics-snapshot kind, dynamic `RecordingTypeFilter` via `useEventTypes()`, budget-driven bounded drop-aware `SerialDelivery`, webserver request-class executor pools (`hls_live`/`media_api`/`config_api`) + shared `run_background()`.
+- 33 new tests pass; existing camera/nvr/yolo/tripwire/analytics/data_stream/recordings suites remain green (6 pre-existing Windows-path/MagicMock failures in `test_camera.py` and 1 in `test_async_recorder_thumbnails.py` confirmed unrelated via stash). `dist/` rebuilt; tsc clean.
+- Not committed (user must request). Deferred: real-camera live-view-freeze-under-16ch confirmation (needs on-site cameras).
+- **Windows backend suite green (2026-12-22):** 54 failures + 2 errors fixed or `skipif(win32)` (POSIX-only); 5 product bugs fixed (Windows timestamp range in events/queries, analytics snapshot tier-move `KeyError`, mixed-separator `search_file` DB lookup, components-API YAML comment loss, `Filter` first-store clock tie). Full run: 2612 passed / 12 skipped / 0 failed; 2 collection errors need `hailort` (CI-only) + `pytest-alembic` installed. The earlier "pre-existing" `test_camera.py` / `test_async_recorder_thumbnails.py` failures are resolved.
+- **Tripwire rewrite (2026-12-22):** new tracker (Hungarian + scale gate, tentative/confirmed, lost TTL, two-stage confidence) with a segment-intersection + hysteresis rule; per-camera `line_mode` (segment default / extended) and `jitter_sensitivity` (1-100); crossing snapshots `tw_<ms>_<seq>_<dir>.jpg` + `tripwire_events` rows are written at the crossing by `object_detector/tripwire_capture.py`, independent of recording; NVR only links clips. New `helpers/accelerators.py` picks the best YOLO device (OpenVINO Iris Xe here, 18.8 ms/frame vs 86 ms torch CPU); `openvino` added to requirements. Pending on-site: restart → confirm tier `openvino`/`xpu:0` on `/settings/health`, then raise ch14 YOLO fps 1→5 in Recording Settings; walk-test IN/OUT. Not committed.
+
+## Last Session Summary (2026-12-21)
+
+- **Post-Phase 5 Item 86** — Clean snapshots + reliable people-counter + exact-moment tripwire capture: *(items 2-3 superseded 2026-12-22 by the tripwire rewrite: loosening, ghost inference and the ring buffer were removed)*
+  1. `show_filter=False` parameter added to `draw_object` / `draw_objects` / `put_object_label_relative` / `_get_object_text` in `viseron/tns/helpers/__init__.py`; all saved analytics snapshots, thumbnails, and `?hd=1` user snapshots (`recorder.py`, `domains/camera/__init__.py`) now omit the internal `Filter: <name>` tuning overlay. Live MJPEG debug streams unchanged.
+  2. `TripwireTracker` auto-loosens on `people_counter_enabled` (max_missed 15, feet_match_distance 0.85). Added `_infer_missed_crossings()` to recover crossings YOLO missed completely on the line via ghost-track ↔ brand-new-track pairing within 1.75s. `recording_config.py` auto-bumps YOLO fps to `MIN_YOLO_FPS_FOR_TRIPWIRE=5.0` when any tripwire analytic is on.
+  3. `TripwireTracker` gained a 16-frame ring buffer. On each crossing, `_pick_exact_crossing()` picks whichever buffered frame has feet nearest the tripwire line as the `PendingCrossingCapture.shared_frame`, and now emits **one capture per crossing** (not per frame) so simultaneous opposite crossings each get their own `_in.jpg` / `_out.jpg` exact-moment snapshot.
+- Tests: 17 tripwire, 49 analytics/recording_config suites pass. Updated 2 tests to the per-crossing semantics; added 3 new tests. Both `.gsd/WINDOWS_GUIDE.md` Section 7 and `.gsd/LINUX_GUIDE.md` Section 8 updated per mandatory sync rule.
+- Not committed per project rule (user must request).
+
+## Prior Session Summary (2026-12-17)
+
+- Fixed tripwire “Person XX%” overlay by excluding object-detector annotated caches from HD/clean snapshot paths.
+- Hardened HD grab → seed clean cache → clean memory fallbacks.
+- Diagnosed `WinError 10048` / safe mode as multi-instance port bind; cleaned zombies and restarted single `npm run dev`.
+- Clarified ONVIF `GetStreamUri` timeouts as non-fatal when RTSP/live works.
+- Removed all session debug instrumentation.
+- Updated GSD catch-up docs for another IDE AI.
+
+## In-Progress Work
+
+- **Uncommitted on `win`:** The afternoon `2026-12-19` migrations `e2a7c4b9d1f3` (`trigger_direction`) and `f3b8d5c2a1e4` (`tripwire_events`) plus analytics/compute/tripwire/recordings edits are preserved; Phase 5.15's migration `a1b2c3d4e5f6` chains directly off `f3b8d5c2a1e4`; `5e3769490133` (widen `files.size` to BIGINT) chains off it and is now the single Alembic HEAD. All Phase 5.15 work is uncommitted (user must request a commit).
+- **Frontend `dist/`:** Rebuild before Tornado-only UI serve after UI changes.
+
+## Blockers
+
+- None for Step 3 (offline-buildable).
+- Linux Verification Gate still required before Phase 6 packaging.
+
+## Context Dump
+
+### Decisions Made (recent)
+- Compute prefs → recording settings store, never YAML root (`DECISION-013`).
+- Tripwire/home idle snapshots must be clean frames only (`DECISION-014`).
+- Camera folder paths stay identifiers; display-name rename reverted (`DECISION-015`).
+- Phase ID: Analytics/Compute = **5.12**; RBAC remains **5.11**.
+
+### Approaches Tried
+- Annotated OD `latest_snapshot` as HD fallback → caused Person boxes on tripwire → rejected.
+- Folder rename to channel display names → reverted (identifiers only).
+- Treating 10048 as compute-save schema failure → rejected (port conflict).
+
+### Files of Interest
+- `viseron/tns/helpers/compute_config.py`, `recording_config.py`
+- `viseron/tns/domains/object_detector/tripwire.py`
+- `viseron/tns/components/webserver/api/v1/camera.py` (`?hd=1`)
+- `viseron/tns/domains/camera/__init__.py` (`get_cached_snapshot_path`)
+- `viseron/frontend/src/components/recording/AnalyticsConfigCard.tsx`, `ComputeAcceleratorsPanel.tsx`
+- `viseron/frontend/src/pages/settings/RecordingSettings.tsx`
 
 ## Next Steps
 
-1. Continue live testing & user refinements — **always update `.gsd/POST_PHASE_5_CHANGES.md`, `.gsd/LINUX_GUIDE.md`, and `.gsd/WINDOWS_GUIDE.md` in the same commit as every change**.
-2. **Linux Workstation Bootstrap & Verification Gate:** When pulling onto Ubuntu Linux, read `.gsd/LINUX_GUIDE.md` first for full setup (Python 3.11/3.12 venv, `apt` deps, `opencv-python`, `go2rtc` Linux binary, `frontend/dist` build, non-root PostgreSQL `55432`), then follow `.gsd/LINUX_VERIFICATION.md` — ensure `localhost:55432` has no live PostgreSQL running during `pytest`, run `cd viseron && pytest tests` (plus `test_migrations.py` with `pytest-alembic` and `test_hailo_process.py` where applicable), and verify all `47 failed, 5 errors` deferred Windows checks pass on Linux.
-3. When ready for packaging, run `/plan 6` (or `/research-phase 6`) — **must read `.gsd/POST_PHASE_5_CHANGES.md`, `.gsd/LINUX_GUIDE.md`, `.gsd/WINDOWS_GUIDE.md`, and `.gsd/LINUX_VERIFICATION.md` alongside Phases 1–5.6** — to plan **Phase 6: Windows & Ubuntu Linux Installers** (`TNS-Surveillance-Setup.exe` and `tns-surveillance.deb` / `install.sh` + `systemd`).
+0. **Live grid WebRTC-first (2026-12-22, uncommitted):** every grid size now negotiates WebRTC alone and falls back to MSE on the same socket (`video-rtc.js`, `streamUtils.ts`; `dist/` rebuilt). Confirm on-site: reload the live grid, check go2rtc `/api/streams` shows `webrtc` consumers per substream, then rerun the soak (scratchpad script writes per-stream stalls only at the end — make it stream results before reusing). Note: Step L's `ResourceBudget` is plumbed into `subscribe_data` but no production subscriber sets one yet.
+1. **On-site (probe done 2026-12-22):** NVR is a CP Plus **Uniview OEM**; substream GOP already 2–3.3 s with immediate first keyframe, so no GOP write was made — remaining live-view slowness points at host load (CPU YOLO / concurrent pulls). Still to try by hand: **Credentials / IP** on the NVR panel, and a 30-min live grid soak with motion-gated YOLO.
+2. **Step 1 remainder (re-scoped 5.16)** — capability-gate existing ONVIF tuning via `CameraAttachment.capabilities()`, desired-state/read-back/reconcile for image/OSD/NTP/PTZ, TNS service user, push masks/zones, then GOP auto-apply on add/reconnect. (Device tree + detection-source selector done.)
+3. **`/plan 5.11`** — Granular Per-User RBAC (`DECISION-010`, `REQ-20`).
+4. **Linux Verification Gate** — `.gsd/LINUX_VERIFICATION.md`.
+5. **Phase 6** — Electron offline installers.
 
 ## Active Decisions
 
 | Decision | Choice | Made | Affects |
 |----------|--------|------|---------|
-| Workspace layout | **Single unified repo** (`tanmay328/tns` at root) containing `.gsd/`, rules, `assets/`, `installers/`, and `viseron/` app code (`viseron_old/` gitignored; supersedes dual-repo split) | 2026-12-04 | All phases |
-| Replace Nginx natively | Serve `frontend/dist` and `/live` WS proxy directly from Tornado on port `8888` | 2026-12-03 | Phase 2, 4, 5 |
-| Windows multiprocessing | Use `spawn` on `win32` and `forkserver` on POSIX via `child_process_context.py` | 2026-12-03 | Phase 1 |
-| Native DB strategy | Support native local PostgreSQL 16 service (`tns` DB on dedicated default port `55432` to avoid host `5432` conflicts) + external `POSTGRES_DATABASE_URL` | 2026-12-04 | Phase 2, 5, 6 |
-| TNS Rebrand | Backend `viseron` -> `tns`/`TNS` in Plan 1.1; Frontend `"TNS Surveillance"` + `assets/tns-logo.png` in Phase 4 | 2026-12-03 | Phase 1, 4, 5 |
-| Default native AI detector | Keep `darknet` for legacy `.weights`/`.cfg`, but default native configs/installers to `yolo` (`yolov8n.pt`, auto-downloads via `ultralytics`) so missing Darknet weights never block `nvr` | 2026-12-04 | Phase 6 |
-| Native binaries & URL paths | Bundle `go2rtc` in `<app>/bin` or `<CONFIG_DIR>/bin`; escape/normalize Windows paths in Tornado `/files` regexes (`4b23aaac`); percent-encode `@` (`%40`) in `go2rtc` RTSP URLs | 2026-12-04 | Phase 6 |
+| Workspace layout | Unified single repo (`tanmay328/tns`) (`[DECISION-008]`) | 2026-12-04 | All phases |
+| Native serving & DB | Tornado `:8888` + `go2rtc` `:1984` + managed PostgreSQL `55432` | 2026-12-04 | Runtime & Phase 6 |
+| Multiprocessing | `spawn` on Windows, `forkserver` on POSIX; in-process Fragmenter & `frame_reader` | 2026-12-10 | Core runtime |
+| Default AI & Idle | `yolo` tiered CUDA→OpenVINO→CPU; Option C View-First Smart Idle Off-by-default; ONVIF-first motion | 2026-12-14 | Phase 5.10, 6 |
+| Granular RBAC | 3 base roles + per-user checkboxes (`[DECISION-010]`) | 2026-12-11 | Phase 5.11 |
+| Installable Software | Electron + 100% offline CUDA bundles (`[DECISION-011]`) | 2026-12-11 | Phase 6 |
+| GSD Documentation | OS guides + `DEBUG.md` living changelog (`[DECISION-012]`) | 2026-12-11 | All sessions |
+| Compute prefs storage | Recording store `compute:`, not YAML root (`[DECISION-013]`) | 2026-12-16 | Phase 5.12 |
+| Clean HD snapshots | Never OD-annotated for tripwire/idle (`[DECISION-014]`) | 2026-12-17 | Phase 5.12 |
+| Camera folder names | Identifiers only; display-name rename reverted (`[DECISION-015]`) | 2026-12-16 | Storage paths |
+| Commercial VMS rule | Cross-IDE zero-hardcoding & component-isolation mandate (`[DECISION-016]`) | 2026-12-19 | All sessions / all IDEs |
 
-## Blockers
+## Open Concerns
 
-- None for Phase 1 execution.
-- Host has global Python `3.15.0`; ML wheels in `viseron/requirements.txt` target Python `3.10–3.12` (provision a 3.11/3.12 venv for Phase 3/5).
-
-## Concerns
-
-- Renaming `viseron` -> `tns` touches ~232 backend files + `tests/`; Plan 1.1 must run AST/symbol-aware replacement and verify with `ruff` + `pytest` so zero broken imports remain.
-- `SharedMemory` lifecycle on Windows (`mprt_monkeypatch.py`) must be tested explicitly in Phase 1.
-- **Linux Test Verification Pending (`.gsd/LINUX_VERIFICATION.md`):** Full Windows `pytest` run (`task-380`) had `47 failed, 5 errors` (`19` failed + `5` errors in Linux-only `forkserver`/`SIGHUP`/Orin tests, `9` Windows `NamedTemporaryFile` locks, `12` POSIX `/` path/filename assumptions, and `7` host/CRT/timing/filter items: `test_events.py`, `test_hls.py`, `test_tune.py`, `test_abstract_object_detector.py`, `test_filter.py::test_should_store`) plus `2` ignored collection files (`test_migrations.py`, `test_hailo_process.py`); verify all on Ubuntu Linux before signing off Phase 6 Linux support.
-
-## Session Context
-
-- Brand logo saved at `assets/tns-logo.png`.
-- Upstream source at `viseron/` (v3.7.x base, 72 frontend files + 232 backend files referencing `viseron`).
+- **Linux Test Verification Pending (`.gsd/LINUX_VERIFICATION.md`):** Full Windows `pytest` historically had Linux-only / CRT / timing failures; must pass on Ubuntu before Phase 6.
+- **Native Python Version:** Pin Python `3.12` (`.venv` and Phase 6 portable bundles).

@@ -910,6 +910,36 @@ class TestWaitForDependencies:
         result: bool = _wait_for_dependencies(vis, entry)
         assert result is True
 
+    def test_optional_dependency_failed_does_not_block(
+        self, vis: MockTNS, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Failed optional dependency must not block NVR startup."""
+        vis.domain_registry.register(
+            component_name="deepstack",
+            component_path="tns.components.deepstack.object_detector",
+            domain="object_detector",
+            identifier="camera_1",
+            config={},
+        )
+
+        future: Future[bool] = Future()
+        future.set_result(False)
+        vis.domain_registry.set_future("object_detector", "camera_1", future)
+
+        entry = DomainEntry(
+            component_name="nvr",
+            component_path="tns.components.nvr.nvr",
+            domain="nvr",
+            identifier="camera_1",
+            config={},
+            require_domains=[],
+            optional_domains=[OptionalDomain("object_detector", "camera_1")],
+        )
+
+        result: bool = _wait_for_dependencies(vis, entry)
+        assert result is True
+        assert "Optional dependency object_detector" in caplog.text
+
 
 class TestSetupSingleDomain:
     """Test _setup_single_domain function."""

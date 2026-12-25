@@ -7,6 +7,7 @@ import {
   Play,
   PopIn,
   RecordingFilled,
+  Renew,
   Rewind_10 as Rewind10,
   ShrinkScreen,
   StopFilledAlt,
@@ -27,7 +28,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import screenfull from "screenfull";
 
 import { ProgressBar } from "components/player/ProgressBar";
-import { useAuthContext } from "context/AuthContext";
+import { usePermissions } from "hooks/usePermissions";
 import { useFullscreen } from "context/FullscreenContext";
 import { useCanHover } from "lib/hooks/useCanHover";
 
@@ -57,12 +58,18 @@ export function CustomFab({
 
   const fab = (
     <Fab
-      onClick={onClick}
+      onMouseDown={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation();
+        onClick(e);
+      }}
       onTouchStart={(e) => e.stopPropagation()}
       size={size}
       color={color}
       sx={{ margin: 0.25, zIndex: ZINDEX }}
       disabled={disabled}
+      aria-label={title}
       data-testid={dataTestId}
     >
       {children}
@@ -80,7 +87,7 @@ export function CustomFab({
         style: { zIndex: tooltipZIndex },
       }}
     >
-      {fab}
+      {disabled ? <span>{fab}</span> : fab}
     </Tooltip>
   ) : (
     fab
@@ -108,6 +115,8 @@ interface CustomControlsProps {
   isFullscreenSupported?: boolean;
   onPictureInPictureToggle?: () => void;
   isPictureInPictureSupported?: boolean;
+  onRetry?: () => void;
+  retrying?: boolean;
   extraButtons?: React.ReactNode;
   videoRef?: React.RefObject<HTMLVideoElement | null>;
   showProgressBar?: boolean;
@@ -135,6 +144,8 @@ export function CustomControls({
   isFullscreenSupported,
   onPictureInPictureToggle,
   isPictureInPictureSupported = false,
+  onRetry,
+  retrying = false,
   extraButtons,
   videoRef,
   showProgressBar = false,
@@ -146,7 +157,7 @@ export function CustomControls({
   const [isProgressDragging, setIsProgressDragging] = useState(false);
   const [anchorEl, setAnchorEl] = useState<null | HTMLElement>(null);
   const volumeControlRef = useRef<HTMLDivElement>(null);
-  const { user } = useAuthContext();
+  const { isAdmin } = usePermissions();
 
   const handleProgressDragStart = useCallback(() => {
     setIsProgressDragging(true);
@@ -216,6 +227,7 @@ export function CustomControls({
     return (
       <Fade in timeout={300}>
         <Box
+          onClick={onPlayPause}
           sx={{
             position: "absolute",
             top: 0,
@@ -226,6 +238,7 @@ export function CustomControls({
             justifyContent: "center",
             alignItems: "center",
             zIndex: ZINDEX,
+            cursor: onPlayPause ? "pointer" : undefined,
           }}
         >
           {onPlayPause && (
@@ -326,11 +339,18 @@ export function CustomControls({
                 <Typography variant="button">LIVE</Typography>
               </Button>
             )}
-            {(!user || user.role === "admin" || user.role === "write") &&
-              onManualRecording && (
+            {isAdmin && onManualRecording && (
                 <CustomFab
                   onClick={onManualRecording}
-                  title={isRecording ? "Stop Recording" : "Start Recording"}
+                  title={
+                    manualRecordingLoading
+                      ? isRecording
+                        ? "Updating recording..."
+                        : "Starting recording..."
+                      : isRecording
+                        ? "Stop Recording"
+                        : "Start Recording"
+                  }
                   disabled={manualRecordingLoading}
                   data-testid="manual-recording-button"
                   color={isRecording ? "error" : "success"}
@@ -491,6 +511,21 @@ export function CustomControls({
                   </MenuItem>
                 </Menu>
               </>
+            )}
+            {onRetry && (
+              <CustomFab
+                onClick={onRetry}
+                title={retrying ? "Retrying stream..." : "Retry stream"}
+                isFullscreen={isFullscreen}
+                disabled={retrying}
+                data-testid="live-player-retry-button"
+              >
+                {retrying ? (
+                  <CircularProgress enableTrackSlot size={16} color="inherit" />
+                ) : (
+                  <Renew size={20} />
+                )}
+              </CustomFab>
             )}
             {extraButtons}
             {onPictureInPictureToggle && isPictureInPictureSupported && (

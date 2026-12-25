@@ -4,6 +4,7 @@ import {
   ChevronRight,
   Folder,
   FolderAdd,
+  FolderOpen,
   Home,
   Renew,
   VmdkDisk,
@@ -39,6 +40,7 @@ import { FormEvent, useMemo, useState } from "react";
 import {
   RootLocationEntry,
   useBrowseDirectories,
+  useBrowseNativeDirectory,
   useCreateDirectory,
 } from "lib/api/recording";
 
@@ -136,8 +138,12 @@ function DirectoryPickerContent({
   const [currentPath, setCurrentPath] = useState(initialPath);
   const [pathInput, setPathInput] = useState(initialPath);
   const [newFolderName, setNewFolderName] = useState("");
+  const [nativeBrowseError, setNativeBrowseError] = useState<string | null>(
+    null,
+  );
 
   const browseQuery = useBrowseDirectories(currentPath, true);
+  const browseNativeDirectory = useBrowseNativeDirectory();
   const createDirectory = useCreateDirectory();
 
   const data = browseQuery.data;
@@ -157,6 +163,32 @@ function DirectoryPickerContent({
   const navigateTo = (targetPath: string) => {
     setCurrentPath(targetPath);
     setPathInput(targetPath);
+  };
+
+  const handleBrowseNative = async () => {
+    setNativeBrowseError(null);
+    const initialDir = (data?.current_path || currentPath).trim();
+    try {
+      const result = await browseNativeDirectory.mutateAsync(
+        initialDir ? { initial_dir: initialDir } : {},
+      );
+      if (!result.supported) {
+        setNativeBrowseError(
+          result.error ||
+            "Native OS file explorer is unavailable on this host. Browse folders below instead.",
+        );
+        return;
+      }
+      if (result.error) {
+        setNativeBrowseError(result.error);
+        return;
+      }
+      if (!result.cancelled && result.path) {
+        navigateTo(result.path);
+      }
+    } catch {
+      // Error toast handled by useBrowseNativeDirectory
+    }
   };
 
   const handleGoSubmit = (event: FormEvent) => {
@@ -271,11 +303,44 @@ function DirectoryPickerContent({
               type="submit"
               variant="outlined"
               size="small"
-              sx={{ minWidth: 68 }}
+              sx={{ minWidth: 68, flexShrink: 0 }}
             >
               Go
             </Button>
+            <Tooltip title="Open native OS File Explorer">
+              <span>
+                <Button
+                  type="button"
+                  variant="outlined"
+                  size="small"
+                  data-testid="dialog-browse-native-button"
+                  disabled={browseNativeDirectory.isPending}
+                  startIcon={
+                    browseNativeDirectory.isPending ? (
+                      <CircularProgress size={14} color="inherit" />
+                    ) : (
+                      <FolderOpen size={16} />
+                    )
+                  }
+                  onClick={handleBrowseNative}
+                  sx={{ whiteSpace: "nowrap", flexShrink: 0 }}
+                >
+                  {browseNativeDirectory.isPending ? "Opening..." : "Browse"}
+                </Button>
+              </span>
+            </Tooltip>
           </Stack>
+
+          {/* Native OS file explorer error / unsupported alert */}
+          {nativeBrowseError && (
+            <Alert
+              severity="warning"
+              data-testid="dialog-native-browse-error"
+              onClose={() => setNativeBrowseError(null)}
+            >
+              {nativeBrowseError}
+            </Alert>
+          )}
 
           {/* Quick Access chips */}
           {quickPaths.length > 0 && (

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from tns.helpers.config_model import ComponentRoot, ConfigModel
 from tns.helpers.config_types import NoneToDict
@@ -115,10 +115,18 @@ class WebserverConfig(ConfigModel):
         ge=0,
         description=DESC_PUBLIC_URL_MAX_DOWNLOADS,
     )
-    # None when the key is not set. Setting it, even to null, enables auth.
-    auth: Annotated[AuthConfig | None, NoneToDict] = Field(
-        default=None, description=DESC_AUTH
-    )
+    # Login is on unless the operator writes `auth: false`; a fresh install must
+    # never expose the UI without a Super Admin password.
+    auth: AuthConfig | None = Field(default_factory=AuthConfig, description=DESC_AUTH)
+
+    @field_validator("auth", mode="before")
+    @classmethod
+    def _auth_enabled_unless_false(cls, value: object) -> object:
+        if value is False:
+            return None
+        if value is None or value is True:
+            return {}
+        return value
 
 
 class WebserverRoot(ComponentRoot):

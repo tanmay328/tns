@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from tns.helpers.child_process_context import CHILD_PROCESS_START_METHOD
 from tns.helpers.logs import (
     NOISY_LOGGERS,
     ChildLogLevels,
@@ -134,7 +135,7 @@ def _report_levels(child_log_levels: ChildLogLevels, result_queue) -> None:
 @pytest.mark.usefixtures("temporary_loggers")
 def test_child_log_levels_reach_a_running_child_process() -> None:
     """A level changed in the parent reaches a running child, without a restart."""
-    mp_context = mp.get_context("forkserver")
+    mp_context = mp.get_context(CHILD_PROCESS_START_METHOD)
     logging.getLogger("test_parent").setLevel(logging.INFO)
     child_log_levels = ChildLogLevels(mp_context, ("test_parent",))
     result_queue = mp_context.Queue()
@@ -172,7 +173,7 @@ def _report_level(child_log_levels: ChildLogLevels, result_queue) -> None:
 @pytest.mark.usefixtures("temporary_loggers")
 def test_child_log_levels_are_current_when_a_child_is_restarted() -> None:
     """The watchdog restarts a child with the arguments it was created with."""
-    mp_context = mp.get_context("forkserver")
+    mp_context = mp.get_context(CHILD_PROCESS_START_METHOD)
     logging.getLogger("test_parent").setLevel(logging.INFO)
     child_log_levels = ChildLogLevels(mp_context, ("test_parent",))
     result_queue = mp_context.Queue()
@@ -322,3 +323,41 @@ def test_enable_child_logging_does_not_rotate_the_log_file(tmp_path: Path) -> No
 
     assert not (tmp_path / "tns.log.1").exists()
     assert log_path.read_text() == "parent log"
+
+
+def test_enable_logging_creates_missing_parent_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Logging setup creates the parent directory when it does not yet exist."""
+    log_path = tmp_path / "missing_config_dir" / "tns.log"
+    monkeypatch.setattr("tns.helpers.logs.TNS_LOG_PATH", str(log_path))
+
+    enable_logging()
+    logging.getLogger("tns.test").info("hello fresh host")
+
+    assert log_path.parent.is_dir()
+    assert "hello fresh host" in log_path.read_text(encoding="utf-8")
+
+
+def test_enable_logging_tolerates_locked_log_file_on_rollover(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Windows WinError 32 during rollover must not crash TNS startup."""
+    log_path = tmp_path / "tns.log"
+    log_path.write_text("locked log\n", encoding="utf-8")
+
+    def _raise_locked(_self: RotatingFileHandler) -> None:
+        raise PermissionError(32, "The process cannot access the file", str(log_path))
+
+    monkeypatch.setattr(RotatingFileHandler, "doRollover", _raise_locked)
+
+    enable_logging()
+    logging.getLogger("tns.test").info("still logging after lock")
+
+    captured = capsys.readouterr()
+    assert "could not rotate log file" in captured.err
+    content = log_path.read_text(encoding="utf-8")
+    assert "locked log" in content
+    assert "still logging after lock" in content

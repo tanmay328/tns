@@ -41,7 +41,7 @@ Your invocation prompt provides:
 Your first three reads are always:
 
 1. `.gsd/STATE.md` — current position, accumulated decisions, known blockers
-2. `PROJECT_RULES.md` — canonical rules that constrain how you work
+2. `CLAUDE.md` — canonical rules that constrain how you work
 3. The plan at `plan_path` — your actual objective
 
 Then read only the `@file` references the plan itself declares. Nothing else.

@@ -1,15 +1,22 @@
 import {
+  Activity,
   Book,
+  Clean,
   Cube,
+  DataBlob,
   Demo,
   Hourglass,
   IntrusionPrevention,
   LogoDiscord,
   LogoGithub,
   Need,
-  Roadmap,
-  Settings,
+  RecordingFilled,
+  Script,
+  SettingsAdjust,
+  SettingsEdit,
   TableSplit,
+  Trigger,
+  UserMultiple,
   Video,
   VideoChat,
 } from "@carbon/icons-react";
@@ -27,10 +34,10 @@ import { useContext } from "react";
 import { Link, Location, useLocation } from "react-router-dom";
 import TnsLogo from "svg/tns-logo.svg?react";
 
-import { useAuthContext } from "context/AuthContext";
+import { usePermissions } from "hooks/usePermissions";
+import { PERMISSIONS } from "lib/permissions";
 import { ViseronContext } from "context/ViseronContext";
 import { useCameras } from "lib/api/cameras";
-import * as types from "lib/types";
 
 type DrawerItemHeader = { type: "header"; title: string };
 
@@ -51,19 +58,16 @@ type DrawerSections = {
   bottomItems: Array<DrawerItemTypes>;
 };
 
-const getDrawerItems = (
-  auth: types.AuthEnabledResponse,
-  user: types.AuthUserResponse | null,
+export const getDrawerItems = (
+  isAdmin: boolean,
+  canPlayback: boolean,
   timelapseEnabled: boolean,
 ): DrawerSections => {
-  const isAdmin = !auth.enabled || (auth.enabled && user?.role === "admin");
-  const canPlayback =
-    !auth.enabled ||
-    (auth.enabled && (user?.role === "admin" || user?.role === "write"));
-
   const topItems: Array<DrawerItemTypes> = [
     { type: "header", title: "Pages" },
-    { type: "link", title: "Cameras", icon: Video, path: "/" },
+    ...(isAdmin
+      ? [{ type: "link", title: "Cameras", icon: Video, path: "/" } as const]
+      : []),
     ...(canPlayback
       ? [
           {
@@ -76,13 +80,7 @@ const getDrawerItems = (
             type: "link",
             title: "Events",
             icon: IntrusionPrevention,
-            path: "/events?tab=events",
-          } as DrawerItemTypes,
-          {
-            type: "link",
-            title: "Timeline",
-            icon: Roadmap,
-            path: "/events?tab=timeline",
+            path: "/events",
           } as DrawerItemTypes,
         ]
       : []),
@@ -103,9 +101,14 @@ const getDrawerItems = (
         ]
       : []),
 
-    { type: "link", title: "Entities", icon: TableSplit, path: "/entities" },
     ...(isAdmin
       ? [
+          {
+            type: "link",
+            title: "Entities",
+            icon: TableSplit,
+            path: "/entities",
+          } as DrawerItemTypes,
           { type: "divider" } as DrawerItemTypes,
           { type: "header", title: "Administration" } as DrawerItemTypes,
           {
@@ -116,9 +119,61 @@ const getDrawerItems = (
           } as DrawerItemTypes,
           {
             type: "link",
-            title: "Settings",
-            icon: Settings,
-            path: "/settings",
+            title: "Configuration",
+            icon: SettingsEdit,
+            path: "/settings/configuration",
+          } as DrawerItemTypes,
+          {
+            type: "link",
+            title: "Users Management",
+            icon: UserMultiple,
+            path: "/settings/users",
+          } as DrawerItemTypes,
+          {
+            type: "link",
+            title: "Template Editor",
+            icon: Script,
+            path: "/settings/template-editor",
+          } as DrawerItemTypes,
+          { type: "divider" } as DrawerItemTypes,
+          { type: "header", title: "Recording" } as DrawerItemTypes,
+          {
+            type: "link",
+            title: "Recording & Storage",
+            icon: RecordingFilled,
+            path: "/settings/recording",
+          } as DrawerItemTypes,
+          {
+            type: "link",
+            title: "Stream Encoder",
+            icon: SettingsAdjust,
+            path: "/settings/stream-encoder",
+          } as DrawerItemTypes,
+          {
+            type: "link",
+            title: "Storage Cleanup",
+            icon: Clean,
+            path: "/settings/storage-cleanup",
+          } as DrawerItemTypes,
+          { type: "divider" } as DrawerItemTypes,
+          { type: "header", title: "System" } as DrawerItemTypes,
+          {
+            type: "link",
+            title: "System & Camera Health",
+            icon: Activity,
+            path: "/settings/health",
+          } as DrawerItemTypes,
+          {
+            type: "link",
+            title: "System Events",
+            icon: Trigger,
+            path: "/settings/system-events",
+          } as DrawerItemTypes,
+          {
+            type: "link",
+            title: "Logs",
+            icon: DataBlob,
+            path: "/settings/logs",
           } as DrawerItemTypes,
         ]
       : []),
@@ -329,7 +384,7 @@ export default function AppDrawer({
   drawerOpen,
   setDrawerOpen,
 }: AppDrawerProps) {
-  const { auth, user } = useAuthContext();
+  const { isAdmin, can } = usePermissions();
   const location = useLocation();
   const cameras = useCameras({});
   const timelapseEnabled = Object.values(cameras.data ?? {}).some(
@@ -337,8 +392,8 @@ export default function AppDrawer({
   );
 
   const { topItems, bottomItems } = getDrawerItems(
-    auth,
-    user,
+    isAdmin,
+    can(PERMISSIONS.playbackView),
     timelapseEnabled,
   );
 

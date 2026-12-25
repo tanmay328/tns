@@ -14,12 +14,19 @@ import { useCameraStore } from "components/camera/useCameraStore";
 import { useFullscreen } from "context/FullscreenContext";
 import * as types from "lib/types";
 
+export interface CustomGridPlayerSlotMeta {
+  isMainSlot?: boolean;
+  isSideSlot?: boolean;
+  slotIndex?: number;
+}
+
 interface CustomGridLayoutProps {
   cameras: types.CamerasOrFailedCameras;
   containerRef: React.RefObject<HTMLDivElement | null>;
   renderPlayer: (
     camera: types.Camera | types.FailedCamera,
     playerRef: React.RefObject<any>,
+    slotMeta?: CustomGridPlayerSlotMeta,
   ) => React.ReactElement;
 }
 
@@ -32,13 +39,16 @@ function CameraPlayerItem({
   camera,
   style,
   renderPlayer,
+  slotMeta,
 }: {
   camera: types.Camera | types.FailedCamera;
   style: any;
   renderPlayer: (
     camera: types.Camera | types.FailedCamera,
     playerRef: React.RefObject<any>,
+    slotMeta?: CustomGridPlayerSlotMeta,
   ) => React.ReactElement;
+  slotMeta?: CustomGridPlayerSlotMeta;
 }) {
   // Each camera gets its own ref - this prevents stale ref issues
   const playerRef = useRef<any>(null);
@@ -49,6 +59,7 @@ function CameraPlayerItem({
         ...style,
         position: "relative",
         overflow: "hidden",
+        backgroundColor: "#000000",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
@@ -63,11 +74,10 @@ function CameraPlayerItem({
           minWidth: 0,
           maxHeight: "100%",
           maxWidth: "100%",
-          objectFit: "contain",
         },
       }}
     >
-      {renderPlayer(camera, playerRef)}
+      {renderPlayer(camera, playerRef, slotMeta)}
     </Box>
   );
 }
@@ -301,16 +311,22 @@ const CustomGridLayout = forwardRef<CustomGridLayoutRef, CustomGridLayoutProps>(
             camera={main.camera}
             style={main.style}
             renderPlayer={renderPlayer}
+            slotMeta={{ isMainSlot: true, isSideSlot: false, slotIndex: 0 }}
           />
         )}
 
         {/* Side cameras */}
-        {sides.map(({ camera, style }) => (
+        {sides.map(({ camera, style }, sideIdx) => (
           <CameraPlayerItem
             key={`side-${camera.identifier}`}
             camera={camera}
             style={style}
             renderPlayer={renderPlayer}
+            slotMeta={{
+              isMainSlot: false,
+              isSideSlot: Boolean(main),
+              slotIndex: main ? sideIdx + 1 : sideIdx,
+            }}
           />
         ))}
       </Box>

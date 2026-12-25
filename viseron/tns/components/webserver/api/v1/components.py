@@ -91,11 +91,11 @@ def _restore_secret_tags(obj: Any) -> Any:
     return obj
 
 
-def _load_secrets_near_config(config_path: str) -> dict[str, Any]:
+def _load_secrets_near_config(config_path: str) -> dict[str, Any] | None:
     """Load secrets.yaml located next to config_path if present."""
     secrets_path = os.path.join(os.path.dirname(config_path), "secrets.yaml")
     if not os.path.isfile(secrets_path):
-        return {}
+        return None
     try:
         yaml_safe = YAML(typ="safe", pure=True)
         with open(secrets_path, encoding="utf-8") as secrets_file:
@@ -105,29 +105,64 @@ def _load_secrets_near_config(config_path: str) -> dict[str, Any]:
         return {}
 
 
-def _resolve_for_validation(obj: Any, secrets: dict[str, Any]) -> Any:
+def _find_unresolved_secrets(obj: Any, secrets: dict[str, Any] | None) -> list[str]:
+    """Return deduplicated `!secret` keys in obj missing from secrets.yaml."""
+    missing: list[str] = []
+    seen: set[str] = set()
+
+    def _walk(node: Any) -> None:
+        secret_key: str | None = None
+        if isinstance(node, TaggedScalar):
+            tag = getattr(node, "tag", None)
+            tag_value = getattr(tag, "value", None) or str(tag or "")
+            if tag_value == "!secret":
+                secret_key = str(node.value).strip()
+        elif isinstance(node, str) and node.startswith(_SECRET_PREFIX):
+            secret_key = node[len(_SECRET_PREFIX) :].strip()
+
+        if secret_key:
+            is_missing = secrets is None or secret_key not in secrets
+            if is_missing and secret_key not in seen:
+                seen.add(secret_key)
+                missing.append(secret_key)
+            return
+
+        if isinstance(node, Mapping):
+            for value in node.values():
+                _walk(value)
+        elif isinstance(node, list):
+            for item in node:
+                _walk(item)
+
+    _walk(obj)
+    return missing
+
+
+def _resolve_for_validation(obj: Any, secrets: dict[str, Any] | None) -> Any:
     """Convert ruamel.yaml / secret nodes into plain Python data for validation."""
+    secrets_map = secrets or {}
     if isinstance(obj, TaggedScalar):
         tag = getattr(obj, "tag", None)
         tag_value = getattr(tag, "value", None) or str(tag or "")
         if tag_value == "!secret":
-            if obj.value in secrets:
-                return secrets[obj.value]
+            if obj.value in secrets_map:
+                return secrets_map[obj.value]
             return f"!secret {obj.value}"
         return str(obj.value)
     if isinstance(obj, str) and obj.startswith(_SECRET_PREFIX):
         secret_key = obj[len(_SECRET_PREFIX) :].strip()
-        if secret_key in secrets:
-            return secrets[secret_key]
+        if secret_key in secrets_map:
+            return secrets_map[secret_key]
         return obj
     if isinstance(obj, ScalarString):
         return str(obj)
     if isinstance(obj, Mapping):
         return {
-            key: _resolve_for_validation(value, secrets) for key, value in obj.items()
+            key: _resolve_for_validation(value, secrets_map)
+            for key, value in obj.items()
         }
     if isinstance(obj, list):
-        return [_resolve_for_validation(item, secrets) for item in obj]
+        return [_resolve_for_validation(item, secrets_map) for item in obj]
     return obj
 
 
@@ -372,7 +407,81 @@ class ComponentsAPIHandler(BaseAPIHandler):
                         else _restore_secret_tags(raw_cfg)
                     )
 
+                # Apply stashed Compute & Accelerators prefs when enabling.
+                try:
+                    from tns.helpers.compute_config import (  # noqa: PLC0415
+                        default_compute_config,
+                        inject_compute_prefs_into_component_config,
+                        normalize_compute_payload,
+                        read_compute_from_data,
+                    )
+                    from tns.helpers.recording_config import (  # noqa: PLC0415
+                        _load_recording_store,
+                    )
+                    from tns.components.yolo.object_detector import (  # noqa: PLC0415
+                        get_yolo_accelerator_info,
+                    )
+
+                    store_compute = (_load_recording_store(self._vis) or {}).get(
+                        "compute"
+                    )
+                    if isinstance(store_compute, dict) and store_compute:
+                        compute_prefs = normalize_compute_payload(
+                            store_compute, default_compute_config()
+                        )
+                    else:
+                        yaml_rt = _new_rt_yaml()
+                        full_doc: dict = {}
+                        if os.path.isfile(CONFIG_PATH):
+                            with open(CONFIG_PATH, encoding="utf-8") as cfg_file:
+                                loaded_doc = yaml_rt.load(cfg_file) or {}
+                                if isinstance(loaded_doc, dict):
+                                    full_doc = loaded_doc
+                        compute_prefs = read_compute_from_data(full_doc)
+                    yolo_info = get_yolo_accelerator_info()
+                    plain_section = _sanitize_yaml_with_secrets(section_for_disk)
+                    if isinstance(plain_section, dict):
+                        injected = inject_compute_prefs_into_component_config(
+                            component_name,
+                            plain_section,
+                            compute_prefs,
+                            cuda_available=bool(yolo_info.get("cuda_available")),
+                            openvino_available=bool(
+                                yolo_info.get("openvino_available")
+                            ),
+                        )
+                        # Rebuilding from plain data drops the YAML comments, so
+                        # only do it when a pref was actually applied.
+                        if injected != plain_section:
+                            section_for_disk = _restore_secret_tags(injected)
+                except Exception:  # noqa: BLE001
+                    LOGGER.debug(
+                        "Compute pref inject skipped for %s",
+                        component_name,
+                        exc_info=True,
+                    )
+
                 secrets = _load_secrets_near_config(CONFIG_PATH)
+                unresolved_secrets = _find_unresolved_secrets(section_for_disk, secrets)
+                if unresolved_secrets:
+                    keys_str = ", ".join(unresolved_secrets)
+                    secrets_path = os.path.join(
+                        os.path.dirname(CONFIG_PATH), "secrets.yaml"
+                    )
+                    if secrets is None:
+                        return (
+                            f"Unresolved !secret reference(s) ({keys_str}): "
+                            f"no secrets.yaml file found at {secrets_path}. "
+                            "Use literal values instead of '!secret ...' or add a "
+                            "secrets.yaml file first."
+                        )
+                    return (
+                        f"Unresolved !secret reference(s) ({keys_str}): "
+                        f"missing from {secrets_path}. "
+                        "Use literal values instead of '!secret ...' or define the "
+                        "key(s) in secrets.yaml first."
+                    )
+
                 validation_payload = _resolve_for_validation(section_for_disk, secrets)
                 try:
                     _validate_component_payload(component_name, validation_payload)

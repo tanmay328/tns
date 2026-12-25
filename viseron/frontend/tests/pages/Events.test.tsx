@@ -130,7 +130,7 @@ describe("Events page playback defaults & mode strip", () => {
     const banner = await screen.findByTestId("recording-mode-banner");
     expect(banner).toHaveTextContent("24/7 Continuous + AI (YOLO)");
     expect(banner).toHaveTextContent("Events: 7d");
-    expect(banner).toHaveTextContent("24/7: 14d");
+    expect(banner).not.toHaveTextContent("24/7: 14d");
 
     const settingsLink = screen.getByRole("link", {
       name: /Recording Settings/i,

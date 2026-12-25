@@ -109,7 +109,7 @@ DEFAULT_RATE_LIMITS = {
     ],
 )
 def test_defaults(config: dict[str, Any]) -> None:
-    """A webserver without config has auth disabled and the defaults filled in."""
+    """A webserver without config has login enabled and the defaults filled in."""
     validated = validate_config(CONFIG_SCHEMA, config)
     assert validated.webserver.model_dump() == {
         "port": None,
@@ -118,8 +118,14 @@ def test_defaults(config: dict[str, Any]) -> None:
         "public_base_url": None,
         "public_url_expiry_hours": 24,
         "public_url_max_downloads": 0,
-        "auth": None,
+        "auth": {"session_expiry": None, "rate_limits": DEFAULT_RATE_LIMITS},
     }
+
+
+def test_auth_false_disables_login() -> None:
+    """Only an explicit `auth: false` turns login off."""
+    validated = validate_config(CONFIG_SCHEMA, {"webserver": {"auth": False}})
+    assert validated.webserver.auth is None
 
 
 @pytest.mark.parametrize(

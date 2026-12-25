@@ -24,7 +24,13 @@ import {
   useApproveAccessRequest,
   useRejectAccessRequest,
 } from "lib/api/auth";
+import {
+  ExtraPermissions,
+  type PermissionChoices,
+  choicesFromUser,
+} from "components/settings/user/ExtraPermissions";
 import { useCamerasAll } from "lib/api/cameras";
+import { overridesFromChoices } from "lib/permissions";
 import * as types from "lib/types";
 
 const CAMERA_SELECT_LABEL = "Cameras - Empty gives access to all cameras";
@@ -46,6 +52,9 @@ export function ApproveRequestDialog({
     request.role === "write" ? "write" : "read",
   );
   const [assignedCameras, setAssignedCameras] = useState<string[]>([]);
+  const [choices, setChoices] = useState<PermissionChoices>(() =>
+    choicesFromUser(request.role === "write" ? "write" : "read"),
+  );
 
   const cameraList = Object.values(camerasAll.combinedData);
 
@@ -73,6 +82,7 @@ export function ApproveRequestDialog({
         requestId: request.id,
         role,
         assigned_cameras: assignedCameras.length > 0 ? assignedCameras : null,
+        permission_overrides: overridesFromChoices(role, choices),
       },
       {
         onSuccess: () => {
@@ -141,12 +151,17 @@ export function ApproveRequestDialog({
               labelId="approve-granted-role-label"
               label="Granted Role"
               value={role}
-              onChange={(e) => setRole(e.target.value as "write" | "read")}
+              onChange={(e) => {
+                const nextRole = e.target.value as "write" | "read";
+                setRole(nextRole);
+                setChoices(choicesFromUser(nextRole));
+              }}
             >
               <MenuItem value="write">{ROLE_LABELS.write}</MenuItem>
               <MenuItem value="read">{ROLE_LABELS.read}</MenuItem>
             </Select>
           </FormControl>
+          <ExtraPermissions userRole={role} choices={choices} onChange={setChoices} />
 
           {/* Camera Access Permissions */}
           <FormControl fullWidth size="small">

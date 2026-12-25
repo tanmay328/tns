@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import datetime
 import json
+import os
+import tempfile
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -287,3 +289,122 @@ class TestRecordingsApiHandler(TestAppBaseNoAuth, BaseTestWithRecordings):
                 method="DELETE",
             )
             assert response.code == 500
+
+    def test_get_analytics_snapshots_returns_json_array(self):
+        """List analytics snapshots without Tornado TypeError on list responses."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            folder = os.path.join(tmpdir, "snapshots", "trespass", "test")
+            os.makedirs(folder, exist_ok=True)
+            older = os.path.join(folder, "10_10-00-00.jpg")
+            newer = os.path.join(folder, "11_11-00-00.jpg")
+            with open(older, "wb") as f:
+                f.write(b"old-jpg")
+            with open(newer, "wb") as f:
+                f.write(b"new-jpg")
+            os.utime(older, (1000, 1000))
+            os.utime(newer, (2000, 2000))
+
+            mock_camera = MockCamera(identifier="test")
+            mock_camera.snapshots_trespass_folder = folder
+
+            with patch(
+                "tns.components.webserver.request_handler.TNSRequestHandler._get_camera",
+                return_value=mock_camera,
+            ):
+                response = self.fetch(
+                    "/api/v1/recordings/test/analytics-snapshots"
+                    "?kind=trespass&failed=true"
+                )
+        assert response.code == 200
+        assert "application/json" in response.headers.get("Content-Type", "")
+        payload = json.loads(response.body)
+        assert isinstance(payload, list)
+        assert [item["filename"] for item in payload] == [
+            "11_11-00-00.jpg",
+            "10_10-00-00.jpg",
+        ]
+        assert payload[0]["recording_id"] == 11
+        assert payload[0]["url"].startswith("/files/")
+
+    def test_get_analytics_snapshots_uses_crossing_time_from_tripwire_name(self):
+        """tw_<epoch_ms>_<seq>_<dir>.jpg reports the crossing time, not file mtime."""
+        crossed_a = datetime.datetime(2026, 12, 18, 9, 30, 0).timestamp()
+        crossed_b = crossed_a + 2.5
+        with tempfile.TemporaryDirectory() as tmpdir:
+            folder = os.path.join(tmpdir, "snapshots", "trespass", "cam_tw")
+            os.makedirs(folder, exist_ok=True)
+            name_a = f"tw_{round(crossed_a * 1000)}_1_in.jpg"
+            name_b = f"tw_{round(crossed_b * 1000)}_2_out.jpg"
+            for name in (name_a, name_b):
+                path = os.path.join(folder, name)
+                with open(path, "wb") as f:
+                    f.write(b"jpg")
+                # mtime deliberately wrong: listing must use the filename time.
+                os.utime(path, (5000, 5000))
+
+            mock_camera = MockCamera(identifier="cam_tw")
+            mock_camera.snapshots_trespass_folder = folder
+            with patch(
+                "tns.components.webserver.request_handler.TNSRequestHandler._get_camera",
+                return_value=mock_camera,
+            ):
+                resp = self.fetch(
+                    "/api/v1/recordings/cam_tw/analytics-snapshots"
+                    "?kind=trespass&date=2026-12-18"
+                )
+        assert resp.code == 200
+        payload = json.loads(resp.body)
+        assert [item["filename"] for item in payload] == [name_b, name_a]
+        assert payload[0]["direction"] == "out"
+        assert payload[1]["direction"] == "in"
+        assert payload[0]["recording_id"] is None
+        assert payload[0]["mtime"] == pytest.approx(crossed_b, abs=1e-3)
+        assert payload[1]["mtime"] == pytest.approx(crossed_a, abs=1e-3)
+
+    def test_get_analytics_snapshots_empty_folder_returns_empty_json_array(self):
+        """Empty or missing analytics snapshot folder returns 200 JSON []."""
+        mock_camera = MockCamera(identifier="test")
+        mock_camera.snapshots_trespass_folder = ""
+
+        with patch(
+            "tns.components.webserver.request_handler.TNSRequestHandler._get_camera",
+            return_value=mock_camera,
+        ):
+            response = self.fetch(
+                "/api/v1/recordings/test/analytics-snapshots?kind=trespass"
+            )
+        assert response.code == 200
+        assert "application/json" in response.headers.get("Content-Type", "")
+        assert json.loads(response.body) == []
+
+    def test_get_analytics_snapshots_date_filter_and_license_plate(self):
+        """Filter analytics snapshots by calendar date across any analytics kind."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            folder = os.path.join(tmpdir, "snapshots", "license_plate", "cam_new")
+            os.makedirs(folder, exist_ok=True)
+            day1_ts = datetime.datetime(2026, 12, 17, 14, 0, 0).timestamp()
+            day2_ts = datetime.datetime(2026, 12, 18, 10, 0, 0).timestamp()
+            day1_file = os.path.join(folder, "1_14-00-00.jpg")
+            day2_file = os.path.join(folder, "2_10-00-00.jpg")
+            with open(day1_file, "wb") as f:
+                f.write(b"day1")
+            with open(day2_file, "wb") as f:
+                f.write(b"day2")
+            os.utime(day1_file, (day1_ts, day1_ts))
+            os.utime(day2_file, (day2_ts, day2_ts))
+
+            mock_camera = MockCamera(identifier="cam_new")
+            mock_camera.snapshots_license_plate_analytics_folder = folder
+
+            with patch(
+                "tns.components.webserver.request_handler.TNSRequestHandler._get_camera",
+                return_value=mock_camera,
+            ):
+                resp = self.fetch(
+                    "/api/v1/recordings/cam_new/analytics-snapshots"
+                    "?kind=license_plate&date=2026-12-18"
+                )
+        assert resp.code == 200
+        payload = json.loads(resp.body)
+        assert [item["filename"] for item in payload] == ["2_10-00-00.jpg"]
+        assert payload[0]["kind"] == "license_plate"

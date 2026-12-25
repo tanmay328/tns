@@ -1,6 +1,6 @@
 import { Container } from "@mui/material";
 import Button from "@mui/material/Button";
-import { AxiosHeaders } from "axios";
+import { AxiosHeaders, InternalAxiosRequestConfig } from "axios";
 import Cookies from "js-cookie";
 import {
   createContext,
@@ -29,7 +29,7 @@ import {
   setDefaultDisplayDateFormat,
   setDefaultTimeFormat,
 } from "lib/helpers/dates";
-import { getToken, isManualLogoutActive } from "lib/tokens";
+import { getToken, isManualLogoutActive, refreshTokens } from "lib/tokens";
 import * as types from "lib/types";
 
 function ErrorLoadingUser() {
@@ -51,12 +51,21 @@ function ErrorLoadingUser() {
   );
 }
 
+type RetriableRequestConfig = InternalAxiosRequestConfig & {
+  _authRetried?: boolean;
+};
+
+// A 401 on these means bad credentials or no session, not a stale token.
+const AUTH_RETRY_EXEMPT =
+  /\/(?:auth\/(?:token|login|logout|enabled|access_request)|onboarding)(?:$|[/?])/;
+
 const useAuthAxiosInterceptor = (
   auth: types.AuthEnabledResponse | undefined,
   user: types.AuthUserResponse | null,
 ) => {
   const toast = useToast();
   const requestInterceptorRef = useRef<number | undefined>(undefined);
+  const responseInterceptorRef = useRef<number | undefined>(undefined);
   const sessionErrorShownRef = useRef(false);
 
   useLayoutEffect(() => {
@@ -108,7 +117,7 @@ const useAuthAxiosInterceptor = (
           throw new Error("Invalid session.");
         }
 
-        const token = await getToken(config);
+        const token = await getToken();
         if (token) {
           (config.headers as AxiosHeaders).set(
             "Authorization",
@@ -119,9 +128,42 @@ const useAuthAxiosInterceptor = (
       },
     );
 
+    if (responseInterceptorRef.current !== undefined) {
+      viseronAPI.interceptors.response.eject(responseInterceptorRef.current);
+    }
+    responseInterceptorRef.current = viseronAPI.interceptors.response.use(
+      undefined,
+      async (error) => {
+        const config = error?.config as RetriableRequestConfig | undefined;
+        if (
+          !auth?.enabled ||
+          error?.response?.status !== 401 ||
+          !config ||
+          config._authRetried ||
+          AUTH_RETRY_EXEMPT.test(config.url ?? "")
+        ) {
+          throw error;
+        }
+        const sent = AxiosHeaders.from(config.headers).get("Authorization");
+        if (typeof sent !== "string" || !sent.startsWith("Bearer ")) {
+          throw error;
+        }
+        config._authRetried = true;
+        try {
+          await refreshTokens(sent.slice("Bearer ".length));
+        } catch {
+          throw error;
+        }
+        return viseronAPI.request(config);
+      },
+    );
+
     return () => {
       if (requestInterceptorRef.current !== undefined) {
         viseronAPI.interceptors.request.eject(requestInterceptorRef.current);
+      }
+      if (responseInterceptorRef.current !== undefined) {
+        viseronAPI.interceptors.response.eject(responseInterceptorRef.current);
       }
     };
   }, [auth, toast, user]);

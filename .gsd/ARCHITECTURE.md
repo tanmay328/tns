@@ -1,69 +1,84 @@
 # Architecture
 
-> Auto-generated from codebase inspection on 2026-12-03
+> Updated 2026-12-21 — native `viseron/tns/` (Phases 1–5.10, 5.15 in flight), target Electron packaging (`Phase 6`). Sections 3–6 added as a change-oriented reference (data flows, concurrency, storage, "where to change X").
 
 ## Overview
 
-Viseron upstream (`viseron/`) is a modular Python + React/TypeScript NVR system originally packaged inside an Ubuntu 24.04 Docker image orchestrated by **s6-overlay**, **Nginx**, **PostgreSQL 16**, and **go2rtc**. Our target architecture preserves Viseron's core Python engine (`viseron/viseron/`) and React UI (`viseron/frontend/`) while replacing the Docker/s6/Nginx layer with cross-platform native abstractions and OS installers.
+**TNS Surveillance** runs natively on **Windows 10/11** and **Ubuntu Linux** with zero Docker, s6-overlay, or Nginx. Tornado serves the built React UI (`viseron/frontend/dist/`), REST APIs, WebSocket commands, and authenticated `/live` WebSocket proxy directly on port `8888`, while supervising managed PostgreSQL 16 (`55432`) and `go2rtc` (`1984`).
 
-```
-UPSTREAM DOCKER ARCHITECTURE:
-  Client (:8888) ─► Nginx (:8888)
-                      ├─► /assets, / (static /src/viseron/frontend)
-                      ├─► /api, /websocket, /file* ─► Tornado (:9999)
-                      └─► /live (auth_request) ─────► go2rtc (:1984)
-  s6-overlay supervises: postgres, go2rtc, viseron (Tornado), nginx
-
-TARGET NATIVE ARCHITECTURE (Windows & Ubuntu):
-  Client (:8888) ─► Viseron Tornado Webserver (:8888)
-                      ├─► /, /assets (built viseron/frontend/dist)
-                      ├─► /api, /websocket, /file*, /mjpeg*
-                      └─► /live (native auth check + WS proxy) ─► go2rtc (:1984)
-  Native Supervisor / OS Service (Windows Service or systemd) manages:
-    ├─► PostgreSQL (local managed cluster or POSTGRES_DATABASE_URL)
-    ├─► go2rtc binary (managed by Viseron / launcher)
-    └─► Viseron Python Core (Tornado + NVR + FFmpeg/GStreamer + AI Workers)
+```text
+TARGET DESKTOP & NATIVE ARCHITECTURE (Windows & Ubuntu):
+  Electron Desktop Shell + Tray (Phase 6)
+    ├─► Embedded Chromium Window -> http://127.0.0.1:8888
+    └─► Managed Child Process (`python -m tns`, TNS_NO_SUPERVISOR=1)
+          ├─► Tornado Webserver (:8888)
+          │     ├─► /, /assets (built viseron/frontend/dist)
+          │     ├─► /api/v1/*, /websocket, /files*, /mjpeg*
+          │     └─► /live (authenticated WS proxy) ─► go2rtc (:1984)
+          ├─► Managed PostgreSQL 16 (:55432, or external POSTGRES_DATABASE_URL)
+          └─► NVR / Camera Pipeline (Option C View-First Smart Idle + In-Process Threads)
+                ├─► FragmenterThreadPoolWorker (in-process) + hourly_compactor.py
+                ├─► FrameReader RestartableThread (in-process)
+                └─► AI / Motion Child Workers (`spawn` on Windows, `forkserver` on POSIX)
 ```
 
 ## Components Mapped
 
-### 1. Core Python Engine (`viseron/viseron/`)
-- **Entrypoint & Lifecycle:** `viseron/__main__.py` (signal handling, logging, `kill_zombie_processes()`, `setup_viseron()`), `viseron/__init__.py`, `viseron/reload.py`, `viseron/const.py`.
-- **Multiprocessing & Watchdogs:**
-  - `viseron/helpers/child_process_context.py` (currently hardcodes `CHILD_PROCESS_START_METHOD = "forkserver"`)
-  - `viseron/helpers/child_process_worker.py` (uses picklable `ChildProcessWork` payloads + `os.setsid()`)
-  - `viseron/watchdog/process_watchdog.py` (uses `os.getpgid()`, `os.killpg()`, `signal.SIGKILL`)
-  - `viseron/watchdog/subprocess_watchdog.py` & `thread_watchdog.py`
-  - `viseron/helpers/mprt_monkeypatch.py` (`SharedMemory` resource tracker patch)
-- **8 Functional Domains (`viseron/viseron/domains/`):**
-  `camera`, `face_recognition`, `image_classification`, `license_plate_recognition`, `motion_detector`, `nvr`, `object_detector`, `post_processor`.
-- **26 Components (`viseron/viseron/components/`):**
+### 1. Core Python Engine (`viseron/tns/`)
+- **Entrypoint & Lifecycle:** `tns/__main__.py` (built-in supervisor on exit code `100` unless `TNS_NO_SUPERVISOR=1`, Windows Job Object attachment, pre-logging zombie cleanup), `tns/__init__.py`, `tns/reload.py` (non-disruptive per-camera reload), `tns/const.py`.
+- **Cross-Platform Helpers (`tns/helpers/`):**
+  - `platform.py` (OS app-data/config/temp/PG/FFmpeg/`go2rtc` discovery, `to_files_url()`, `attach_windows_job_object()`)
+  - `child_process_context.py` (`spawn` on `win32`, `forkserver` on POSIX), `watchdog/process_watchdog.py` (`psutil` on Windows, `killpg` on POSIX)
+  - `recording_config.py` (7-mode profiles + `analytics` block + recording-store `compute:` / `playback`), `compute_config.py` (accelerator catalog, probe, apply-on-enable), `filesystem_browser.py`, `onvif_discovery.py`, `nvr_presets.py`, `go2rtc_streams.py`, `rtsp_throttle.py` (`acquire_host_slot`)
+- **8 Functional Domains (`tns/domains/`):**
+  `camera` (including `fragmenter.py`, `fragmenter_process.py`, `hourly_compactor.py`, `recorder.py`; clean `get_cached_snapshot_path` / `grab_mainstream_still` for `?hd=1`), `face_recognition`, `image_classification`, `license_plate_recognition`, `motion_detector`, `nvr`, `object_detector` (incl. `tripwire.py`), `post_processor`.
+- **25 Components (`tns/components/`):**
   - *Media/Streaming:* `ffmpeg`, `gstreamer`, `go2rtc`
   - *Motion:* `background_subtractor`, `mog2`
-  - *Object Detection:* `darknet`, `yolo`, `edgetpu`, `hailo`, `deepstack`, `codeprojectai`
+  - *Object Detection:* `yolo` (default), `darknet`, `edgetpu`, `hailo` (Linux-only), `deepstack`, `codeprojectai`
   - *Post-Processing (Face/LPR):* `compreface`, `dlib`, `fastalpr`
-  - *Core/Control/Storage:* `nvr`, `storage` (SQLAlchemy + Alembic), `webserver` (Tornado), `data_stream`, `logger`, `onvif`
-  - *Ecosystem & Notifications:* `mqtt` (Home Assistant discovery), `discord`, `telegram`, `gotify`, `webhook`
+  - *Core/Control/Storage:* `nvr`, `storage` (SQLAlchemy lazy `get_engine`/`get_worker_engine` + Alembic + managed PG `55432`), `webserver` (Tornado `:8888` + RBAC + REST/WS), `data_stream`, `logger`, `onvif`
+  - *Ecosystem & Notifications:* `mqtt`, `discord`, `telegram`, `gotify`, `webhook`
 
 ### 2. Frontend Web UI (`viseron/frontend/`)
-- **Framework:** React 19 + TypeScript + Vite 8 + MUI v7 + Zustand + TanStack Query v5.
-- **Key Pages (`src/pages/`):** `Cameras.tsx`, `Live.tsx`, `Events.tsx`, `Recordings` (`recordings/`), `Timelapse` (`timelapse/`), `Configuration.tsx` (Monaco YAML editor), `Tuning.tsx` (mask/zone/ONVIF tuning), `Entities.tsx`, `Settings` (`settings/`), `Profile.tsx`, `Login.tsx`, `Onboarding.tsx`.
-- **Testing & Tooling:** ESLint 9, Prettier 3, `tsc`, Vitest 5 + MSW, Playwright e2e.
+- **Framework:** React 19 + TypeScript + Vite 8 (single `react-vendor` chunk) + MUI v7 + Zustand + TanStack Query v5.
+- **Key Pages (`src/pages/`):** `Cameras.tsx`, `Live.tsx` (numeric matrix grid `4…1024`, `NUMERIC_GRID_TIERS`), `Events.tsx`, `Recordings` (`Recordings.tsx`, `CameraRecordings.tsx` + Clips/Snapshots analytics filters), `Components.tsx`, `Configuration.tsx`, `Tuning.tsx`, `Entities.tsx`, `Settings` (`RecordingSettings.tsx` tabs include Analytics + Compute & Accelerators; `/settings` redirects here; also `Users.tsx`, `Health.tsx`, `Logs.tsx`, `StorageCleanup.tsx`, `SystemEvents.tsx`, `TemplateEditor.tsx`, `StreamEncoder.tsx`), `Profile.tsx`, `Login.tsx`, `Onboarding.tsx`.
+- **Recording UI pieces (`src/components/recording/`):** `AnalyticsConfigCard.tsx`, `ComputeAcceleratorsPanel.tsx`, `ClipsSnapshotsToggle.tsx`, `AnalyticsSnapshotGrid.tsx`, `RecordingTypeFilter.tsx`.
+- **State & data (`src/stores/`, `src/lib/api/`):** Zustand stores (e.g. `RecordingTypeFilterStore.ts` — direction/scope filters incl. `matchesDirectionFilter`/`matchesAnalyticsSnapshotScope`); TanStack Query hooks in `lib/api/` (`recordings.ts`, `recording.ts`, `health.ts`, …) wrap `viseronAPI` axios calls and own cache invalidation.
 
-### 3. Docker & s6 Layer to Replace (`viseron/docker/`, `viseron/rootfs/`)
-- `rootfs/etc/cont-init.d/` (`10-adduser` .. `80-postgres`): OS user setup, permissions, env var probing, PostgreSQL `initdb`/`pg_upgrade`.
-- `rootfs/etc/services.d/` (`postgres`, `go2rtc`, `viseron`, `nginx`): Service supervision & logging.
-- `rootfs/usr/local/nginx/conf/nginx.conf`: Port `8888` edge router, Home Assistant Ingress `baseUrl` injection, `/live` `auth_request` proxy to `go2rtc:1984`, static serving from `/src/viseron/frontend`.
+## 3. Runtime Data Flows
 
-## Identified POSIX / Docker Blockers (Phase 1 Target)
-1. `viseron/__main__.py`: `signal.SIGHUP`, `signal.pause()`, `signal.SIGKILL`.
-2. `viseron/helpers/child_process_context.py`: `forkserver` unsupported on Windows (`spawn` required).
-3. `viseron/helpers/child_process_worker.py` & `viseron/watchdog/process_watchdog.py`: `os.setsid()`, `os.getpgid()`, `os.killpg()`, `signal.SIGKILL`.
-4. `viseron/helpers/__init__.py`: Top-level `import resource` & `/proc/self/fd` in `check_fd_usage()`.
-5. `viseron/components/darknet/__init__.py`: Top-level `import pwd`.
-6. `viseron/components/ffmpeg/frame_reader.py`: `signal.SIGKILL`.
-7. Hardcoded POSIX paths: `/config` (`viseron/const.py`), `/tmp/viseron` (`viseron/const.py`), `/tmp/go2rtc.yaml` (`components/go2rtc/const.py`), `/tmp/timelapse_segments` (`components/storage/const.py`), `/tmp/downloads` (`components/webserver/const.py`), `/segments` (`components/ffmpeg/const.py`), `/dev/dri/renderD128` (`components/ffmpeg/const.py`).
+- **Ingest:** camera RTSP → `ffmpeg`/`gstreamer` → `go2rtc` local restream (`rtsp://127.0.0.1:8554/<id>` main, `<id>__sub` sub). FrameReader (in-process `RestartableThread`) pulls frames into `SharedFrame`/`SharedFrames`.
+- **Live view:** React `LivePlayer` → `HlsPlayer` → `GET /api/v1/hls/<id>/index.m3u8` (Tornado) → HLS segments off the **mainstream**. Authenticated `/live` WS can proxy go2rtc. Analytics decode is a separate low-fps software path so Live keeps GPU/decoder sessions.
+- **Recording:** NVR thread + `recorder.py` write fragments via the in-process `Fragmenter` (`fragmenter.py` / `fragmenter_process.py`); `hourly_compactor.py` compacts. Modes/tiers come from `helpers/recording_config.py`.
+- **Analytics / tripwire:** `object_detector` (YOLO) runs at the configured fps; `object_detector/tripwire.py` `TripwireTracker` matches feet-points across a drawn line, keeps a bounded `_frame_buffer` ring (last 16 scans), and emits **one `PendingCrossingCapture` per crossing** with the exact-moment frame (smallest `|signed_side|`). NVR drains captures → `tripwire_events` rows + `_in.jpg`/`_out.jpg` snapshots; people-counter counts read from `tripwire_events`.
+- **Delete / purge:** `_run_recording_purge` pauses writers → settle → delete (DB + disk) → staggered resume on the single-worker `_PURGE_EXECUTOR`. `delete_all_recordings` and `reset_people_counter_api` are **fire-and-forget**: respond immediately, run purge in background (`asyncio.create_task` tracked in `_PENDING_BACKGROUND_PURGES`; `wait_pending_background_purges()` for tests).
 
----
+## 4. Concurrency & Threading Model (critical)
 
-*Last updated: 2026-12-03*
+Everything runs in **one Python process** (plus per-camera `ffmpeg` subprocesses and `spawn`/`forkserver` AI child workers):
+
+- **Tornado IOLoop + default ThreadPoolExecutor** serve all HTTP/WS. A long synchronous handler blocks the UI — hence the dedicated `_PURGE_EXECUTOR` and fire-and-forget pattern.
+- **DataStream dispatcher** fans frames to subscribers (motion/object detectors). It is **shared**: one slow consumer (e.g. a multi-second YOLO infer on CPU) back-pressures the dispatcher and can mass-timeout every camera's `motion_detector` at once. Queues (`frame_q`) currently grow rather than drop → the main scalability risk.
+- **GIL contention** is the core live-view-freeze cause on CPU-only hosts: YOLO infer holding the GIL stalls the IOLoop that serves HLS. Mitigations that belong in a future **5.15.05 backpressure contract**: per-attachment bounded queues + drop-oldest, request-class executors, GPU/subprocess inference.
+- **Per-camera isolation** is the Phase 5.15 goal: `CameraAttachment` phases 10→60, `AttachmentHealth.DEGRADED`, hot add/edit/retry/remove with no restart.
+
+## 5. Storage & Database
+
+- **PostgreSQL 16** managed on `:55432` (or external `POSTGRES_DATABASE_URL`). SQLAlchemy via `components/storage` (lazy `get_engine`/`get_worker_engine`), schema by **Alembic** (`components/storage/alembic/versions/`). Recent: `tripwire_events` (`f3b8d5c2a1e4`), `trigger_direction` (`e2a7c4b9d1f3`); 5.15 widens trigger types to `VARCHAR`.
+- **Tiers:** storage tiers + retention from `recording_config.py`; `StorageCleanup`/timelapse manage disk. Files tracked in the `Files` table (category/subcategory); snapshots live under `snapshots/<kind>/<camera>/`.
+
+## 6. Where to change X
+
+| Change | File(s) |
+|---|---|
+| Recording modes / tiers / schedule / analytics config | `tns/helpers/recording_config.py` |
+| YOLO fps / scan-on-motion / min-confidence | `tns/domains/object_detector/__init__.py`, `recording_config.py` |
+| Tripwire counting / crossing capture | `tns/domains/object_detector/tripwire.py` |
+| Snapshot drawing / overlays (`show_filter`) | `tns/helpers/__init__.py`, `domains/camera/recorder.py`, `domains/camera/__init__.py` |
+| Recordings/purge/people-counter APIs | `tns/components/webserver/api/v1/recordings.py` |
+| Camera add/edit/remove lifecycle | `tns/domains/camera/`, `components/nvr/nvr.py`, `api/v1/cameras.py` |
+| ONVIF (PTZ/events; future encoder/image) | `tns/components/onvif/` |
+| Live player / HLS | `frontend/src/components/player/`, `api/v1/hls.py` |
+| Recording filters UI | `frontend/src/stores/RecordingTypeFilterStore.ts`, `components/recording/` |
+| OS paths / platform detection | `tns/helpers/platform.py` |

@@ -3,29 +3,34 @@
 from __future__ import annotations
 
 import datetime
+import errno
 import logging
 import os
 import shutil
 import threading
 import time
 from dataclasses import dataclass
+from queue import Queue
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 from unittest.mock import MagicMock, Mock, patch
 
 import numpy as np
 import pytest
 from sqlalchemy import event, insert, select, text
-from watchdog.events import FileCreatedEvent, FileDeletedEvent
+from watchdog.events import FileCreatedEvent, FileDeletedEvent, FileMovedEvent
 
 from tns.components.storage import TIER_CATEGORIES, Storage
 from tns.components.storage.config import RecorderTier, Tier
 from tns.components.storage.const import (
+    ANALYTICS_EVENT_CLIP_KINDS,
+    ANALYTICS_SNAPSHOT_KINDS,
     COMPONENT as STORAGE_COMPONENT,
     CONFIG_PATH,
     CONFIG_RECORDER,
     LATEST_SNAPSHOT_FILENAME,
     TIER_CATEGORY_RECORDER,
     TIER_CATEGORY_SNAPSHOTS,
+    TIER_SUBCATEGORY_EVENT_CLIPS,
     TIER_SUBCATEGORY_FACE_RECOGNITION,
     TIER_SUBCATEGORY_IMAGE_CLASSIFICATION,
     TIER_SUBCATEGORY_LICENSE_PLATE_RECOGNITION,
@@ -53,6 +58,9 @@ from tns.components.storage.tier_handler import (
     SnapshotTierHandler,
     ThumbnailTierHandler,
     TierHandler,
+    TierObserverManager,
+    _build_and_start_observer,
+    _normalize_file_handler_pattern,
     find_next_tier_segments,
     handle_file,
     move_file,
@@ -1191,6 +1199,7 @@ def test_new_files_get_distinct_file_keys(
     vis: MockTNS, db_storage: Mock, tmp_path: Path
 ) -> None:
     """Test that new files get fresh keys, including those with fragmenter meta."""
+    db_storage.ignored_files = ["init.mp4"]
     tier0 = _make_bare_tier_handler(
         TierHandler,
         vis,
@@ -1281,11 +1290,41 @@ def _snapshot_paths(storage: Mock, model: SnapshotModel) -> list[str]:
 
 
 def test_snapshot_reference_models_cover_all_snapshot_subcategories() -> None:
-    """Test that every snapshot subcategory has a model to re-point on a move."""
-    assert set(SNAPSHOT_REFERENCE_MODELS) == {
+    """Test that every snapshot subcategory has a model to re-point on a move.
+
+    Analytics stills are listed from their folder, no detector row points at them.
+    """
+    assert set(SNAPSHOT_REFERENCE_MODELS).isdisjoint(ANALYTICS_SNAPSHOT_KINDS)
+    assert set(SNAPSHOT_REFERENCE_MODELS) | set(ANALYTICS_SNAPSHOT_KINDS) == {
         subcategory["subcategory"]
         for subcategory in TIER_CATEGORIES[TIER_CATEGORY_SNAPSHOTS]
     }
+
+
+@pytest.mark.parametrize("observer_order", OBSERVER_ORDERS)
+@pytest.mark.parametrize("subcategory", ANALYTICS_SNAPSHOT_KINDS)
+def test_analytics_snapshot_follows_move(
+    vis: MockTNS,
+    db_storage: Mock,
+    tmp_path: Path,
+    subcategory: str,
+    observer_order: tuple[str, str],
+) -> None:
+    """Test that an analytics still without a detector row can move tier."""
+    tier0, tier1 = _two_tiers(
+        SnapshotTierHandler,
+        vis,
+        db_storage,
+        tmp_path,
+        TIER_CATEGORY_SNAPSHOTS,
+        subcategory,
+    )
+    src = _create_file(_tier_file(tier0, "1.jpg"))
+    tier0._on_created(FileCreatedEvent(src))
+
+    _simulate_move(vis, db_storage, tier0, tier1, "1.jpg", observer_order)
+
+    assert list(_file_keys(db_storage)) == [_tier_file(tier1, "1.jpg")]
 
 
 @pytest.mark.parametrize("observer_order", OBSERVER_ORDERS)
@@ -1325,6 +1364,7 @@ def test_snapshot_references_deleted_with_snapshot(
     values: dict[str, Any],
 ) -> None:
     """Test that detector rows are deleted when their snapshot leaves the last tier."""
+    db_storage.ignored_files = ["init.mp4"]
     tier0 = _make_bare_tier_handler(
         SnapshotTierHandler,
         vis,
@@ -1382,3 +1422,373 @@ def test_snapshot_references_untouched_on_move_failure(
     callback(DataItemMoveFile(cmd="move_file", src=src, dst=dst, error="boom"))
 
     assert _snapshot_paths(db_storage, model) == [src]
+
+
+def test_tier_handler_ignores_tmp_and_indexes_atomic_rename(
+    vis: MockTNS,
+    db_storage: Mock,
+    tmp_path: Path,
+) -> None:
+    """Atomic .tmp -> .mp4 rename ignores .tmp events and inserts the .mp4 row."""
+    db_storage.ignored_files = ["init.mp4"]
+    tier0 = _make_bare_tier_handler(
+        SegmentsTierHandler,
+        vis,
+        db_storage,
+        0,
+        os.path.join(tmp_path, "tier0"),
+        TIER_CATEGORY_RECORDER,
+        TIER_SUBCATEGORY_SEGMENTS,
+    )
+    tier0._event_queue = Queue()
+    seg_path = _tier_file(tier0, "1723111156.mp4")
+    tmp_file = os.path.join(os.path.dirname(seg_path), ".1723111156.mp4.tmp")
+    os.makedirs(os.path.dirname(seg_path), exist_ok=True)
+    with open(tmp_file, "wb") as handle:
+        handle.write(b"FTYP_MOOV_MOOF_MDAT")
+    orig_ctime = datetime.datetime(
+        2026, 12, 7, 10, 0, 0, tzinfo=datetime.timezone.utc
+    )
+    db_storage.temporary_files_meta[seg_path] = FilesMeta(
+        orig_ctime=orig_ctime, duration=5.0
+    )
+
+    # Hidden .tmp creation events are ignored before entering the queue.
+    tier0.on_any_event(FileCreatedEvent(tmp_file))
+    assert tier0._event_queue.empty()
+
+    # Atomic rename from hidden .tmp to final .mp4 is queued and indexed cleanly.
+    os.replace(tmp_file, seg_path)
+    move_event = FileMovedEvent(tmp_file, seg_path)
+    tier0.on_any_event(move_event)
+    assert tier0._event_queue.get_nowait() is move_event
+
+    tier0._on_moved(move_event)
+
+    with db_storage.get_session() as session:
+        rows = session.execute(select(Files)).scalars().all()
+    assert len(rows) == 1
+    assert rows[0].path == seg_path
+    assert rows[0].filename == "1723111156.mp4"
+    assert rows[0].duration == 5.0
+    assert rows[0].orig_ctime == orig_ctime
+
+
+def test_tier_handler_ignores_pid_tid_tmp_and_handles_missing_created_file(
+    vis: MockTNS,
+    db_storage: Mock,
+    tmp_path: Path,
+) -> None:
+    """Ignore latest_snapshot.jpg.tmp.<pid>.<tid> and missing created files."""
+    db_storage.ignored_files = ["init.mp4"]
+    tier0 = _make_bare_tier_handler(
+        SnapshotTierHandler,
+        vis,
+        db_storage,
+        0,
+        os.path.join(tmp_path, "snap_tier0"),
+        TIER_CATEGORY_SNAPSHOTS,
+        TIER_SUBCATEGORY_OBJECT_DETECTOR,
+    )
+    tier0._event_queue = Queue()
+    missing_stage = _tier_file(tier0, "latest_snapshot.jpg.tmp.25196.26884")
+    tier0.on_any_event(FileCreatedEvent(missing_stage))
+    assert tier0._event_queue.empty()
+
+    # Even if a created event reaches _on_created after atomic rename/delete, no crash.
+    tier0._on_created(FileCreatedEvent(missing_stage))
+    with db_storage.get_session() as session:
+        assert session.execute(select(Files)).scalars().all() == []
+
+
+def test_tier_observer_manager_shares_observer_and_routes_by_prefix(
+    tmp_path: Path,
+) -> None:
+    """Share one Observer per category root and route events without prefix bleed."""
+    started_observers: list[MagicMock] = []
+
+    def _make_fake_observer(*_args: Any, **_kwargs: Any) -> MagicMock:
+        obs = MagicMock()
+        obs.is_alive.return_value = True
+        started_observers.append(obs)
+        return obs
+
+    manager = TierObserverManager()
+    cam1 = MagicMock()
+    cam10 = MagicMock()
+    snap1 = MagicMock()
+
+    root_rec = os.path.join(tmp_path, "recorder")
+    root_snap = os.path.join(tmp_path, "snapshots")
+    path_cam1 = os.path.join(root_rec, "segments", "cam_1")
+    path_cam10 = os.path.join(root_rec, "segments", "cam_10")
+    path_snap1 = os.path.join(root_snap, "object_detector", "cam_1")
+
+    with patch(
+        "tns.components.storage.tier_handler.Observer",
+        side_effect=_make_fake_observer,
+    ):
+        obs_1 = manager.register(
+            cam1, watch_root=root_rec, handler_path=path_cam1, poll=False
+        )
+        obs_10 = manager.register(
+            cam10, watch_root=root_rec, handler_path=path_cam10, poll=False
+        )
+        obs_snap = manager.register(
+            snap1, watch_root=root_snap, handler_path=path_snap1, poll=False
+        )
+
+    assert obs_1 is obs_10
+    assert obs_snap is not obs_1
+    assert manager.bucket_count == 2
+    assert len(started_observers) == 2
+
+    # Dispatch event in cam_10 must not bleed into cam_1 prefix
+    bucket_rec = manager._buckets[
+        (os.path.normcase(os.path.normpath(os.path.abspath(root_rec))), False)
+    ]
+    evt_cam10 = FileCreatedEvent(os.path.join(path_cam10, "100.mp4"))
+    bucket_rec.dispatcher.on_any_event(evt_cam10)
+    cam10.on_any_event.assert_called_once_with(evt_cam10)
+    cam1.on_any_event.assert_not_called()
+
+    manager.unregister(cam1)
+    assert manager.bucket_count == 2
+    started_observers[0].stop.assert_not_called()
+
+    manager.unregister(cam10)
+    assert manager.bucket_count == 1
+    started_observers[0].stop.assert_called_once()
+    started_observers[0].join.assert_called_once()
+
+    manager.stop_all()
+    assert manager.bucket_count == 0
+    started_observers[1].stop.assert_called_once()
+
+
+def test_build_and_start_observer_falls_back_to_polling_on_emfile(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Fall back to PollingObserverVFS cleanly when native Observer hits EMFILE."""
+    failing_native = MagicMock()
+    failing_native.is_alive.return_value = False
+    failing_native.start.side_effect = OSError(
+        errno.EMFILE, "inotify instance limit reached"
+    )
+    polling_fallback = MagicMock()
+    polling_fallback.is_alive.return_value = True
+    handler = MagicMock()
+    watch_dir = os.path.join(tmp_path, "recorder")
+
+    with (
+        patch(
+            "tns.components.storage.tier_handler.Observer",
+            return_value=failing_native,
+        ),
+        patch(
+            "tns.components.storage.tier_handler.PollingObserverVFS",
+            return_value=polling_fallback,
+        ) as polling_cls,
+    ):
+        result = _build_and_start_observer(
+            handler,
+            watch_dir,
+            poll=False,
+            logger=logging.getLogger("test_tier_observer"),
+        )
+
+    assert result is polling_fallback
+    failing_native.join.assert_not_called()
+    polling_cls.assert_called_once()
+    polling_fallback.schedule.assert_called_once_with(
+        handler, watch_dir, recursive=True
+    )
+    polling_fallback.start.assert_called_once()
+    assert "falling back to PollingObserverVFS" in caplog.text
+
+
+def test_create_tier_handlers_rolls_back_partial_handlers_on_error() -> None:
+    """Storage.create_tier_handlers stops partial handlers if a later tier raises."""
+    storage = Storage.__new__(Storage)
+    storage._camera_tier_handlers = {}
+    storage.camera_requested_files_count = {}
+    storage._vis = MagicMock()
+    storage._config = MagicMock()
+    storage.observer_manager = TierObserverManager()
+
+    created_first = MagicMock()
+    call_count = 0
+
+    def _tier_factory(*_args: Any, **_kwargs: Any) -> MagicMock:
+        nonlocal call_count
+        call_count += 1
+        if call_count == 1:
+            return created_first
+        raise OSError(errno.EMFILE, "boom")
+
+    mock_camera = MagicMock()
+    mock_camera.identifier = "cam_fail"
+    tier_cfg = MagicMock()
+    tier_cfg.timelapse = None
+    mock_categories = {
+        TIER_CATEGORY_RECORDER: [
+            {"subcategory": TIER_SUBCATEGORY_SEGMENTS, "tier_handler": _tier_factory},
+            {"subcategory": "event_clips", "tier_handler": _tier_factory},
+        ]
+    }
+    dummy_tier = MagicMock()
+
+    with (
+        patch("tns.components.storage._get_tier_config", return_value=tier_cfg),
+        patch("tns.components.storage._get_tiers", return_value=[dummy_tier]),
+        patch.dict(
+            "tns.components.storage.TIER_CATEGORIES", mock_categories, clear=True
+        ),
+        pytest.raises(OSError, match="boom"),
+    ):
+        storage.create_tier_handlers(mock_camera)
+
+    created_first._stop_observer.assert_called_once()
+    assert "cam_fail" not in storage._camera_tier_handlers
+    assert "cam_fail" not in storage.camera_requested_files_count
+
+
+def test_event_clip_tier_handler_registers_standard_and_analytics_routes(
+    tmp_path: Path,
+) -> None:
+    """EventClipTierHandler serves both regular and analytics MP4 event clips."""
+    import re  # noqa: PLC0415
+
+    tier_root = str(tmp_path / "tns recordings")
+    handler = EventClipTierHandler.__new__(EventClipTierHandler)
+    handler._tier = RecorderTier.model_validate({"path": tier_root})
+    handler._camera = Mock(identifier="cp_vnr_3216_ch10", extension="mp4")
+    handler._storage = MagicMock(spec=Storage)
+    registered: list[tuple[str, str]] = []
+    handler.add_file_handler = lambda path, pattern: registered.append(  # type: ignore[method-assign]
+        (path, pattern)
+    )
+
+    handler.initialize()
+
+    assert len(registered) == 1 + len(ANALYTICS_EVENT_CLIP_KINDS)
+
+    standard_path, standard_pattern = registered[0]
+    compiled_standard = re.compile(
+        rf"/files{_normalize_file_handler_pattern(standard_path, standard_pattern)}"
+    )
+    std_prefix = standard_path.replace("\\", "/")
+    if not std_prefix.startswith("/"):
+        std_prefix = f"/{std_prefix}"
+    std_url = (
+        f"/files{std_prefix.replace(' ', '%20')}/2026-12-17/241_14-58-47.mp4"
+    )
+    std_match = compiled_standard.match(std_url)
+    assert std_match is not None
+    assert std_match.group(1) == "2026-12-17/241_14-58-47.mp4"
+
+    for kind, (clip_path, clip_pattern) in zip(
+        ANALYTICS_EVENT_CLIP_KINDS, registered[1:], strict=True
+    ):
+        assert f"{os.sep}{kind}{os.sep}" in clip_path
+        compiled_analytics = re.compile(
+            rf"/files{_normalize_file_handler_pattern(clip_path, clip_pattern)}"
+        )
+        prefix = clip_path.replace("\\", "/")
+        if not prefix.startswith("/"):
+            prefix = f"/{prefix}"
+        url = f"/files{prefix.replace(' ', '%20')}/2026-12-17/242_14-59-21.mp4"
+        match = compiled_analytics.match(url)
+        assert match is not None
+        assert match.group(1) == "2026-12-17/242_14-59-21.mp4"
+
+
+def test_event_clip_tier_handler_watches_analytics_dirs_in_observer_manager(
+    tmp_path: Path,
+) -> None:
+    """TierObserverManager routes analytics event_clips subdirectories cleanly."""
+    manager = TierObserverManager()
+    tier = RecorderTier.model_validate({"path": str(tmp_path)})
+
+    handler_1 = EventClipTierHandler.__new__(EventClipTierHandler)
+    handler_1._tier = tier
+    handler_1._camera = Mock(identifier="cam_1", extension="mp4")
+    handler_1._path = os.path.join(str(tmp_path), TIER_SUBCATEGORY_EVENT_CLIPS, "cam_1")
+    handler_1.on_any_event = MagicMock()  # type: ignore[method-assign]
+
+    handler_10 = EventClipTierHandler.__new__(EventClipTierHandler)
+    handler_10._tier = tier
+    handler_10._camera = Mock(identifier="cam_10", extension="mp4")
+    handler_10._path = os.path.join(
+        str(tmp_path), TIER_SUBCATEGORY_EVENT_CLIPS, "cam_10"
+    )
+    handler_10.on_any_event = MagicMock()  # type: ignore[method-assign]
+
+    watch_root = os.path.join(str(tmp_path), TIER_SUBCATEGORY_EVENT_CLIPS)
+    with patch("tns.components.storage.tier_handler.Observer") as obs_cls:
+        obs_mock = MagicMock()
+        obs_mock.is_alive.return_value = True
+        obs_cls.return_value = obs_mock
+
+        for watch_path in handler_1._watched_paths():
+            manager.register(
+                handler_1, watch_root=watch_root, handler_path=watch_path, poll=False
+            )
+        for watch_path in handler_10._watched_paths():
+            manager.register(
+                handler_10, watch_root=watch_root, handler_path=watch_path, poll=False
+            )
+
+    bucket = manager._buckets[
+        (os.path.normcase(os.path.normpath(os.path.abspath(watch_root))), False)
+    ]
+    trespass_evt = FileCreatedEvent(
+        os.path.join(
+            watch_root, "trespass", "cam_1", "2026-12-17", "242_14-59-21.mp4"
+        )
+    )
+    bucket.dispatcher.on_any_event(trespass_evt)
+    handler_1.on_any_event.assert_called_once_with(trespass_evt)
+    handler_10.on_any_event.assert_not_called()
+
+    manager.stop_all()
+
+
+def test_event_clip_tier_handler_update_clip_path_handles_windows_paths(
+    vis: MockTNS, db_storage: Mock
+) -> None:
+    """_update_clip_path handles backslash paths without IndexError."""
+    handler = _make_bare_tier_handler(
+        EventClipTierHandler,
+        vis,
+        db_storage,
+        1,
+        r"D:\Archive",
+        TIER_CATEGORY_RECORDER,
+        TIER_SUBCATEGORY_EVENT_CLIPS,
+    )
+    old_clip = (
+        r"C:\Data\event_clips\trespass\test\2026-12-17\242_14-59-21.mp4"
+    )
+    new_clip = (
+        r"D:\Archive\event_clips\trespass\test\2026-12-17\242_14-59-21.mp4"
+    )
+    with db_storage.get_session() as session:
+        session.execute(
+            insert(Recordings).values(
+                camera_identifier="test",
+                start_time=utcnow(),
+                adjusted_start_time=utcnow(),
+                clip_path=old_clip,
+            )
+        )
+        session.commit()
+
+    handler._update_clip_path(FileCreatedEvent(new_clip))
+
+    with db_storage.get_session() as session:
+        row = session.execute(
+            select(Recordings).where(Recordings.camera_identifier == "test")
+        ).scalar_one()
+        assert row.clip_path == new_clip

@@ -23,6 +23,7 @@ EVENT_CAMERA_STATUS_CONNECTED = "connected"
 EVENT_CAMERA_START = "{camera_identifier}/camera/start"
 EVENT_CAMERA_STOP = "{camera_identifier}/camera/stop"
 EVENT_CAMERA_STARTED = "{camera_identifier}/camera/started"
+EVENT_RECORDINGS_PURGED = "{camera_identifier}/recordings/purged"
 EVENT_CAMERA_STOPPED = "{camera_identifier}/camera/stopped"
 EVENT_CAMERA_STILL_IMAGE_AVAILABLE = "{camera_identifier}/still_image/available"
 
@@ -291,3 +292,5 @@ CONFIG_RECORDER_VIDEO_FILTERS = "video_filters"
 CONFIG_RECORDER_AUDIO_FILTERS = "audio_filters"
 CONFIG_RECORDER_OUPTUT_ARGS = "output_args"
 CONFIG_FFMPEG_LOGLEVEL = "ffmpeg_loglevel"
+
+CHUNKS_DIR_NAME = ".chunks"

@@ -28,7 +28,7 @@ from tns.components.storage.timelapse_segments import (
     stream_size,
 )
 from tns.components.webserver.api.handlers import BaseAPIHandler
-from tns.components.webserver.auth import Role
+from tns.components.webserver.permissions import PLAYBACK_VIEW
 from tns.components.webserver.const import (
     TIMELAPSE_DEFAULT_MAX_FRAMES,
     TIMELAPSE_MAX_FRAMES,
@@ -77,13 +77,13 @@ class TimelapseAPIHandler(BaseAPIHandler):
 
     routes = [
         {
-            "requires_role": [Role.ADMIN, Role.WRITE],
+            "requires_permission": [PLAYBACK_VIEW],
             "path_pattern": r"/timelapse",
             "supported_methods": ["GET"],
             "method": "get_timelapse_summary",
         },
         {
-            "requires_role": [Role.ADMIN, Role.WRITE],
+            "requires_permission": [PLAYBACK_VIEW],
             "path_pattern": r"/timelapse/(?P<camera_identifier>[A-Za-z0-9_]+)",
             "supported_methods": ["GET"],
             "method": "get_timelapse_frames",
@@ -104,7 +104,7 @@ class TimelapseAPIHandler(BaseAPIHandler):
             ),
         },
         {
-            "requires_role": [Role.ADMIN, Role.WRITE],
+            "requires_permission": [PLAYBACK_VIEW],
             "path_pattern": (
                 r"/timelapse/(?P<camera_identifier>[A-Za-z0-9_]+)/dates_of_interest"
             ),
@@ -112,7 +112,7 @@ class TimelapseAPIHandler(BaseAPIHandler):
             "method": "get_timelapse_dates_of_interest",
         },
         {
-            "requires_role": [Role.ADMIN, Role.WRITE],
+            "requires_permission": [PLAYBACK_VIEW],
             "path_pattern": r"/timelapse/(?P<camera_identifier>[A-Za-z0-9_]+)/segment",
             "supported_methods": ["GET"],
             "method": "get_timelapse_segment",

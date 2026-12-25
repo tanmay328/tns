@@ -2,14 +2,22 @@ import { VideoOff } from "@carbon/icons-react";
 import Box from "@mui/material/Box";
 import CircularProgress from "@mui/material/CircularProgress";
 import { useTheme } from "@mui/material/styles";
-import React, { useMemo, useRef } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
 
 import { CameraNameOverlay } from "components/camera/CameraNameOverlay";
 import { CustomControls } from "components/player/CustomControls.js";
+import {
+  LIVE_BACKEND_RETRY_DELAYS_MS,
+  LIVE_STREAM_RETRY_DELAYS_MS,
+  LiveUnavailableOverlay,
+  useStreamAutoRetry,
+} from "components/player/LiveUnavailableOverlay";
 import { ZoomPanOverlay } from "components/player/ZoomPanOverlay";
+import { useAdaptiveObjectFit } from "components/player/hooks/useAdaptiveObjectFit";
 import { useZoomPan } from "components/player/hooks/useZoomPan";
 import { useMjpegPlayerControls } from "components/player/mjpegplayer/useMjpegPlayerControls";
 import { useMjpegStreamMultipart } from "components/player/mjpegplayer/useMjpegStreamMultipart";
+import { TripwireSnapshotOverlay } from "components/player/liveplayer/TripwireSnapshotOverlay";
 import { useCanHover } from "lib/hooks/useCanHover";
 import * as types from "lib/types";
 
@@ -27,6 +35,10 @@ interface MjpegPlayerProps extends React.HTMLAttributes<HTMLElement> {
   isMenuOpen?: boolean;
   flipView?: boolean;
   onPlayerFullscreenChange?: (isFullscreen: boolean) => void;
+  onRetry?: () => void;
+  onAutoRetry?: () => void;
+  retrying?: boolean;
+  tripwirePopups?: boolean;
 }
 
 export function MjpegPlayer({
@@ -43,10 +55,15 @@ export function MjpegPlayer({
   isMenuOpen = false,
   flipView = false,
   onPlayerFullscreenChange,
+  onRetry,
+  onAutoRetry,
+  retrying = false,
+  tripwirePopups = false,
 }: MjpegPlayerProps) {
   const theme = useTheme();
   const canHover = useCanHover();
   const imgRef = useRef<HTMLImageElement>(null);
+  const imageFit = useAdaptiveObjectFit(imgRef);
   const containerRef = useRef<HTMLDivElement>(null);
 
   const {
@@ -88,7 +105,61 @@ export function MjpegPlayer({
     drawPostProcessorMask,
   ]);
 
-  const { error, isLoading } = useMjpegStreamMultipart(imgRef, streamUrl);
+  const [streamRetryCount, setStreamRetryCount] = useState(0);
+
+  const { error, isLoading } = useMjpegStreamMultipart(
+    imgRef,
+    streamUrl,
+    streamRetryCount,
+  );
+
+  const cameraConnected = camera.failed || (camera as types.Camera).connected;
+  const isCameraOff = !camera.failed && !(camera as types.Camera).is_on;
+  const isDisconnected = !camera.failed && !cameraConnected && !isCameraOff;
+  const hasStreamError = Boolean(error);
+  const isUnavailable = Boolean(
+    isCameraOff || camera.failed || isDisconnected || hasStreamError,
+  );
+
+  const handleManualRetry = useCallback(() => {
+    setStreamRetryCount((c) => c + 1);
+    onRetry?.();
+  }, [onRetry]);
+
+  const handleAutoStreamRetry = useCallback(() => {
+    setStreamRetryCount((c) => c + 1);
+  }, []);
+
+  const handleAutoBackendRetry = useCallback(() => {
+    setStreamRetryCount((c) => c + 1);
+    onAutoRetry?.();
+  }, [onAutoRetry]);
+
+  const streamAutoRetryActive = Boolean(
+    cameraConnected &&
+    !camera.failed &&
+    !isCameraOff &&
+    hasStreamError &&
+    !isPictureInPicture,
+  );
+  const backendAutoRetryActive = Boolean(
+    (isDisconnected || camera.failed) &&
+    !isCameraOff &&
+    !isPictureInPicture &&
+    onAutoRetry,
+  );
+
+  useStreamAutoRetry({
+    active: streamAutoRetryActive,
+    delaysMs: LIVE_STREAM_RETRY_DELAYS_MS,
+    onRetry: handleAutoStreamRetry,
+  });
+
+  useStreamAutoRetry({
+    active: backendAutoRetryActive,
+    delaysMs: LIVE_BACKEND_RETRY_DELAYS_MS,
+    onRetry: handleAutoBackendRetry,
+  });
 
   // Disable zoom/pan when loading, camera is disconnected and still loading or has error
   const isZoomPanDisabled: boolean = Boolean(
@@ -165,6 +236,8 @@ export function MjpegPlayer({
         onManualRecording={camera.failed ? undefined : handleManualRecording}
         isRecording={camera.failed ? undefined : camera.is_manual_recording}
         manualRecordingLoading={manualRecordingLoading}
+        onRetry={handleManualRetry}
+        retrying={retrying}
         extraButtons={extraButtons}
       />
       <div
@@ -178,66 +251,35 @@ export function MjpegPlayer({
           ...(!isZoomPanDisabled ? transformStyle : {}),
         }}
       >
-        {/* Show placeholder when camera is disconnected (but NOT when in PiP mode) */}
-        {!camera.failed &&
-          !(camera as types.Camera).connected &&
-          !isPictureInPicture && (
-            <Box
-              sx={{
-                width: "100%",
-                height: "100%",
-                backgroundColor: theme.palette.background.default,
-                display: "flex",
-                flexDirection: "column",
-                alignItems: "center",
-                justifyContent: "center",
-                minHeight: 200,
-                gap: 2,
-              }}
-            >
-              <VideoOff
-                size={48}
-                style={{
-                  color: theme.palette.text.secondary,
-                  opacity: 0.5,
-                }}
-              />
-              <Box
-                sx={{
-                  color: theme.palette.text.secondary,
-                  textAlign: "center",
-                  fontSize: "0.875rem",
-                  opacity: 0.7,
-                  maxWidth: "80%",
-                  wordBreak: "break-word",
-                }}
-              >
-                {error ||
-                  (!(camera as types.Camera).connected
-                    ? "Camera Disconnected"
-                    : "No Video Signal")}
-              </Box>
-            </Box>
-          )}
+        {/* Show unavailable / retry overlay whenever disconnected, failed, off, or errored */}
+        {isUnavailable && !isPictureInPicture && (
+          <LiveUnavailableOverlay
+            isCameraOff={isCameraOff}
+            isCameraFailed={Boolean(camera.failed)}
+            isDisconnected={isDisconnected}
+            rawStatus={
+              camera.failed ? (camera as types.FailedCamera).error : error
+            }
+            retrying={retrying}
+            autoRetrying={streamAutoRetryActive || backendAutoRetryActive}
+            onRetry={handleManualRetry}
+          />
+        )}
 
-        {/* Always render img element, but hide it visually when camera is disconnected */}
+        {/* Always render img element, but hide it visually while unavailable */}
         <img
           ref={imgRef}
           alt="MJPEG Stream"
           style={{
             width: "100%",
             height: "100%",
-            objectFit: "contain",
-            backgroundColor: theme.palette.background.default,
+            objectFit: imageFit,
+            backgroundColor: "#000000",
             userSelect: "none",
             pointerEvents: "none",
             transform: flipView ? "rotate(180deg)" : "none",
             transition: "transform 0.3s ease-in-out",
-            // Hide img element when camera is disconnected (but keep it in DOM)
-            display:
-              !camera.failed && !(camera as types.Camera).connected
-                ? "none"
-                : "block",
+            display: isUnavailable ? "none" : "block",
           }}
           draggable={false}
         />
@@ -283,7 +325,7 @@ export function MjpegPlayer({
         )}
 
         {/* Show loading indicator */}
-        {isLoading && !isPictureInPicture && (
+        {isLoading && !isPictureInPicture && !isUnavailable && (
           <Box
             sx={{
               position: "absolute",
@@ -305,12 +347,16 @@ export function MjpegPlayer({
       </div>
       <CameraNameOverlay
         camera_identifier={camera.identifier}
+        hideRecordingStatus
         extraStatusText={
           isPictureInPicture
             ? "Picture-in-Picture Mode"
             : error || "MJPEG Stream"
         }
       />
+      {tripwirePopups && !camera.failed && (
+        <TripwireSnapshotOverlay cameraIdentifier={camera.identifier} />
+      )}
       <ZoomPanOverlay
         scale={scale}
         translateX={translateX}

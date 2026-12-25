@@ -28,11 +28,21 @@ import type {
 } from "lib/api/actions/onvif/types";
 import type { LogsResponse } from "lib/api/logger";
 import type {
+  OnvifDiscoverResponse,
+  OnvifEnableAllResponse,
+  OnvifProfilesRequest,
+  OnvifProfilesResponse,
+} from "lib/api/onvif";
+import type {
   BrowseDirectoriesResponse,
+  BrowseNativeDirectoryPayload,
   CameraRecordingConfig,
   CreateDirectoryPayload,
+  OpenNativeDirectoryPayload,
   PlaybackSettings,
   PlaybackSummary,
+  RecordingFormat,
+  RecordingFormatOption,
   RecordingModeId,
   RecordingModeOption,
   RecordingSettingsResponse,
@@ -104,6 +114,37 @@ const MOCK_RECORDING_MODES: RecordingModeOption[] = [
   },
 ];
 
+const MOCK_RECORDING_FORMATS: RecordingFormatOption[] = [
+  {
+    id: "copy",
+    label: "Stream Copy (Original)",
+    description:
+      "Recommended: remux the main (HD) camera stream with zero re-encoding. Does not change resolution. Live multi-grid stays on the SD substream.",
+    codec: null,
+  },
+  {
+    id: "mp4",
+    label: "MP4 (H.264)",
+    description:
+      "Re-encode the main stream to H.264 MP4 for browser compatibility. Same resolution as the main stream; higher CPU than Stream Copy.",
+    codec: "libx264",
+  },
+  {
+    id: "h265",
+    label: "H.265 (HEVC)",
+    description:
+      "Re-encode the main stream to H.265/HEVC for smaller files. Same resolution as the main stream; higher CPU than Stream Copy.",
+    codec: "libx265",
+  },
+  {
+    id: "h265_plus",
+    label: "H.265+ (High Compression)",
+    description:
+      "Long-GOP H.265 re-encode of the main stream for maximum storage savings. Same resolution as the main stream; highest CPU cost.",
+    codec: "libx265",
+  },
+];
+
 function createMockRecordingState() {
   const modeById = new Map<RecordingModeId, RecordingModeOption>(
     MOCK_RECORDING_MODES.map((m) => [m.id, m]),
@@ -116,7 +157,9 @@ function createMockRecordingState() {
     yoloEnabled: boolean,
   ): { mode: RecordingModeId; mode_label: string } => {
     const effMotion =
-      (motionEngine === "background_subtractor" || motionEngine === "mog2") &&
+      (motionEngine === "onvif" ||
+        motionEngine === "background_subtractor" ||
+        motionEngine === "mog2") &&
       motionTrigger;
     const matched = MOCK_RECORDING_MODES.find(
       (preset) =>
@@ -138,6 +181,7 @@ function createMockRecordingState() {
     name,
     mode: "motion_only",
     mode_label: "Motion Only",
+    recording_format: "copy",
     continuous_recording: false,
     effective_continuous_recording: false,
     lookback: 5,
@@ -184,10 +228,13 @@ function createMockRecordingState() {
     modes: MOCK_RECORDING_MODES,
     mode: "motion_only",
     mode_label: "Motion Only",
+    recording_format: "copy",
+    recording_formats: MOCK_RECORDING_FORMATS,
     storage: {
       recorder_path: "D:\\TNS-Recordings",
       snapshots_path: "D:\\TNS-Recordings",
       sync_snapshots_path: true,
+      snapshots_same_as_recorder: true,
       continuous: {
         enabled: false,
         max_age_days: 0,
@@ -214,6 +261,7 @@ function createMockRecordingState() {
       },
     },
     recorder: {
+      recording_format: "copy",
       continuous_recording: false,
       lookback: 5,
       idle_timeout: 30,
@@ -713,6 +761,109 @@ export const createHandlers = (
         });
       },
     ),
+    http.post(`${API_BASE_URL}/camera/:camera_identifier/snapshot/cache`, () =>
+      HttpResponse.json({ success: true, cached: true }, { status: 200 }),
+    ),
+    http.get(
+      `${API_BASE_URL}/cameras/:camera_identifier/credentials`,
+      ({ params }) => {
+        const identifier = String(params.camera_identifier);
+        return HttpResponse.json(
+          {
+            identifier,
+            name: identifier,
+            host: "192.168.1.50",
+            port: 554,
+            path: "/stream1",
+            substream_path: "/stream2",
+            stream_format: "rtsp",
+            username: "admin",
+            has_password: true,
+          },
+          { status: 200 },
+        );
+      },
+    ),
+    http.put(
+      `${API_BASE_URL}/cameras/:camera_identifier/credentials`,
+      ({ params }) => {
+        const identifier = String(params.camera_identifier);
+        return HttpResponse.json(
+          {
+            identifier,
+            name: identifier,
+            message: "Credentials updated",
+          },
+          { status: 200 },
+        );
+      },
+    ),
+
+    // Continuous recordings & delete handlers
+    http.get(`${API_BASE_URL}/recordings/continuous`, () =>
+      HttpResponse.json({} as types.ContinuousRecordingsAll, { status: 200 }),
+    ),
+    http.get(`${API_BASE_URL}/recordings/continuous/:camera_identifier`, () =>
+      HttpResponse.json({} as types.ContinuousRecordingsByDate, {
+        status: 200,
+      }),
+    ),
+    http.get(
+      `${API_BASE_URL}/recordings/continuous/:camera_identifier/:date`,
+      () =>
+        HttpResponse.json({} as types.ContinuousRecordingsByDate, {
+          status: 200,
+        }),
+    ),
+    http.delete(
+      `${API_BASE_URL}/recordings/continuous/:camera_identifier`,
+      () =>
+        HttpResponse.json(
+          {
+            deleted_segments: 0,
+            deleted_files_on_disk: 0,
+          } as types.DeleteContinuousRecordingResponse,
+          { status: 200 },
+        ),
+    ),
+    http.delete(
+      `${API_BASE_URL}/recordings/continuous/:camera_identifier/:date`,
+      () =>
+        HttpResponse.json(
+          {
+            deleted_segments: 0,
+            deleted_files_on_disk: 0,
+          } as types.DeleteContinuousRecordingResponse,
+          { status: 200 },
+        ),
+    ),
+    http.delete(`${API_BASE_URL}/recordings`, () =>
+      HttpResponse.json(
+        {
+          deleted_recordings: 0,
+          deleted_segments: 0,
+          deleted_files_on_disk: 0,
+        } as types.DeleteAllRecordingsResponse,
+        { status: 200 },
+      ),
+    ),
+    http.delete(`${API_BASE_URL}/recordings/:camera_identifier`, () =>
+      HttpResponse.json({ success: true } as types.APISuccessResponse, {
+        status: 200,
+      }),
+    ),
+    http.delete(`${API_BASE_URL}/recordings/:camera_identifier/:date`, () =>
+      HttpResponse.json({ success: true } as types.APISuccessResponse, {
+        status: 200,
+      }),
+    ),
+    http.delete(
+      `${API_BASE_URL}/recordings/:camera_identifier/:date/:recording_id`,
+      () =>
+        HttpResponse.json({ success: true } as types.APISuccessResponse, {
+          status: 200,
+        }),
+    ),
 
     // Recordings list
     http.get(`${API_BASE_URL}/recordings/camera1`, () => {
@@ -1158,6 +1309,152 @@ export const createHandlers = (
         }),
     ),
 
+    // ONVIF Discovery, Profile Probing & Global Enablement
+    http.post(`${API_BASE_URL}/onvif/discover`, () =>
+      HttpResponse.json(
+        {
+          devices: [
+            {
+              host: "192.168.11.30",
+              port: 8899,
+              use_https: false,
+              hostname: "front-gate-cam",
+              name: "Front Gate ONVIF",
+              hardware: "IPC-HDW2431T",
+              location: null,
+              xaddrs: ["http://192.168.11.30:8899/onvif/device_service"],
+              scopes: [
+                "onvif://www.onvif.org/name/Front%20Gate%20ONVIF",
+                "onvif://www.onvif.org/hardware/IPC-HDW2431T",
+              ],
+              types: ["dn:NetworkVideoTransmitter"],
+              services: [],
+            },
+            {
+              host: "192.168.11.75",
+              port: 80,
+              use_https: false,
+              hostname: "nvr-office",
+              name: "Office NVR",
+              hardware: "DS-7616NI",
+              location: null,
+              xaddrs: ["http://192.168.11.75:80/onvif/device_service"],
+              scopes: [
+                "onvif://www.onvif.org/name/Office%20NVR",
+                "onvif://www.onvif.org/hardware/DS-7616NI",
+              ],
+              types: ["dn:NetworkVideoTransmitter"],
+              services: [],
+            },
+          ],
+          count: 2,
+        } as OnvifDiscoverResponse,
+        { status: 200 },
+      ),
+    ),
+
+    http.post(`${API_BASE_URL}/onvif/profiles`, async ({ request }) => {
+      const body = (await request
+        .json()
+        .catch(() => ({}))) as Partial<OnvifProfilesRequest>;
+      const host = body.host?.trim();
+      if (!host) {
+        return HttpResponse.json(
+          { status: 400, error: "Invalid body: required key not provided" },
+          { status: 400 },
+        );
+      }
+
+      let resolvedPort = 8899;
+      if (typeof body.port === "number" && body.port > 0) {
+        resolvedPort = body.port;
+      } else if (
+        typeof body.port === "string" &&
+        body.port.trim() &&
+        body.port.trim().toLowerCase() !== "auto"
+      ) {
+        const parsed = Number.parseInt(body.port.trim(), 10);
+        if (Number.isInteger(parsed) && parsed > 0) {
+          resolvedPort = parsed;
+        }
+      }
+
+      const mainProfile = {
+        token: "Profile_Main",
+        name: "MainStream",
+        video_source_token: "VideoSource_1",
+        encoding: "H264",
+        width: 1920,
+        height: 1080,
+        fps: 25,
+        bitrate: 4096,
+        has_ptz: true,
+        rtsp_url: `rtsp://${host}:554/cam/realmonitor?channel=1&subtype=0`,
+        rtsp_path: "/cam/realmonitor?channel=1&subtype=0",
+        rtsp_port: 554,
+      };
+      const subProfile = {
+        token: "Profile_Sub",
+        name: "SubStream",
+        video_source_token: "VideoSource_1",
+        encoding: "H264",
+        width: 640,
+        height: 480,
+        fps: 15,
+        bitrate: 512,
+        has_ptz: true,
+        rtsp_url: `rtsp://${host}:554/cam/realmonitor?channel=1&subtype=1`,
+        rtsp_path: "/cam/realmonitor?channel=1&subtype=1",
+        rtsp_port: 554,
+      };
+
+      const payload: OnvifProfilesResponse = {
+        host,
+        resolved_port: resolvedPort,
+        use_https: Boolean(body.use_https),
+        device_info: {
+          manufacturer: "Dahua",
+          model: "IPC-HDW2431T",
+          firmware_version: "2.820.0",
+          serial_number: "SN123456",
+        },
+        ptz_supported: true,
+        profiles: [mainProfile, subProfile],
+        channels: [
+          {
+            video_source_token: "VideoSource_1",
+            channel_index: 1,
+            channel_name: "Front Gate",
+            main_profile: mainProfile.token,
+            substream_profile: subProfile.token,
+            main_path: mainProfile.rtsp_path,
+            substream_path: subProfile.rtsp_path,
+            rtsp_port: 554,
+            profiles: [mainProfile, subProfile],
+          },
+        ],
+        recommended_main_profile: mainProfile.token,
+        recommended_substream_profile: subProfile.token,
+        recommended_main_path: mainProfile.rtsp_path,
+        recommended_substream_path: subProfile.rtsp_path,
+        recommended_rtsp_port: 554,
+      };
+      return HttpResponse.json(payload, { status: 200 });
+    }),
+
+    http.post(`${API_BASE_URL}/onvif/enable-all`, () =>
+      HttpResponse.json(
+        {
+          added: ["camera1", "camera3"],
+          skipped: ["camera2"],
+          failed: [],
+          total_configured: 3,
+          reloaded: true,
+        } as OnvifEnableAllResponse,
+        { status: 200 },
+      ),
+    ),
+
     // Timelapse
     http.get(`${API_BASE_URL}/timelapse`, () => timelapseSummaryResponse()),
     timelapseFramesHandler(),
@@ -1228,6 +1525,41 @@ export const createHandlers = (
       HttpResponse.json(recordingState.settings, { status: 200 }),
     ),
 
+    http.get(`${API_BASE_URL}/recording/yolo/status`, () =>
+      HttpResponse.json(
+        {
+          status: recordingState.settings.yolo.enabled ? "ready" : "idle",
+          model_path: recordingState.settings.yolo.model_path,
+          device: recordingState.settings.yolo.device ?? "cpu",
+          accelerator_tier: "cpu",
+          half_precision: false,
+          error: null,
+          active_models: [],
+        },
+        { status: 200 },
+      ),
+    ),
+
+    http.post(`${API_BASE_URL}/recording/yolo/warmup`, async ({ request }) => {
+      const body = (await request.json().catch(() => ({}))) as {
+        model_path?: string | null;
+        device?: string | null;
+      };
+      return HttpResponse.json(
+        {
+          status: "warming_up",
+          model_path:
+            body?.model_path || recordingState.settings.yolo.model_path,
+          device: body?.device || recordingState.settings.yolo.device || "cpu",
+          accelerator_tier: "cpu",
+          half_precision: false,
+          error: null,
+          active_models: [],
+        },
+        { status: 200 },
+      );
+    }),
+
     http.put(`${API_BASE_URL}/recording/settings`, async ({ request }) => {
       const body = (await request.json()) as UpdateRecordingSettingsPayload;
       const { settings, modeById, inferMode } = recordingState;
@@ -1251,17 +1583,31 @@ export const createHandlers = (
         settings.recorder.continuous_recording = preset.continuous_recording;
         settings.motion_detector.trigger_event_recording =
           preset.motion_trigger;
-        if (
-          preset.motion_trigger &&
-          settings.motion_detector.engine === "none"
-        ) {
-          settings.motion_detector.engine = "background_subtractor";
+        if (preset.motion_trigger) {
+          if (settings.motion_detector.engine === "none") {
+            settings.motion_detector.engine = "onvif";
+          }
+        } else {
+          settings.motion_detector.engine = "none";
+          settings.yolo.scan_on_motion_only = false;
         }
         settings.yolo.enabled = preset.yolo_enabled;
+        if (body.mode === "motion_ai_hybrid") {
+          settings.yolo.scan_on_motion_only = true;
+        }
       }
 
       if (body.recorder) {
         Object.assign(settings.recorder, body.recorder);
+      }
+      const nextFormat =
+        body.recording_format ?? body.recorder?.recording_format;
+      if (
+        nextFormat &&
+        ["copy", "mp4", "h265", "h265_plus"].includes(nextFormat)
+      ) {
+        settings.recording_format = nextFormat as RecordingFormat;
+        settings.recorder.recording_format = nextFormat as RecordingFormat;
       }
       if (typeof body.continuous_recording === "boolean") {
         settings.recorder.continuous_recording = body.continuous_recording;
@@ -1300,10 +1646,17 @@ export const createHandlers = (
       if (nextRecorderPath) {
         settings.storage.recorder_path = nextRecorderPath;
       }
-      if (typeof body.storage?.sync_snapshots_path === "boolean") {
-        settings.storage.sync_snapshots_path = body.storage.sync_snapshots_path;
-      } else if (typeof body.sync_snapshots_path === "boolean") {
-        settings.storage.sync_snapshots_path = body.sync_snapshots_path;
+      const nextSnapshotsSame =
+        body.storage?.snapshots_same_as_recorder ??
+        body.snapshots_same_as_recorder ??
+        body.storage?.sync_snapshots_path ??
+        body.sync_snapshots_path;
+      if (typeof nextSnapshotsSame === "boolean") {
+        settings.storage.sync_snapshots_path = nextSnapshotsSame;
+        settings.storage.snapshots_same_as_recorder = nextSnapshotsSame;
+      } else {
+        settings.storage.sync_snapshots_path = true;
+        settings.storage.snapshots_same_as_recorder = true;
       }
       if (settings.storage.sync_snapshots_path) {
         settings.storage.snapshots_path = settings.storage.recorder_path;
@@ -1349,6 +1702,7 @@ export const createHandlers = (
         Object.values(settings.cameras).forEach((cam) => {
           cam.mode = settings.mode;
           cam.mode_label = settings.mode_label;
+          cam.recording_format = settings.recording_format;
           cam.continuous_recording = settings.recorder.continuous_recording;
           cam.effective_continuous_recording =
             settings.recorder.continuous_recording &&
@@ -1441,7 +1795,7 @@ export const createHandlers = (
               preset.motion_trigger &&
               cam.motion_detector.engine === "none"
             ) {
-              cam.motion_detector.engine = "background_subtractor";
+              cam.motion_detector.engine = "onvif";
             }
             cam.yolo.enabled = preset.yolo_enabled;
           }
@@ -1594,6 +1948,49 @@ export const createHandlers = (
     }),
 
     http.post(
+      `${API_BASE_URL}/recording/directories/browse-native`,
+      async ({ request }) => {
+        const body = (await request
+          .json()
+          .catch(() => ({}))) as BrowseNativeDirectoryPayload;
+        const selectedPath = body.initial_dir?.trim() || "D:\\Archives";
+        return HttpResponse.json(
+          {
+            supported: true,
+            cancelled: false,
+            path: selectedPath,
+            writable: true,
+            disk: { total_gb: 1000, used_gb: 250, free_gb: 750, percent: 25 },
+          },
+          { status: 200 },
+        );
+      },
+    ),
+
+    http.post(
+      `${API_BASE_URL}/recording/directories/open-native`,
+      async ({ request }) => {
+        const body = (await request
+          .json()
+          .catch(() => ({}))) as OpenNativeDirectoryPayload;
+        const basePath = recordingState.settings.storage.recorder_path;
+        const targetPath = body.path?.trim()
+          ? body.path.trim()
+          : body.camera_identifier
+            ? recordingState.joinMockPath(basePath, body.camera_identifier)
+            : basePath;
+        return HttpResponse.json(
+          {
+            supported: true,
+            opened: true,
+            path: targetPath,
+          },
+          { status: 200 },
+        );
+      },
+    ),
+
+    http.post(
       `${API_BASE_URL}/recording/directories/create`,
       async ({ request }) => {
         const body = (await request.json()) as CreateDirectoryPayload;
@@ -1691,5 +2088,64 @@ export const createHandlers = (
         { status: 200 },
       );
     }),
+
+    http.get(`${API_BASE_URL}/system/health`, () =>
+      HttpResponse.json(
+        {
+          status: "healthy",
+          host: {
+            cpu_percent: 12.0,
+            cpu_count: 8,
+            memory: {
+              total_gb: 16.0,
+              used_gb: 6.0,
+              available_gb: 10.0,
+              free_gb: 10.0,
+              percent: 37.5,
+            },
+            uptime_seconds: 3600,
+            process_uptime_seconds: 300,
+          },
+          storage: {
+            path: "D:\\TNS-Recordings",
+            drive: "D:",
+            total_gb: 1000,
+            used_gb: 250,
+            free_gb: 750,
+            percent: 25,
+            status: "healthy",
+          },
+          services: {
+            webserver: {
+              name: "TNS Web Server",
+              host: "127.0.0.1",
+              port: 8888,
+              status: "online",
+              online: true,
+              configured: true,
+              latency_ms: 1.0,
+            },
+          },
+          hardware: {
+            hwaccel_backend: "d3d11va",
+            global_hwaccel_fallback: false,
+            global_hwaccel_fallback_reason: null,
+            ai_accelerator: "cpu",
+            cuda_available: false,
+            openvino_available: false,
+            active_frame_readers: 0,
+          },
+          cameras: [],
+          camera_summary: {
+            total: 0,
+            online: 0,
+            offline: 0,
+            degraded: 0,
+          },
+          timestamp: 1733200000,
+        },
+        { status: 200 },
+      ),
+    ),
   ];
 };

@@ -7,14 +7,17 @@ import Typography from "@mui/material/Typography";
 import { useTheme } from "@mui/material/styles";
 import { memo, useMemo, useRef, useState } from "react";
 
+import { type CustomGridPlayerSlotMeta } from "components/player/grid/CustomGridLayout";
 import * as types from "lib/types";
+import { NUMERIC_GRID_TIERS } from "types/GridLayoutTypes";
 
 export interface SurveillanceGridMatrixProps {
-  slotCount: number; // 4, 8, 16, 32, 48, 64
+  slotCount: number; // any tier in NUMERIC_GRID_TIERS (4 … 1024)
   cameras: types.CamerasOrFailedCameras;
   renderPlayer: (
     camera: types.Camera | types.FailedCamera,
     playerRef: React.RefObject<any>,
+    slotMeta?: CustomGridPlayerSlotMeta,
   ) => React.ReactElement;
   onEmptySlotClick?: (slotIndex: number) => void;
   onAddCamera?: () => void;
@@ -23,14 +26,18 @@ export interface SurveillanceGridMatrixProps {
 export const MATRIX_LAYOUT_SPECS: Record<
   number,
   { cols: number; rows: number; minHeight: number }
-> = {
-  4: { cols: 2, rows: 2, minHeight: 180 },
-  8: { cols: 4, rows: 2, minHeight: 150 },
-  16: { cols: 4, rows: 4, minHeight: 130 },
-  32: { cols: 8, rows: 4, minHeight: 110 },
-  48: { cols: 8, rows: 6, minHeight: 95 },
-  64: { cols: 8, rows: 8, minHeight: 85 },
-};
+> = Object.fromEntries(
+  NUMERIC_GRID_TIERS.map((tier) => [
+    tier.count,
+    { cols: tier.cols, rows: tier.rows, minHeight: tier.minHeight },
+  ]),
+);
+
+/**
+ * Above this per-page tile count the grid scrolls vertically with a per-tile
+ * height floor, since 128+ tiles cannot all fit a single viewport legibly.
+ */
+const DENSE_SCROLL_SLOT_COUNT = 64;
 
 const MatrixSlotItem = memo(
   ({
@@ -45,6 +52,7 @@ const MatrixSlotItem = memo(
     renderPlayer: (
       camera: types.Camera | types.FailedCamera,
       playerRef: React.RefObject<any>,
+      slotMeta?: CustomGridPlayerSlotMeta,
     ) => React.ReactElement;
     onEmptySlotClick?: (slotIndex: number) => void;
     onAddCamera?: () => void;
@@ -73,11 +81,10 @@ const MatrixSlotItem = memo(
             "& > *": {
               width: "100%",
               height: "100%",
-              objectFit: "contain",
             },
           }}
         >
-          {renderPlayer(camera, playerRef)}
+          {renderPlayer(camera, playerRef, { slotIndex })}
         </Box>
       );
     }
@@ -241,7 +248,10 @@ export const SurveillanceGridMatrix = memo(
             },
             gridTemplateRows: {
               xs: `repeat(${slotCount}, minmax(160px, 1fr))`,
-              md: `repeat(${spec.rows}, 1fr)`,
+              md:
+                slotCount > DENSE_SCROLL_SLOT_COUNT
+                  ? `repeat(${spec.rows}, minmax(${spec.minHeight}px, 1fr))`
+                  : `repeat(${spec.rows}, 1fr)`,
             },
             gap: 0.5,
             p: 0.5,

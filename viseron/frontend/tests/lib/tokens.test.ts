@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 
+import { viseronAPI } from "lib/api/client";
 import { getDayjs, getDayjsFromDateTimeString } from "lib/helpers/dates";
 import * as tokens from "lib/tokens";
 import * as types from "lib/types";
@@ -120,6 +121,109 @@ describe("Tokens", () => {
       vi.advanceTimersByTime(3601 * 1000);
       const expired = tokens.sessionExpired();
       expect(expired).toBe(true);
+    });
+  });
+
+  describe("refreshTokens", () => {
+    const freshResponse = (header: string): types.AuthTokenResponse => {
+      const expiresAt = getDayjs().add(30, "minute");
+      return {
+        header,
+        payload: "fresh",
+        expiration: 1800,
+        expires_at: expiresAt.toISOString(),
+        expires_at_timestamp: expiresAt.unix(),
+        session_expires_at: expiresAt.toISOString(),
+        session_expires_at_timestamp: expiresAt.unix(),
+      };
+    };
+    const expireStoredToken = () => vi.advanceTimersByTime(3601 * 1000);
+    let postSpy: ReturnType<typeof vi.spyOn>;
+
+    beforeEach(() => {
+      postSpy = vi.spyOn(viseronAPI, "post");
+    });
+
+    afterEach(() => {
+      postSpy.mockRestore();
+      vi.unstubAllGlobals();
+    });
+
+    test("concurrent callers share one refresh", async () => {
+      expireStoredToken();
+      postSpy.mockResolvedValue({ data: freshResponse("one") });
+
+      const results = await Promise.all([
+        tokens.refreshTokens(),
+        tokens.refreshTokens(),
+        tokens.getToken(),
+      ]);
+
+      expect(postSpy).toHaveBeenCalledTimes(1);
+      expect(results[0]?.header).toBe("one");
+      expect(results[2]).toBe("one.fresh");
+    });
+
+    test("a failed refresh does not block the next one", async () => {
+      expireStoredToken();
+      postSpy
+        .mockRejectedValueOnce(new Error("offline"))
+        .mockResolvedValueOnce({ data: freshResponse("two") });
+
+      await expect(tokens.refreshTokens()).rejects.toThrow("offline");
+      const result = await tokens.refreshTokens();
+
+      expect(postSpy).toHaveBeenCalledTimes(2);
+      expect(result?.header).toBe("two");
+    });
+
+    test("forces a refresh when the server rejected the stored token", async () => {
+      postSpy.mockResolvedValue({ data: freshResponse("forced") });
+
+      const result = await tokens.refreshTokens("header.payload");
+
+      expect(postSpy).toHaveBeenCalledTimes(1);
+      expect(result?.header).toBe("forced");
+    });
+
+    test("skips the refresh when the rejected token was already replaced", async () => {
+      const result = await tokens.refreshTokens("older.token");
+
+      expect(postSpy).not.toHaveBeenCalled();
+      expect(result?.header).toBe("header");
+    });
+
+    test("getToken does not refresh an unexpired token", async () => {
+      await expect(tokens.getToken()).resolves.toBe("header.payload");
+      expect(postSpy).not.toHaveBeenCalled();
+    });
+
+    test("uses the token another tab stored when its own refresh is refused", async () => {
+      expireStoredToken();
+      postSpy.mockImplementation(async () => {
+        tokens.storeTokens(freshResponse("other-tab"));
+        throw new Error("Invalid grant");
+      });
+
+      const result = await tokens.refreshTokens();
+
+      expect(result?.header).toBe("other-tab");
+    });
+
+    test("serialises through Web Locks when the browser has them", async () => {
+      const request = vi.fn((_name: string, task: () => Promise<unknown>) =>
+        task(),
+      );
+      vi.stubGlobal("navigator", { ...navigator, locks: { request } });
+      expireStoredToken();
+      postSpy.mockResolvedValue({ data: freshResponse("locked") });
+
+      await tokens.refreshTokens();
+
+      expect(request).toHaveBeenCalledWith(
+        tokens.TOKEN_REFRESH_LOCK,
+        expect.any(Function),
+      );
     });
   });
 

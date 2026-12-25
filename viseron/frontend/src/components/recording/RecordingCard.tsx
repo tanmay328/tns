@@ -22,7 +22,8 @@ import ConfirmDeleteDialog from "components/dialog/ConfirmDeleteDialog";
 import LicensePlateRecognitionIcon from "components/icons/LicensePlateRecognition";
 import { getVideoElement } from "components/player/utils";
 import VideoPlayerPlaceholder from "components/player/videoplayer/VideoPlayerPlaceholder";
-import { useAuthContext } from "context/AuthContext";
+import { usePermissions } from "hooks/usePermissions";
+import { PERMISSIONS } from "lib/permissions";
 import { useExportRecording } from "hooks/UseExportRecording";
 import { useDeleteRecording } from "lib/api/recordings";
 import {
@@ -41,7 +42,8 @@ export default function RecordingCard({
   recording,
 }: RecordingCardInterface) {
   const theme = useTheme();
-  const { user } = useAuthContext();
+  const { isAdmin, can } = usePermissions();
+  const canExport = can(PERMISSIONS.playbackExport);
   const deleteRecording = useDeleteRecording();
   const exportRecording = useExportRecording();
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -107,16 +109,18 @@ export default function RecordingCard({
       </CardMedia>
       <CardActions>
         <Stack direction="row" spacing={1} sx={{ ml: "auto" }}>
-          <Tooltip title="Download Recording">
-            <IconButton
-              onClick={() => {
-                exportRecording(camera.identifier, recording.id);
-              }}
-            >
-              <Download size={20} />
-            </IconButton>
-          </Tooltip>
-          {!user || user.role === "admin" || user.role === "write" ? (
+          {canExport ? (
+            <Tooltip title="Download Recording">
+              <IconButton
+                onClick={() => {
+                  exportRecording(camera.identifier, recording.id);
+                }}
+              >
+                <Download size={20} />
+              </IconButton>
+            </Tooltip>
+          ) : null}
+          {isAdmin ? (
             <Tooltip title="Delete Recording">
               <MutationIconButton
                 mutation={deleteRecording}
@@ -128,7 +132,7 @@ export default function RecordingCard({
             </Tooltip>
           ) : null}
         </Stack>
-        {!user || user.role === "admin" || user.role === "write" ? (
+        {isAdmin ? (
           <ConfirmDeleteDialog
             open={confirmOpen}
             onClose={() => setConfirmOpen(false)}

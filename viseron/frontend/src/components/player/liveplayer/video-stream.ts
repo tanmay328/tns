@@ -11,7 +11,7 @@ class VideoStream extends VideoRTC {
   }
 
   set localError(value: string) {
-    if (this.state !== STATUS_LOADING) return;
+    this.status = "Connection failed";
     this.dispatchEvent(new CustomEvent("error", { detail: { value } }));
   }
 
@@ -23,6 +23,8 @@ class VideoStream extends VideoRTC {
 
   oninit(): void {
     console.debug("stream.oninit");
+    // Must run before super.oninit() registers the visibilitychange handler.
+    this.visibilityCheck = false;
     super.oninit();
     this.dispatchEvent(new CustomEvent("init"));
   }
@@ -41,16 +43,22 @@ class VideoStream extends VideoRTC {
     this.dispatchEvent(new CustomEvent("disconnect"));
   }
 
+  _recoverStream(reason: string): void {
+    this.status = "Reconnecting";
+    super._recoverStream(reason);
+  }
+
   onopen(): any {
     console.debug("stream.onopen");
     const result = super.onopen();
 
+    // Errors are not handled here: VideoRTC decides which go2rtc errors are
+    // fatal (a rejected WebRTC offer is not while MSE can carry the stream) and
+    // reports the fatal ones through `localError`. Reporting every error here
+    // marked healthy substreams as failed and pushed grid tiles onto mainstreams.
     this.onmessage.stream = (msg: { type: string; value: string }) => {
       console.debug("stream.onmessge", msg);
       switch (msg.type) {
-        case "error":
-          this.localError = msg.value;
-          break;
         case "mse":
         case "hls":
         case "mp4":

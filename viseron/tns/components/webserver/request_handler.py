@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import ipaddress
 import logging
 from datetime import datetime, timedelta
 from http import HTTPStatus
@@ -15,6 +16,7 @@ from tornado.ioloop import IOLoop
 from tns.components.nvr.const import DOMAIN as NVR_DOMAIN
 from tns.components.storage.const import COMPONENT as STORAGE_COMPONENT
 from tns.components.webserver.auth import Role
+from tns.components.webserver.permissions import has_permission
 from tns.components.webserver.const import COMPONENT
 from tns.domains.camera.const import DOMAIN as CAMERA_DOMAIN
 from tns.exceptions import DomainNotRegisteredError
@@ -44,15 +46,29 @@ class TNSRequestHandler(tornado.web.RequestHandler):
         """Initialize request handler."""
         self._vis = vis
         self._webserver = vis.data[COMPONENT]
-        self._storage = vis.data[STORAGE_COMPONENT]
+        self._storage = vis.data.get(STORAGE_COMPONENT)
         self.current_user = None
         self._refresh_token: RefreshToken | None = None
         # Manually set xsrf cookie
         self.xsrf_token  # pylint: disable=pointless-statement # noqa: B018
 
-    async def run_in_executor(self, func: Callable[..., _T], *args: Any) -> _T:
-        """Run function in executor."""
-        return await self.ioloop.run_in_executor(None, func, *args)
+    async def run_in_executor(
+        self, func: Callable[..., _T], *args: Any, pool: str | None = None
+    ) -> _T:
+        """Run function in an executor.
+
+        ``pool`` selects a named request-class executor owned by the webserver
+        (e.g. ``"hls_live"``, ``"media_api"``, ``"config_api"``) so a slow call
+        in one class cannot starve another. When ``pool`` is omitted or unknown,
+        the shared ioloop default executor is used (unchanged behavior).
+        """
+        executor = None
+        if pool is not None:
+            webserver = getattr(self, "_webserver", None)
+            getter = getattr(webserver, "get_request_pool", None)
+            if callable(getter):
+                executor = getter(pool)
+        return await self.ioloop.run_in_executor(executor, func, *args)
 
     async def prepare(self) -> None:  # pylint: disable=invalid-overridden-method
         """Prepare request handler.
@@ -62,7 +78,7 @@ class TNSRequestHandler(tornado.web.RequestHandler):
         if not self._webserver.auth:
             return
 
-        _user = await self.run_in_executor(self.get_cookie, "user")
+        _user = self.get_cookie("user")
         if _user:
             self.current_user = await self.run_in_executor(
                 self._webserver.auth.get_user, _user
@@ -76,6 +92,22 @@ class TNSRequestHandler(tornado.web.RequestHandler):
     @current_user.setter
     def current_user(self, value: User | None) -> None:
         self._current_user = value
+
+    def peer_is_local(self) -> bool:
+        """Return True when the TCP peer is this machine.
+
+        Uses the socket address, not ``remote_ip``: the server trusts X-Forwarded
+        headers, which a LAN client could set to 127.0.0.1.
+        """
+        context = getattr(self.request.connection, "context", None)
+        address = getattr(context, "address", None)
+        host = address[0] if isinstance(address, tuple) and address else None
+        if not isinstance(host, str) or not host:
+            return False
+        try:
+            return ipaddress.ip_address(host.split("%", 1)[0]).is_loopback
+        except ValueError:
+            return False
 
     @property
     def webserver(self) -> Webserver:
@@ -418,7 +450,9 @@ class TNSRequestHandler(tornado.web.RequestHandler):
         """Get a database session."""
         return self._get_session()
 
-    def validate_camera_token(self, camera: AbstractCamera) -> bool:
+    def validate_camera_token(
+        self, camera: AbstractCamera, permission: str | None = None
+    ) -> bool:
         """Validate camera token.
 
         Accepts, in order:
@@ -426,12 +460,18 @@ class TNSRequestHandler(tornado.web.RequestHandler):
         2. Personal access token (PAT) via Authorization: Bearer <vpat_...>
            header. PATs respect the owning user's role and assigned_cameras.
         3. Cookie based session (refresh_token + static_asset_key).
+
+        With ``permission``, the caller must also hold it. The per-camera token
+        is not tied to a user, so it is refused for permission-gated content:
+        every user who can see the camera live receives that token.
         """
         if not self._webserver.auth:
             raise RuntimeError("Auth is not set up, cannot validate camera token.")
 
         access_token = self.get_argument("access_token", None, strip=True)
         if access_token:
+            if permission is not None:
+                return False
             return access_token in camera.access_tokens
 
         # Allow PAT via Authorization header for non-browser clients.
@@ -439,7 +479,9 @@ class TNSRequestHandler(tornado.web.RequestHandler):
         if auth_header and auth_header.startswith("Bearer "):
             token = auth_header[len("Bearer ") :].strip()
             if token.startswith("vpat_") and self._validate_camera_pat(token, camera):
-                return True
+                return permission is None or has_permission(
+                    self.current_user, permission
+                )
 
         # Access token query parameter not set, check cookies
         refresh_token_cookie = self.get_secure_cookie("refresh_token")
@@ -463,6 +505,14 @@ class TNSRequestHandler(tornado.web.RequestHandler):
                     LOGGER.debug(
                         "Cookie session user %s not permitted to access camera %s",
                         user.id,
+                        camera.identifier,
+                    )
+                    return False
+                if permission is not None and not has_permission(user, permission):
+                    LOGGER.debug(
+                        "Cookie session user %s lacks %s for camera %s",
+                        user.id,
+                        permission,
                         camera.identifier,
                     )
                     return False

@@ -207,19 +207,25 @@ export interface AddCameraPayload {
   password?: string;
   substream_path?: string;
   enable_go2rtc: boolean;
-  motion_detector: "background_subtractor" | "mog2" | "none";
+  motion_detector: "onvif" | "mog2" | "background_subtractor" | "none";
   enable_yolo: boolean;
   trigger_motion_recording?: boolean;
   continuous_recording?: boolean;
   lookback?: number;
   idle_timeout?: number;
   create_event_clip?: boolean;
+  enable_onvif?: boolean;
+  onvif_port?: "auto" | number;
+  onvif_username?: string;
+  onvif_password?: string;
 }
 
 export interface AddCameraResponse {
   identifier: string;
   name: string;
   message: string;
+  onvif_enabled?: boolean;
+  onvif_port?: number | null;
 }
 
 async function addCamera(body: AddCameraPayload): Promise<AddCameraResponse> {
@@ -260,6 +266,7 @@ export interface CameraCredentials {
   host: string;
   port: number;
   path: string;
+  substream_path?: string;
   stream_format: "rtsp" | "rtmp" | "mjpeg";
   username: string;
   has_password: boolean;
@@ -269,6 +276,7 @@ export interface UpdateCredentialsPayload {
   host: string;
   port: number;
   path: string;
+  substream_path?: string;
   stream_format: "rtsp" | "rtmp" | "mjpeg";
   username: string;
   password: string;
@@ -313,6 +321,198 @@ export const useUpdateCameraCredentials = (identifier: string) => {
         error.response && error.response.data.error
           ? `Failed to update credentials: ${error.response.data.error}`
           : `Failed to update credentials: ${error.message}`,
+      );
+    },
+  });
+};
+
+export interface RetryCameraResponse {
+  identifier?: string;
+  retried: string[];
+  count?: number;
+  message: string;
+}
+
+export const useRetryCamera = (options?: { silent?: boolean }) => {
+  const toast = useToast();
+  const silent = options?.silent ?? false;
+  return useMutation<RetryCameraResponse, types.APIErrorResponse, string>({
+    mutationFn: async (identifier) => {
+      const response = await viseronAPI.post<RetryCameraResponse>(
+        `/cameras/${identifier}/retry`,
+      );
+      return response.data;
+    },
+    onSuccess: async (data, identifier) => {
+      if (!silent) {
+        toast.success(
+          data.message || `Retrying connection for '${identifier}'`,
+        );
+      }
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["cameras"] }),
+        queryClient.invalidateQueries({ queryKey: ["cameras", "failed"] }),
+        queryClient.invalidateQueries({ queryKey: ["camera", identifier] }),
+      ]);
+    },
+    onError: (error, identifier) => {
+      if (!silent) {
+        toast.error(
+          error.response && error.response.data.error
+            ? `Failed to retry ${identifier}: ${error.response.data.error}`
+            : `Failed to retry ${identifier}: ${error.message}`,
+        );
+      }
+    },
+  });
+};
+
+interface RemoveCamerasResponse {
+  removed: string[];
+  requested: string[];
+}
+
+export type DeviceChannelStatus = "online" | "idle" | "offline" | "failed";
+export type DeviceStatus = "online" | "degraded" | "offline";
+
+export interface CameraDeviceChannel {
+  identifier: string;
+  name: string;
+  status: DeviceChannelStatus;
+}
+
+export interface CameraDevice {
+  id: string;
+  role: "nvr" | "standalone";
+  host: string;
+  name: string;
+  status: DeviceStatus;
+  channels: CameraDeviceChannel[];
+  counts: Record<"total" | DeviceChannelStatus, number>;
+}
+
+export const useCameraDevices = (enabled = true) => {
+  useInvalidateQueryOnEvent([
+    { event: "domain/registered/camera", queryKey: ["cameras", "devices"] },
+    {
+      event: "domain/setup/failed/camera/*",
+      queryKey: ["cameras", "devices"],
+    },
+    {
+      event: "domain/setup/loaded/camera/*",
+      queryKey: ["cameras", "devices"],
+    },
+  ]);
+  return useQuery<CameraDevice[], types.APIErrorResponse>({
+    queryKey: ["cameras", "devices"],
+    queryFn: async () => {
+      const response = await viseronAPI.get<{ devices: CameraDevice[] }>(
+        "/cameras/devices",
+      );
+      return response.data.devices;
+    },
+    enabled,
+  });
+};
+
+export interface UpdateDeviceCredentialsPayload {
+  host: string;
+  new_host?: string;
+  port?: number;
+  username?: string;
+  password?: string;
+}
+
+export interface UpdateDeviceCredentialsResponse {
+  host: string;
+  updated: string[];
+  missing: string[];
+  message: string;
+}
+
+export const useUpdateDeviceCredentials = () => {
+  const toast = useToast();
+  return useMutation<
+    UpdateDeviceCredentialsResponse,
+    types.APIErrorResponse,
+    UpdateDeviceCredentialsPayload
+  >({
+    mutationFn: async (body) => {
+      const response = await viseronAPI.put<UpdateDeviceCredentialsResponse>(
+        "/cameras/devices/credentials",
+        body,
+      );
+      return response.data;
+    },
+    onSuccess: async (data) => {
+      toast.success(data.message || "Device updated");
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["cameras"] }),
+        queryClient.invalidateQueries({ queryKey: ["config"] }),
+      ]);
+    },
+    onError: (error) => {
+      toast.error(
+        error.response && error.response.data.error
+          ? `Failed to update device: ${error.response.data.error}`
+          : `Failed to update device: ${error.message}`,
+      );
+    },
+  });
+};
+
+export const useRemoveCameras = () => {
+  const toast = useToast();
+  return useMutation<RemoveCamerasResponse, types.APIErrorResponse, string[]>({
+    mutationFn: async (identifiers) => {
+      const response = await viseronAPI.delete<RemoveCamerasResponse>(
+        "/cameras/remove",
+        { params: { identifiers: identifiers.join(",") } },
+      );
+      return response.data;
+    },
+    onSuccess: async (_data, identifiers) => {
+      toast.success(
+        identifiers.length === 1
+          ? `Removed '${identifiers[0]}'`
+          : `Removed ${identifiers.length} cameras`,
+      );
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["cameras"] }),
+        queryClient.invalidateQueries({ queryKey: ["cameras", "failed"] }),
+        queryClient.invalidateQueries({ queryKey: ["config"] }),
+      ]);
+    },
+    onError: (error) => {
+      toast.error(
+        error.response && error.response.data.error
+          ? `Failed to remove: ${error.response.data.error}`
+          : `Failed to remove: ${error.message}`,
+      );
+    },
+  });
+};
+
+export const useRetryAllCameras = () => {
+  const toast = useToast();
+  return useMutation<RetryCameraResponse, types.APIErrorResponse, void>({
+    mutationFn: async () => {
+      const response =
+        await viseronAPI.post<RetryCameraResponse>("/cameras/retry");
+      return response.data;
+    },
+    onSuccess: async (data) => {
+      toast.success(data.message || "Retrying camera connections");
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["cameras"] }),
+        queryClient.invalidateQueries({ queryKey: ["cameras", "failed"] }),
+      ]);
+    },
+    onError: (error) => {
+      toast.error(
+        error.response && error.response.data.error
+          ? `Failed to retry cameras: ${error.response.data.error}`
+          : `Failed to retry cameras: ${error.message}`,
       );
     },
   });

@@ -1,0 +1,6 @@
+# Native (bare-metal Win/Linux) extras not always pulled by requirements.txt.
+# Used by scripts/setup-linux.sh and scripts/setup-windows.ps1.
+opencv-python
+opencv-contrib-python
+zeep
+compreface-sdk

@@ -14,6 +14,16 @@ import httpx
 import psutil
 from sqlalchemy import make_url
 
+from tns.components.ffmpeg.const import (
+    ENV_FFMPEG_PATH,
+    ENV_HWACCEL_BACKEND,
+    HWACCEL_PROFILES,
+)
+from tns.components.ffmpeg.hwaccel_probe import (
+    get_global_hwaccel_fallback_reason,
+    is_global_hwaccel_disabled,
+    probe_host_hwaccel_backend,
+)
 from tns.components.go2rtc.const import COMPONENT as GO2RTC_COMPONENT, GO2RTC_API_PORT
 from tns.components.storage.const import (
     COMPONENT as STORAGE_COMPONENT,
@@ -23,10 +33,14 @@ from tns.components.storage.const import (
 from tns.components.webserver.api.handlers import BaseAPIHandler
 from tns.components.webserver.auth import Role
 from tns.components.webserver.const import COMPONENT as WEBSERVER_COMPONENT
+from tns.components.yolo.object_detector import get_yolo_accelerator_info
 from tns.const import CONFIG_DIR, DEFAULT_PORT, FAILED, LOADED, LOADING
 from tns.domain_registry import DomainState
 from tns.domains.camera.const import DOMAIN as CAMERA_DOMAIN
+from tns.domains.motion_detector.const import DOMAIN as MOTION_DETECTOR_DOMAIN
 from tns.exceptions import DomainNotRegisteredError
+from tns.helpers.go2rtc_streams import make_substream_id, strip_substream_suffix
+from tns.helpers.platform import find_ffmpeg_binary, is_windows
 
 if TYPE_CHECKING:
     from tns import TNS
@@ -602,8 +616,7 @@ def _build_tns_camera_record(
     name = (
         raw_name
         if isinstance(raw_name, str) and raw_name.strip()
-        else (config.get("name") if isinstance(config, dict) else None)
-        or identifier
+        else (config.get("name") if isinstance(config, dict) else None) or identifier
     )
     is_loaded = state == DomainState.LOADED.value
     raw_connected = _read_field(camera_obj, "connected", False)
@@ -613,11 +626,7 @@ def _build_tns_camera_record(
         else False
     )
     raw_is_on = _read_field(camera_obj, "is_on", True)
-    is_on = (
-        (raw_is_on if isinstance(raw_is_on, bool) else True)
-        if is_loaded
-        else False
-    )
+    is_on = (raw_is_on if isinstance(raw_is_on, bool) else True) if is_loaded else False
     raw_is_recording = _read_field(camera_obj, "is_recording", False)
     is_recording = (
         (raw_is_recording if isinstance(raw_is_recording, bool) else False)
@@ -626,10 +635,10 @@ def _build_tns_camera_record(
     )
     raw_live = _read_field(camera_obj, "live_stream_available", False)
     live_stream_available = (
-        (raw_live if isinstance(raw_live, bool) else False)
-        if is_loaded
-        else False
+        (raw_live if isinstance(raw_live, bool) else False) if is_loaded else False
     )
+    raw_view_first_idle = _read_field(camera_obj, "view_first_idle", False)
+    view_first_idle = (raw_view_first_idle is True) if is_loaded else False
     raw_retrying = _read_field(camera_obj, "retrying", False)
     reconnecting = state in {
         DomainState.RETRYING.value,
@@ -639,6 +648,12 @@ def _build_tns_camera_record(
     cam_error = raw_error if isinstance(raw_error, str) and raw_error else None
     width, height = _extract_camera_resolution(camera_obj, config)
     fps = _extract_camera_fps(camera_obj, config) if is_loaded else None
+    raw_decode_mode = _read_field(camera_obj, "decode_mode", None)
+    decode_mode = (
+        raw_decode_mode.strip()
+        if is_loaded and isinstance(raw_decode_mode, str) and raw_decode_mode.strip()
+        else "idle"
+    )
 
     return {
         "identifier": identifier,
@@ -649,13 +664,64 @@ def _build_tns_camera_record(
         "connected": connected,
         "is_on": is_on,
         "is_recording": is_recording,
+        "view_first_idle": view_first_idle,
         "live_stream_available": live_stream_available,
         "reconnecting": reconnecting,
+        "decode_mode": decode_mode,
         "width": width,
         "height": height,
         "fps": fps,
         "error": cam_error,
     }
+
+
+def _resolve_camera_motion_backend(vis: TNS | None, identifier: str) -> str:
+    """Resolve active motion detector backend for a camera."""
+    if vis is None:
+        return "none"
+
+    registry = getattr(vis, "domain_registry", None)
+    if registry is not None:
+        try:
+            entry = registry.get(MOTION_DETECTOR_DOMAIN, identifier)
+        except Exception:  # pylint: disable=broad-except
+            entry = None
+        if entry is not None:
+            state_val = (
+                entry.state.value
+                if isinstance(entry.state, DomainState)
+                else str(entry.state)
+            )
+            instance = entry.instance if state_val == DomainState.LOADED.value else None
+            active = _read_field(instance, "active_motion_backend", None)
+            if isinstance(active, str) and active.strip():
+                normalized = active.strip()
+                return "none" if normalized == "onvif_unsupported" else normalized
+            comp_name = getattr(entry, "component_name", None)
+            if (
+                state_val in {DomainState.LOADED.value, DomainState.LOADING.value}
+                and isinstance(comp_name, str)
+                and comp_name.strip()
+            ):
+                return comp_name.strip()
+
+    try:
+        md_obj = vis.get_registered_domain(MOTION_DETECTOR_DOMAIN, identifier)
+    except (DomainNotRegisteredError, AttributeError):
+        md_obj = None
+
+    if md_obj is not None:
+        active = _read_field(md_obj, "active_motion_backend", None)
+        if isinstance(active, str) and active.strip():
+            normalized = active.strip()
+            return "none" if normalized == "onvif_unsupported" else normalized
+        comp_name = _read_field(md_obj, "_component", None) or _read_field(
+            md_obj, "component_name", None
+        )
+        if isinstance(comp_name, str) and comp_name.strip():
+            return comp_name.strip()
+
+    return "none"
 
 
 def _collect_tns_cameras(vis: TNS | None) -> dict[str, dict[str, Any]]:
@@ -772,6 +838,47 @@ def _resolve_camera_health_status(
     return "offline", False, cam_reconnecting, cam_error
 
 
+def _merge_substream_go2rtc_stats(
+    main_stats: dict[str, Any], sub_stats: dict[str, Any]
+) -> dict[str, Any]:
+    """Roll companion ``<id>__sub`` live stream telemetry into the parent camera."""
+    if not sub_stats.get("stream_registered"):
+        return main_stats
+
+    statuses = {main_stats["producer_status"], sub_stats["producer_status"]}
+    if "connected" in statuses:
+        producer_status = "connected"
+    elif "reconnecting" in statuses:
+        producer_status = "reconnecting"
+    elif "idle" in statuses:
+        producer_status = "idle"
+    else:
+        producer_status = main_stats["producer_status"]
+
+    merged_codecs = list(dict.fromkeys([*main_stats["codecs"], *sub_stats["codecs"]]))
+    return {
+        "stream_registered": (
+            main_stats["stream_registered"] or sub_stats["stream_registered"]
+        ),
+        "consumers": main_stats["consumers"] + sub_stats["consumers"],
+        "active_producers": (
+            main_stats["active_producers"] + sub_stats["active_producers"]
+        ),
+        "configured_producers": max(
+            main_stats["configured_producers"], sub_stats["configured_producers"]
+        ),
+        "producer_status": producer_status,
+        "source_type": main_stats["source_type"] or sub_stats["source_type"],
+        "bytes_recv": main_stats["bytes_recv"] + sub_stats["bytes_recv"],
+        "codecs": merged_codecs,
+        "error": (
+            None
+            if producer_status == "connected"
+            else (main_stats["error"] or sub_stats["error"])
+        ),
+    }
+
+
 def _collect_camera_health(
     vis: TNS | None,
     go2rtc_streams: dict[str, Any] | None,
@@ -786,8 +893,12 @@ def _collect_camera_health(
 
     ordered_ids = list(tns_cameras.keys())
     for stream_id in sorted(streams_map.keys()):
-        if stream_id not in tns_cameras:
-            ordered_ids.append(stream_id)
+        if stream_id in tns_cameras:
+            continue
+        base_id, is_sub = strip_substream_suffix(stream_id)
+        if is_sub and (base_id in tns_cameras or base_id in streams_map):
+            continue
+        ordered_ids.append(stream_id)
 
     if allowed_camera_ids is not None:
         ordered_ids = [cid for cid in ordered_ids if cid in allowed_camera_ids]
@@ -795,7 +906,10 @@ def _collect_camera_health(
     cameras: list[dict[str, Any]] = []
     for identifier in ordered_ids:
         tns_cam = tns_cameras.get(identifier)
-        stream_stats = _parse_go2rtc_stream(streams_map.get(identifier))
+        stream_stats = _merge_substream_go2rtc_stats(
+            _parse_go2rtc_stream(streams_map.get(identifier)),
+            _parse_go2rtc_stream(streams_map.get(make_substream_id(identifier))),
+        )
         status, connected, reconnecting, error = _resolve_camera_health_status(
             tns_cam,
             stream_stats,
@@ -830,6 +944,8 @@ def _collect_camera_health(
         live_stream_available = stream_stats["stream_registered"] or (
             tns_cam["live_stream_available"] if tns_cam else False
         )
+        decode_mode = tns_cam["decode_mode"] if tns_cam else "idle"
+        motion_backend = _resolve_camera_motion_backend(vis, identifier)
 
         cameras.append(
             {
@@ -847,7 +963,10 @@ def _collect_camera_health(
                 "reconnecting": reconnecting,
                 "is_on": tns_cam["is_on"] if tns_cam else connected,
                 "is_recording": tns_cam["is_recording"] if tns_cam else False,
+                "view_first_idle": tns_cam["view_first_idle"] if tns_cam else False,
                 "live_stream_available": live_stream_available,
+                "decode_mode": decode_mode,
+                "motion_backend": motion_backend,
                 "bytes_recv": stream_stats["bytes_recv"],
                 "codecs": codecs,
                 "codec": codecs[0] if codecs else None,
@@ -871,6 +990,78 @@ def _collect_camera_health(
     return cameras, summary
 
 
+def _resolve_hwaccel_backend(vis: TNS | None) -> str:
+    """Resolve active or cached FFmpeg hwaccel backend without blocking."""
+    if is_global_hwaccel_disabled():
+        return "cpu"
+
+    for cam in _collect_tns_cameras(vis).values():
+        mode = cam.get("decode_mode")
+        if isinstance(mode, str) and mode.startswith("hw:"):
+            backend = mode.split(":", 1)[1].strip()
+            if backend:
+                return backend
+
+    env_backend = os.getenv(ENV_HWACCEL_BACKEND, "").strip().lower()
+    if env_backend in ("cpu", "none"):
+        return "cpu"
+    if env_backend == "vaapi":
+        if not is_windows() and os.path.exists("/dev/dri/renderD128"):
+            return "vaapi"
+        return "cpu"
+    if env_backend in HWACCEL_PROFILES:
+        return env_backend
+
+    cache_info_fn = getattr(probe_host_hwaccel_backend, "cache_info", None)
+    if callable(cache_info_fn):
+        try:
+            info = cache_info_fn()
+            currsize = getattr(info, "currsize", 0)
+            if isinstance(currsize, int) and currsize > 0:
+                ffmpeg_bin = (
+                    os.getenv(ENV_FFMPEG_PATH) or find_ffmpeg_binary() or "ffmpeg"
+                )
+                return probe_host_hwaccel_backend(ffmpeg_bin)
+        except Exception:  # pylint: disable=broad-except
+            pass
+    elif callable(probe_host_hwaccel_backend):
+        # Allow direct monkeypatching in unit tests with plain callables.
+        try:
+            ffmpeg_bin = os.getenv(ENV_FFMPEG_PATH) or find_ffmpeg_binary() or "ffmpeg"
+            probed = probe_host_hwaccel_backend(ffmpeg_bin)
+            if isinstance(probed, str) and probed.strip():
+                return probed.strip()
+        except Exception:  # pylint: disable=broad-except
+            pass
+
+    return "cpu"
+
+
+def _collect_hardware_telemetry(vis: TNS | None) -> dict[str, Any]:
+    """Collect hardware decode, global fallback, AI runtime, and reader counts."""
+    tns_cameras = _collect_tns_cameras(vis)
+    active_frame_readers = sum(
+        1
+        for cam in tns_cameras.values()
+        if cam.get("decode_mode", "idle") not in ("idle", "recording_only")
+    )
+    yolo_info = get_yolo_accelerator_info()
+    return {
+        "hwaccel_backend": _resolve_hwaccel_backend(vis),
+        "global_hwaccel_fallback": is_global_hwaccel_disabled(),
+        "global_hwaccel_fallback_reason": get_global_hwaccel_fallback_reason(),
+        "ai_accelerator": yolo_info["ai_accelerator"],
+        "cuda_available": bool(yolo_info["cuda_available"]),
+        "openvino_available": bool(yolo_info["openvino_available"]),
+        "cuda_device_count": yolo_info.get("cuda_device_count"),
+        "cuda_device_name": yolo_info.get("cuda_device_name"),
+        "recommended_ai_device": yolo_info.get("device"),
+        "ai_device_name": yolo_info.get("device_name"),
+        "inference_devices": yolo_info.get("inference_devices", []),
+        "active_frame_readers": active_frame_readers,
+    }
+
+
 def _collect_core_health(vis: TNS | None) -> dict[str, Any]:
     """Collect host hardware metrics, disk capacity, and native service statuses."""
     now = time.time()
@@ -878,12 +1069,30 @@ def _collect_core_health(vis: TNS | None) -> dict[str, Any]:
     host = _collect_host_metrics(now)
     storage = _collect_storage_metrics(storage_path)
     services = _collect_service_statuses(vis)
+    hardware = _collect_hardware_telemetry(vis)
     return {
         "now": now,
         "host": host,
         "storage": storage,
         "services": services,
+        "hardware": hardware,
     }
+
+
+def _collect_camera_lifecycle(vis: TNS | None) -> dict[str, Any]:
+    """Return per-camera lifecycle + attachment health, or ``{}`` when absent.
+
+    Read-only and cheap: reads cached ``AttachmentHealth`` records under the
+    manager lock. Never probes cameras, touches the DB, or blocks the IOLoop,
+    and never raises (degrades to ``{}`` on a minimal boot / in tests).
+    """
+    manager = getattr(vis, "camera_lifecycle", None)
+    if manager is None or not hasattr(manager, "snapshot_all"):
+        return {}
+    try:
+        return manager.snapshot_all()
+    except Exception:  # noqa: BLE001
+        return {}
 
 
 def _assemble_system_health(
@@ -897,6 +1106,7 @@ def _assemble_system_health(
     host = core_health["host"]
     storage = core_health["storage"]
     services = core_health["services"]
+    hardware = core_health.get("hardware") or _collect_hardware_telemetry(vis)
     now = core_health["now"]
     go2rtc_configured = bool(services.get("go2rtc", {}).get("configured", False))
 
@@ -924,8 +1134,10 @@ def _assemble_system_health(
         "host": host,
         "storage": storage,
         "services": services,
+        "hardware": hardware,
         "cameras": cameras,
         "camera_summary": camera_summary,
+        "camera_lifecycle": _collect_camera_lifecycle(vis),
         "timestamp": round(now, 3),
     }
 

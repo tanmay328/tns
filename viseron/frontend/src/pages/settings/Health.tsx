@@ -7,6 +7,7 @@ import {
   DataBlob,
   Renew,
 } from "@carbon/icons-react";
+import Alert from "@mui/material/Alert";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import Card from "@mui/material/Card";
@@ -31,8 +32,14 @@ import Typography from "@mui/material/Typography";
 import { alpha, useTheme } from "@mui/material/styles";
 import { useState } from "react";
 
+import { useAuthContext } from "context/AuthContext";
 import { useTitle } from "hooks/UseTitle";
-import { CameraHealth, ServiceStatus, useSystemHealth } from "lib/api/health";
+import {
+  CameraHealth,
+  HardwareTelemetry,
+  ServiceStatus,
+  useSystemHealth,
+} from "lib/api/health";
 
 function formatUptime(seconds: number): string {
   const d = Math.floor(seconds / 86400);
@@ -172,14 +179,17 @@ function ServiceCard({
               size="small"
               color={chipColor}
               variant={isNotConfigured ? "outlined" : "filled"}
-              icon={isOnline ? <CircleFill size={8} /> : <CircleDash size={8} />}
+              icon={
+                isOnline ? <CircleFill size={8} /> : <CircleDash size={8} />
+              }
               sx={{ fontWeight: 700, fontSize: "0.7rem" }}
             />
-            {service?.latency_ms !== undefined && service?.latency_ms !== null && (
-              <Typography variant="caption" color="text.secondary">
-                {service.latency_ms.toFixed(1)} ms
-              </Typography>
-            )}
+            {service?.latency_ms !== undefined &&
+              service?.latency_ms !== null && (
+                <Typography variant="caption" color="text.secondary">
+                  {service.latency_ms.toFixed(1)} ms
+                </Typography>
+              )}
           </Stack>
         </Stack>
       </CardContent>
@@ -187,18 +197,105 @@ function ServiceCard({
   );
 }
 
+function formatVideoDecodeStatus(hardware: HardwareTelemetry): {
+  label: string;
+  color: "success" | "warning" | "default";
+  tooltip: string;
+} {
+  if (hardware.global_hwaccel_fallback) {
+    return {
+      label: "Video Decode: CPU Fallback",
+      color: "warning",
+      tooltip: hardware.global_hwaccel_fallback_reason
+        ? `Global CPU fallback active: ${hardware.global_hwaccel_fallback_reason}`
+        : "Hardware decode failed; running CPU software decode across all cameras",
+    };
+  }
+  const backend = (hardware.hwaccel_backend || "cpu").trim().toLowerCase();
+  if (backend && backend !== "cpu") {
+    return {
+      label: `Video Decode: HW: ${backend.toUpperCase()}`,
+      color: "success",
+      tooltip: `Hardware-accelerated FFmpeg decode (${backend.toUpperCase()})`,
+    };
+  }
+  return {
+    label: "Video Decode: CPU",
+    color: "default",
+    tooltip: "Software CPU decode (no active hardware decode backend)",
+  };
+}
+
+function formatAiRuntimeStatus(hardware: HardwareTelemetry): {
+  label: string;
+  color: "success" | "info" | "default";
+} {
+  const ai = (hardware.ai_accelerator || "cpu").trim().toLowerCase();
+  const device = hardware.ai_device_name ? ` · ${hardware.ai_device_name}` : "";
+  if (ai === "cuda") {
+    return { label: `AI Runtime: CUDA GPU${device}`, color: "success" };
+  }
+  if (ai === "openvino") {
+    return { label: `AI Runtime: Intel OpenVINO${device}`, color: "info" };
+  }
+  return { label: "AI Runtime: CPU (Bounded)", color: "default" };
+}
+
+function formatDecodeModeBadge(mode?: string): string {
+  if (!mode) return "—";
+  if (mode === "idle") return "Idle";
+  if (mode === "recording_only") return "Recording Only";
+  if (mode === "cpu_fallback") return "CPU Fallback";
+  if (mode === "cpu") return "CPU";
+  if (mode.startsWith("hw:")) return `HW: ${mode.slice(3).toUpperCase()}`;
+  return mode;
+}
+
+function formatMotionBackendBadge(backend?: string): string {
+  if (!backend) return "—";
+  if (backend === "onvif") return "ONVIF";
+  if (backend === "mog2_fallback") return "MOG2 Fallback";
+  if (backend === "mog2") return "MOG2";
+  if (backend === "background_subtractor") return "BG Subtractor";
+  if (backend === "mqtt") return "MQTT";
+  if (backend === "none") return "None";
+  return backend;
+}
+
 function CameraStatusChip({ camera }: { camera: CameraHealth }) {
+  const isViewFirstReady =
+    Boolean(camera.view_first_idle) &&
+    camera.status === "online" &&
+    camera.active_producers === 0;
   const isOnline = camera.status === "online";
   const isDegraded = camera.status === "degraded";
-  const label = isOnline ? "Online" : isDegraded ? "Degraded" : "Offline";
-  const color = isOnline ? "success" : isDegraded ? "warning" : "default";
+  const label = isViewFirstReady
+    ? "Live Ready"
+    : isOnline
+      ? "Online"
+      : isDegraded
+        ? "Degraded"
+        : "Offline";
+  const color = isViewFirstReady
+    ? "info"
+    : isOnline
+      ? "success"
+      : isDegraded
+        ? "warning"
+        : "default";
 
   return (
     <Chip
       label={label}
       size="small"
       color={color}
-      variant={isOnline || isDegraded ? "filled" : "outlined"}
+      variant={
+        isViewFirstReady
+          ? "outlined"
+          : isOnline || isDegraded
+            ? "filled"
+            : "outlined"
+      }
       sx={{ fontWeight: 600, fontSize: "0.7rem" }}
     />
   );
@@ -218,6 +315,7 @@ export default function Health() {
   useTitle("System & Camera Health");
   const theme = useTheme();
   const [autoRefresh, setAutoRefresh] = useState(true);
+  const { auth } = useAuthContext();
 
   const { data, isLoading, isError, error, refetch, isFetching } =
     useSystemHealth(autoRefresh);
@@ -231,6 +329,13 @@ export default function Health() {
 
   return (
     <Container maxWidth="lg" sx={{ py: 4, px: { xs: 2, md: 4 }, pb: 10 }}>
+      {!auth.enabled ? (
+        <Alert severity="error" sx={{ mb: 3 }}>
+          Login is disabled (<code>webserver: auth: false</code> in the
+          configuration). Anyone who can reach this computer has full Super
+          Admin access. Remove that line and restart TNS to require login.
+        </Alert>
+      ) : null}
       <Stack
         direction={{ xs: "column", sm: "row" }}
         alignItems={{ xs: "flex-start", sm: "center" }}
@@ -398,7 +503,12 @@ export default function Health() {
 
                 <Divider sx={{ my: 1.5 }} />
 
-                <Stack direction="row" spacing={3} sx={{ mt: 1.5 }} flexWrap="wrap">
+                <Stack
+                  direction="row"
+                  spacing={3}
+                  sx={{ mt: 1.5 }}
+                  flexWrap="wrap"
+                >
                   <Box>
                     <Typography variant="caption" color="text.secondary">
                       Host Uptime
@@ -433,6 +543,72 @@ export default function Health() {
                     </Typography>
                   </Box>
                 </Stack>
+
+                {data.hardware && (
+                  <>
+                    <Divider sx={{ my: 1.5 }} />
+                    <Stack
+                      direction="row"
+                      spacing={1}
+                      flexWrap="wrap"
+                      useFlexGap
+                      data-testid="hardware-telemetry-chips"
+                    >
+                      {(() => {
+                        const decodeMeta = formatVideoDecodeStatus(
+                          data.hardware,
+                        );
+                        const aiMeta = formatAiRuntimeStatus(data.hardware);
+                        return (
+                          <>
+                            <Tooltip title={decodeMeta.tooltip}>
+                              <Chip
+                                size="small"
+                                color={decodeMeta.color}
+                                variant={
+                                  decodeMeta.color === "default"
+                                    ? "outlined"
+                                    : "filled"
+                                }
+                                label={decodeMeta.label}
+                                sx={{ fontWeight: 600 }}
+                              />
+                            </Tooltip>
+                            <Chip
+                              size="small"
+                              color={aiMeta.color}
+                              variant={
+                                aiMeta.color === "default"
+                                  ? "outlined"
+                                  : "filled"
+                              }
+                              label={aiMeta.label}
+                              sx={{ fontWeight: 600 }}
+                            />
+                            <Chip
+                              size="small"
+                              color="primary"
+                              variant="outlined"
+                              label={`Active Frame Decoders: ${data.hardware.active_frame_readers} / ${data.camera_summary.total}`}
+                              sx={{ fontWeight: 600 }}
+                            />
+                          </>
+                        );
+                      })()}
+                    </Stack>
+                    {data.hardware.global_hwaccel_fallback &&
+                      data.hardware.global_hwaccel_fallback_reason && (
+                        <Typography
+                          variant="caption"
+                          color="warning.main"
+                          sx={{ display: "block", mt: 0.75 }}
+                        >
+                          Fallback reason:{" "}
+                          {data.hardware.global_hwaccel_fallback_reason}
+                        </Typography>
+                      )}
+                  </>
+                )}
               </CardContent>
             </Card>
           </Grid>
@@ -453,15 +629,17 @@ export default function Health() {
                 </Stack>
 
                 <Grid container spacing={1.5}>
-                  {NATIVE_SERVICES.map(({ key, fallbackName, fallbackPort }) => (
-                    <Grid key={key} size={{ xs: 12, sm: 6 }}>
-                      <ServiceCard
-                        fallbackName={fallbackName}
-                        fallbackPort={fallbackPort}
-                        service={data.services[key]}
-                      />
-                    </Grid>
-                  ))}
+                  {NATIVE_SERVICES.map(
+                    ({ key, fallbackName, fallbackPort }) => (
+                      <Grid key={key} size={{ xs: 12, sm: 6 }}>
+                        <ServiceCard
+                          fallbackName={fallbackName}
+                          fallbackPort={fallbackPort}
+                          service={data.services[key]}
+                        />
+                      </Grid>
+                    ),
+                  )}
                 </Grid>
 
                 <Box sx={{ mt: 2 }}>
@@ -534,6 +712,9 @@ export default function Health() {
                         <TableRow>
                           <TableCell sx={{ fontWeight: 700 }}>Camera</TableCell>
                           <TableCell sx={{ fontWeight: 700 }}>Status</TableCell>
+                          <TableCell sx={{ fontWeight: 700 }}>
+                            Decode / Motion
+                          </TableCell>
                           <TableCell sx={{ fontWeight: 700 }} align="center">
                             Producers
                           </TableCell>
@@ -601,6 +782,56 @@ export default function Health() {
                               </TableCell>
                               <TableCell>
                                 <CameraStatusChip camera={cam} />
+                              </TableCell>
+                              <TableCell>
+                                {cam.decode_mode || cam.motion_backend ? (
+                                  <Stack
+                                    direction="row"
+                                    spacing={0.5}
+                                    flexWrap="wrap"
+                                    useFlexGap
+                                  >
+                                    {cam.decode_mode && (
+                                      <Chip
+                                        size="small"
+                                        variant="outlined"
+                                        color={
+                                          cam.decode_mode === "cpu_fallback"
+                                            ? "warning"
+                                            : cam.decode_mode.startsWith("hw:")
+                                              ? "success"
+                                              : "default"
+                                        }
+                                        label={formatDecodeModeBadge(
+                                          cam.decode_mode,
+                                        )}
+                                        sx={{ fontSize: "0.7rem", height: 22 }}
+                                      />
+                                    )}
+                                    {cam.motion_backend && (
+                                      <Chip
+                                        size="small"
+                                        variant="outlined"
+                                        color={
+                                          cam.motion_backend === "mog2_fallback"
+                                            ? "warning"
+                                            : cam.motion_backend === "onvif"
+                                              ? "info"
+                                              : "default"
+                                        }
+                                        label={`Motion: ${formatMotionBackendBadge(cam.motion_backend)}`}
+                                        sx={{ fontSize: "0.7rem", height: 22 }}
+                                      />
+                                    )}
+                                  </Stack>
+                                ) : (
+                                  <Typography
+                                    variant="body2"
+                                    color="text.secondary"
+                                  >
+                                    —
+                                  </Typography>
+                                )}
                               </TableCell>
                               <TableCell align="center">
                                 <Typography variant="body2">

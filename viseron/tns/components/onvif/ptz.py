@@ -26,12 +26,33 @@ from .const import (
     CONFIG_PTZ_REVERSE_PAN,
     CONFIG_PTZ_REVERSE_TILT,
 )
-from .utils import operation
+from .utils import ONVIFOperationException, operation
 
 if TYPE_CHECKING:
     from tns.domains.camera import AbstractCamera
 
 LOGGER = logging.getLogger(__name__)
+
+
+class PTZNotSupportedError(Exception):
+    """Raised when the selected ONVIF media profile has no PTZ configuration."""
+
+
+def _node_has_ptz_capabilities(node: Any) -> bool:
+    """Return True if an ONVIF PTZ node exposes movement, home, or preset support."""
+    if isinstance(node, dict):
+        spaces = node.get("SupportedPTZSpaces")
+        max_presets = node.get("MaximumNumberOfPresets") or 0
+        home_supported = bool(node.get("HomeSupported"))
+    else:
+        spaces = getattr(node, "SupportedPTZSpaces", None)
+        max_presets = getattr(node, "MaximumNumberOfPresets", 0) or 0
+        home_supported = bool(getattr(node, "HomeSupported", False))
+    try:
+        has_presets = int(max_presets) > 0
+    except (TypeError, ValueError):
+        has_presets = False
+    return bool(spaces) or has_presets or home_supported
 
 
 class PTZ:
@@ -63,9 +84,27 @@ class PTZ:
         self._ptz_capabilities = await self.get_service_capabilities()
 
         self._media_profile = self._media_service.get_selected_profile()
+        ptz_cfg = getattr(self._media_profile, "PTZConfiguration", None)
+        if (
+            self._media_profile is None
+            or ptz_cfg is None
+            or not getattr(ptz_cfg, "token", None)
+        ):
+            raise PTZNotSupportedError(
+                f"Selected media profile has no PTZConfiguration for "
+                f"{self._camera.identifier}"
+            )
 
         self._ptz_config = await self.get_configurations()
         self._ptz_config_options = await self.get_configuration_options()
+        ptz_nodes = await self.get_nodes()
+        if isinstance(ptz_nodes, list) and not any(
+            _node_has_ptz_capabilities(node) for node in ptz_nodes
+        ):
+            raise PTZNotSupportedError(
+                f"PTZ nodes expose no movement, home, or preset capabilities for "
+                f"{self._camera.identifier}"
+            )
 
         if not self._auto_config and self._config:
             await self.apply_config()
@@ -294,9 +333,20 @@ class PTZ:
     @operation()
     def get_presets(self) -> Any:
         """Get the PTZ presets of the camera."""
-        return self._onvif_ptz_service.GetPresets(
-            ProfileToken=self._media_profile.token
-        )
+        try:
+            return self._onvif_ptz_service.GetPresets(
+                ProfileToken=self._media_profile.token
+            )
+        except ONVIFOperationException as error:
+            msg = str(error).lower()
+            if "ptznotsupported" in msg or "actionnotsupported" in msg:
+                LOGGER.debug(
+                    "ONVIF GetPresets unsupported for camera %s: %s",
+                    self._camera.identifier,
+                    error,
+                )
+                return []
+            raise
 
     @operation()
     def goto_preset(self, preset_token: str) -> bool:
@@ -339,8 +389,12 @@ class PTZ:
     @operation()
     def get_configuration_options(self) -> Any:
         """Get the PTZ configuration options of the camera."""
+        ptz_cfg = getattr(self._media_profile, "PTZConfiguration", None)
+        token = getattr(ptz_cfg, "token", None)
+        if not token:
+            return None
         return self._onvif_ptz_service.GetConfigurationOptions(
-            ConfigurationToken=self._media_profile.PTZConfiguration.token
+            ConfigurationToken=token
         )
 
     @operation()

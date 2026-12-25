@@ -16,9 +16,15 @@ import {
 import { useState } from "react";
 
 import ChangePasswordDialog from "components/settings/user/ChangePasswordDialog";
+import {
+  ExtraPermissions,
+  type PermissionChoices,
+  choicesFromUser,
+} from "components/settings/user/ExtraPermissions";
 import { useAuthContext } from "context/AuthContext";
 import { ROLE_LABELS, useAuthDelete, useAuthUpdateUser } from "lib/api/auth";
 import { useCamerasAll } from "lib/api/cameras";
+import { overridesFromChoices } from "lib/permissions";
 import * as types from "lib/types";
 
 const CAMERA_SELECT_LABEL = "Cameras - Empty gives access to all cameras";
@@ -37,6 +43,9 @@ function UserDialog({ user, onClose }: UserDialogProps) {
   const [name, setName] = useState(user.name);
   const [username, setUsername] = useState(user.username);
   const [role, setRole] = useState(user.role);
+  const [choices, setChoices] = useState<PermissionChoices>(() =>
+    choicesFromUser(user.role, user.permission_overrides),
+  );
   const [assignedCameras, setAssignedCameras] = useState(
     user.assigned_cameras || [],
   );
@@ -51,6 +60,7 @@ function UserDialog({ user, onClose }: UserDialogProps) {
         role,
         assigned_cameras: assignedCameras,
         preferences: user.preferences,
+        permission_overrides: overridesFromChoices(role, choices),
       },
       {
         onSuccess: () => {
@@ -121,15 +131,18 @@ function UserDialog({ user, onClose }: UserDialogProps) {
               labelId="user-dialog-role-label"
               label="Role"
               value={role}
-              onChange={(e) =>
-                setRole(e.target.value as types.AuthUserResponse["role"])
-              }
+              onChange={(e) => {
+                const nextRole = e.target.value as types.AuthUserResponse["role"];
+                setRole(nextRole);
+                setChoices(choicesFromUser(nextRole));
+              }}
             >
               <MenuItem value="admin">{ROLE_LABELS.admin}</MenuItem>
               <MenuItem value="write">{ROLE_LABELS.write}</MenuItem>
               <MenuItem value="read">{ROLE_LABELS.read}</MenuItem>
             </Select>
           </FormControl>
+          <ExtraPermissions userRole={role} choices={choices} onChange={setChoices} />
           <FormControl fullWidth margin="dense">
             <InputLabel id="user-dialog-cameras-label">
               {CAMERA_SELECT_LABEL}

@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import logging
-import multiprocessing as mp
 import os
+import queue
+import threading
 import time
 from queue import Empty
 from typing import TYPE_CHECKING, Any
@@ -12,20 +13,27 @@ from typing import TYPE_CHECKING, Any
 import cv2
 import voluptuous as vol
 
+from tns.components.storage.const import COMPONENT as STORAGE_COMPONENT
 from tns.const import ENV_CUDA_SUPPORTED, ENV_VAAPI_SUPPORTED
+from tns.domain_registry import DomainEntry, DomainRegistry
 from tns.domains.camera import AbstractCamera, EventFrameBytesData
 from tns.domains.camera.config import (
     BASE_CONFIG_SCHEMA as BASE_CAMERA_CONFIG_SCHEMA,
     DEFAULT_RECORDER,
     RECORDER_SCHEMA as BASE_RECORDER_SCHEMA,
 )
+from tns.domains.camera.const import (
+    CONFIG_CONTINUOUS_RECORDING,
+    CONFIG_SCHEDULE,
+    CONFIG_SCHEDULE_CONTINUOUS,
+    CONFIG_SCHEDULE_EVENTS,
+    CONFIG_STORAGE,
+    DOMAIN as CAMERA_DOMAIN,
+)
 from tns.domains.camera.shared_frames import SharedFrame
+from tns.domains.object_detector.const import DEFAULT_SCAN_ON_MOTION_ONLY
 from tns.exceptions import DomainNotReady, FFprobeError, FFprobeTimeout
 from tns.helpers import escape_string, utcnow
-from tns.helpers.child_process_context import (
-    CHILD_PROCESS_START_METHOD,
-    get_child_process_context,
-)
 from tns.helpers.logs import SensitiveInformationFilter
 from tns.helpers.platform import is_windows
 from tns.helpers.validators import (
@@ -35,8 +43,7 @@ from tns.helpers.validators import (
     Deprecated,
     Maybe,
 )
-from tns.watchdog.process_watchdog import RestartableProcess
-from tns.watchdog.thread_watchdog import RestartableThread
+from tns.watchdog.thread_watchdog import RestartableThread, ThreadWatchDog
 
 from .const import (
     COMPONENT,
@@ -68,6 +75,7 @@ from .const import (
     CONFIG_RECORDER_VIDEO_FILTERS,
     CONFIG_RTSP_TRANSPORT,
     CONFIG_SEGMENTS_FOLDER,
+    CONFIG_SKIP_NON_KEYFRAMES,
     CONFIG_STREAM_FORMAT,
     CONFIG_SUBSTREAM,
     CONFIG_USERNAME,
@@ -95,6 +103,7 @@ from .const import (
     DEFAULT_RECORDER_OUTPUT_ARGS,
     DEFAULT_RECORDER_VIDEO_FILTERS,
     DEFAULT_RTSP_TRANSPORT,
+    DEFAULT_SKIP_NON_KEYFRAMES,
     DEFAULT_STREAM_FORMAT,
     DEFAULT_SUBSTREAM,
     DEFAULT_USERNAME,
@@ -129,6 +138,7 @@ from .const import (
     DESC_RECORDER_VIDEO_FILTERS,
     DESC_RTSP_TRANSPORT,
     DESC_SEGMENTS_FOLDER,
+    DESC_SKIP_NON_KEYFRAMES,
     DESC_STREAM_FORMAT,
     DESC_SUBSTREAM,
     DESC_USERNAME,
@@ -142,20 +152,267 @@ from .const import (
 )
 from .frame_reader import (
     FrameReaderConfig,
-    frame_reader_logger_name,
-    run_frame_reader,
+    run_frame_reader_thread,
 )
+from .hwaccel_probe import is_global_hwaccel_disabled
 from .recorder import Recorder
 from .stream import Stream
 
 if TYPE_CHECKING:
     from tns import TNS
+    from tns.components.ffmpeg.pipe import FFmpegPipe
     from tns.components.nvr.nvr import FrameIntervalCalculator
     from tns.components.storage.models import TriggerTypes
     from tns.domains.object_detector.detected_object import DetectedObject
 
 
 LOGGER = logging.getLogger(__name__)
+
+_EXTERNAL_MOTION_COMPONENTS: tuple[str, ...] = ("onvif", "mqtt")
+
+_FFMPEG_PIPELINE_DOMAINS: tuple[str, ...] = (
+    "motion_detector",
+    "object_detector",
+    "face_recognition",
+    "license_plate_recognition",
+    "image_classification",
+)
+
+_CONTINUOUS_POST_PROCESSOR_DOMAINS: tuple[str, ...] = (
+    "face_recognition",
+    "license_plate_recognition",
+    "image_classification",
+)
+
+_HIGH_RES_POST_PROCESSOR_DOMAINS: tuple[str, ...] = (
+    "face_recognition",
+    "license_plate_recognition",
+)
+
+
+def _get_domain_entry(
+    vis: TNS | None, domain_name: str, identifier: str
+) -> DomainEntry | None:
+    """Look up a registered DomainEntry if DomainRegistry supports .get()."""
+    if vis is None:
+        return None
+    registry = getattr(vis, "domain_registry", None)
+    if isinstance(registry, DomainRegistry):
+        return registry.get(domain_name, identifier)
+    getter = getattr(registry, "get", None)
+    if callable(getter):
+        entry = getter(domain_name, identifier)
+        if isinstance(entry, DomainEntry):
+            return entry
+    return None
+
+
+def _find_config_domain_entries(
+    vis: TNS | None, domain_name: str, identifier: str
+) -> list[tuple[str, dict[str, Any]]]:
+    """Return (component_name, camera_domain_cfg) entries from vis.config."""
+    if vis is None:
+        return []
+    vis_config = getattr(vis, "config", None)
+    if not isinstance(vis_config, dict):
+        return []
+    matches: list[tuple[str, dict[str, Any]]] = []
+    for comp_name, component_cfg in vis_config.items():
+        if not isinstance(component_cfg, dict):
+            continue
+        domain_cfg = component_cfg.get(domain_name)
+        if not isinstance(domain_cfg, dict):
+            continue
+        cameras_cfg = domain_cfg.get("cameras")
+        if isinstance(cameras_cfg, dict) and identifier in cameras_cfg:
+            cam_cfg = cameras_cfg[identifier]
+            matches.append(
+                (str(comp_name), cam_cfg if isinstance(cam_cfg, dict) else {})
+            )
+    return matches
+
+
+def _camera_has_any_domain(
+    vis: TNS | None, identifier: str, domains: tuple[str, ...]
+) -> bool:
+    """Return True if any listed domain is configured for camera identifier."""
+    if vis is None:
+        return False
+    registry = getattr(vis, "domain_registry", None)
+    for domain_name in domains:
+        if isinstance(registry, DomainRegistry):
+            if registry.is_configured(domain_name, identifier):
+                return True
+        elif registry is not None:
+            is_configured = getattr(registry, "is_configured", None)
+            if (
+                callable(is_configured)
+                and is_configured(domain_name, identifier) is True
+            ):
+                return True
+
+    for domain_name in domains:
+        if _find_config_domain_entries(vis, domain_name, identifier):
+            return True
+    return False
+
+
+def _camera_has_motion_detector_domain(vis: TNS | None, identifier: str) -> bool:
+    """Return True if any motion_detector (internal or external) is configured."""
+    return _camera_has_any_domain(vis, identifier, ("motion_detector",))
+
+
+def _camera_has_active_frame_reader_lease(vis: TNS | None, identifier: str) -> bool:
+    """Return True if a loaded Camera instance holds an active frame_reader lease."""
+    entry = _get_domain_entry(vis, CAMERA_DOMAIN, identifier)
+    if entry is None or entry.instance is None:
+        return False
+    leases = getattr(entry.instance, "_frame_reader_leases", None)
+    return isinstance(leases, set) and len(leases) > 0
+
+
+def _camera_has_frame_scanner_domain(vis: TNS | None, identifier: str) -> bool:
+    """Return True if a camera needs continuous raw decoded frames at boot."""
+    if _camera_has_any_domain(vis, identifier, _CONTINUOUS_POST_PROCESSOR_DOMAINS):
+        return True
+
+    # 1. Motion detector: external (onvif/mqtt) needs no continuous reader unless in
+    # local mog2 fallback; mog2/background_subtractor always require frame_reader.
+    md_entry = _get_domain_entry(vis, "motion_detector", identifier)
+    if md_entry is not None:
+        if md_entry.component_name not in _EXTERNAL_MOTION_COMPONENTS:
+            return True
+        if (
+            md_entry.instance is not None
+            and getattr(md_entry.instance, "active_motion_backend", None)
+            == "mog2_fallback"
+        ):
+            return True
+    else:
+        md_cfg_entries = _find_config_domain_entries(
+            vis, "motion_detector", identifier
+        )
+        if md_cfg_entries:
+            if any(
+                comp_name not in _EXTERNAL_MOTION_COMPONENTS
+                for comp_name, _ in md_cfg_entries
+            ):
+                return True
+        elif _camera_has_motion_detector_domain(vis, identifier):
+            # Mocked registry without entry/config metadata: treat as local scanner.
+            return True
+
+    # 2. Object detector: requires continuous reader if scan_on_motion_only is False
+    # or when no motion detector exists to wake it.
+    if _camera_has_any_domain(vis, identifier, ("object_detector",)):
+        if not _camera_has_motion_detector_domain(vis, identifier):
+            return True
+        od_entry = _get_domain_entry(vis, "object_detector", identifier)
+        if od_entry is not None:
+            inst = od_entry.instance
+            if inst is not None and isinstance(
+                getattr(inst, "scan_on_motion_only", None), bool
+            ):
+                if not inst.scan_on_motion_only:
+                    return True
+            else:
+                entry_cfg = od_entry.config if isinstance(od_entry.config, dict) else {}
+                cam_od_cfg = (
+                    entry_cfg.get("object_detector", {})
+                    .get("cameras", {})
+                    .get(identifier, {})
+                )
+                if (
+                    isinstance(cam_od_cfg, dict)
+                    and cam_od_cfg.get(
+                        "scan_on_motion_only", DEFAULT_SCAN_ON_MOTION_ONLY
+                    )
+                    is False
+                ):
+                    return True
+        else:
+            for _, cam_od_cfg in _find_config_domain_entries(
+                vis, "object_detector", identifier
+            ):
+                if (
+                    cam_od_cfg.get(
+                        "scan_on_motion_only", DEFAULT_SCAN_ON_MOTION_ONLY
+                    )
+                    is False
+                ):
+                    return True
+
+    return False
+
+
+def _camera_has_high_res_post_processor(vis: TNS | None, identifier: str) -> bool:
+    """Return True if face or license plate recognition is configured."""
+    return _camera_has_any_domain(vis, identifier, _HIGH_RES_POST_PROCESSOR_DOMAINS)
+
+
+def camera_requires_frame_reader(
+    vis: TNS, identifier: str, config: dict[str, Any]
+) -> bool:
+    """Return True if the camera needs raw decoded frames from FFmpeg."""
+    if config.get(CONFIG_RECORD_ONLY):
+        return False
+    if _camera_has_active_frame_reader_lease(vis, identifier):
+        return True
+    return _camera_has_frame_scanner_domain(vis, identifier)
+
+
+def camera_requires_ffmpeg_pipeline(
+    vis: TNS, identifier: str, config: dict[str, Any]
+) -> bool:
+    """Return True if a camera requires an active FFmpeg/fragmenter pipeline."""
+    if _camera_has_active_frame_reader_lease(vis, identifier):
+        return True
+    recorder = config.get(CONFIG_RECORDER)
+    if isinstance(recorder, dict):
+        if recorder.get(CONFIG_CONTINUOUS_RECORDING):
+            return True
+        timelapse = recorder.get("timelapse")
+        if timelapse and timelapse is not UNDEFINED:
+            return True
+        schedule = recorder.get(CONFIG_SCHEDULE)
+        if isinstance(schedule, dict):
+            for sched_key in (CONFIG_SCHEDULE_EVENTS, CONFIG_SCHEDULE_CONTINUOUS):
+                entries = schedule.get(sched_key)
+                if (
+                    entries
+                    and entries is not UNDEFINED
+                    and isinstance(entries, (list, tuple))
+                    and len(entries) > 0
+                ):
+                    return True
+
+    if config.get(CONFIG_RECORD_ONLY):
+        return True
+
+    cam_storage = config.get(CONFIG_STORAGE)
+    if isinstance(cam_storage, dict):
+        cam_timelapse = cam_storage.get("timelapse")
+        if cam_timelapse and cam_timelapse is not UNDEFINED:
+            return True
+
+    vis_data = getattr(vis, "data", None)
+    storage = vis_data.get(STORAGE_COMPONENT) if isinstance(vis_data, dict) else None
+    timelapse_tiers = getattr(storage, "_timelapse_tiers", None)
+    if isinstance(timelapse_tiers, (list, tuple)) and len(timelapse_tiers) > 0:
+        return True
+
+    if _camera_has_frame_scanner_domain(vis, identifier):
+        return True
+
+    vis_config = getattr(vis, "config", None)
+    if isinstance(vis_config, dict):
+        storage_cfg = vis_config.get(STORAGE_COMPONENT)
+        if isinstance(storage_cfg, dict):
+            storage_timelapse = storage_cfg.get("timelapse")
+            if storage_timelapse and storage_timelapse is not UNDEFINED:
+                return True
+
+    return False
 
 
 def get_default_hwaccel_args() -> list[str]:
@@ -221,9 +478,14 @@ STREAM_SCEHMA_DICT = {
     ): Maybe(list),
     vol.Optional(
         CONFIG_HWACCEL_ARGS,
-        default=get_default_hwaccel_args(),
+        default=DEFAULT_HWACCEL_ARGS,
         description=DESC_HWACCEL_ARGS,
     ): Maybe(list),
+    vol.Optional(
+        CONFIG_SKIP_NON_KEYFRAMES,
+        default=DEFAULT_SKIP_NON_KEYFRAMES,
+        description=DESC_SKIP_NON_KEYFRAMES,
+    ): vol.Any("auto", bool),
     vol.Optional(CONFIG_CODEC, default=DEFAULT_CODEC, description=DESC_CODEC): str,
     vol.Optional(
         CONFIG_AUDIO_CODEC, default=DEFAULT_AUDIO_CODEC, description=DESC_AUDIO_CODEC
@@ -378,27 +640,45 @@ class Camera(AbstractCamera):
             )
 
         self._poll_timer = utcnow().timestamp()
-        self._frame_reader: RestartableProcess | None = None
+        self._frame_reader: RestartableThread | None = None
         self._frame_relay: RestartableThread | None = None
+        requires_pipeline = camera_requires_ffmpeg_pipeline(vis, identifier, config)
         # Stream must be initialized before super().__init__ is called as it raises
         # FFprobeError/FFprobeTimeout which is caught in setup() and re-raised as
         # DomainNotReady
-        self.stream = Stream(config, self, identifier, attempt)
+        self.stream = Stream(
+            config,
+            self,
+            identifier,
+            attempt,
+            lazy_probe=not requires_pipeline,
+            vis=vis,
+        )
 
         super().__init__(vis, COMPONENT, config, identifier)
-        self._mp_context = get_child_process_context()
-        self._frame_queue: mp.Queue[  # pylint: disable=unsubscriptable-object
-            bytes
-        ] = self._mp_context.Queue(maxsize=2)
-        self._capture_frames = self._mp_context.Event()
+        self._view_first_idle = not requires_pipeline
+        self._woke_from_idle = False
+        self._woke_for_event_recording = False
+        self._frame_reader_lock = threading.RLock()
+        self._frame_reader_leases: set[str] = set()
+        self._frame_reader_cooldown_timer: threading.Timer | None = None
+        self._decode_mode_lock = threading.Lock()
+        self._decode_mode: str = "idle"
+        self._frame_queue: queue.Queue[bytes] = queue.Queue(maxsize=2)
+        self._capture_frames = threading.Event()
+        self._frame_reader_stop_event = threading.Event()
         self.resolution = self.stream.width, self.stream.height
-        self.decode_error = self._mp_context.Event()
+        self.decode_error = threading.Event()
 
         if cv2.ocl.haveOpenCL():
             cv2.ocl.setUseOpenCL(True)
         self._recorder = Recorder(vis, config, self)
 
         self._check_segment_process_thread: RestartableThread | None = None
+        self._active_frame_pipe: FFmpegPipe | None = None
+        self._recording_writers_paused = False
+        self._purge_resume_recording_only = False
+        self._purge_resume_frame_reader = False
 
         self._logger.debug(
             f"Resolution: {self.resolution[0]}x{self.resolution[1]} "
@@ -408,18 +688,92 @@ class Camera(AbstractCamera):
 
     @property
     def _frame_reader_name(self) -> str:
-        """Return the name of the frame reader process."""
+        """Return the name of the frame reader thread."""
         return "tns.camera." + self.identifier
 
-    def _create_frame_reader(self) -> tuple[RestartableProcess, RestartableThread]:
-        """Return a frame reader process and its relay thread."""
-        if self._frame_queue:
-            self._frame_queue.close()
-        self._frame_queue = self._mp_context.Queue(maxsize=2)
+    def _stop_frame_reader(self) -> bool:
+        """Signal the frame reader thread to stop and unblock any pipe read."""
+        self._capture_frames.clear()
+        self._frame_reader_stop_event.set()
+        active_pipe = getattr(self, "_active_frame_pipe", None)
+        if active_pipe is not None:
+            active_pipe.close()
+        return True
+
+    def _create_frame_reader(self) -> tuple[RestartableThread, RestartableThread]:
+        """Return an in-process frame reader thread and its relay thread."""
+        self._frame_queue = queue.Queue(maxsize=2)
+        self._frame_reader_stop_event.clear()
+
+        if isinstance(self.stream, Stream):
+            self.stream._update_stream_geometry()
+            if isinstance(self.stream.width, int) and isinstance(
+                self.stream.height, int
+            ):
+                self.resolution = self.stream.width, self.stream.height
+
+        is_raw_command = bool(
+            self._config.get(CONFIG_RAW_COMMAND)
+            or (
+                isinstance(self._config.get(CONFIG_SUBSTREAM), dict)
+                and self._config[CONFIG_SUBSTREAM].get(CONFIG_RAW_COMMAND)
+            )
+        )
+        raw_fps = getattr(self.stream, "output_fps", 1.0)
+        target_fps = float(raw_fps) if isinstance(raw_fps, (int, float)) else 1.0
+        # Low-fps analysis does not need d3d11va; leaving those GPU decoder
+        # sessions free prevents Chrome Live MSE from freezing under 16-grid.
+        prefer_software_analysis = (
+            not is_raw_command
+            and isinstance(self.stream, Stream)
+            and target_fps <= 2.0
+            and not self.stream.has_explicit_hwaccel()
+        )
+
+        decoder_command = self.stream.build_command(
+            force_software=prefer_software_analysis
+        )
+        if is_raw_command or not isinstance(self.stream, Stream):
+            fallback_decoder_command = None
+            non_nokey_decoder_command = None
+            software_non_nokey_decoder_command = None
+            hwaccel_backend = "cpu"
+            auto_hwaccel = False
+            nokey_enabled = False
+        elif prefer_software_analysis:
+            hwaccel_backend = "cpu"
+            auto_hwaccel = False
+            nokey_enabled = self.stream.uses_skip_non_keyframes()
+            fallback_decoder_command = decoder_command
+            non_nokey_decoder_command = self.stream.build_command(
+                force_software=True, allow_skip_keyframes=False
+            )
+            software_non_nokey_decoder_command = non_nokey_decoder_command
+            self._logger.info(
+                "Analysis decode for %s uses software (%.1f fps) so Live can "
+                "keep GPU H.264 decoder sessions",
+                self.identifier,
+                target_fps,
+            )
+        else:
+            hw_res = self.stream.resolve_analysis_hwaccel()
+            hwaccel_backend = hw_res.backend
+            auto_hwaccel = hw_res.auto_probed or (
+                is_global_hwaccel_disabled()
+                and not self.stream.has_explicit_hwaccel()
+            )
+            nokey_enabled = self.stream.uses_skip_non_keyframes()
+            fallback_decoder_command = self.stream.build_command(force_software=True)
+            non_nokey_decoder_command = self.stream.build_command(
+                allow_skip_keyframes=False
+            )
+            software_non_nokey_decoder_command = self.stream.build_command(
+                force_software=True, allow_skip_keyframes=False
+            )
 
         frame_reader_config = FrameReaderConfig(
             camera_identifier=self.identifier,
-            decoder_command=self.stream.build_command(),
+            decoder_command=decoder_command,
             dedicated_rawvideo_fd=self.stream.use_rawvideo_fd,
             segment_command=(
                 self.stream.build_segment_command()
@@ -434,23 +788,30 @@ class Camera(AbstractCamera):
             ),
             sensitive_strings=tuple(SensitiveInformationFilter.sensitive_strings),
             log_level=logging.getLogger().level,
+            fallback_decoder_command=fallback_decoder_command,
+            non_nokey_decoder_command=non_nokey_decoder_command,
+            software_non_nokey_decoder_command=software_non_nokey_decoder_command,
+            hwaccel_backend=hwaccel_backend,
+            auto_hwaccel=auto_hwaccel,
+            nokey_enabled=nokey_enabled,
+            target_fps=target_fps,
+            on_decode_mode_change=self._set_decode_mode,
+            on_pipe_change=self._set_active_frame_pipe,
         )
 
-        # Start watchdogs for this process since it spawns a RestartablePopen
-        return RestartableProcess(
+        return RestartableThread(
             name=self._frame_reader_name,
             args=(
                 frame_reader_config,
                 self._frame_queue,
                 self._capture_frames,
                 self.decode_error,
+                self._frame_reader_stop_event,
             ),
-            target=run_frame_reader,
+            target=run_frame_reader_thread,
             daemon=True,
             register=True,
-            start_watchdogs=True,
-            context=CHILD_PROCESS_START_METHOD,
-            child_logger_names=(frame_reader_logger_name(self.identifier),),
+            stop_target=self._stop_frame_reader,
         ), RestartableThread(
             name=self._frame_reader_name + ".relay_frame",
             target=self.relay_frame,
@@ -468,6 +829,7 @@ class Camera(AbstractCamera):
         storing recordings and not for image processing.
         """
         self._logger.debug("Starting recording only mode")
+        self._set_decode_mode("recording_only")
 
         def check_segment_process() -> None:
             while self._capture_frames.is_set():
@@ -489,19 +851,236 @@ class Camera(AbstractCamera):
             register=True,
         )
         self._check_segment_process_thread.start()
+        cache_path = self.get_cached_snapshot_path()
+        if cache_path and os.path.isfile(cache_path):
+            self.still_image_available = True
         self.stream.record_only()
+
+    @property
+    def is_recording_only(self) -> bool:
+        """Return True when recording segments without raw frame decoding."""
+        if self._config.get(CONFIG_RECORD_ONLY):
+            return True
+        if getattr(self, "_woke_from_idle", False):
+            return False
+        if getattr(self, "_frame_reader_leases", None):
+            return False
+        if getattr(self, "_woke_for_event_recording", False):
+            return True
+        vis = getattr(self, "_vis", None)
+        if vis is None:
+            return False
+        return not camera_requires_frame_reader(vis, self._identifier, self._config)
+
+    @property
+    def has_active_frame_reader_lease(self) -> bool:
+        """Return True when one or more on-demand frame_reader leases are held."""
+        return bool(self._frame_reader_leases)
+
+    def _cancel_frame_reader_cooldown(self) -> None:
+        """Cancel any pending demand-gated frame_reader cooldown timer."""
+        timer = self._frame_reader_cooldown_timer
+        if timer is not None:
+            timer.cancel()
+            self._frame_reader_cooldown_timer = None
+
+    def _set_active_frame_pipe(self, pipe: FFmpegPipe | None) -> None:
+        """Track the active in-process FFmpegPipe so shutdown can unblock read()."""
+        self._active_frame_pipe = pipe
+
+    def _stop_frame_reader_threads(self) -> None:
+        """Stop frame_reader and relay threads without altering record-only."""
+        self._capture_frames.clear()
+        self._frame_reader_stop_event.set()
+        active_pipe = getattr(self, "_active_frame_pipe", None)
+        if active_pipe is not None:
+            active_pipe.close()
+        if self._frame_relay:
+            self._logger.debug("Stopping capture thread")
+            self._frame_relay.stop()
+            self._frame_relay.join(timeout=5)
+            self._frame_relay = None
+
+        if self._frame_reader:
+            self._logger.debug("Stopping frame reader thread")
+            self._frame_reader.stop()
+            self._frame_reader.join(timeout=5)
+            self._frame_reader = None
+            self._active_frame_pipe = None
+
+    def _stop_recording_only_threads(self) -> None:
+        """Stop record-only monitor thread and its FFmpegPipe."""
+        self._capture_frames.clear()
+        if self._check_segment_process_thread:
+            self._logger.debug("Stopping record-only process")
+            self._check_segment_process_thread.stop()
+            self._check_segment_process_thread.join(timeout=2)
+            self._check_segment_process_thread = None
+            self.stream.close_pipe()
+
+    def acquire_frame_reader(self, lease_owner: str) -> None:
+        """Start frame_reader on demand for lease_owner and cancel any cooldown."""
+        with self._frame_reader_lock:
+            self._cancel_frame_reader_cooldown()
+            shutdown_ev = getattr(self._vis, "shutdown_event", None)
+            if shutdown_ev is not None and shutdown_ev.is_set():
+                return
+
+            self._frame_reader_leases.add(lease_owner)
+            if (
+                self._frame_reader is not None
+                and self._frame_reader.is_alive()
+                and self._frame_relay is not None
+                and self._frame_relay.is_alive()
+            ):
+                return
+
+            if self.view_first_idle:
+                self.stream.ensure_probed()
+                if isinstance(self.stream.width, int) and isinstance(
+                    self.stream.height, int
+                ):
+                    self.resolution = self.stream.width, self.stream.height
+                self._view_first_idle = False
+                self.stopped.clear()
+
+            self._woke_for_event_recording = False
+            if self._check_segment_process_thread is not None:
+                self._capture_frames.clear()
+                self._stop_recording_only_threads()
+
+            self.fragmenter.start()
+            self._capture_frames.set()
+            self._frame_reader_stop_event.clear()
+            self._frame_reader, self._frame_relay = self._create_frame_reader()
+            self._frame_reader.start()
+            self._frame_relay.start()
+
+    def _finish_frame_reader_release(self) -> None:
+        """Stop demand-gated frame_reader when idle and restore prior idle mode."""
+        with self._frame_reader_lock:
+            self._frame_reader_cooldown_timer = None
+            shutdown_ev = getattr(self._vis, "shutdown_event", None)
+            if shutdown_ev is not None and shutdown_ev.is_set():
+                return
+            if self._frame_reader_leases or self.is_recording:
+                return
+            if _camera_has_frame_scanner_domain(self._vis, self._identifier):
+                return
+
+            self._capture_frames.clear()
+            self._stop_frame_reader_threads()
+
+            if camera_requires_ffmpeg_pipeline(
+                self._vis, self._identifier, self._config
+            ):
+                self._capture_frames.set()
+                self._frame_reader_stop_event.clear()
+                self._start_recording_only()
+            else:
+                self.connected = False
+                cached_snapshot = self.get_cached_snapshot_path()
+                self.still_image_available = self.still_image_configured or bool(
+                    cached_snapshot and os.path.isfile(cached_snapshot)
+                )
+                self.stopped.set()
+                self.fragmenter.stop()
+                self.enter_view_first_idle()
+
+    def _on_frame_reader_cooldown(self, cooldown_sec: float) -> None:
+        """Handle expiration of the demand-gated frame_reader cooldown timer."""
+        with self._frame_reader_lock:
+            self._frame_reader_cooldown_timer = None
+            shutdown_ev = getattr(self._vis, "shutdown_event", None)
+            if shutdown_ev is not None and shutdown_ev.is_set():
+                return
+            if self._frame_reader_leases:
+                return
+            if self.is_recording:
+                timer = threading.Timer(
+                    cooldown_sec,
+                    self._on_frame_reader_cooldown,
+                    args=(cooldown_sec,),
+                )
+                timer.daemon = True
+                self._frame_reader_cooldown_timer = timer
+                timer.start()
+                return
+        self._finish_frame_reader_release()
+
+    def release_frame_reader(
+        self, lease_owner: str, cooldown_sec: float = 15.0
+    ) -> None:
+        """Release lease_owner and sleep frame_reader after cooldown_sec if idle."""
+        with self._frame_reader_lock:
+            if lease_owner not in self._frame_reader_leases:
+                return
+            self._frame_reader_leases.discard(lease_owner)
+            if self._frame_reader_leases:
+                return
+            self._cancel_frame_reader_cooldown()
+            shutdown_ev = getattr(self._vis, "shutdown_event", None)
+            if shutdown_ev is not None and shutdown_ev.is_set():
+                return
+
+            if cooldown_sec <= 0:
+                self._finish_frame_reader_release()
+                return
+
+            timer = threading.Timer(
+                cooldown_sec,
+                self._on_frame_reader_cooldown,
+                args=(cooldown_sec,),
+            )
+            timer.daemon = True
+            self._frame_reader_cooldown_timer = timer
+            timer.start()
+
+    def wake_for_event_recording(self) -> None:
+        """Wake a View-First camera into segment-only mode for external motion."""
+        with self._frame_reader_lock:
+            if not self.view_first_idle:
+                return
+            self.stream.ensure_probed()
+            if isinstance(self.stream.width, int) and isinstance(
+                self.stream.height, int
+            ):
+                self.resolution = self.stream.width, self.stream.height
+            self._woke_for_event_recording = True
+            self._view_first_idle = False
+            self.stopped.clear()
+            self.fragmenter.start()
+            self._capture_frames.set()
+            self._frame_reader_stop_event.clear()
+            self._start_recording_only()
+
+    def enter_view_first_idle(self) -> None:
+        """Reset manual-wake state and enter View-First Smart Idle."""
+        self._set_decode_mode("idle")
+        self._woke_from_idle = False
+        self._woke_for_event_recording = False
+        super().enter_view_first_idle()
+
+    def wake_from_view_first_idle(self) -> None:
+        """Wake camera from View-First Smart Idle with frame reader for manual clips."""
+        self._woke_from_idle = True
+        self._woke_for_event_recording = False
+        super().wake_from_view_first_idle()
 
     def relay_frame(self) -> None:
         """Read from the frame queue and create a SharedFrame."""
         self._logger.debug("Starting frame relay")
         self._poll_timer = utcnow().timestamp()
-        while self._capture_frames.is_set():
+        while (
+            self._capture_frames.is_set()
+            and not self._frame_reader_stop_event.is_set()
+        ):
             if self.decode_error.is_set():
                 self.connected = False
                 self.still_image_available = self.still_image_configured
 
             try:
-                frame_bytes = self._frame_queue.get(timeout=1)
+                frame_bytes = self._frame_queue.get(timeout=0.5)
             except Empty:
                 continue
 
@@ -531,8 +1110,9 @@ class Camera(AbstractCamera):
                 store=False,
             )
 
-        self.connected = False
-        self.still_image_available = self.still_image_configured
+        if not self._capture_frames.is_set():
+            self.connected = False
+            self.still_image_available = self.still_image_configured
         self._logger.debug("Frame relay stopped")
 
     def poll_target(self) -> None:
@@ -559,7 +1139,7 @@ class Camera(AbstractCamera):
         Overrides AbstractCamera.calculate_output_fps since we can't use the default
         implementation if the user has entered a raw pipeline.
         """
-        if self._config[CONFIG_RAW_COMMAND]:
+        if self._config.get(CONFIG_RAW_COMMAND):
             self.output_fps = self.stream.fps
             return None
 
@@ -567,8 +1147,14 @@ class Camera(AbstractCamera):
 
     def _start_camera(self) -> None:
         """Start capturing frames from camera."""
+        self.stream.ensure_probed()
+        if isinstance(self.stream.width, int) and isinstance(self.stream.height, int):
+            self.resolution = self.stream.width, self.stream.height
+        if self._config.get(CONFIG_RAW_COMMAND):
+            self.output_fps = self.stream.fps
         self._capture_frames.set()
-        if self._config[CONFIG_RECORD_ONLY]:
+        self._frame_reader_stop_event.clear()
+        if self.is_recording_only:
             self._start_recording_only()
             return
 
@@ -581,32 +1167,107 @@ class Camera(AbstractCamera):
 
     def _stop_camera(self) -> None:
         """Release the connection to the camera."""
+        lock = getattr(self, "_frame_reader_lock", None)
+        if lock is not None:
+            with lock:
+                self._cancel_frame_reader_cooldown()
+                self._frame_reader_leases.clear()
+                self._woke_for_event_recording = False
+        else:
+            self._woke_for_event_recording = False
         self._capture_frames.clear()
-        if self._frame_relay:
-            self._logger.debug("Stopping capture thread")
-            self._frame_relay.stop()
-            self._frame_relay.join(timeout=5)
+        self._stop_frame_reader_threads()
+        self._stop_recording_only_threads()
 
-        if self._frame_reader:
-            self._logger.debug("Stopping frame reader process")
-            self._frame_reader.stop()
-            self._frame_reader.join(timeout=5)
-            if self._frame_reader.is_alive():
-                self._logger.debug("Timed out trying to stop camera. Killing pipe")
-                self._frame_reader.kill()
-                self._frame_reader.join(timeout=5)
-                self._frame_reader = None
+    def pause_recording_writers(self) -> bool:
+        """Stop continuous segment writers so recordings can be deleted safely."""
+        with self._frame_reader_lock:
+            if self._recording_writers_paused:
+                return True
+            if self.view_first_idle and not self.is_recording:
+                return False
 
-        if self._config[CONFIG_RECORD_ONLY] and self._check_segment_process_thread:
-            self._logger.debug("Stopping record-only process")
-            self._check_segment_process_thread.stop()
-            self._check_segment_process_thread.join(timeout=5)
-            self._check_segment_process_thread = None
-            self.stream.close_pipe()
+            self._recording_writers_paused = True
+            self._purge_resume_recording_only = (
+                self._check_segment_process_thread is not None
+            )
+            self._purge_resume_frame_reader = bool(
+                self._frame_reader is not None and self._frame_reader.is_alive()
+            ) or bool(self._frame_reader_leases)
+
+            self._logger.info(
+                "Pausing recording writers for purge "
+                "(recording_only=%s frame_reader=%s)",
+                self._purge_resume_recording_only,
+                self._purge_resume_frame_reader,
+            )
+            if self.is_recording:
+                self.stop_recorder()
+
+            self._cancel_frame_reader_cooldown()
+            self._capture_frames.clear()
+            self.stopped.set()
+            # Unregister any watchdog-tracked threads for this camera (including
+            # previously cloned ones) so ThreadWatchDog never restarts writers
+            # mid-purge.
+            watched_names = {
+                self._frame_reader_name,
+                f"{self._frame_reader_name}.relay_frame",
+                f"tns.camera.{self.identifier}.segment_check",
+            }
+            for item in list(ThreadWatchDog.registered_items):
+                if getattr(item, "name", None) in watched_names:
+                    ThreadWatchDog.unregister(item)
+            self.fragmenter.stop()
+            self._stop_frame_reader_threads()
+            self._stop_recording_only_threads()
+            return True
+
+    def resume_recording_writers(self) -> None:
+        """Restart continuous segment writers after a purge."""
+        with self._frame_reader_lock:
+            if not self._recording_writers_paused:
+                return
+            self._recording_writers_paused = False
+
+            shutdown_ev = getattr(self._vis, "shutdown_event", None)
+            if shutdown_ev is not None and shutdown_ev.is_set():
+                return
+
+            needs_pipeline = (
+                self._purge_resume_frame_reader
+                or self._purge_resume_recording_only
+                or bool(self._frame_reader_leases)
+                or camera_requires_ffmpeg_pipeline(
+                    self._vis, self._identifier, self._config
+                )
+            )
+            self._purge_resume_recording_only = False
+            self._purge_resume_frame_reader = False
+            if not needs_pipeline:
+                if not self.view_first_idle:
+                    self.enter_view_first_idle()
+                return
+
+            self._logger.info("Resuming recording writers after purge")
+            self._view_first_idle = False
+            self.stopped.clear()
+            self.fragmenter.start()
+            self._capture_frames.set()
+            self._frame_reader_stop_event.clear()
+
+            if self._frame_reader_leases or not self.is_recording_only:
+                if self._frame_reader is None or not self._frame_reader.is_alive():
+                    self._frame_reader, self._frame_relay = self._create_frame_reader()
+                    self._frame_reader.start()
+                    self._frame_relay.start()
+                return
+
+            self._start_recording_only()
 
     def start_recorder(
         self,
-        shared_frame: SharedFrame,
+        shared_frame: SharedFrame | None,
         objects_in_fov: list[DetectedObject] | None,
         trigger_type: TriggerTypes,
     ) -> None:
@@ -627,6 +1288,14 @@ class Camera(AbstractCamera):
         self.stream.output_fps = fps
 
     @property
+    def source_fps(self) -> float:
+        """Return the decoded source stream fps (falls back to output fps)."""
+        fps = getattr(self.stream, "fps", None)
+        if isinstance(fps, (int, float)) and not isinstance(fps, bool) and fps > 0:
+            return fps
+        return self.output_fps
+
+    @property
     def resolution(self) -> tuple[int, int]:
         """Return stream resolution."""
         return self._resolution
@@ -645,6 +1314,20 @@ class Camera(AbstractCamera):
     def recorder(self) -> Recorder:
         """Return recorder instance."""
         return self._recorder
+
+    @property
+    def decode_mode(self) -> str:
+        """Return active decode mode for this camera."""
+        return getattr(self, "_decode_mode", "idle")
+
+    def _set_decode_mode(self, mode: str) -> None:
+        """Update decode mode in a thread-safe manner."""
+        lock = getattr(self, "_decode_mode_lock", None)
+        if lock is not None:
+            with lock:
+                self._decode_mode = mode
+        else:
+            self._decode_mode = mode
 
     @property
     def is_recording(self) -> bool:

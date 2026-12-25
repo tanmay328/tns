@@ -1,8 +1,7 @@
-"""Segment fragmenter, executed in the child process of the fragmenter worker.
+"""Segment fragmenter worker logic.
 
-Deliberately depends on nothing that reaches back into the running TNS instance,
-so that the child process can be created with the forkserver start method to reduce
-memory usage.
+Executes in-process on a bounded thread pool without reaching back into TNS
+core internals.
 """
 
 from __future__ import annotations
@@ -14,50 +13,93 @@ import os
 import re
 import shutil
 import subprocess as sp
-from typing import TYPE_CHECKING
+import time
+from typing import TYPE_CHECKING, Any, Protocol
 
-import psutil
 from path import Path
 
-from tns.domains.camera.const import MP4BOX_PATH
+from tns.domains.camera.const import CHUNKS_DIR_NAME, MP4BOX_PATH
 from tns.helpers import get_utc_offset
-from tns.helpers.child_process_worker import ChildProcessWork
 from tns.helpers.logs import LogPipe
-from tns.helpers.platform import find_ffmpeg_binary, find_mp4box_binary
+from tns.helpers.platform import find_ffmpeg_binary, find_mp4box_binary, hide_path
 
 if TYPE_CHECKING:
-    from multiprocessing.synchronize import Event
+    import threading
+
+
+def _read_text_with_retry(path: str, retries: int = 6, base_delay: float = 0.02) -> str:
+    """Read a UTF-8 file, retrying brief Windows rename/lock contention."""
+    for attempt in range(retries):
+        try:
+            with open(path, encoding="utf-8") as handle:
+                return handle.read()
+        except (PermissionError, FileNotFoundError):
+            if attempt == retries - 1:
+                raise
+            time.sleep(base_delay * (attempt + 1))
+    return ""
+
+
+_HOURLY_FILENAME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}_\d{2}-00\.mp4$")
+
+
+class OutputQueue(Protocol):
+    """Minimal queue interface required by FragmenterWork."""
+
+    def put(self, item: dict[str, Any]) -> Any:
+        """Enqueue a fragmenter output message."""
+
 
 TIMELAPSE_FFMPEG_TIMEOUT = 10
 _STRFTIME_SEGMENT_STEM_LENGTH = 14
 
 
-def _get_open_files(path: str, process: psutil.Process) -> list[str]:
-    """Get open files for a process."""
-    files = []
-    norm_dir = os.path.normcase(os.path.normpath(path))
-    prefix = norm_dir if norm_dir.endswith(os.sep) else norm_dir + os.sep
-    try:
-        open_files = process.open_files()
-        for file in open_files:
-            norm_file = os.path.normcase(os.path.normpath(file.path))
-            if norm_file.startswith(prefix):
-                files.append(os.path.basename(file.path))
-    except psutil.Error:
-        pass
-    return files
+# A writer that has not touched its newest file for this long has closed it.
+SEGMENT_QUIET_SECONDS = 30.0
+
+
+def _finished_by_quiet_period(
+    path: str, names: list[str], now: float | None = None
+) -> list[str]:
+    """Return files a sequential writer has finished, judged from mtimes alone.
+
+    Segment writers write one file at a time, so every file but the newest is
+    closed; the newest counts as closed once it has been quiet for
+    SEGMENT_QUIET_SECONDS (writer stopped or died).
+    """
+    stamped: list[tuple[float, str]] = []
+    for name in names:
+        try:
+            stamped.append((os.stat(os.path.join(path, name)).st_mtime, name))
+        except OSError:
+            continue
+    if not stamped:
+        return []
+    current = time.time() if now is None else now
+    newest = max(stamped)[1]
+    return [
+        name
+        for mtime, name in stamped
+        if name != newest or current - mtime >= SEGMENT_QUIET_SECONDS
+    ]
 
 
 def _get_mp4_files_to_fragment(path: str) -> list[str]:
-    """Get mp4/m4s files that are finished and not in use by ffmpeg/gstreamer."""
+    """Get mp4/m4s files that are finished and no longer being written.
+
+    Never asks the OS which files a writer holds open: on Windows
+    psutil.Process.open_files() can hang inside NtQueryObject while holding the
+    kernel lock of a file object FFmpeg inherited from TNS (tns.log), which
+    froze every logging thread and with it the whole server.
+    """
     mp4_files = [
         file for file in Path(path).walkfiles() if file.endswith((".mp4", ".m4s"))
     ]
+    if not mp4_files:
+        return []
     m3u8_path = os.path.join(path, "index.m3u8")
     if os.path.isfile(m3u8_path):
         # FFmpeg writes a segment filename into index.m3u8 only after closing it.
-        # Reading index.m3u8 avoids psutil.Process.open_files() stalls (~55s on
-        # Windows FFmpeg pipe handles) that cause HLS segments to age out.
         try:
             with open(m3u8_path, encoding="utf-8") as playlist_file:
                 playlist_content = playlist_file.read()
@@ -71,16 +113,11 @@ def _get_mp4_files_to_fragment(path: str) -> list[str]:
                 and str(f.name).endswith(".m4s")
                 and str(f.name) in playlist_content
             ]
+        if any(str(f.name).endswith(".m4s") for f in mp4_files):
+            return []
 
-    files_in_use = ["init.mp4"]
-    for process in psutil.process_iter():
-        try:
-            process_name = process.name().lower()
-            if any(pattern in process_name for pattern in ("ffmpeg", "gstreamer")):
-                files_in_use.extend(_get_open_files(path, process))
-        except psutil.Error:
-            pass
-    return [str(f.name) for f in mp4_files if str(f.name) not in files_in_use]
+    candidates = [str(f.name) for f in mp4_files if str(f.name) != "init.mp4"]
+    return _finished_by_quiet_period(path, candidates)
 
 
 def _extract_extinf_number(playlist_content: str, file: str) -> float | None:
@@ -149,6 +186,40 @@ def _read_segment_payload(init_path: str, segment_path: str) -> bytes:
     return init_bytes + segment_bytes
 
 
+def _segment_mp4_filename(file: str) -> str:
+    """Return the standalone .mp4 destination filename for a segment."""
+    if file.lower().endswith(".mp4"):
+        return file
+    return f"{os.path.splitext(file)[0]}.mp4"
+
+
+def _write_standalone_mp4(
+    init_path: str,
+    segment_path: str,
+    segments_folder: str,
+    mp4_filename: str,
+) -> str:
+    """Concatenate init.mp4 and segment bytes atomically into a playable .mp4."""
+    dst_path = os.path.join(segments_folder, mp4_filename)
+    tmp_path = os.path.join(segments_folder, f".{mp4_filename}.tmp")
+    try:
+        with (
+            open(init_path, "rb") as init_file,
+            open(segment_path, "rb") as segment_file,
+            open(tmp_path, "wb") as out_file,
+        ):
+            shutil.copyfileobj(init_file, out_file)
+            shutil.copyfileobj(segment_file, out_file)
+        os.replace(tmp_path, dst_path)
+    except Exception:
+        try:
+            os.remove(tmp_path)
+        except FileNotFoundError:
+            pass
+        raise
+    return dst_path
+
+
 def fragmenter_logger_names(camera_identifier: str) -> tuple[str, str]:
     """Return the names of the loggers the fragmenter child process creates.
 
@@ -162,8 +233,8 @@ def fragmenter_logger_names(camera_identifier: str) -> tuple[str, str]:
     )
 
 
-class FragmenterWork(ChildProcessWork):
-    """Fragment the segments of a camera inside the child process."""
+class FragmenterWork:
+    """Fragment the segments of a camera."""
 
     def __init__(
         self,
@@ -172,7 +243,7 @@ class FragmenterWork(ChildProcessWork):
         segments_folder: str,
         timelapse_folder: str | None,
         temp_timelapse_folder: str | None,
-        worker_event: Event,
+        worker_event: threading.Event | None = None,
     ) -> None:
         self._camera_identifier = camera_identifier
         self.temp_segments_folder = temp_segments_folder
@@ -182,18 +253,50 @@ class FragmenterWork(ChildProcessWork):
         self._worker_event = worker_event
         self._logger = logging.getLogger(fragmenter_logger_names(camera_identifier)[0])
         self._log_pipe: LogPipe
+        self.output_queue: OutputQueue | None = None
 
     @property
     def logger_names(self) -> tuple[str, ...]:
         """Return the names of the loggers the work uses in the child process."""
         return fragmenter_logger_names(self._camera_identifier)
 
+    def _chunks_path(self) -> str:
+        """Return hidden directory path for raw 5s chunks and init.mp4."""
+        return os.path.join(self.segments_folder, CHUNKS_DIR_NAME)
+
+    def _chunks_folder(self) -> str:
+        """Create and hide the directory for raw 5s chunks and init.mp4."""
+        chunks_dir = self._chunks_path()
+        os.makedirs(chunks_dir, exist_ok=True)
+        hide_path(chunks_dir)
+        return chunks_dir
+
+    def _hide_legacy_top_level_chunks(self) -> None:
+        """Hide legacy raw chunk files sitting directly in segments_folder."""
+        if not self.segments_folder or not os.path.isdir(self.segments_folder):
+            return
+        try:
+            with os.scandir(self.segments_folder) as entries:
+                for entry in entries:
+                    if not entry.is_file():
+                        continue
+                    if entry.name == "init.mp4" or (
+                        entry.name.endswith(".mp4")
+                        and not _HOURLY_FILENAME_RE.match(entry.name)
+                    ):
+                        hide_path(entry.path)
+        except OSError:
+            pass
+
     def initialize(self) -> None:
-        """Create the MP4Box log pipe, which can't be pickled."""
+        """Create the MP4Box log pipe and hidden chunks folder."""
         self._log_pipe = LogPipe(
             logging.getLogger(fragmenter_logger_names(self._camera_identifier)[1]),
             logging.DEBUG,
         )
+        if self.segments_folder:
+            self._chunks_folder()
+            self._hide_legacy_top_level_chunks()
 
     def work_input(self, item) -> dict | None:
         """Handle input commands in the child process."""
@@ -353,46 +456,68 @@ class FragmenterWork(ChildProcessWork):
             except FileNotFoundError:
                 pass
 
+    def _emit_output(self, payload: dict[str, Any]) -> None:
+        """Emit an output dict to output_queue and synchronize via worker_event."""
+        if self.output_queue is None:
+            return
+        if self._worker_event is not None:
+            self._worker_event.clear()
+        self.output_queue.put(payload)
+        if self._worker_event is not None:
+            self._worker_event.wait(timeout=1)
+
     def _move_to_segments_folder_mp4box(
         self, file: str, orig_ctime: datetime.datetime
     ) -> None:
-        """Move fragmented mp4 created by mp4box to segments folder."""
+        """Write standalone playable .mp4 created by mp4box to segments folder."""
+        if os.path.basename(file) == "init.mp4":
+            return
         self._segment_hook_mp4box(file, orig_ctime)
+        outdir_name = file.split(".", maxsplit=1)[0]
+        mp4_file = _segment_mp4_filename(file)
+        init_src = os.path.join(self.temp_segments_folder, outdir_name, "clip_init.mp4")
+        seg_src = os.path.join(self.temp_segments_folder, outdir_name, "clip_1.m4s")
         try:
-            shutil.move(
-                os.path.join(
-                    self.temp_segments_folder,
-                    file.split(".", maxsplit=1)[0],
-                    "clip_1.m4s",
-                ),
-                os.path.join(
-                    self.segments_folder, file.split(".", maxsplit=1)[0] + ".m4s"
-                ),
-            )
-            shutil.move(
-                os.path.join(
-                    self.temp_segments_folder,
-                    file.split(".", maxsplit=1)[0],
-                    "clip_init.mp4",
-                ),
-                os.path.join(self.segments_folder, "init.mp4"),
+            chunks_dir = self._chunks_folder()
+            _write_standalone_mp4(init_src, seg_src, chunks_dir, mp4_file)
+            try:
+                os.remove(seg_src)
+            except FileNotFoundError:
+                pass
+            shutil.copy(
+                init_src,
+                os.path.join(chunks_dir, "init.mp4"),
             )
         except FileNotFoundError:
             self._logger.debug(f"{file} not found")
+        except OSError as err:
+            if err.errno == errno.ENOSPC:
+                self._logger.error(
+                    "No space left on device, trigger tier check",
+                    exc_info=err,
+                )
+                self._emit_output({"error": "no_space_left"})
 
     def _move_to_segments_folder(
         self, file: str, orig_ctime: datetime.datetime
     ) -> None:
-        """Move fragmented mp4 created by encoder to segments folder."""
+        """Write standalone playable .mp4 created by encoder to segments folder."""
+        if os.path.basename(file) == "init.mp4":
+            return
         self._segment_hook(file, orig_ctime)
+        mp4_file = _segment_mp4_filename(file)
+        init_src = os.path.join(self.temp_segments_folder, "init.mp4")
+        seg_src = os.path.join(self.temp_segments_folder, file)
         try:
-            shutil.move(
-                os.path.join(self.temp_segments_folder, file),
-                os.path.join(self.segments_folder, file),
-            )
+            chunks_dir = self._chunks_folder()
+            _write_standalone_mp4(init_src, seg_src, chunks_dir, mp4_file)
+            try:
+                os.remove(seg_src)
+            except FileNotFoundError:
+                pass
             shutil.copy(
-                os.path.join(self.temp_segments_folder, "init.mp4"),
-                os.path.join(self.segments_folder, "init.mp4"),
+                init_src,
+                os.path.join(chunks_dir, "init.mp4"),
             )
         except FileNotFoundError:
             self._logger.debug(f"{file} not found", exc_info=True)
@@ -402,48 +527,38 @@ class FragmenterWork(ChildProcessWork):
                     "No space left on device, trigger tier check",
                     exc_info=err,
                 )
-                self._worker_event.clear()
-                self.output_queue.put(
-                    {
-                        "error": "no_space_left",
-                    }
-                )
-                self._worker_event.wait(timeout=1)
+                self._emit_output({"error": "no_space_left"})
 
     def _send_files_metadata(
         self, path: str, orig_ctime: datetime.datetime, duration: float | None
     ) -> None:
         """Save temporary metadata which is later used when inserting into the DB."""
-        self._worker_event.clear()
-        self.output_queue.put(
+        self._emit_output(
             {
                 "path": path,
                 "orig_ctime": orig_ctime,
                 "duration": duration,
             }
         )
-        self._worker_event.wait(timeout=1)
 
     def _read_m3u8_mp4box(self, file: str) -> str:
         """Read m3u8 file created by MP4Box."""
-        return open(
+        return _read_text_with_retry(
             os.path.join(
                 self.temp_segments_folder,
                 file.split(".", maxsplit=1)[0],
                 "master_1.m3u8",
-            ),
-            encoding="utf-8",
-        ).read()
+            )
+        )
 
     def _read_m3u8(self) -> str:
         """Read m3u8 file created by encoder."""
-        return open(
+        return _read_text_with_retry(
             os.path.join(
                 self.temp_segments_folder,
                 "index.m3u8",
-            ),
-            encoding="utf-8",
-        ).read()
+            )
+        )
 
     def _handle_mp4(self, file: str) -> None:
         """Handle mp4 files."""
@@ -454,11 +569,9 @@ class FragmenterWork(ChildProcessWork):
                 )
                 if extinf:
                     orig_ctime = _get_orig_ctime(file, None)
+                    mp4_file = _segment_mp4_filename(file)
                     self._send_files_metadata(
-                        os.path.join(
-                            self.segments_folder,
-                            file.split(".", maxsplit=1)[0] + ".m4s",
-                        ),
+                        os.path.join(self._chunks_path(), mp4_file),
                         orig_ctime,
                         extinf,
                     )
@@ -480,16 +593,29 @@ class FragmenterWork(ChildProcessWork):
         """Handle m4s (fragmented mp4) files."""
         try:
             m3u8 = self._read_m3u8()
+        except (PermissionError, FileNotFoundError) as err:
+            self._logger.debug(
+                f"Deferring m4s file {file}; playlist busy or unavailable: {err}"
+            )
+            return
+
+        try:
             extinf = _extract_extinf_number(m3u8, file)
             program_date_time = _extract_program_date_time(m3u8, file)
             if extinf:
                 orig_ctime = _get_orig_ctime(file, program_date_time)
+                mp4_file = _segment_mp4_filename(file)
                 self._send_files_metadata(
-                    os.path.join(self.segments_folder, file), orig_ctime, extinf
+                    os.path.join(self._chunks_path(), mp4_file), orig_ctime, extinf
                 )
                 self._move_to_segments_folder(file, orig_ctime)
             else:
-                self._logger.error(f"Failed to get extinf for {file}")
+                if file in m3u8:
+                    self._logger.error(f"Failed to get extinf for {file}")
+                else:
+                    self._logger.debug(
+                        f"Skipping stale segment {file} not present in index.m3u8"
+                    )
                 try:
                     os.remove(os.path.join(self.temp_segments_folder, file))
                 except FileNotFoundError:

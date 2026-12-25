@@ -126,17 +126,20 @@ def _wait_for_dependencies(
                 "still waiting for dependencies",
             )
 
-    # Collect futures for required domains
-    futures: list[Future] = []
+    # Collect futures for required and optional domains separately so a failed
+    # optional dependency (e.g. an unavailable AI detector) never blocks NVR
+    # startup for a working camera.
+    required_futures: list[Future] = []
+    optional_futures: list[tuple[OptionalDomain, Future]] = []
+
     for required in entry.require_domains:
         # Skip if already loaded
         if registry.is_loaded(required.domain, required.identifier):
             continue
         future = registry.get_future(required.domain, required.identifier)
         if future:
-            futures.append(future)
+            required_futures.append(future)
 
-    # Collect futures for optional domains
     for optional in entry.optional_domains:
         if not registry.is_configured(optional.domain, optional.identifier):
             continue
@@ -144,14 +147,15 @@ def _wait_for_dependencies(
             continue
         future = registry.get_future(optional.domain, optional.identifier)
         if future:
-            futures.append(future)
+            optional_futures.append((optional, future))
 
-    if not futures:
+    all_futures = [*required_futures, *(fut for _, fut in optional_futures)]
+    if not all_futures:
         return True
 
     LOGGER.debug(
         f"Domain {entry.domain} with identifier {entry.identifier} "
-        f"waiting for {len(futures)} dependencies",
+        f"waiting for {len(all_futures)} dependencies",
     )
 
     # Set up slow warning
@@ -159,18 +163,34 @@ def _wait_for_dependencies(
         _slow_warning,
         "interval",
         seconds=SLOW_DEPENDENCY_WARNING,
-        args=[futures],
+        args=[all_futures],
     )
 
-    # Wait for all dependencies
-    failed = [future for future in as_completed(futures) if future.result() is not True]
+    # Wait for all dependencies to settle
+    required_set = set(required_futures)
+    failed_required: list[Future] = []
+    optional_by_future = {fut: opt for opt, fut in optional_futures}
+    for future in as_completed(all_futures):
+        if future.result() is not True:
+            if future in required_set:
+                failed_required.append(future)
+            else:
+                opt = optional_by_future.get(future)
+                LOGGER.warning(
+                    "Optional dependency %s for identifier %s failed; "
+                    "continuing setup of domain %s (%s) without it",
+                    opt.domain if opt else "unknown",
+                    opt.identifier if opt else entry.identifier,
+                    entry.domain,
+                    entry.identifier,
+                )
 
     try:
         slow_warning_job.remove()
     except Exception:  # pylint: disable=broad-except # noqa: BLE001, S110
         pass
 
-    if failed:
+    if failed_required:
         LOGGER.error(
             f"Unable to setup dependencies for domain {entry.domain} "
             f"with identifier {entry.identifier} "

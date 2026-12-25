@@ -1,23 +1,24 @@
 ---
 milestone: v1.0-native
 version: 1.0.0
-updated: 2026-12-04T22:48:00+05:30
+updated: 2026-12-17T14:50:00+05:30
 ---
 
 # Roadmap
 
-> **Current Phase:** 6 - Windows & Ubuntu Linux Installers (Phase 5.6 Complete)
-> **Status:** ready to plan
+> **Current Position:** Phase 5.10 Complete → **Phase 5.15 Executed** (Camera Lifecycle, Event Registry & Backpressure Contract, 5 plans / 4 waves; on-site 16ch load test deferred) → **Phases 5.16–5.19 Planned** (Camera Control Plane: discovery/encoder/image/OSD → masks/zones/PTZ/audio/alarm → firmware/self-heal → edge-analytics offload) → **Phase 5.11 Ready for Planning** (Granular RBAC) → **Linux Gate** → **Phase 6** (Electron Offline Installers)
 
 ## Must-Haves (from SPEC)
 
-- [ ] Backend completely rebranded from `Viseron`/`viseron` to `TNS`/`tns` (package, CLI, symbols, env vars, logs, DB, services)
-- [ ] Frontend completely rebranded to **"TNS Surveillance"** with `assets/tns-logo.png` replacing all Viseron logos/icons
-- [ ] TNS runs natively on Windows 10/11 and Ubuntu Linux without Docker, s6-overlay, or Nginx
-- [ ] All 25 backend components (24 user-facing + `data_stream`) and 8 domains remain functional natively and appear in the **TNS Surveillance** Web UI (`Components` page)
-- [ ] Native Tornado webserver serves built React UI and authenticated `/live` WebSocket proxy to `go2rtc` on port `8888`
-- [ ] Native PostgreSQL & `go2rtc` lifecycle management works cleanly on Windows and Ubuntu
-- [ ] Turnkey installers built for Windows and Ubuntu Linux (`TNS Surveillance`)
+- [x] Backend completely rebranded from `Viseron`/`viseron` to `TNS`/`tns` (package, CLI, symbols, env vars, logs, DB, services)
+- [x] Frontend completely rebranded to **"TNS Surveillance"** with `assets/tns-logo.png` replacing all Viseron logos/icons
+- [x] TNS runs natively on Windows 10/11 and Ubuntu Linux without Docker, s6-overlay, or Nginx
+- [x] All 25 backend components (24 user-facing + `data_stream`) and 8 domains remain functional natively and appear in the **TNS Surveillance** Web UI (`Components` page)
+- [x] Native Tornado webserver serves built React UI and authenticated `/live` WebSocket proxy to `go2rtc` on port `8888`
+- [x] Native PostgreSQL (`55432`) & `go2rtc` (`1984`) lifecycle management works cleanly on Windows and Ubuntu
+- [x] KVMS-grade multi-channel hardware/keyframe decode, ONVIF edge motion (`PullMessages`), tiered YOLO runtime, and all 7 recording modes, hourly compaction, retention cleanup, and playback/timeline verified end-to-end (`Phase 5.10`)
+- [ ] Granular per-user RBAC permissions enforced across API, WebSockets, and UI (`Phase 5.11`)
+- [ ] Turnkey 100% offline Electron installers built for Windows (`.exe`) and Ubuntu Linux (`.deb`/`.AppImage`) (`Phase 6`)
 
 ---
 
@@ -125,16 +126,125 @@ updated: 2026-12-04T22:48:00+05:30
 
 ---
 
-### Phase 6: Windows & Ubuntu Linux Installers
-**Status:** ⬜ Not Started
-**Objective:** Build reproducible, turnkey native installers for Windows (`TNS-Surveillance-Setup.exe` via Inno Setup + PowerShell bootstrapper + `TNS` Windows Service/launcher) and Ubuntu Linux (`tns-surveillance.deb` / `install.sh` + `tns.service` `systemd` units + `tns` system user), bundling or provisioning Python runtime, PostgreSQL, FFmpeg, go2rtc, and built UI.
-**Depends on:** Phase 3, Phase 4, Phase 5
-**Requirements:** REQ-13, REQ-14
+### Phase 5.7: ONVIF Discovery, Stream-Through-ONVIF & Global ONVIF Enablement
+**Status:** ✅ Complete
+**Objective:** Enable ONVIF across all cameras and NVRs/DVRs with zero manual RTSP path guessing: (1) LAN WS-Discovery (`ONVIFDiscovery`) and multi-port (`Auto: 80/8000/8080/8899` + manual) Media `GetProfiles`/`GetStreamUri` probing helper & `/api/v1/onvif/*` endpoints (`discover`, `profiles`, `enable-all`), (2) Graceful per-camera ONVIF setup + auto-writing `onvif: cameras:` entries from `Add Camera` & `Add NVR / DVR` (`enable_onvif: true` default), and (3) UI support in `AddCameraDialog.tsx`, `AddNvrDialog.tsx` ("Scan LAN ONVIF", "Fetch ONVIF Streams / Stream through ONVIF", "Enable ONVIF"), plus 1-click "Enable ONVIF for Existing Cameras" action, backend/frontend tests, Vite build, and dual-OS + GSD changelog sync (`POST_PHASE_5_CHANGES.md`, `LINUX_GUIDE.md`, `WINDOWS_GUIDE.md`).
+**Depends on:** Phase 5.6
 
 **Plans:**
-- [ ] Plan 6.1: Shared native build & packaging pipeline (Python wheelhouse/venv + frontend dist + binary manifest)
-- [ ] Plan 6.2: Windows installer (`installers/windows/` — Inno Setup + PowerShell service/tray setup + uninstaller)
-- [ ] Plan 6.3: Ubuntu Linux installer (`installers/ubuntu/` — `.deb` / `install.sh` + `systemd` units + PostgreSQL/FFmpeg/go2rtc setup)
+- [x] Plan 5.7.1: Harden ONVIF runtime/hot-reload lifecycle and build `onvif_discovery` helper + unit tests (Wave 1)
+- [x] Plan 5.7.2: Add `/api/v1/onvif/*` endpoints, default ONVIF + auto-port in cameras/NVR APIs, and backend API tests (Wave 2)
+- [x] Plan 5.7.3: Add frontend ONVIF API hooks/types/MSW mocks and upgrade `AddCameraDialog` with LAN scan & Stream-through-ONVIF (Wave 3)
+- [x] Plan 5.7.4: Upgrade `AddNvrDialog` & `Cameras` 1-click Enable ONVIF, extend Vitest + full verification build, and sync GSD/OS guides (Wave 4)
+
+---
+
+### Phase 5.8: ONVIF UX Polish, Channel Ordering/Names Sync, Exclusive ONVIF Mode & Accurate Channel Probing
+**Status:** ✅ Complete
+**Objective:** Fix live-verified ONVIF NVR/camera onboarding defects and polish UX: (1) Backend IP-sorted WS-Discovery, exclusion of bogus `video_source_token=None` profiles, pre-ranking channel grouping with natural numeric channel ordering (`1..16`), Main/Substream hint-aware ranking (`0x0` MainStream outranking `352x288` SubStream1), ONVIF `GetOSDs(ConfigurationToken=vsc.token)` real channel name extraction (`channel_name`) + `rtsp_port` parsing, and `channel_paths` explicit probing + template-optional NVR probe/bulk APIs; (2) Frontend exclusive `ONVIF` vs `Manual RTSP` mode (default `ONVIF` hiding manual RTSP fields), searchable MUI `Autocomplete` device/profile dropdowns, full device/profile field sync on switch, OSD channel names + channel search bar, non-wrapping toolbar alignment, and ONVIF-aware `Probe Online Channels`; (3) Comprehensive backend/frontend tests, Vite `dist` rebuild, and dual-OS + GSD changelog sync.
+**Depends on:** Phase 5.7
+
+**Plans:**
+- [x] Plan 5.8.1: Backend ONVIF discovery IP sorting, channel ordering, OSD `channel_name`, Main/Sub ranking & explicit-path NVR probe/bulk (Wave 1)
+- [x] Plan 5.8.2: Frontend exclusive `ONVIF` mode, searchable `Autocomplete` selectors, field sync, OSD channel names, search bar & toolbar polish (Wave 2)
+- [x] Plan 5.8.3: Backend/Frontend verification suites, `npm run build`, and `POST_PHASE_5_CHANGES.md` / `LINUX_GUIDE.md` / `WINDOWS_GUIDE.md` sync (Wave 3)
+
+---
+
+### Phase 5.9: Multi-Channel NVR Scalability, Option C View-First Smart Idle & Resource Optimization
+**Status:** ✅ Complete
+**Objective:** Eliminate multi-channel CPU, RAM, DB connection, and RTSP connection explosions across Windows and Linux NVR setups (16–32+ channels) using **Option C (KVMS Pro On-Demand + View-First Smart Idle + Everything Off by Default)**: (1) **Lazy SQLAlchemy Engine & Bounded Worker Pools** — defer `ENGINE` creation with `get_engine()` (`10/90`) and `get_worker_engine()` (`2/5`); (2) **In-Process Threads for Fragmenter & FFmpeg `frame_reader`** — convert both 148 MB child-process workers into lightweight shared thread-pool / `RestartableThread` + zero-copy `queue.Queue(maxsize=2)` pipelines (leaving `AbstractMotionDetectorScanner` untouched); (3) **Per-Host RTSP Throttle & Shared ONVIF Client** — bound concurrent `ffprobe` probes per host to 3 (`acquire_host_slot`) and reuse one `ONVIFClient` + cached WSDL handles per `(host, port, username)` with clean `ThreadWatchDog` teardown on `unload()`; (4) **View-First Smart Idle & Lazy `ffprobe`** — let `go2rtc` stay naturally pull-on-demand for `/live` with zero manual boot gate or streaming-mode toggle, boot Everything-Off cameras/channels in `view_first_idle=True, is_on=True, connected=True, live_stream_available=True` (`Stream(..., lazy_probe=True)` with ZERO eager `ffprobe`, ZERO `ffmpeg.exe`, and `<1s` boot for 17+ channels), wake lazily via `ensure_probed()` under `acquire_host_slot(3)` only on manual recording (returning to idle on stop), and keep active Recording/Motion/AI/Timelapse cameras running across restarts; (5) **Browser Canvas JPEG Cache & "Everything Off by Default"** — serve zero-burst cached `latest_snapshot.jpg` or `404` on `GET /api/v1/camera/<id>/snapshot`, upload browser `<canvas>` last-preview JPEGs from `LivePlayer` to `POST /api/v1/camera/<id>/snapshot/cache` (skipping `CameraCard` snapshot `setInterval` timers with `"Live View Ready"` placeholder when cold, while leaving `/live` and `Enable ONVIF` intact), and enforce `"motion_detector": "none"`, `enable_yolo: false`, `trigger_motion_recording: false`, and explicit `continuous_recording: false` across single cameras (`cameras.py` + `AddCameraDialog`), NVR/DVR bulk additions (`nvr.py` + `AddNvrDialog`), and global recording defaults/preset switching (`recording_config.py` + `RecordingSettings`).
+**Depends on:** Phase 5.8
+
+**Plans:**
+- [x] Plan 5.9.1: Backend Resource Layer — Lazy DB Engine, In-Process `Fragmenter` & `frame_reader` Threads, RTSP Host Throttle & Shared ONVIF (`fbbf266`, `c9ab7ec`, `17abc3e`)
+- [x] Plan 5.9.2: View-First Smart Idle (`75ece8a`), `5.9-1` Option C Hardening (`f766599`), Zero-Burst JPEG Cache (`2ddd494`), `system.py` Health & "Everything Off by Default" (`06c4e44`)
+- [x] Plan 5.9.3: Frontend Option C UI — Minimal Add Dialogs, View-First `CameraCard`, `<canvas>` Cache, `EditCredentialsDialog` Substream, `Live` Record Wake Feedback & `Health` `"Live Ready"` (`cf81e5b`, `365e53e`, `f809250`)
+- [x] Plan 5.9.4: Backend & Frontend Regression Tests, Production Build & Mandatory Dual-OS GSD Sync (`5c68113`, `2af3620`, `efe02c0`)
+
+---
+
+### Phase 5.10: KVMS-Grade Multi-Channel Performance, ONVIF Edge Motion & End-to-End Recording Pipeline Audit
+**Status:** ✅ Complete
+**Objective:** Achieve KVMS Pro–grade smooth 16–32+ channel Live View + Motion + AI + 24/7 Recording across Windows and Ubuntu Linux while auditing and hardening the end-to-end recording pipeline across all 7 recording modes (`off`, `motion_only`, `continuous_only`, `continuous_motion`, `ai_yolo`, `continuous_ai`, `motion_ai_hybrid`) and all 4 formats (`copy`, `mp4`, `h265`, `h265_plus`), preserving all 25 native TNS components and **Option C View-First Smart Idle (`Off` by default)**:
+1. **Auto Hardware Decode + Global All-Camera CPU Fallback + `-skip_frame nokey` (`5.10-1`, Wave 1):** Single global startup FFmpeg hardware decode probe (`cuda` -> `d3d11va` on Windows / `vaapi` on Ubuntu -> `cpu`) with a **process-wide global circuit-breaker fallback** (if *any single camera* hits consecutive initial hardware-decode failures, fall back to software CPU decode across *all* auto-hwaccel cameras immediately without checking each camera individually), pre-input `-skip_frame nokey` (`output_fps <= 1.5`) with automatic long-GOP (`>2.8s`) hot-swap guard, and `-vf scale=640:-2` detection cap when no face/plate post-processor (`dlib`/`compreface`/`fastalpr`) is attached (`build_segment_command()` untouched `-c:v copy`).
+2. **Recording Retention, Event Concatenation & Continuous Sub-Range Download Audit (`5.10-2`, Wave 1):** Fix `check_tier.py` interval-aware `[orig_ctime, orig_ctime + duration]` matching so compacted hourly `YYYY-MM-DD_HH-00.mp4` files are never prematurely evicted while overlapping events or active continuous schedules remain inside retention; harden `Fragmenter.concatenate_fragments()` with `-f concat` fallback and compacted-hour sub-clip trimming for `create_event_clip: True`; fix `prepare_continuous_download()` (`hourly_compactor.py`) overlap queries & `-ss`/`-t` sub-range trimming across all 4 formats; remove duplicate download route in `api/v1/recordings.py`.
+3. **Async Off-Transaction Thumbnails & Continuous Event Coalescing (`5.10-3`, Wave 2):** Move JPEG thumbnail encoding (`<=640px`, `q=82`, atomic `.tmp` rename, single-flight `latest_thumbnail.jpg`, `shared_frame=None` cached/go2rtc fallback) off the SQLAlchemy transaction into a bounded 2-worker pool (`recorder.py`), add a `20s` continuous-mode event merge grace window (`continuous_recording=True, create_event_clip=False`), downgrade 1s stop countdowns to `DEBUG`, and throttle `OperationStateSensor` / `ThumbnailImage` WS updates (`<= 1 / 2s`).
+4. **Shared Per-Host ONVIF Edge Motion (`PullMessages`) + Auto-Fallback to `mog2` + Demand-Gated `frame_reader` (`5.10-4`, Wave 3):** Add `onvif` `motion_detector` domain sharing **one** `CreatePullPointSubscription` / `PullMessages` loop per NVR IP (`(host, port)`), defaulting ONVIF-configured cameras (when Motion/Motion+AI modes are enabled) to try **ONVIF Hardware Events first and auto-fallback to `mog2`** if unsupported, wake `NVR._run()` immediately on external motion events when `_frame_queue` is empty, and demand-gate `frame_reader` (`acquire_frame_reader` / `release_frame_reader(cooldown_sec=15)`) so pure external-motion cameras run **0** idle `frame_reader` decoders and wake on-demand for `yolo` (`scan_on_motion_only`) verification.
+5. **Multi-System YOLO Tiering, Offline Model Lookup & Health/Settings UI Guardrails (`5.10-5`, Wave 4):** Fix Windows `AMD64` `requirements.txt` markers (`torch`, `torchvision`, `ultralytics`), resolve bundled offline `yolov8n.pt` paths before download (Phase 6 air-gapped readiness), auto-tier `yolo` runtime (`cuda:0` -> Intel `OpenVINO` -> bounded-thread `cpu`), expose `hwaccel_backend` / `global_hwaccel_fallback` / `ai_accelerator` / `active_frame_readers` / per-camera `decode_mode` & `motion_backend` in `/api/v1/system/health`, and surface Motion Engine selector + CPU-only AI capacity guardrails in `RecordingSettings.tsx`, `AddCameraDialog.tsx`, `AddNvrDialog.tsx`, and `Health.tsx`.
+6. **7-Mode End-to-End Matrix Verification, Production Build & Dual-OS GSD Sync (`5.10-6`, Wave 5):** Full backend pytest matrix across all 7 recording modes, 4 formats, and Option C wake/sleep transitions, Vitest + ESLint + `tsc` + `npm run build` (`viseron/frontend/dist/`), and mandatory `.gsd/WINDOWS_GUIDE.md`, `.gsd/LINUX_GUIDE.md`, `.gsd/LINUX_VERIFICATION.md`, `.gsd/DEBUG.md`, and `.gsd/STATE.md` synchronization.
+**Depends on:** Phase 5.9
+**Requirements:** REQ-10, REQ-18, REQ-19, DECISION-007, DECISION-009
+
+**Plans:**
+- [x] Plan 5.10-1: Auto Hardware Decode Probe, Global All-Camera CPU Fallback, `-skip_frame nokey` & Dynamic GOP/Scale Guard (Wave 1) (`2722512`, `e1cf8ab`, `d728fb9`, `4e15e48`)
+- [x] Plan 5.10-2: Recording Retention, Event Concatenation & Continuous Sub-Range Download Audit Fixes (Wave 1) (`68f2eed`, `1b9f5f9`, `450fbe8`, `6630a95`)
+- [x] Plan 5.10-3: Async Off-Transaction Thumbnails, Continuous Event Coalescing & Throttled WS State Hygiene (Wave 2) (`80109d0`, `2289595`, `1aaab1a`)
+- [x] Plan 5.10-4: Shared Per-Host ONVIF Edge Motion (`PullMessages`), Auto-Fallback to `mog2` & Demand-Gated `frame_reader` (Wave 3) (`86f27f6`, `2d89067`, `00d6e3e`, `7501bb4`)
+- [x] Plan 5.10-5: Multi-System YOLO Runtime Tiering, Offline Model Lookup & Health/Settings UI Guardrails (Wave 4) (`25779c9`, `86c1fbe`, `8ece69b`, `cdbbcd9`)
+- [x] Plan 5.10-6: 7-Mode Recording Pipeline Verification, Vitest/Production Build & Mandatory Dual-OS GSD Sync (Wave 5) (`dcbcbb8`, `185f7cd`, `62de792`, `9ac4a37`)
+
+---
+
+### Phase 5.15: Camera Lifecycle, Extensible Event Registry & Backpressure Contract
+**Status:** ✅ Executed 2026-12-22 (5 plans / 4 waves — synthetic-verified; real-camera 16ch live-load confirmation deferred to on-site). Uncommitted on `win`.
+**Objective:** Introduce a component-agnostic per-camera lifecycle state machine (`CameraLifecycleManager` + ordered `10 -> 60` `CameraAttachment` contract carrying `ResourceBudget` + `capabilities()` + reusable refcounted `SharedResourcePool`), replace the closed PostgreSQL `triggertypes` enum with an extensible `EventTypeRegistry` + backward-compatible `VARCHAR(64)` migration chained off `f3b8d5c2a1e4` (`tripwire_events`), surface per-camera/per-attachment health to the operator, and add a **backpressure & concurrency contract** (bounded drop-aware frame queues + request-class Tornado executors) that fixes the multi-camera live-view freeze and all-camera `motion_detector` timeouts — all preserving `trigger_direction`, `TripwireEvents`, `yolo/_model_pool`, and existing analytics/people-counter flows.
+**Depends on:** Phase 5.10 (and coordinated with uncommitted `f3b8d5c2a1e4` / `e2a7c4b9d1f3` working tree changes)
+**Plans:** `.gsd/phases/5.15/` (`01-PLAN.md` – `05-PLAN.md`)
+- [x] Wave 1 (`01`, `02`): `CameraAttachment` contract (+ `ResourceBudget`, `capabilities()`, `AttachmentHealth` telemetry) + `SharedResourcePool`; `EventTypeRegistry` + `GET /api/v1/events/types` + `VARCHAR(64)` migration `a1b2c3d4e5f6` (`LOWER(col::text)`) chained off `f3b8d5c2a1e4`
+- [x] Wave 2 (`03`): `CameraState`, `CameraLifecycleController`, `CameraLifecycleManager` wired into `TNS`, `AbstractCamera`, `NVR.stop()`, `remove_cameras_endpoint()` + read-only per-camera/attachment health on `/api/v1/system/health`
+- [x] Wave 3 (`04`): Registry-driven recorder clip paths + dynamic `RecordingTypeFilter` + synthetic `0`/`1`/`N` fault-isolation & refcount-swap test suite
+- [x] Wave 4 (`05`): Backpressure contract — bounded drop-aware per-subscriber delivery driven by `ResourceBudget`, backpressure telemetry into health, and request-class Tornado executors (`hls_live` / `media_api` / `config_api`) with a shared `run_background()` fire-and-forget helper
+- [ ] On-site: confirm live-view-freeze relief under real 16-channel load (deferred)
+
+---
+
+> **Camera Control Plane roadmap (5.16–5.19).** To be a true drop-in replacement for Milestone / Genetec / Hikvision iVMS / Dahua DSS, the operator must never leave TNS — including camera-side configuration. These phases build a single **Camera Control Plane** that owns every outbound write to the camera (generic ONVIF first, vendor adapters as overrides, capability-gated UI, desired-state reconciliation). They depend on the 5.15 `CameraAttachment.capabilities()` contract.
+
+### Phase 5.16: Camera Control Plane v1 (Discovery, Encoder, Time, Image, OSD)
+**Status:** ⬜ Not Started
+**Objective:** New `tns/components/camera_control/` component owning outbound camera writes via generic ONVIF `Media`/`Imaging`/`Device` services (vendor adapters stubbed): network discovery (ONVIF WS-Discovery + vendor search), **encoder config (substream GOP/FPS/bitrate/codec/resolution)** — directly fixing the long-GOP live-view "freeze on open" — time/NTP push on add + drift re-sync, image basics (brightness/contrast/WDR/day-night), OSD overlays, and a TNS-managed per-camera service user. Every write is read-back-and-verified; config is stored desired-state and re-applied on reconnect/factory-reset. Capability-probed UI (`control.encoder`, `control.image`, …) gated on `CameraAttachment.capabilities()`. Closes ~60% of reasons to open the camera web UI.
+**Depends on:** Phase 5.15 (`capabilities()`, lifecycle, health surface)
+- [ ] ~3 waves: control-plane component + ONVIF-generic adapters; encoder/time/image/OSD + read-back-verify + desired-state reconcile; settings UI panels (capability-gated) + Camera Health panel consuming 5.15 health data
+
+### Phase 5.17: Camera Control Plane v2 (Privacy Masks, Motion Zones, PTZ Presets, Audio, Alarm I/O)
+**Status:** ⬜ Not Started
+**Objective:** Extend the control plane with privacy masks, camera-side motion zones (offloading motion off the VMS CPU), PTZ presets/tours/home/idle-return, audio config + two-way talk, and alarm I/O (dry-contact inputs → relay outputs, event-to-output wiring). Vendor adapters fleshed out where generic ONVIF falls short (Hikvision ISAPI, Dahua CGI, CP Plus), always with a generic ONVIF fallback.
+**Depends on:** Phase 5.16
+- [ ] ~2 waves
+
+### Phase 5.18: Firmware & Health Auto-Remediation
+**Status:** ⬜ Not Started
+**Objective:** Firmware inventory + vendor-approved update (config backed up first), per-camera config backup/restore (RMA replacement), drift self-heal loop (re-apply desired config when a camera drops it), and fully capability-driven UI gating so only supported controls show per model.
+**Depends on:** Phase 5.16
+- [ ] ~2 waves
+
+### Phase 5.19: Edge Analytics Offload
+**Status:** ⬜ Not Started
+**Objective:** When a camera exposes NPU-side analytics (line-cross/intrusion/loitering/people-count/face-capture), prefer the camera's native events over on-VMS YOLO via the `EventTypeRegistry` + `edge.*` capabilities, falling back to VMS analytics when absent — large CPU savings on 16+ channel installs (directly relieves the load behind the 5.15.05 backpressure problem).
+**Depends on:** Phase 5.15 (event registry + capabilities), Phase 5.16
+- [ ] ~1–2 waves
+
+---
+
+### Phase 5.11: Granular Per-User Role-Based Access Control (RBAC)
+**Status:** ⬜ Not Started
+**Objective:** Keep the 3 fixed base roles (`admin` / Super Admin, `write` / Live View + Playback, `read` / Live View Only) as presets and add customizable per-user permission checkboxes (`live_view`, `ptz_control`, `playback`, `download_recordings`, `delete_recordings`, `manual_recording`, `manage_cameras`, `view_logs_health`, `recording_settings`, `admin_system`) scoped strictly to `assigned_cameras`, enforced uniformly across backend REST/WebSocket handlers, `ApproveRequestDialog`, `Users.tsx`, `Drawer.tsx`, and page/action guards, while protecting Super Admin from self-lockout.
+**Depends on:** Phase 5.10
+**Requirements:** REQ-20, DECISION-010
+
+---
+
+### Phase 6: Electron Desktop App & 100% Offline Windows / Ubuntu Installers
+**Status:** ⬜ Not Started
+**Objective:** After passing the Ubuntu Linux verification gate (`.gsd/LINUX_VERIFICATION.md`), package TNS Surveillance into an **Electron (`electron-builder`) desktop app** with system tray and Electron-managed backend supervision (`TNS_NO_SUPERVISOR=1`, graceful `SIGINT`/`SIGTERM` shutdown of FFmpeg/`go2rtc`/PostgreSQL `55432` on quit), producing **100% offline self-contained installers** for Windows (`TNS-Surveillance-Setup.exe` via NSIS) and Ubuntu Linux (`tns-surveillance.deb` / `.AppImage`) bundling portable Python 3.12, full CUDA PyTorch wheels (with CPU fallback), pre-cached `yolov8n.pt`, PostgreSQL 16, FFmpeg/FFprobe (`libx264`+`libx265`), `go2rtc`, and rebuilt `viseron/frontend/dist/`.
+**Depends on:** Phase 5.11, `.gsd/LINUX_VERIFICATION.md`
+**Requirements:** REQ-13, REQ-14, DECISION-011
+
+**Plans:**
+- [ ] Plan 6.1: Electron shell, system tray & cross-platform backend supervisor + offline runtime bundle builder (Python 3.12 + CUDA PyTorch + `yolov8n.pt` + PG 16 + FFmpeg + `go2rtc` + `frontend/dist`)
+- [ ] Plan 6.2: Windows offline Electron installer (`installers/windows/` / `electron-builder` NSIS `.exe`) + fresh-machine verification
+- [ ] Plan 6.3: Ubuntu Linux offline Electron installer (`installers/ubuntu/` / `electron-builder` `.deb` & `.AppImage`) + fresh-machine verification
 
 ---
 
@@ -149,6 +259,16 @@ updated: 2026-12-04T22:48:00+05:30
 | 5 | ✅ | 5/5 | 100% |
 | 5.5 | ✅ | 3/3 | 100% |
 | 5.6 | ✅ | 7/7 | 100% |
+| 5.7 | ✅ | 4/4 | 100% |
+| 5.8 | ✅ | 3/3 | 100% |
+| 5.9 | ✅ | 4/4 | 100% |
+| 5.10 | ✅ | 6/6 | 100% |
+| 5.15 | ✅ executed (on-site load test deferred) | 5/5 | 100% |
+| 5.16 | ⬜ | 0/~3 | 0% |
+| 5.17 | ⬜ | 0/~2 | 0% |
+| 5.18 | ⬜ | 0/~2 | 0% |
+| 5.19 | ⬜ | 0/~2 | 0% |
+| 5.11 | ⬜ | 0/TBD | 0% |
 | 6 | ⬜ | 0/3 | 0% |
 
 ---
@@ -164,4 +284,10 @@ updated: 2026-12-04T22:48:00+05:30
 | 5 | 2026-12-04 | 2026-12-04 | — |
 | 5.5 | 2026-12-04 | 2026-12-04 | — |
 | 5.6 | 2026-12-04 | 2026-12-04 | — |
+| 5.7 | 2026-12-08 | 2026-12-08 | — |
+| 5.8 | 2026-12-09 | 2026-12-09 | — |
+| 5.9 | 2026-12-09 | 2026-12-10 | — |
+| 5.10 | 2026-12-14 | 2026-12-15 | — |
+| 5.15 | 2026-12-19 | — | planned |
+| 5.11 | — | — | — |
 | 6 | — | — | — |

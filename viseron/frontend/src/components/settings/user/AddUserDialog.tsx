@@ -10,9 +10,16 @@ import {
   Select,
   TextField,
 } from "@mui/material";
+import { useState } from "react";
 
+import {
+  ExtraPermissions,
+  type PermissionChoices,
+  choicesFromUser,
+} from "components/settings/user/ExtraPermissions";
 import { useUserForm } from "hooks/UseUserForm";
 import { ROLE_LABELS, useAuthCreate } from "lib/api/auth";
+import { overridesFromChoices } from "lib/permissions";
 import * as types from "lib/types";
 
 interface AddUserDialogProps {
@@ -22,6 +29,10 @@ interface AddUserDialogProps {
 function AddUserDialog({ onClose }: AddUserDialogProps) {
   const { inputState, dispatch, isFormValid } = useUserForm(true);
   const authCreate = useAuthCreate();
+  const [choices, setChoices] = useState<PermissionChoices>(() =>
+    choicesFromUser(inputState.role?.value || "read"),
+  );
+  const role = inputState.role?.value || "read";
 
   const handleAddUser = () => {
     if (!isFormValid()) {
@@ -34,6 +45,7 @@ function AddUserDialog({ onClose }: AddUserDialogProps) {
         username: inputState.username.value,
         password: inputState.password.value,
         role: inputState.role.value as types.AuthUserResponse["role"],
+        permission_overrides: overridesFromChoices(role, choices),
       },
       {
         onSuccess: () => {
@@ -99,13 +111,17 @@ function AddUserDialog({ onClose }: AddUserDialogProps) {
             labelId="add-user-role-label"
             label="Role"
             value={inputState.role?.value || ""}
-            onChange={(e) => dispatch({ type: "role", value: e.target.value })}
+            onChange={(e) => {
+              dispatch({ type: "role", value: e.target.value });
+              setChoices(choicesFromUser(e.target.value));
+            }}
           >
             <MenuItem value="admin">{ROLE_LABELS.admin}</MenuItem>
             <MenuItem value="write">{ROLE_LABELS.write}</MenuItem>
             <MenuItem value="read">{ROLE_LABELS.read}</MenuItem>
           </Select>
         </FormControl>
+        <ExtraPermissions userRole={role} choices={choices} onChange={setChoices} />
       </DialogContent>
       <DialogActions>
         <Button onClick={onClose}>Cancel</Button>

@@ -22,6 +22,7 @@ from tns.components.webserver.auth import (
     UserDoesNotExistError,
     UserExistsError,
 )
+from tns.components.webserver.permissions import ALL_PERMISSIONS, ROLE_PERMISSIONS
 
 from tests.components.webserver.common import (
     AUTH_STORAGE_DATA,
@@ -37,6 +38,10 @@ from tests.components.webserver.common import (
 )
 
 
+ADMIN_PERMISSIONS = sorted(ALL_PERMISSIONS)
+LIVE_ONLY_PERMISSIONS = sorted(ROLE_PERMISSIONS["read"])
+
+
 class TestAuthAPIHandlerNoAuth(TestAppBaseNoAuth):
     """Test the AuthAPIHandler when auth is disabled."""
 
@@ -47,6 +52,7 @@ class TestAuthAPIHandlerNoAuth(TestAppBaseNoAuth):
         assert json.loads(response.body) == {
             "enabled": False,
             "onboarding_complete": False,
+            "setup_code_required": False,
         }
 
 
@@ -60,6 +66,7 @@ class TestAuthAPIHandler(TestAppBaseAuth):
         assert json.loads(response.body) == {
             "enabled": True,
             "onboarding_complete": False,
+            "setup_code_required": False,
         }
 
         Path(self.webserver.auth.onboarding_path()).touch()
@@ -68,6 +75,7 @@ class TestAuthAPIHandler(TestAppBaseAuth):
         assert json.loads(response.body) == {
             "enabled": True,
             "onboarding_complete": True,
+            "setup_code_required": False,
         }
         os.remove(self.webserver.auth.onboarding_path())
 
@@ -162,6 +170,8 @@ class TestAuthAPIHandler(TestAppBaseAuth):
             "enabled": True,
             "assigned_cameras": None,
             "preferences": None,
+            "permission_overrides": None,
+            "permissions": ADMIN_PERMISSIONS,
         }
 
     def test_auth_user_own_user_as_read_role(self):
@@ -761,6 +771,8 @@ class TestAuthAPIHandler(TestAppBaseAuth):
                     "enabled": True,
                     "assigned_cameras": None,
                     "preferences": None,
+                    "permission_overrides": None,
+                    "permissions": ADMIN_PERMISSIONS,
                 },
                 {
                     "id": READ_USER_ID,
@@ -770,6 +782,8 @@ class TestAuthAPIHandler(TestAppBaseAuth):
                     "enabled": True,
                     "assigned_cameras": None,
                     "preferences": None,
+                    "permission_overrides": None,
+                    "permissions": LIVE_ONLY_PERMISSIONS,
                 },
             ]
         }

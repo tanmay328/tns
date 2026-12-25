@@ -513,6 +513,22 @@ def unload_component(vis: TNS, component: str) -> set[str] | None:
 
     component_instance: Component | None = vis.data[LOADED].get(component, None)
     if component_instance is None:
+        failed_instance: Component | None = vis.data.get(FAILED, {}).pop(
+            component, None
+        )
+        if failed_instance is not None:
+            vis.dispatch_event(
+                EVENT_COMPONENT_SETUP_STATUS.format(
+                    status="unloaded",
+                    component=component,
+                ),
+                EventComponentSetupStatusData(
+                    component=component,
+                    state="unloaded",
+                ),
+                store=False,
+            )
+            return set()
         LOGGER.debug(f"Component {component} not found for unload")
         return None
 
@@ -543,6 +559,17 @@ def unload_component(vis: TNS, component: str) -> set[str] | None:
         LOGGER.debug(f"Component {component} has no unload method")
 
     del vis.data[LOADED][component]
+    vis.dispatch_event(
+        EVENT_COMPONENT_SETUP_STATUS.format(
+            status="unloaded",
+            component=component,
+        ),
+        EventComponentSetupStatusData(
+            component=component,
+            state="unloaded",
+        ),
+        store=False,
+    )
     return affected_components
 
 
@@ -576,6 +603,13 @@ class CriticalComponentsConfigStore:
         self._store.save(critical_components_config)
 
 
+def _order_default_components(components: set[str]) -> list[str]:
+    """Order default components so storage always initializes before webserver."""
+    return [
+        comp for comp in ("storage", "webserver") if comp in components
+    ] + sorted(components - {"storage", "webserver"})
+
+
 def activate_safe_mode(vis: TNS) -> None:
     """Activate safe mode."""
     vis.safe_mode = True
@@ -597,8 +631,9 @@ def activate_safe_mode(vis: TNS) -> None:
     for component in LOGGING_COMPONENTS - loaded_set:
         setup_component(vis, get_component(vis, component, critical_components_config))
 
-    # Setup default components
-    for component in DEFAULT_COMPONENTS - loaded_set:
+    # Setup default components (ensure storage initializes before webserver so
+    # Tornado handlers never see KeyError('storage') during startup or safe mode)
+    for component in _order_default_components(DEFAULT_COMPONENTS - loaded_set):
         setup_component(vis, get_component(vis, component, critical_components_config))
 
 
@@ -627,11 +662,12 @@ def setup_components(
 
     # Setup all default components, even if they are not present in config.
     # When reloading, only setup default components that are being reloaded.
-    for component in (
+    default_components = (
         DEFAULT_COMPONENTS
         if not reloading
         else components_to_setup & DEFAULT_COMPONENTS
-    ):
+    )
+    for component in _order_default_components(default_components):
         setup_component(vis, get_component(vis, component, config))
 
     if vis.safe_mode:

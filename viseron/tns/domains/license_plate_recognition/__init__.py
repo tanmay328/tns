@@ -272,6 +272,14 @@ class AbstractLicensePlateRecognition(AbstractPostProcessor):
         for plate in result:
             self._plate_detected(plate, post_processor_frame.shared_frame)
 
+        if result and bool(self._config.get("trigger_event_recording", True)):
+            pending = getattr(self._camera, "pending_analytics_triggers", None)
+            if not isinstance(pending, list):
+                pending = []
+                setattr(self._camera, "pending_analytics_triggers", pending)
+            if "license_plate" not in pending:
+                pending.append("license_plate")
+
         self._vis.dispatch_event(
             EVENT_LICENSE_PLATE_RECOGNITION_RESULT.format(
                 camera_identifier=self._camera.identifier

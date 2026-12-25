@@ -18,6 +18,7 @@ from tns.components.data_stream.const import (
 from tns.components.data_stream.delivery import Dispatcher
 from tns.components.data_stream.registry import SubscriberRegistry
 from tns.components.data_stream.subscriber import create_subscriber
+from tns.lifecycle_contract import ResourceBudget
 from tns.watchdog.thread_watchdog import RestartableThread
 
 if TYPE_CHECKING:
@@ -110,10 +111,17 @@ class DataStream:
         callback: Callable | Queue | TornadoQueue,
         ioloop: IOLoop | None = None,
         stage: str | None = None,
+        budget: ResourceBudget | None = None,
     ) -> uuid.UUID:
         """Subscribe to data on a topic.
 
         Returns a Unique ID which can be used to unsubscribe later.
+
+        ``budget`` lets a callback subscriber declare its own backpressure
+        contract (bounded in-flight frames, drop policy, max latency). It is
+        honoured for plain-callback subscribers via ``SerialDelivery``; Queue
+        subscribers self-bound through their own ``maxsize``. Omitting it keeps
+        the historical unbounded-callback behaviour.
 
         Raises:
             ValueError: If the callback can never be delivered to.
@@ -121,7 +129,9 @@ class DataStream:
         LOGGER.debug("Subscribing to data topic %s, %s", data_topic, callback)
         unique_id = uuid.uuid4()
         DataStream._registry.add(
-            create_subscriber(unique_id, data_topic, callback, ioloop, stage)
+            create_subscriber(
+                unique_id, data_topic, callback, ioloop, stage, budget=budget
+            )
         )
         return unique_id
 

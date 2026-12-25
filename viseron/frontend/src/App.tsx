@@ -1,4 +1,9 @@
-import PrivateLayout, { RequireRole } from "layouts/PrivateLayout";
+import PrivateLayout, {
+  AdminHome,
+  RequirePermission,
+  RequireRole,
+} from "layouts/PrivateLayout";
+import { PERMISSIONS } from "lib/permissions";
 import { lazy } from "react";
 import { Navigate, useRoutes } from "react-router-dom";
 
@@ -21,10 +26,10 @@ const Onboarding = lazy(() => import("pages/Onboarding"));
 const Profile = lazy(() => import("pages/Profile"));
 const PublicLayout = lazy(() => import("layouts/PublicLayout"));
 const Recordings = lazy(() => import("pages/recordings/Recordings"));
-const Settings = lazy(() => import("pages/settings"));
 const RecordingSettings = lazy(
   () => import("pages/settings/RecordingSettings"),
 );
+const StreamEncoder = lazy(() => import("pages/settings/StreamEncoder"));
 const Health = lazy(() => import("pages/settings/Health"));
 const SystemEvents = lazy(() => import("pages/settings/SystemEvents"));
 const Users = lazy(() => import("pages/settings/Users"));
@@ -41,7 +46,11 @@ function App() {
       children: [
         {
           path: "/",
-          element: <Cameras />,
+          element: (
+            <AdminHome>
+              <Cameras />
+            </AdminHome>
+          ),
         },
         {
           path: "/cameras",
@@ -59,7 +68,7 @@ function App() {
           ],
         },
         {
-          element: <RequireRole userRole={["admin", "write"]} />,
+          element: <RequirePermission permission={PERMISSIONS.playbackView} />,
           children: [
             {
               path: "/recordings",
@@ -95,10 +104,6 @@ function App() {
           element: <Live />,
         },
         {
-          path: "/entities",
-          element: <Entities />,
-        },
-        {
           path: "/profile",
           element: <Profile />,
         },
@@ -106,13 +111,20 @@ function App() {
           element: <RequireRole userRole={["admin"]} />,
           children: [
             {
+              path: "/entities",
+              element: <Entities />,
+            },
+            {
               path: "/components",
               element: <Components />,
             },
             {
               path: "/settings",
               children: [
-                { index: true, element: <Settings /> },
+                {
+                  index: true,
+                  element: <Navigate to="/settings/recording" replace />,
+                },
                 {
                   path: "/settings/configuration",
                   element: <Configuration />,
@@ -120,6 +132,10 @@ function App() {
                 {
                   path: "/settings/recording",
                   element: <RecordingSettings />,
+                },
+                {
+                  path: "/settings/stream-encoder",
+                  element: <StreamEncoder />,
                 },
                 {
                   path: "/settings/users",

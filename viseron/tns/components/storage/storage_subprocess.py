@@ -204,12 +204,17 @@ class TierCheckWorker(SubProcessWorker):
         super().__init__(vis, f"{__name__}.tier_check_worker", qsize=0)
 
     def spawn_subprocess(self) -> RestartablePopen:
-        """Spawn subprocess."""
+        """Spawn subprocess.
+
+        Run this file by path (not ``python -m``) so package ``__init__`` does
+        not pre-import the module into ``sys.modules`` before runpy executes it
+        as ``__main__`` (that path logged a RuntimeWarning as ERROR on every
+        TNS start).
+        """
         command = [
             sys.executable,
             "-u",
-            "-m",
-            "tns.components.storage.storage_subprocess",
+            os.path.abspath(__file__),
             "--manager-port",
             str(self._server_port),
             "--manager-authkey",
