@@ -184,3 +184,34 @@ export function resolveLiveStreamMedia({
 }): string {
   return totalTiles > 4 && !isFullscreen ? "video" : "video,audio";
 }
+
+/**
+ * go2rtc answers "codecs not matched" when none of a stream's tracks can be
+ * sent in a codec the browser advertised (typically an H.265 main stream to a
+ * browser without HEVC decode). Retrying the same source can never succeed.
+ */
+export function isCodecMismatchError(value?: string | null): boolean {
+  return /codecs not matched/i.test(value || "");
+}
+
+export const CODEC_MISMATCH_MESSAGE =
+  "This browser can't decode this stream's video codec (e.g. H.265). " +
+  "Use the SD stream, or set the camera's encoder to H.264.";
+
+// Browser codec support does not change during a page session, so a source
+// that failed with a codec mismatch is skipped by every tile until reload.
+const incompatibleLiveSrcs = new Set<string>();
+
+export function markLiveSrcIncompatible(src: string): void {
+  if (src) {
+    incompatibleLiveSrcs.add(src);
+  }
+}
+
+export function isLiveSrcIncompatible(src: string): boolean {
+  return incompatibleLiveSrcs.has(src);
+}
+
+export function resetIncompatibleLiveSrcs(): void {
+  incompatibleLiveSrcs.clear();
+}

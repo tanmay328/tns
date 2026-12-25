@@ -5,6 +5,39 @@ created: 2026-12-09T13:07:36+05:30
 updated: 2026-12-09T13:14:00+05:30
 ---
 
+# Debug Session: LIVE-TILES-RETRY-LOOP-ON-H265-MAINSTREAMS (2026-12-23)
+
+## Symptoms
+- All 16 NVR channels online, but some live tiles cycle "retrying" forever; host load average 20-47 on 6 vCPU.
+
+## Evidence
+1. ffprobe: ch1/3/6/7/9/10 mainstream H.265, all substreams H.264.
+2. go2rtc WS reply `codecs not matched: video:H265 => video:H264`; ch10 main MSE session reconnecting every 0-5 s.
+3. Hang dump 13:14: loop thread importing httpx/h11 in `system.py` `_fetch_go2rtc_streams`; per-client SSL context 80-140 ms.
+4. API test run left `front_view_only` streams in the live go2rtc.
+
+## Resolution
+- Codec mismatch / early decode failure is permanent per src; tile falls back to SD; go2rtc httpx clients skip TLS setup; pytest isolated via env dirs + free go2rtc port. See LINUX_GUIDE §8 / WINDOWS_GUIDE §7.
+- **Verification:** frontend 51 passed, `dist/` rebuilt; backend see guide entry.
+
+---
+
+# Debug Session: PLACEHOLDER-CAMERAS-AND-NVR-CHANNELS-SKIPPED (2026-12-23)
+
+## Symptoms
+- After adding a CP-VNR-3216 via Add NVR on a fresh Linux install: 2 cameras shown offline although NVR credentials are correct; channels 4 and 6 never added.
+
+## Evidence
+1. `/api/v1/cameras/failed`: `camera_1`, `camera_2` — `port: Got '<port the camera listens on>'`; config.yaml still held the first-run walkthrough with NVR channels merged under it.
+2. `probe_onvif_profiles`: 38 profiles, 16 channels incl. ch4 `PASSAGE ENTRY1` and ch6; ffprobe c4/c6 s0+s1 OK with the same credentials.
+3. `probe_nvr_channels` 16 ch x3: random 1-3 `Connection timed out` per run (3.0 s cap); single ffprobe 1.0-3.1 s.
+
+## Resolution
+- Comments-only `DEFAULT_CONFIG`, untouched legacy template auto-upgraded; NVR probe retries timeouts once at full timeout. See LINUX_GUIDE §8 / WINDOWS_GUIDE §7.
+- **Verification:** 128 tests passed; live: placeholders removed (backup kept), ch4/ch6 added via `/api/v1/nvr/bulk` → 16/16 connected, 0 failed.
+
+---
+
 # Debug Session: ONVIF-AUTO-SCAN-MISSES-CAMERAS-BEHIND-NAT (2026-12-23)
 
 ## Symptoms

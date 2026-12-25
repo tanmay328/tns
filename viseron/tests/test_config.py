@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
 import pytest
+from ruamel.yaml import YAML
 
 from tns.config import (
     ComponentChange,
@@ -19,6 +20,7 @@ from tns.config import (
     load_config,
     load_secrets,
 )
+from tns.const import DEFAULT_CONFIG, LEGACY_DEFAULT_CONFIG
 
 if TYPE_CHECKING:
     from tns.tns_types import SupportedDomains
@@ -1050,3 +1052,34 @@ class TestDiffConfig:
         result = diff_config(old, new)
         assert result.get_component_change("ffmpeg") is None
         assert result.get_component_change("mqtt") is not None
+
+
+class TestStarterTemplate:
+    """The starter config must never yield placeholder cameras."""
+
+    def test_default_config_is_comments_only(self, tmp_path: Path) -> None:
+        """A fresh default config parses as empty and loads as {}."""
+        assert YAML(typ="safe").load(DEFAULT_CONFIG) is None
+        config_path = tmp_path / "config.yaml"
+        with patch("tns.config.CONFIG_PATH", str(config_path)):
+            assert load_config(create_default=True) == {}
+        assert config_path.read_text(encoding="utf-8") == DEFAULT_CONFIG
+
+    def test_untouched_legacy_template_is_upgraded(self, tmp_path: Path) -> None:
+        """An untouched old template loads as {} and is replaced on disk."""
+        config_path = tmp_path / "config.yaml"
+        config_path.write_text(LEGACY_DEFAULT_CONFIG, encoding="utf-8")
+        with patch("tns.config.CONFIG_PATH", str(config_path)):
+            assert load_config(create_default=False) == {}
+        assert config_path.read_text(encoding="utf-8") == DEFAULT_CONFIG
+
+    def test_edited_legacy_template_is_left_alone(self, tmp_path: Path) -> None:
+        """A user-modified file is never rewritten by the template upgrade."""
+        edited = LEGACY_DEFAULT_CONFIG + "\nlogger:\n  default_level: info\n"
+        config_path = tmp_path / "config.yaml"
+        config_path.write_text(edited, encoding="utf-8")
+        with patch("tns.config.CONFIG_PATH", str(config_path)):
+            loaded = load_config(create_default=False)
+        assert loaded["logger"] == {"default_level": "info"}
+        assert config_path.read_text(encoding="utf-8") == edited
+

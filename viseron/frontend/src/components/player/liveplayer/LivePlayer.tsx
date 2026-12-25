@@ -24,6 +24,9 @@ import {
   type LiveStreamQualityMode,
   type LiveStreamTier,
   exceedsHdDecoderBudget,
+  isCodecMismatchError,
+  isLiveSrcIncompatible,
+  markLiveSrcIncompatible,
   resolveLiveStreamMedia,
 } from "lib/streamUtils";
 import * as types from "lib/types";
@@ -376,6 +379,7 @@ export function LivePlayer({
 
   const [zoomUpgraded, setZoomUpgraded] = useState(false);
   const [failedSubKey, setFailedSubKey] = useState<string | null>(null);
+  const [codecBlockedSrc, setCodecBlockedSrc] = useState<string | null>(null);
 
   const {
     handlePlayPause,
@@ -421,8 +425,16 @@ export function LivePlayer({
     !zoomUpgraded &&
     Boolean(subSrc);
 
+  // The browser cannot decode the main stream's codec (e.g. H.265): the
+  // substream is the only playable source, whatever the tier rules prefer.
+  const mainCodecBlocked =
+    codecBlockedSrc === src || isLiveSrcIncompatible(src);
+  const mainUnplayable = Boolean(subSrc && subSrc !== src && mainCodecBlocked);
+
   let activeTier: LiveStreamTier = "main";
-  if (subSrc && !substreamFailed) {
+  if (mainUnplayable) {
+    activeTier = "sub";
+  } else if (subSrc && !substreamFailed) {
     // Fullscreen (and digital-zoom) always show HD main, regardless of the
     // selected quality mode — a single large view has the decoder headroom and
     // the operator wants full resolution. This overrides explicit SD too.
@@ -456,6 +468,7 @@ export function LivePlayer({
   const isUnavailable = Boolean(
     isCameraOff || camera.failed || isDisconnected || hasError,
   );
+  const codecMismatch = hasError && isCodecMismatchError(playerStatus);
   const prevConnectedRef = useRef<boolean>(Boolean(cameraConnected));
   const streamRetryCycleRef = useRef<number>(0);
 
@@ -500,13 +513,14 @@ export function LivePlayer({
   }, [camera.failed, cameraConnected, clearError, elementRef]);
 
   const waitingForSubFallback = Boolean(
-    activeTier === "sub" && currentSubKey && hasError,
+    activeTier === "sub" && currentSubKey && hasError && !mainUnplayable,
   );
   const streamAutoRetryActive = Boolean(
     cameraConnected &&
     !camera.failed &&
     !isCameraOff &&
     hasError &&
+    !codecMismatch &&
     !waitingForSubFallback &&
     !isPictureInPicture,
   );
@@ -569,14 +583,25 @@ export function LivePlayer({
   };
 
   useEffect(() => {
-    if (activeTier !== "sub" || !currentSubKey || !hasError) {
+    if (!codecMismatch || effectiveSrc !== src) {
+      return undefined;
+    }
+    markLiveSrcIncompatible(src);
+    const blockTimer = setTimeout(() => {
+      setCodecBlockedSrc(src);
+    }, 0);
+    return () => clearTimeout(blockTimer);
+  }, [codecMismatch, effectiveSrc, src]);
+
+  useEffect(() => {
+    if (activeTier !== "sub" || !currentSubKey || !hasError || mainUnplayable) {
       return undefined;
     }
     const fallbackTimer = setTimeout(() => {
       setFailedSubKey(currentSubKey);
     }, 0);
     return () => clearTimeout(fallbackTimer);
-  }, [activeTier, currentSubKey, hasError]);
+  }, [activeTier, currentSubKey, hasError, mainUnplayable]);
 
   useEffect(() => {
     const el = elementRef.current;

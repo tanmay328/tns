@@ -34,7 +34,7 @@ from tns.components.yolo.const import (
     DEFAULT_MIN_CONFIDENCE,
 )
 from tns.config import load_secrets
-from tns.const import DEFAULT_CONFIG
+from tns.const import DEFAULT_CONFIG_TEMPLATES
 from tns.domains.camera.config import RECORDING_SCHEDULE_SCHEMA
 from tns.domains.camera.const import (
     DEFAULT_CREATE_EVENT_CLIP,
@@ -481,7 +481,7 @@ def _load_yaml_rt(config_path: str) -> tuple[YAML, CommentedMap, bool]:
     with open(config_path, encoding="utf-8") as cfg_file:
         raw_text = cfg_file.read()
 
-    if raw_text == DEFAULT_CONFIG:
+    if raw_text in DEFAULT_CONFIG_TEMPLATES:
         return yaml_rt, CommentedMap(), True
 
     loaded = yaml_rt.load(raw_text)

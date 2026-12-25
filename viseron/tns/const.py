@@ -14,7 +14,42 @@ SECRETS_PATH = os.path.join(CONFIG_DIR, "secrets.yaml")
 STORAGE_PATH = os.path.join(CONFIG_DIR, ".tns")
 TNS_LOG_PATH = os.path.join(CONFIG_DIR, "tns.log")
 TEMP_DIR = get_default_temp_dir()
-DEFAULT_CONFIG = """# Thanks for trying out TNS!
+# Comments only: every reader sees an empty config, and UI/API writers that
+# append cameras never bring template placeholders to life.
+DEFAULT_CONFIG = """# TNS Surveillance configuration
+#
+# This file starts empty on purpose. Add cameras, NVRs/DVRs and recording
+# storage from the Web UI (Cameras -> Add Camera / Add NVR, Settings ->
+# Recording & Storage); TNS writes the matching entries below this header.
+#
+# Advanced users can edit this file by hand. A minimal single-camera example:
+#
+# ffmpeg:
+#   camera:
+#     front_door:              # unique identifier
+#       name: Front Door
+#       host: <camera IP or hostname>
+#       port: 554
+#       path: <RTSP stream path>
+#       username: <user>
+#       password: <password>
+#
+# nvr:
+#   front_door: {}
+#
+# yolo:                        # optional object detection
+#   object_detector:
+#     cameras:
+#       front_door:
+#         fps: 1
+#         labels:
+#           - label: person
+#             confidence: 0.75
+"""
+
+# The previous starter template had live placeholder cameras (camera_1/2).
+# An untouched copy of it on disk is upgraded to DEFAULT_CONFIG on load.
+LEGACY_DEFAULT_CONFIG = """# Thanks for trying out TNS!
 # This is a small walkthrough of the configuration to get you started.
 # There are far more components and options available than what is listed here.
 # See the documentation for the full list of configuration options.
@@ -84,6 +119,8 @@ go2rtc:
 # Now you can restart or reload TNS and you should be good to go!
 
 """
+
+DEFAULT_CONFIG_TEMPLATES: tuple[str, ...] = (DEFAULT_CONFIG, LEGACY_DEFAULT_CONFIG)
 
 CAMERA_INPUT_ARGS = [
     "-avoid_negative_ts",

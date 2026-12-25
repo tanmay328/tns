@@ -21,6 +21,7 @@ _CRED_MASK_RE = re.compile(r"(rtsp|rtsps|rtmp|http|https)://[^@\s/]+@")
 _PROBE_HOST_CONCURRENCY = 3
 _LARGE_PROBE_CHANNEL_THRESHOLD = 8
 _LARGE_PROBE_TIMEOUT_CAP = 3.0
+_PROBE_TIMEOUT_ERROR = "Connection timed out"
 
 NVR_BRAND_PRESETS: list[dict[str, Any]] = [
     {
@@ -250,7 +251,7 @@ def _probe_single_channel(
             "codec": None,
             "width": None,
             "height": None,
-            "error": "Connection timed out",
+            "error": _PROBE_TIMEOUT_ERROR,
         }
     except OSError as err:
         return {
@@ -374,38 +375,36 @@ def probe_nvr_channels(
             )
         resolved_paths[ch] = ch_path
 
-    results: list[dict[str, Any]] = []
-
     effective_timeout = (
         min(timeout_seconds, _LARGE_PROBE_TIMEOUT_CAP)
         if len(unique_channels) > _LARGE_PROBE_CHANNEL_THRESHOLD
         else timeout_seconds
     )
-    worker_count = max(1, min(max_workers, len(unique_channels)))
-    with ThreadPoolExecutor(max_workers=worker_count) as pool:
-        futures = {
-            pool.submit(
-                _probe_single_channel,
-                ch,
-                stream_format,
-                host,
-                port,
-                resolved_paths[ch],
-                username,
-                password,
-                effective_timeout,
-                ffprobe_bin,
-            ): ch
-            for ch in unique_channels
-        }
-        for fut in as_completed(futures):
-            try:
-                results.append(fut.result())
-            except Exception as err:  # pylint: disable=broad-except
+    def _run_pass(pass_channels: list[int], pass_timeout: float) -> None:
+        worker_count = max(1, min(max_workers, len(pass_channels)))
+        with ThreadPoolExecutor(max_workers=worker_count) as pool:
+            futures = {
+                pool.submit(
+                    _probe_single_channel,
+                    ch,
+                    stream_format,
+                    host,
+                    port,
+                    resolved_paths[ch],
+                    username,
+                    password,
+                    pass_timeout,
+                    ffprobe_bin,
+                ): ch
+                for ch in pass_channels
+            }
+            for fut in as_completed(futures):
                 ch = futures[fut]
-                LOGGER.debug("Unexpected error probing channel %s: %s", ch, err)
-                results.append(
-                    {
+                try:
+                    by_channel[ch] = fut.result()
+                except Exception as err:  # pylint: disable=broad-except
+                    LOGGER.debug("Unexpected error probing channel %s: %s", ch, err)
+                    by_channel[ch] = {
                         "channel": ch,
                         "path": resolved_paths[ch],
                         "status": "offline",
@@ -414,9 +413,30 @@ def probe_nvr_channels(
                         "height": None,
                         "error": str(err)[:160],
                     }
-                )
 
-    results.sort(key=lambda item: item["channel"])
+    by_channel: dict[int, dict[str, Any]] = {}
+    _run_pass(unique_channels, effective_timeout)
+
+    # A healthy channel can miss the short window when the NVR is slow to send
+    # the first keyframe under concurrent sessions; retry only timeouts, once,
+    # with the full timeout so it isn't reported (and deselected) as offline.
+    timed_out = [
+        ch
+        for ch in unique_channels
+        if by_channel[ch]["status"] == "offline"
+        and by_channel[ch]["error"] == _PROBE_TIMEOUT_ERROR
+    ]
+    if timed_out:
+        retry_timeout = max(timeout_seconds, effective_timeout)
+        LOGGER.debug(
+            "Re-probing %d timed-out channel(s) on %s with %.1fs timeout",
+            len(timed_out),
+            host,
+            retry_timeout,
+        )
+        _run_pass(timed_out, retry_timeout)
+
+    results = [by_channel[ch] for ch in unique_channels]
     online_count = sum(1 for r in results if r["status"] == "online")
     auth_failed = any(r["status"] == "auth_error" for r in results)
     return {

@@ -10,6 +10,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 
+import httpcore  # noqa: F401  # httpx imports it on the first client; do it at startup, not on the event loop
 import httpx
 import psutil
 from sqlalchemy import make_url
@@ -353,6 +354,11 @@ def _parse_go2rtc_streams_response(
     return None, "Unexpected response format from go2rtc"
 
 
+# go2rtc is plain HTTP on loopback: skipping certificate loading keeps client
+# creation at ~3 ms instead of ~80-140 ms of CPU on the Tornado loop per poll.
+_GO2RTC_HTTP_VERIFY = False
+
+
 async def _fetch_go2rtc_streams(
     port: int | None = None,
     timeout: float = _GO2RTC_TIMEOUT_SECONDS,
@@ -361,7 +367,9 @@ async def _fetch_go2rtc_streams(
     api_port = int(port if port is not None else GO2RTC_API_PORT)
     url = f"http://127.0.0.1:{api_port}/api/streams"
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with httpx.AsyncClient(
+            timeout=timeout, verify=_GO2RTC_HTTP_VERIFY
+        ) as client:
             response = await client.get(url)
             return _parse_go2rtc_streams_response(response)
     except (httpx.HTTPError, ValueError) as err:
@@ -377,7 +385,7 @@ def _fetch_go2rtc_streams_sync(
     api_port = int(port if port is not None else GO2RTC_API_PORT)
     url = f"http://127.0.0.1:{api_port}/api/streams"
     try:
-        response = httpx.get(url, timeout=timeout)
+        response = httpx.get(url, timeout=timeout, verify=_GO2RTC_HTTP_VERIFY)
         return _parse_go2rtc_streams_response(response)
     except (httpx.HTTPError, ValueError) as err:
         LOGGER.debug("Failed to fetch go2rtc stream stats from %s: %s", url, err)

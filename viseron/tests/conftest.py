@@ -2,6 +2,42 @@
 
 from __future__ import annotations
 
+import os
+import socket
+import tempfile
+
+
+def _isolate_from_live_install() -> None:
+    """Keep the suite off a running TNS on the same machine.
+
+    Runs before any ``tns`` import, because paths and the go2rtc API URL are
+    resolved at import time. Without this, tests wrote to the real config dir
+    (hang dumps, state files), the shared runtime temp dir (``go2rtc.yaml``),
+    and pushed fixture streams into the live go2rtc API on its default port.
+    Explicitly exported values still win.
+    """
+    root = tempfile.mkdtemp(prefix="tns-pytest-")
+    for env_name, sub_dir in (
+        ("TNS_CONFIG_DIR", "config"),
+        ("TNS_DATA_DIR", "data"),
+        ("TNS_TEMP_DIR", "tmp"),
+    ):
+        if not os.environ.get(env_name):
+            path = os.path.join(root, sub_dir)
+            os.makedirs(path, exist_ok=True)
+            os.environ[env_name] = path
+    if not os.environ.get("TNS_GO2RTC_PORT"):
+        # A port that was free a moment ago: any stray request fails fast with
+        # "connection refused" instead of reaching a real go2rtc.
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.bind(("127.0.0.1", 0))
+            os.environ["TNS_GO2RTC_PORT"] = str(probe.getsockname()[1])
+
+
+_isolate_from_live_install()
+
+# ruff: noqa: E402
+
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, Mock, patch

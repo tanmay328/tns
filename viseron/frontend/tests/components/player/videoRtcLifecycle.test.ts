@@ -614,3 +614,145 @@ describe("VideoRTC WebRTC frozen-feed detection", () => {
     expect(recover).not.toHaveBeenCalled();
   });
 });
+
+describe("VideoRTC codec mismatch is permanent for that source", () => {
+  let node: HTMLElement;
+  let el: WebrtcInternals & {
+    _mseCleanup: (() => void) | null;
+    _permanentErrorURL: string;
+    onclose: () => boolean;
+    onconnect: () => boolean;
+    reconnect: () => void;
+    reconnectTID: number;
+  };
+  let socket: FakeSocket;
+  let errors: string[];
+
+  beforeEach(async () => {
+    await import("components/player/liveplayer/video-stream");
+    vi.useFakeTimers();
+    vi.stubGlobal("MediaSource", vi.fn());
+    vi.stubGlobal("RTCPeerConnection", vi.fn());
+    vi.spyOn(console, "debug").mockImplementation(() => {});
+    node = document.createElement("video-stream");
+    document.body.appendChild(node);
+    el = node as unknown as typeof el;
+    el.wsURL = "ws://localhost/live?src=cam";
+    el.mode = "mse";
+    el.play = vi.fn<() => void>();
+    el.onmse = vi.fn<() => void>(() => {
+      el._mseCleanup = () => {};
+    });
+    errors = [];
+    node.addEventListener("error", (ev: Event) => {
+      errors.push(
+        String((ev as CustomEvent<{ value?: string }>).detail?.value),
+      );
+    });
+    socket = makeSocket();
+    el.ws = socket;
+    el.onopen();
+  });
+
+  afterEach(() => {
+    el.ondisconnect();
+    node.remove();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  const mismatch =
+    "mse: streams: codecs not matched: video:H265 => video:H264, audio:AAC";
+
+  it("reports the error once and never schedules a reconnect", () => {
+    socket.emit(JSON.stringify({ type: "error", value: mismatch }));
+    expect(errors).toEqual([mismatch]);
+    expect(socket.close).toHaveBeenCalled();
+
+    const onconnect = vi.spyOn(el, "onconnect");
+    expect(el.onclose()).toBe(false);
+    expect(el.reconnectTID).toBe(0);
+    vi.advanceTimersByTime(60_000);
+    expect(onconnect).not.toHaveBeenCalled();
+  });
+
+  it("still backs off and reconnects after an ordinary stream error", () => {
+    socket.emit(
+      JSON.stringify({ type: "error", value: "streams: source unavailable" }),
+    );
+    const onconnect = vi.spyOn(el, "onconnect").mockReturnValue(true);
+    expect(el.onclose()).toBe(true);
+    vi.advanceTimersByTime(60_000);
+    expect(onconnect).toHaveBeenCalled();
+  });
+
+  it("clears the block on a manual reconnect or a new source", () => {
+    socket.emit(JSON.stringify({ type: "error", value: mismatch }));
+    expect(el._permanentErrorURL).toBe("ws://localhost/live?src=cam");
+    vi.spyOn(el, "onconnect").mockReturnValue(true);
+    el.reconnect();
+    expect(el._permanentErrorURL).toBe("");
+
+    el._permanentErrorURL = el.wsURL;
+    (el as unknown as { src: string }).src = "ws://localhost/live?src=cam__sub";
+    expect(el._permanentErrorURL).toBe("");
+  });
+});
+
+describe("VideoRTC advertised-but-undecodable codec", () => {
+  let node: HTMLElement;
+  let el: PlayerInternals & {
+    mseCodecs: string;
+    ws: unknown;
+    _decodedSinceConnect: boolean;
+    _permanentErrorURL: string;
+    _failUnsupportedCodec: (reason: string) => boolean;
+  };
+  let errors: string[];
+
+  beforeEach(async () => {
+    await import("components/player/liveplayer/video-stream");
+    vi.spyOn(console, "debug").mockImplementation(() => {});
+    node = document.createElement("video-stream");
+    document.body.appendChild(node);
+    el = node as unknown as typeof el;
+    el.wsURL = "ws://localhost/live?src=cam";
+    el.ws = { close: vi.fn() };
+    errors = [];
+    node.addEventListener("error", (ev: Event) => {
+      errors.push(
+        String((ev as CustomEvent<{ value?: string }>).detail?.value),
+      );
+    });
+  });
+
+  afterEach(() => {
+    node.remove();
+    vi.restoreAllMocks();
+  });
+
+  it("reports an H.265 stream that fails before its first frame as a codec mismatch", () => {
+    el.mseCodecs = 'video/mp4; codecs="hvc1.1.6.L153.B0"';
+    el._decodedSinceConnect = false;
+    expect(el._failUnsupportedCodec("decode-error")).toBe(true);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatch(/codecs not matched/);
+    expect(el._permanentErrorURL).toBe("ws://localhost/live?src=cam");
+  });
+
+  it("leaves H.264 and already-playing streams on the normal reconnect path", () => {
+    el.mseCodecs = 'video/mp4; codecs="avc1.4D4028"';
+    expect(el._failUnsupportedCodec("decode-error")).toBe(false);
+
+    el.mseCodecs = 'video/mp4; codecs="hvc1.1.6.L153.B0"';
+    el._decodedSinceConnect = true;
+    expect(el._failUnsupportedCodec("decode-error")).toBe(false);
+
+    el.mseCodecs = "";
+    el._decodedSinceConnect = false;
+    expect(el._failUnsupportedCodec("decode-error")).toBe(false);
+    expect(errors).toEqual([]);
+    expect(el._permanentErrorURL).toBe("");
+  });
+});

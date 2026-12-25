@@ -6,6 +6,8 @@ import Typography from "@mui/material/Typography";
 import { useTheme } from "@mui/material/styles";
 import { useEffect, useRef } from "react";
 
+import { CODEC_MISMATCH_MESSAGE, isCodecMismatchError } from "lib/streamUtils";
+
 export const LIVE_STREAM_RETRY_DELAYS_MS = [3000, 6000, 12000, 15000] as const;
 export const LIVE_BACKEND_RETRY_DELAYS_MS = [
   5000, 15000, 30000, 60000,
@@ -44,6 +46,9 @@ export function formatUnavailableStatusLabel({
   const trimmed = rawStatus?.trim() || "";
   if (!trimmed || RAW_TRANSPORT_STATUSES.has(trimmed.toLowerCase())) {
     return "Stream Unavailable";
+  }
+  if (isCodecMismatchError(trimmed)) {
+    return CODEC_MISMATCH_MESSAGE;
   }
   return trimmed;
 }

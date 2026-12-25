@@ -28,6 +28,8 @@ import {
 } from "components/player/liveplayer/video-rtc.js";
 import {
   computeGridConnectDelayMs,
+  isLiveSrcIncompatible,
+  resetIncompatibleLiveSrcs,
   resolveLiveStreamMedia,
   resolveLiveStreamMode,
 } from "lib/streamUtils";
@@ -92,6 +94,7 @@ describe("LivePlayer fullscreen and View-First snapshot upload", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+    resetIncompatibleLiveSrcs();
   });
 
   it("toggles player fullscreen without the Fullscreen API", () => {
@@ -385,6 +388,71 @@ describe("LivePlayer fullscreen and View-First snapshot upload", () => {
 
     expect(streamEl.src).toBe("/live?src=camera1");
     expect(streamEl).toHaveAttribute("data-stream-tier", "main");
+  });
+
+  it("switches to the substream when the browser cannot decode the main codec", async () => {
+    const { container } = renderWithContext(
+      <LivePlayer
+        camera={camera}
+        src="/live?src=camera1"
+        subSrc="/live?src=camera1__sub"
+        preferredTier="main"
+        streamQualityMode="main"
+        showTierBadge
+      />,
+    );
+    const streamEl = container.querySelector("video-stream") as HTMLElement & {
+      src: string;
+    };
+    expect(streamEl.src).toBe("/live?src=camera1");
+
+    act(() => {
+      streamEl.dispatchEvent(
+        new CustomEvent("error", {
+          detail: {
+            value: "mse: streams: codecs not matched: video:H265 => video:H264",
+          },
+        }),
+      );
+    });
+    await act(async () => {
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 20);
+      });
+    });
+
+    expect(streamEl.src).toBe("/live?src=camera1__sub");
+    expect(streamEl).toHaveAttribute("data-stream-tier", "sub");
+    expect(isLiveSrcIncompatible("/live?src=camera1")).toBe(true);
+  });
+
+  it("explains a codec mismatch and does not auto-retry without a substream", async () => {
+    vi.useFakeTimers();
+    const { container } = renderWithContext(
+      <LivePlayer camera={camera} src="/live?src=camera1" />,
+    );
+    const streamEl = container.querySelector("video-stream") as HTMLElement & {
+      src: string;
+      reconnect?: () => void;
+    };
+    const reconnect = vi.fn();
+    streamEl.reconnect = reconnect;
+
+    act(() => {
+      streamEl.dispatchEvent(
+        new CustomEvent("error", {
+          detail: { value: "mse: streams: codecs not matched: video:H265" },
+        }),
+      );
+    });
+    expect(
+      screen.getByText(/can't decode this stream's video codec/i),
+    ).toBeTruthy();
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(reconnect).not.toHaveBeenCalled();
+    expect(streamEl.src).toBe("/live?src=camera1");
   });
 
   it("keeps loading spinner on MSE status until first video frame renders", () => {

@@ -44,6 +44,13 @@ export const MSE_COALESCE_LIMIT_BYTES = 1024 * 1024;
 export const LIVE_WATCHDOG_INTERVAL_MS = 3000;
 export const LIVE_STALL_RECOVERY_MS = 4000;
 export const LIVE_FEED_TIMEOUT_MS = 8000;
+// go2rtc's answer when no track fits the codecs this browser advertised (e.g.
+// an H.265 main stream without HEVC decode). Deterministic: never retried.
+export const CODEC_MISMATCH_RE = /codecs not matched/i;
+// Anything beyond H.264 that a browser may advertise yet fail to decode.
+const NON_BASELINE_VIDEO_CODEC_RE = /\b(hvc1|hev1|av01|vp09|vp08)\b/i;
+const MEDIA_ERR_DECODE = 3;
+const MEDIA_ERR_SRC_NOT_SUPPORTED = 4;
 // First decodable frame can lag far behind connect on cameras with a long GOP
 // (keyframe interval of 9-20s is common on NVR substreams). Tearing the stream
 // down at LIVE_FEED_TIMEOUT_MS while packets are still flowing guarantees a
@@ -332,6 +339,12 @@ export class VideoRTC extends HTMLElement {
      */
     this.reconnectTID = 0;
 
+    /** wsURL that failed with a codec mismatch; reconnects to it are skipped. */
+    this._permanentErrorURL = "";
+
+    /** Set once the current MSE pipeline has decoded a frame. */
+    this._decodedSinceConnect = false;
+
     /**
      * [internal] Live stall watchdog interval ID.
      * @type {number}
@@ -432,6 +445,10 @@ export class VideoRTC extends HTMLElement {
       value = `ws${value.substring(4)}`;
     } else if (value.startsWith("/")) {
       value = `ws${location.origin.substring(4)}${value}`;
+    }
+
+    if (this.wsURL !== value) {
+      this._permanentErrorURL = "";
     }
 
     if (this.wsURL === value && (this.ws || this.pc)) {
@@ -831,6 +848,9 @@ export class VideoRTC extends HTMLElement {
     if (this._recovering || !this.isConnected || !this.wsURL) {
       return;
     }
+    if (this._permanentErrorURL === this.wsURL) {
+      return;
+    }
     this._recovering = true;
     console.debug("VideoRTC: recovering stream due to", reason);
     this.dispatchEvent(
@@ -865,6 +885,7 @@ export class VideoRTC extends HTMLElement {
     }
     this._recovering = false;
     this._reconnectAttempts = 0;
+    this._permanentErrorURL = "";
     this.ondisconnect();
     if (this.isConnected && this.wsURL) {
       this.onconnect();
@@ -894,7 +915,17 @@ export class VideoRTC extends HTMLElement {
       // Ignore synthetic errors caused when video src is cleared during teardown/switch
       if (!this.video.getAttribute("src") && !this.video.srcObject) return;
       // console.warn(ev);
+      const code = this.video.error ? this.video.error.code : 0;
+      if (
+        (code === MEDIA_ERR_DECODE || code === MEDIA_ERR_SRC_NOT_SUPPORTED) &&
+        this._failUnsupportedCodec("decode-error")
+      ) {
+        return;
+      }
       if (this.ws) this.ws.close(); // run reconnect for broken MSE stream
+    });
+    this.video.addEventListener("loadeddata", () => {
+      this._decodedSinceConnect = true;
     });
 
     // Handle Picture-in-Picture events
@@ -1088,6 +1119,9 @@ export class VideoRTC extends HTMLElement {
           const handledByMjpegFallback = mjpegFallbackPending;
           mjpegFallbackPending = false;
           if (!isWebrtcOnlyError && !handledByMjpegFallback) {
+            if (CODEC_MISMATCH_RE.test(val)) {
+              this._permanentErrorURL = this.wsURL;
+            }
             if ("localError" in this) {
               this.localError = val;
             } else {
@@ -1181,6 +1215,13 @@ export class VideoRTC extends HTMLElement {
   onclose() {
     if (this.wsState === WebSocket.CLOSED) return false;
 
+    if (this._permanentErrorURL && this._permanentErrorURL === this.wsURL) {
+      this.wsState = WebSocket.CLOSED;
+      this.ws = null;
+      this._stopWatchdog();
+      return false;
+    }
+
     // CONNECTING, OPEN => CONNECTING
     this.wsState = WebSocket.CONNECTING;
     this.ws = null;
@@ -1204,7 +1245,32 @@ export class VideoRTC extends HTMLElement {
     return true;
   }
 
+  /**
+   * A browser can advertise a codec (e.g. H.265) to go2rtc and still be unable
+   * to decode it. When a non-H.264 MSE stream fails before its first frame,
+   * report it like go2rtc's "codecs not matched" so the tile falls back to a
+   * playable stream instead of reconnecting forever. Streams that already
+   * showed frames keep the normal reconnect behaviour.
+   * @param {string} reason
+   * @returns {boolean} true when handled as a permanent codec failure
+   */
+  _failUnsupportedCodec(reason) {
+    const codecs = String(this.mseCodecs || "");
+    if (!codecs || this._decodedSinceConnect || !this.wsURL) return false;
+    if (!NON_BASELINE_VIDEO_CODEC_RE.test(codecs)) return false;
+    const val = `codecs not matched: browser cannot decode ${codecs} (${reason})`;
+    this._permanentErrorURL = this.wsURL;
+    if ("localError" in this) {
+      this.localError = val;
+    } else {
+      this.dispatchEvent(new CustomEvent("error", { detail: { value: val } }));
+    }
+    if (this.ws) this.ws.close();
+    return true;
+  }
+
   onmse() {
+    this._decodedSinceConnect = false;
     if (this._mseCleanup) {
       this._mseCleanup();
       this._mseCleanup = null;
@@ -1321,6 +1387,7 @@ export class VideoRTC extends HTMLElement {
         sb.mode = "segments"; // segments or sequence
       } catch (err) {
         console.debug("VideoRTC: failed to add SourceBuffer", err);
+        if (this._failUnsupportedCodec("add-sourcebuffer")) return;
         this._recoverStream("add-sourcebuffer");
         return;
       }
