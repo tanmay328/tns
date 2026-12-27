@@ -392,3 +392,21 @@ Windows work went to `win` and Linux work to `linux`. The branches drifted apart
 - The last states of the old branches are kept as the tags `archive/win` and `archive/linux`.
 
 ---
+
+## [DECISION-021] Compare with i2V, XProtect, Omnicast and Viseron Before Designing
+**Date**: 2026-12-28
+**Status**: Accepted (asked for by the user)
+
+### Context
+TNS inherits its ways from Viseron, a home product. Two faults that lost recorded video came from there: arrival times as time stamps, and `nobuffer`, which throws away the first seconds. Professional products had solved both.
+
+### Decision
+1. Rule 6 in `CLAUDE.md`: before a design choice, compare i2V, Milestone XProtect, Genetec Security Center (Omnicast), Viseron and TNS, take the best of each, and show the user the comparison.
+2. Public documents are the source. What is not documented is called that. i2V publishes little, and mostly its own claims.
+3. If a comparison speaks against an earlier decision, the user decides.
+
+### Consequences
+- **Confirmed by the user on 2026-12-28 after a comparison:** TNS stays a desktop app without a background service ([DECISION-011]). XProtect runs as Windows services and records before anyone signs in; TNS does not.
+- Gaps found that no plan closes yet: another server that takes over (i2V), and a warning when locked video fills a set share of the drive (Genetec).
+
+---
