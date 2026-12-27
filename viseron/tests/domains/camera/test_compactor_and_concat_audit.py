@@ -7,6 +7,7 @@ import json
 import os
 import subprocess as sp
 import threading
+from itertools import pairwise
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
 
@@ -781,3 +782,91 @@ def test_copy_into_mkv_remuxes_without_reencoding(
     cmd = seen_cmds[0]
     assert cmd[cmd.index("-c:v") + 1] == "copy"
     assert cmd[cmd.index("-f") + 1] == "matroska"
+
+
+def _hour_with_a_pause(ffmpeg_bin: str, path: Path) -> None:
+    """Write 6 s of video, nothing for 10 minutes, and 6 s more, like old versions."""
+    path.parent.mkdir(parents=True)
+    later = "gte(T,6)*600/TB"
+    sp.run(
+        [ffmpeg_bin, "-v", "error"]
+        + ["-f", "lavfi", "-i", "testsrc=duration=12:size=160x120:rate=10"]
+        + ["-f", "lavfi", "-i", "sine=duration=12:sample_rate=16000"]
+        + ["-vf", f"setpts='PTS+{later}'", "-af", f"asetpts='PTS+{later}'"]
+        + ["-fps_mode", "passthrough", "-g", "20", "-c:v", "libx264"]
+        + ["-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", str(path)],
+        check=True,
+    )
+
+
+def _longest_picture(path: str) -> tuple[float, int]:
+    """Return for how long a picture stands still, and the number of pictures."""
+    times = sorted(
+        float(line.strip(","))
+        for line in sp.run(
+            [find_ffprobe_binary() or "ffprobe", "-v", "error"]
+            + ["-select_streams", "v", "-show_entries", "packet=pts_time"]
+            + ["-of", "csv=p=0", path],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.split()
+    )
+    return max(b - a for a, b in pairwise(times)), len(times)
+
+
+@pytest.mark.parametrize("requested_format", ["copy", "mp4"])
+@pytest.mark.parametrize(("start", "pictures"), [(0, 120), (4, 80)])
+def test_pause_in_an_old_hour_is_left_out_of_downloads(
+    tmp_path: Path,
+    get_db_session: Callable[[], Session],
+    requested_format: str,
+    start: int,
+    pictures: int,
+) -> None:
+    """Otherwise the video shows a picture that stands still for ten minutes."""
+    ffmpeg_bin = find_ffmpeg_binary()
+    if not ffmpeg_bin or not find_ffprobe_binary():
+        pytest.skip("ffmpeg/ffprobe unavailable")
+    base = datetime.datetime(2026, 12, 14, 10, 0, 0, tzinfo=datetime.timezone.utc)
+    hour = tmp_path / "segments" / "2026-12-14_10-00.mp4"
+    _hour_with_a_pause(ffmpeg_bin, hour)
+    clip_start = base + datetime.timedelta(seconds=start)
+
+    with get_db_session() as session:
+        _insert_segment_row(
+            session,
+            camera_identifier="paused",
+            tier_path=str(tmp_path),
+            path=str(hour),
+            orig_ctime=base,
+            duration=612.0,
+        )
+        session.commit()
+    artifact = prepare_continuous_download(
+        get_db_session,
+        "paused",
+        int(clip_start.timestamp()),
+        int(base.timestamp()) + 612,
+        requested_format=requested_format,
+        segments_folder=str(hour.parent),
+        temp_dir=str(tmp_path / "tmp"),
+    )
+    assert artifact is not None
+
+    camera = MagicMock()
+    camera.segments_folder = str(hour.parent)
+    camera.config = {"recorder": {"ffmpeg_loglevel": "error"}}
+    with patch("tns.domains.camera.fragmenter.TEMP_DIR", str(tmp_path / "clip")):
+        clip = Fragmenter(MagicMock(), camera).concatenate_fragments(
+            [Fragment(hour.name, str(hour), 612.0, base)],
+            clip_start=clip_start,
+            clip_end=base + datetime.timedelta(seconds=612),
+        )
+    assert isinstance(clip, str)
+    for path in (artifact.file_path, clip):
+        still, count = _longest_picture(path)
+        assert still < 1.5
+        # A copy begins at a keyframe, there is one every 20 pictures. An encoder makes
+        # the frame rate even, and drops up to one picture per part for that.
+        assert pictures - 2 <= count <= pictures + 20

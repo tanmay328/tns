@@ -10,6 +10,7 @@ import contextlib
 import datetime
 import errno
 import logging
+import math
 import os
 import re
 import shutil
@@ -17,7 +18,6 @@ import struct
 import subprocess as sp
 import time
 import uuid
-from collections import deque
 from typing import TYPE_CHECKING, Any, Protocol
 
 from tns.domains.camera.const import CHUNKS_DIR_NAME, MP4BOX_PATH
@@ -32,6 +32,7 @@ from tns.domains.camera.mp4_fmp4 import (
 )
 from tns.helpers import get_utc_offset
 from tns.helpers.logs import LogPipe
+from tns.helpers.media_clock import MediaClock
 from tns.helpers.platform import (
     find_ffmpeg_binary,
     find_mp4box_binary,
@@ -45,7 +46,6 @@ from tns.helpers.recording_files import (
     INIT_FILENAMES,
     PLAYLIST_FILENAME,
     SUB_STREAM_PLAYLIST_FILENAME,
-    SUB_STREAM_SUFFIX,
     init_filename,
     is_hourly_file,
     is_init_file,
@@ -95,12 +95,9 @@ _SAME_RECORDER = datetime.timedelta(seconds=0.1)
 # A piece is handled soon after it was finished. If its time says something else, the
 # folder is on a drive whose clock differs from ours.
 _MAX_HANDLING_SECONDS = 60.0
-# A single piece can seem to be off. Over a slow network it waits for the sound before
-# it is finished, and when held up frames arrive in a burst, their clock runs ahead.
-_AGREEING_PIECES = 3
-_AGREEING_TIME = datetime.timedelta(seconds=15)
-# Correcting less than this would only make the times uneven.
-_WORTH_CORRECTING = datetime.timedelta(seconds=0.5)
+# Times inside a file that are further from what FFmpeg notes belong to another start
+# of TNS, which counted from another moment.
+_SAME_START_SECONDS = 60.0
 
 
 def _finished_by_quiet_period(
@@ -265,7 +262,7 @@ def _get_orig_ctime(
     """Return the creation time of a segment from metadata or filename stem."""
     if program_date_time:
         return program_date_time
-    stem = file.split(".", maxsplit=1)[0].removesuffix(SUB_STREAM_SUFFIX)
+    stem = file.split(".", maxsplit=1)[0].split("_", maxsplit=1)[0]
     if len(stem) == _STRFTIME_SEGMENT_STEM_LENGTH and stem.isdigit():
         return datetime.datetime.strptime(stem, "%Y%m%d%H%M%S").replace(
             tzinfo=datetime.timezone.utc
@@ -341,6 +338,8 @@ class FragmenterWork:
         temp_timelapse_folder: str | None,
         worker_event: threading.Event | None = None,
         copies_video: Callable[[], bool] = lambda: False,
+        camera_times: Callable[[], bool] = lambda: False,
+        recording_epoch: Callable[[], int | None] = lambda: None,
     ) -> None:
         self._camera_identifier = camera_identifier
         self.temp_segments_folder = temp_segments_folder
@@ -353,12 +352,10 @@ class FragmenterWork:
         self._noted_end: datetime.datetime | None = None
         # When the clock of the recorder was at zero, by the times that FFmpeg notes
         self._clock_start: datetime.datetime | None = None
-        self._start_error = datetime.timedelta()
-        # When the last pieces were finished, and the start error each one shows
-        self._recent_errors: deque[tuple[datetime.datetime, datetime.timedelta]] = (
-            deque()
-        )
-        self._previous_length = datetime.timedelta()
+        self._media_clock = MediaClock()
+        self._camera_times = camera_times
+        self._recording_epoch = recording_epoch
+        self._gave_up = False
         self._logger = logging.getLogger(fragmenter_logger_names(camera_identifier)[0])
         self._log_pipe: LogPipe
         self.output_queue: OutputQueue | None = None
@@ -441,6 +438,8 @@ class FragmenterWork:
                 self._temp_timelapse_folder,
                 self._worker_event,
                 self._copies_video,
+                self._camera_times,
+                self._recording_epoch,
             )
             work._log_pipe = self._log_pipe  # noqa: SLF001
             work.output_queue = self.output_queue
@@ -496,7 +495,8 @@ class FragmenterWork:
                 closed_at - length, tz=datetime.timezone.utc
             )
             if self._noted_end is not None:
-                start = max(start, self._noted_end + self._start_error)
+                error = datetime.timedelta(seconds=self._media_clock.error)
+                start = max(start, self._noted_end + error)
             self._save_piece(file, start, length)
         except Exception as err:  # pylint: disable=broad-except
             self._logger.debug(f"Could not save the leftover {file}: {err}")
@@ -859,43 +859,43 @@ class FragmenterWork:
         """
         if noted is None:
             return _get_orig_ctime(file, None)
-        length = datetime.timedelta(seconds=duration)
         finished = None if is_last else self._finished_at(file)
-        is_first = self._is_first_piece(noted)
-        if is_first:
+        waited = math.inf
+        if self._is_first_piece(noted):
             clock = self._read_clock(file)
+            if clock and self._camera_times():
+                waited = clock.first
             self._clock_start = (
                 noted - datetime.timedelta(seconds=clock.first) if clock else None
             )
-            self._recent_errors.clear()
-            self._start_error = datetime.timedelta()
-        if finished is not None:
-            self._recent_errors.append((finished, finished - length - noted))
-            if is_first:
-                self._start_error = self._recent_errors[0][1]
-            else:
-                self._correct_start_error()
-        self._previous_length = length
-        self._noted_end = None if is_last else noted + length
-        return noted + self._start_error
+            self._media_clock = MediaClock(camera_times=self._camera_times())
+            self._media_clock.error = self._error_in_file(clock, noted.timestamp())
+        start = self._media_clock.start_of(
+            noted.timestamp(),
+            duration,
+            finished.timestamp() if finished else None,
+            waited=waited,
+        )
+        if self._media_clock.is_unusable and not self._gave_up:
+            self._gave_up = True
+            self._emit_output({"unusable_camera_times": True})
+        self._noted_end = (
+            None if is_last else noted + datetime.timedelta(seconds=duration)
+        )
+        return datetime.datetime.fromtimestamp(start, tz=datetime.timezone.utc)
 
-    def _correct_start_error(self) -> None:
-        """Correct the start error if the last pieces agree that it is wrong."""
-        recent = self._recent_errors
-        now = recent[-1][0]
-        while len(recent) > _AGREEING_PIECES and now - recent[1][0] >= _AGREEING_TIME:
-            recent.popleft()
-        if len(recent) < _AGREEING_PIECES or now - recent[0][0] < _AGREEING_TIME:
-            return
-        errors = [error for _finished, error in recent]
-        lowest, highest = min(errors), max(errors)
-        if lowest - self._start_error > _WORTH_CORRECTING:
-            self._start_error = lowest
-        elif self._start_error - highest > _WORTH_CORRECTING:
-            # A piece must stay behind the one before it
-            self._start_error = max(
-                highest, self._start_error - self._previous_length / 2
-            )
+    def _error_in_file(self, clock: PieceClock | None, noted: float) -> float:
+        """Return how far off the noted start of a recorder is, by its first piece.
+
+        An encoder holds frames back, so nobody can tell from outside when the first
+        one arrived. The recorder writes that into its first piece. After a gap it goes
+        on where the piece before ended, so later pieces do not tell.
+        """
+        epoch = self._recording_epoch()
+        if epoch is None or clock is None:
+            return 0.0
+        error = epoch + clock.first - noted
+        return error if abs(error) <= _SAME_START_SECONDS else 0.0
 
     def _finished_at(self, file: str) -> datetime.datetime | None:
         """Return when the keyframe after a piece arrived, None if nobody knows.

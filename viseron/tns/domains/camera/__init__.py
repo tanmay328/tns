@@ -670,6 +670,19 @@ class AbstractCamera(AbstractDomain):
         return False
 
     @property
+    def records_camera_times(self) -> bool:
+        """Return if the spacing of recorded frames comes from the camera."""
+        return False
+
+    @property
+    def recording_epoch(self) -> int | None:
+        """Return what the times inside recorded files count from, None if unknown."""
+        return None
+
+    def give_up_camera_times(self) -> None:
+        """Record with arrival times, because those of the camera are useless."""
+
+    @property
     def can_record_sub_stream(self) -> bool:
         """Return if the sub stream can be recorded in place of the main stream."""
         return False

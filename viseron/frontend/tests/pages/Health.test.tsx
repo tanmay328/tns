@@ -430,6 +430,7 @@ describe("Health Monitoring Dashboard, Settings, and Header Offline Counter", ()
                 source_type: "rtsp",
                 decode_mode: "hw:d3d11va",
                 motion_backend: "onvif",
+                records_camera_times: true,
                 codec: "H264",
                 width: 1920,
                 height: 1080,
@@ -472,6 +473,7 @@ describe("Health Monitoring Dashboard, Settings, and Header Offline Counter", ()
 
     expect(screen.getByText("HW: D3D11VA")).toBeInTheDocument();
     expect(screen.getByText("Motion: ONVIF")).toBeInTheDocument();
+    expect(screen.getAllByText("Times: camera")).toHaveLength(1);
     expect(screen.getByText("Idle")).toBeInTheDocument();
     expect(screen.getByText("Motion: MOG2 Fallback")).toBeInTheDocument();
   });

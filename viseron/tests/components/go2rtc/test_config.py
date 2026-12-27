@@ -55,8 +55,11 @@ def test_invalid_config(config: dict[str, Any]) -> None:
     "options",
     [
         {},
-        {"streams": {"front": ["rtsp://camera/live"]}, "custom": {"enabled": True}},
-        {"streams": {"front": "rtsp://camera/live"}, "custom": [None, 42, False]},
+        {
+            "streams": {"front": ["rtsp://camera/live#timeout=9"]},
+            "custom": {"enabled": True},
+        },
+        {"streams": {"front": "ffmpeg:front#video=h264"}, "custom": [None, 42, False]},
     ],
 )
 def test_setup_writes_yaml(tmp_path: Path, options: dict[str, Any]) -> None:
@@ -99,7 +102,10 @@ def test_only_this_pc_reaches_go2rtc(tmp_path: Path, cameras: int) -> None:
         "listen": f"127.0.0.1:{GO2RTC_API_PORT}",
     }
     assert written["rtsp"] == {"listen": "127.0.0.1:8554"}
-    assert written["streams"] == streams
+    assert written["streams"] == {
+        name: [f"{source}#timeout=15" for source in sources]
+        for name, sources in streams.items()
+    }
     # Browsers on other computers receive WebRTC video directly.
     assert "webrtc" not in written
     # Reload compares with what the user wrote.

@@ -20,6 +20,9 @@ from urllib.parse import quote, unquote, urlsplit
 
 SUBSTREAM_SUFFIX = "__sub"
 _PLAIN_SCHEMES = ("rtsp://", "rtsps://", "rtmp://", "http://", "https://")
+# go2rtc gives up on a camera that is silent for 5 s and connects again. What the
+# camera had sent by then is lost, although it would only have been late.
+CAMERA_SILENCE_SECONDS = 15
 _INFERABLE_FORMATS = frozenset({"rtsp", "rtsps", "rtmp"})
 
 # Multi-vendor RTSP main -> substream path patterns (ordered specific-first).
@@ -140,6 +143,21 @@ def build_stream_url(
         enc_pass = quote(password, safe="")
         auth = f"{enc_user}:{enc_pass}@" if password else f"{enc_user}@"
     return f"{scheme}://{auth}{host}:{port}{norm_path}"
+
+
+def with_time_limit(source: Any) -> Any:
+    """Return a go2rtc source that waits long enough for a camera that is late.
+
+    Only plain RTSP sources know this option, and one from the user is kept.
+    """
+    if not isinstance(source, str):
+        return source
+    url, *options = source.split("#")
+    if not url.strip().lower().startswith(("rtsp://", "rtsps://")) or any(
+        option.startswith("timeout=") for option in options
+    ):
+        return source
+    return f"{source}#timeout={CAMERA_SILENCE_SECONDS}"
 
 
 def _source_key(url: Any) -> tuple[Any, ...] | None:

@@ -75,6 +75,7 @@ from .const import (
     CONFIG_RECORDER_CODEC,
     CONFIG_RECORDER_HWACCEL_ARGS,
     CONFIG_RECORDER_OUPTUT_ARGS,
+    CONFIG_RECORDER_TIMESTAMPS,
     CONFIG_RECORDER_VIDEO_FILTERS,
     CONFIG_RTSP_TRANSPORT,
     CONFIG_SEGMENTS_FOLDER,
@@ -101,6 +102,10 @@ from .const import (
     DEFAULT_RAW_COMMAND,
     DEFAULT_RECORD_ONLY,
     DEFAULT_RECORDER_AUDIO_CODEC,
+    DEFAULT_RECORDER_TIMESTAMPS,
+    DESC_RECORDER_TIMESTAMPS,
+    RECORDER_TIMESTAMPS,
+    RECORDER_TIMESTAMPS_CAMERA,
     DEFAULT_RECORDER_AUDIO_FILTERS,
     DEFAULT_RECORDER_HWACCEL_ARGS,
     DEFAULT_RECORDER_OUTPUT_ARGS,
@@ -552,6 +557,11 @@ RECORDER_SCHEMA = BASE_RECORDER_SCHEMA.extend(
             default=DEFAULT_RECORDER_OUTPUT_ARGS,
             description=DESC_RECORDER_OUTPUT_ARGS,
         ): [str],
+        vol.Optional(
+            CONFIG_RECORDER_TIMESTAMPS,
+            default=DEFAULT_RECORDER_TIMESTAMPS,
+            description=DESC_RECORDER_TIMESTAMPS,
+        ): vol.In(RECORDER_TIMESTAMPS),
         Deprecated(
             CONFIG_SEGMENTS_FOLDER,
             description=DESC_SEGMENTS_FOLDER,
@@ -887,6 +897,33 @@ class Camera(AbstractCamera):
     def saves_video_unchanged(self) -> bool:
         """Return if recordings hold exactly the frames the camera sends."""
         return self.stream.copies_video
+
+    @property
+    def records_camera_times(self) -> bool:
+        """Return if the spacing of recorded frames comes from the camera."""
+        return self.stream.records_camera_times
+
+    @property
+    def recording_epoch(self) -> int | None:
+        """Return what the times inside recorded files count from, None if unknown."""
+        return self.stream.recording_epoch
+
+    def give_up_camera_times(self) -> None:
+        """Record with arrival times, because those of the camera are useless."""
+        if not self.stream.records_camera_times:
+            return
+        if self.stream.recorder_timestamps == RECORDER_TIMESTAMPS_CAMERA:
+            self._logger.warning(
+                "The clock of this camera runs at a wrong speed. Its recordings get "
+                "the times when the pictures arrive if you set 'timestamps: auto'"
+            )
+            return
+        self._logger.warning(
+            "The clock of this camera runs at a wrong speed. Its recordings get the "
+            "times when the pictures arrive from now on"
+        )
+        self.stream.gave_up_camera_times = True
+        self.restart_recorder()
 
     @property
     def can_record_sub_stream(self) -> bool:

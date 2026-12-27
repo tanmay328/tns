@@ -237,10 +237,10 @@ def test_ffprobe_run_ffprobe_uses_find_ffprobe_binary(
 @pytest.mark.parametrize(
     ("windows", "sub_stream", "expected_pattern", "init_name", "playlist"),
     [
-        (True, False, "%Y%m%d%H%M%S.m4s", "init.mp4", "index.m3u8"),
-        (False, False, "%s.m4s", "init.mp4", "index.m3u8"),
-        (True, True, "%Y%m%d%H%M%S_sd.m4s", "init_sd.mp4", "index_sd.m3u8"),
-        (False, True, "%s_sd.m4s", "init_sd.mp4", "index_sd.m3u8"),
+        (True, False, "%Y%m%d%H%M%S_%%04d.m4s", "init.mp4", "index.m3u8"),
+        (False, False, "%s_%%04d.m4s", "init.mp4", "index.m3u8"),
+        (True, True, "%Y%m%d%H%M%S_%%04d_sd.m4s", "init_sd.mp4", "index_sd.m3u8"),
+        (False, True, "%s_%%04d_sd.m4s", "init_sd.mp4", "index_sd.m3u8"),
     ],
 )
 def test_segment_args_strftime_pattern_by_platform(
@@ -356,7 +356,7 @@ def test_whatever_records_keeps_the_first_seconds(
 ) -> None:
     """Only motion detection wants to be up to date from the first frame on.
 
-    The right start time is only known for video that is copied.
+    Converted video needs an FFmpeg that writes into the file when a frame arrived.
     """
     monkeypatch.setattr("tns.components.ffmpeg.stream.is_container", lambda: False)
     camera = MockCamera(identifier="front_cam", temp_segments_folder=str(tmp_path))
@@ -370,7 +370,15 @@ def test_whatever_records_keeps_the_first_seconds(
     config = _build_stream_config(substream=True)
     config[CONFIG_RECORDER][CONFIG_RECORDER_CODEC] = "libx265"
     converted = Stream(config, camera, "front_cam")
-    assert "nobuffer" in " ".join(converted.build_segment_command())
+    for knows_times in (True, False):
+        monkeypatch.setattr(
+            "tns.components.ffmpeg.stream.ffmpeg_knows_arrival_times",
+            lambda _path, knows=knows_times: knows,
+        )
+        command = " ".join(converted.build_segment_command())
+        assert ("nobuffer" in command) is not knows_times
+        assert ("-copyts" in command) is knows_times
+        assert ("-output_ts_offset" in command) is knows_times
 
 
 @pytest.mark.skipif(shutil.which(FFMPEG) is None, reason="ffmpeg is required")

@@ -1,4 +1,4 @@
-import Hls, { HlsConfig } from "hls.js";
+import Hls, { ErrorData, HlsConfig } from "hls.js";
 import React from "react";
 import { toast } from "react-toastify";
 
@@ -88,12 +88,33 @@ const MEDIA_ERR_DECODE = 3;
 const POSITION_TOLERANCE_SECONDS = 0.1;
 const DAMAGE_TOAST_ID = "damagedRecording";
 
-// The browser stops for good at a picture that was damaged on its way from the camera, and
-// HLS.js does not react to that. Every fragment begins with a complete picture, so playback
-// can go on with the next one.
-function setupDamageRecovery(hls: Hls, retryLater: () => void): void {
+const TRACK_NAMES = ["audio", "video", "audiovideo"];
+// The last picture before a change can come this long before the first one after it
+const TRACK_CHANGE_LEAD_SECONDS = 0.5;
+
+const isBuffered = ({ buffered }: HTMLMediaElement, position: number) => {
+  for (let i = 0; i < buffered.length; i++) {
+    if (position >= buffered.start(i) && position < buffered.end(i)) {
+      return true;
+    }
+  }
+  return false;
+};
+
+// Handles what the browser can only do from the start:
+// - It stops for good at a picture that was damaged on its way from the camera, and HLS.js
+//   does not react to that. Every fragment begins with a complete picture, so playback can
+//   go on with the next one.
+// - It cannot add or drop the sound of a recording, for example where the sound of the
+//   camera was turned off. HLS.js then gives up as soon as it loads ahead.
+// Returns if an error of HLS.js only comes from such a change.
+function setupRestarts(hls: Hls, retryLater: () => void): () => boolean {
   let video: HTMLMediaElement | null = null;
   let wasPlaying = false;
+  let tracks: string | null = null;
+  let loaded = 0;
+  let changeAt: number | null = null;
+  let hasJustChanged = false;
 
   const restartAt = (position: number) => {
     const media = video;
@@ -151,9 +172,47 @@ function setupDamageRecovery(hls: Hls, retryLater: () => void): void {
     });
   };
 
+  const onTimeUpdate = () => {
+    if (
+      video &&
+      changeAt !== null &&
+      video.currentTime >= changeAt - TRACK_CHANGE_LEAD_SECONDS
+    ) {
+      // Always further on, or it could begin before the change again and again
+      restartAt(
+        Math.max(changeAt, video.currentTime) + POSITION_TOLERANCE_SECONDS,
+      );
+    }
+  };
+
+  const onInitSegment = (_event: string, data: { tracks?: object }) => {
+    const names = Object.keys(data.tracks ?? {})
+      .filter((name) => TRACK_NAMES.includes(name))
+      .sort()
+      .join();
+    if (!names || names === tracks) {
+      return;
+    }
+    if (tracks === null) {
+      tracks = names;
+      return;
+    }
+    changeAt = loaded;
+    hasJustChanged = true;
+    setTimeout(() => {
+      hasJustChanged = false;
+    });
+    hls.stopLoad();
+    onTimeUpdate();
+  };
+
   // A stopped video still takes these, but does nothing with them
   const onSeeking = () => {
-    if (video?.error) {
+    if (
+      video &&
+      (video.error ||
+        (changeAt !== null && !isBuffered(video, video.currentTime)))
+    ) {
       restartAt(video.currentTime);
     }
   };
@@ -175,7 +234,11 @@ function setupDamageRecovery(hls: Hls, retryLater: () => void): void {
     video?.removeEventListener("seeking", onSeeking);
     video?.removeEventListener("play", onPlay);
     video?.removeEventListener("pause", onPause);
+    video?.removeEventListener("timeupdate", onTimeUpdate);
+    video?.removeEventListener("waiting", onTimeUpdate);
     video = null;
+    tracks = null;
+    changeAt = null;
   };
   const watch = (media: HTMLMediaElement) => {
     forget();
@@ -184,13 +247,22 @@ function setupDamageRecovery(hls: Hls, retryLater: () => void): void {
     video.addEventListener("seeking", onSeeking);
     video.addEventListener("play", onPlay);
     video.addEventListener("pause", onPause);
+    video.addEventListener("timeupdate", onTimeUpdate);
+    video.addEventListener("waiting", onTimeUpdate);
   };
 
   hls.on(Hls.Events.MEDIA_ATTACHING, (_event, { media }) => watch(media));
   hls.on(Hls.Events.MEDIA_DETACHING, forget);
+  hls.on(Hls.Events.FRAG_LOADING, (_event, { frag }) => {
+    if (frag.sn !== "initSegment") {
+      loaded = frag.start;
+    }
+  });
+  hls.on(Hls.Events.FRAG_PARSING_INIT_SEGMENT, onInitSegment);
   if (hls.media) {
     watch(hls.media);
   }
+  return () => changeAt !== null || hasJustChanged;
 }
 
 export interface HlsErrorHandlerOptions {
@@ -249,10 +321,10 @@ export function setupHlsErrorHandling(
     }, 5000);
   };
 
-  setupDamageRecovery(hls, delayedRecovery);
+  const waitsForTrackChange = setupRestarts(hls, delayedRecovery);
 
   // Main error handler
-  hls.on(Hls.Events.ERROR, (_event, data) => {
+  const handleError = (data: ErrorData) => {
     // Check if this is an ignorable error
     if (!IGNORABLE_ERROR_DETAILS.has(data.details)) {
       console.log("HLSJS Error:", data);
@@ -281,6 +353,19 @@ export function setupHlsErrorHandling(
           break;
       }
     }
+  };
+
+  hls.on(Hls.Events.ERROR, (_event, data) => {
+    if (data.details !== Hls.ErrorDetails.BUFFER_APPEND_ERROR) {
+      handleError(data);
+      return;
+    }
+    // HLS.js fails before it says that the tracks have changed
+    queueMicrotask(() => {
+      if (!waitsForTrackChange()) {
+        handleError(data);
+      }
+    });
   });
 }
 

@@ -121,7 +121,7 @@ def test_go2rtc_sync_streams_live_only_puts_new_and_deletes_removed() -> None:
     mock_refresh.assert_called_once()
     mock_put.assert_called_once()
     assert ("name", "cam_new") in mock_put.call_args.kwargs["params"]
-    assert ("src", "rtsp://new") in mock_put.call_args.kwargs["params"]
+    assert ("src", "rtsp://new#timeout=15") in mock_put.call_args.kwargs["params"]
     mock_del.assert_called_once()
     assert mock_del.call_args.kwargs["params"] == {"src": "cam_drop"}
 

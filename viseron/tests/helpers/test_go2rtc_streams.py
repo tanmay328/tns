@@ -6,6 +6,7 @@ import pytest
 
 from tns.helpers.go2rtc_streams import (
     is_same_source,
+    with_time_limit,
     infer_substream_path,
     make_substream_id,
     strip_substream_suffix,
@@ -153,3 +154,20 @@ def test_is_same_source(sources, expected) -> None:
     """A stream that go2rtc still pulls with old settings is not the same."""
     url = "rtsp://user:p%40ss@cam:554/live?channel=1&subtype=0"
     assert is_same_source(sources, url) is expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("rtsp://cam/live", "rtsp://cam/live#timeout=15"),
+        ("RTSPS://cam/live?a=1#media=video", "RTSPS://cam/live?a=1#media=video#timeout=15"),
+        ("rtsp://cam/live#timeout=9", "rtsp://cam/live#timeout=9"),
+        ("ffmpeg:cam#video=h264", "ffmpeg:cam#video=h264"),
+        ("http://cam/stream", "http://cam/stream"),
+        ("", ""),
+        (None, None),
+    ],
+)
+def test_late_cameras_get_more_time(source, expected) -> None:
+    """After 5 s go2rtc would connect again and throw late video away."""
+    assert with_time_limit(source) == expected

@@ -15,6 +15,7 @@ from dataclasses import dataclass
 import datetime
 import itertools
 import logging
+import math
 import os
 import re
 import statistics
@@ -41,6 +42,8 @@ from tns.domains.camera.joining import (
     split_into_runs,
 )
 from tns.domains.camera.mp4_fmp4 import (
+    between_pauses_args,
+    cuts_without_pauses,
     has_only_sound,
     read_joined_video,
     read_piece_clock,
@@ -956,6 +959,7 @@ def _transcode_single_file(
     seek_offset: float | None = None,
     clip_duration: float | None = None,
     container: str = "mp4",
+    has_pauses: bool = False,
 ) -> bool:
     """Transcode or trim a single MP4 recording into output_path using video_args."""
     input_args: list[str] = []
@@ -978,6 +982,7 @@ def _transcode_single_file(
             *video_args,
             "-c:a",
             audio_codec,
+            *(between_pauses_args(audio_codec) if has_pauses else ()),
             *_container_output_args(container),
             "-y",
             output_path,
@@ -1090,30 +1095,34 @@ def _merge_and_encode_multiple(
                 row_end = row_start + datetime.timedelta(seconds=row_dur)
                 trim_start = (req_start - row_start).total_seconds()
                 trim_end = (row_end - req_end).total_seconds()
+                overlap_start = max(req_start, row_start)
+                overlap_end = min(req_end, row_end)
+                cuts = cuts_without_pauses(
+                    row.path,
+                    max(0.0, trim_start),
+                    max(1.0, (overlap_end - overlap_start).total_seconds()),
+                )
                 if (
                     trim_start > CAMERA_SEGMENT_DURATION * 2
                     or trim_end > CAMERA_SEGMENT_DURATION * 2
+                    or len(cuts) > 1
                 ):
-                    seek_offset = max(0.0, trim_start)
-                    overlap_start = max(req_start, row_start)
-                    overlap_end = min(req_end, row_end)
-                    clip_duration = max(
-                        1.0, (overlap_end - overlap_start).total_seconds()
-                    )
-                    tmp_part = os.path.join(
-                        temp_dir, f"tns_dl_part_{uuid.uuid4().hex}.mp4"
-                    )
-                    temp_parts.append(tmp_part)
-                    if not _transcode_single_file(
-                        ffmpeg_bin,
-                        row.path,
-                        ["-c:v", "copy"],
-                        tmp_part,
-                        seek_offset=seek_offset if seek_offset > 0 else None,
-                        clip_duration=clip_duration,
-                    ):
-                        return False
-                    inputs.append((tmp_part, None))
+                    for seek_offset, clip_duration in cuts:
+                        tmp_part = os.path.join(
+                            temp_dir, f"tns_dl_part_{uuid.uuid4().hex}.mp4"
+                        )
+                        temp_parts.append(tmp_part)
+                        if not _transcode_single_file(
+                            ffmpeg_bin,
+                            row.path,
+                            ["-c:v", "copy"],
+                            tmp_part,
+                            seek_offset=seek_offset if seek_offset > 0 else None,
+                            clip_duration=clip_duration,
+                            has_pauses=len(cuts) > 1,
+                        ):
+                            return False
+                        inputs.append((tmp_part, None))
                     continue
             pieces = [(piece.path, piece.duration) for piece in run]
             if len(run) > 1 and not one_run:
@@ -1279,8 +1288,20 @@ def prepare_continuous_download(
     content_type = str(container_preset["content_type"])
     supports_hevc = bool(container_preset.get("supports_hevc", True))
     target_codec = _format_output_codec(requested_format)
+    # Hours that older versions joined show a pause as a picture that stands still
+    has_pause = (
+        len(existing_rows) == 1
+        and _is_compacted_or_multi_segment(existing_rows[0])
+        and len(
+            cuts_without_pauses(
+                existing_rows[0].path, seek_offset or 0.0, clip_duration or math.inf
+            )
+        )
+        > 1
+    )
     is_direct_candidate = (
         len(existing_rows) == 1
+        and not has_pause
         and not is_subrange
         and container_preset["muxer"] == STORED_RECORDING_MUXER
     )
@@ -1345,7 +1366,7 @@ def prepare_continuous_download(
                     req_end=req_end,
                     container=container,
                 )
-            elif len(existing_rows) == 1:
+            elif len(existing_rows) == 1 and not has_pause:
                 ok = _transcode_single_file(
                     ffmpeg_bin,
                     existing_rows[0].path,

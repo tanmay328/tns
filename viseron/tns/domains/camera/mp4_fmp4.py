@@ -1230,6 +1230,56 @@ def get_hourly_fmp4_index(path: str) -> Mp4HourlyIndex | None:
     return index
 
 
+def _recorded_spans(path: str) -> list[tuple[float, float]]:
+    """Return from when to when there is video in a joined file, in seconds.
+
+    Hours that were joined by older versions can hold long pauses. There the last frame
+    before a pause lasts until the next one, and players show a picture that stands
+    still. The list is empty if the file can not be read.
+    """
+    index = get_hourly_fmp4_index(path)
+    spans: list[tuple[float, float]] = []
+    for segment in index.segments if index else ():
+        start = segment.start_offset_seconds
+        end = start + segment.duration_seconds
+        if spans and start - spans[-1][1] <= _PAUSE_SECONDS:
+            spans[-1] = (spans[-1][0], end)
+        else:
+            spans.append((start, end))
+    return spans
+
+
+# The last frame before a pause would last until its end in a copy too. And FFmpeg would
+# begin a part with the last sound from before the pause.
+_NO_LONG_PACKETS = "setts=duration=min(DURATION\\,1/TB)"
+
+
+def between_pauses_args(audio_codec: str) -> list[str]:
+    """Return the args for FFmpeg to copy a part of a file that has pauses."""
+    video_args = ["-bsf:v", _NO_LONG_PACKETS]
+    if audio_codec != "copy":
+        return video_args
+    no_old_sound = f"{_NO_LONG_PACKETS},noise=drop=lt(pts*tb\\,-{_PAUSE_SECONDS})"
+    return [*video_args, "-bsf:a", no_old_sound]
+
+
+def cuts_without_pauses(
+    path: str, offset: float, seconds: float
+) -> list[tuple[float, float]]:
+    """Return offset and length of each part with video in a part of a joined file."""
+    spans = _recorded_spans(path)
+    if len(spans) <= 1:
+        return [(offset, seconds)]
+    cuts = []
+    for start, end in spans:
+        # A little later, or rounding makes FFmpeg begin before the pause
+        cut_start = max(offset, start + 0.002)
+        cut_seconds = min(offset + seconds, end) - cut_start
+        if cut_seconds > 0:
+            cuts.append((cut_start, cut_seconds))
+    return cuts or [(offset, seconds)]
+
+
 def _read_sample_range(
     fh: BinaryIO,
     offsets: array,

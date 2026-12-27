@@ -40,6 +40,7 @@ from tns.domains.camera.fragmenter_process import (
     fragmenter_logger_names,
     set_aside_leftovers,
 )
+from tns.domains.camera.mp4_fmp4 import PieceClock
 from tns.helpers import utcnow
 from tns.helpers.platform import is_windows
 
@@ -705,6 +706,40 @@ class TestFragmenterWork:
         ]
         starts = self._save_pieces(noted[0], finished, length=6)
         assert starts == [at + error for at, error in zip(noted, used, strict=True)]
+
+    @pytest.mark.parametrize(
+        ("epoch", "used"),
+        [
+            # The first picture came 2.5 s before FFmpeg opened its file
+            (-100.0, [-12.5, -7.5, -2.5]),
+            # Left behind by another start of TNS, which counted from another moment
+            (-4000.0, [-10.0, -5.0, 0.0]),
+            (None, [-10.0, -5.0, 0.0]),
+        ],
+    )
+    def test_converted_recording_knows_when_it_began(
+        self, epoch: float | None, used: list[float]
+    ) -> None:
+        """An encoder holds frames back, so the end of a piece does not tell it."""
+        now = time.time()
+        self.work._recording_epoch = lambda: None if epoch is None else now + epoch
+        clock = PieceClock(87.5, 92.4, 50)
+        with patch.object(self.work, "_read_clock", return_value=clock):
+            assert self._save_pieces(-10.0, [-1.0, -0.5, 0.0]) == used
+
+    def test_camera_with_a_wrong_clock_is_reported_once(self) -> None:
+        """Its recorder is started again with arrival times."""
+        self.work._copies_video = lambda: True
+        self.work._camera_times = lambda: True
+        self.work._save_pieces = None
+        clock = MagicMock(is_unusable=True)
+        clock.start_of.side_effect = lambda noted, *_args, **_kwargs: noted
+        with patch(
+            "tns.domains.camera.fragmenter_process.MediaClock", return_value=clock
+        ):
+            self._save_pieces(-20.0, [-15.0, -10.0, -5.0])
+        items = [call.args[0] for call in self.work.output_queue.put.mock_calls]
+        assert items.count({"unusable_camera_times": True}) == 1
 
     def test_frames_that_arrive_in_a_burst_do_not_change_the_times(self) -> None:
         """Their clock runs ahead, but not for long."""

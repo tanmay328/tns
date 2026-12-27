@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import time
 from contextlib import nullcontext
 from itertools import pairwise
 from typing import Any
@@ -30,8 +31,10 @@ from tns.components.ffmpeg.const import (
     CONFIG_RAW_COMMAND,
     CONFIG_RECORDER,
     CONFIG_RECORDER_AUDIO_CODEC,
+    CONFIG_RECORDER_AUDIO_FILTERS,
     CONFIG_RECORDER_CODEC,
     CONFIG_RECORDER_OUPTUT_ARGS,
+    CONFIG_RECORDER_TIMESTAMPS,
     CONFIG_RECORDER_VIDEO_FILTERS,
     CONFIG_RTSP_TRANSPORT,
     CONFIG_STREAM_FORMAT,
@@ -50,7 +53,12 @@ from tns.components.ffmpeg.const import (
     DEFAULT_USERNAME,
     DEFAULT_WIDTH,
 )
-from tns.components.ffmpeg.stream import FFprobe, Stream, ffmpeg_supports_setts
+from tns.components.ffmpeg.stream import (
+    FFprobe,
+    Stream,
+    _camera_clock,
+    ffmpeg_supports_setts,
+)
 from tns.const import (
     CAMERA_SEGMENT_DURATION,
     ENV_CUDA_SUPPORTED,
@@ -59,6 +67,7 @@ from tns.const import (
     ENV_RASPBERRYPI4,
 )
 from tns.exceptions import FFprobeError, FFprobeTimeout, StreamInformationError
+from tns.helpers.go2rtc_streams import CAMERA_SILENCE_SECONDS
 from tns.helpers.recording_config import RECORDING_FORMAT_PRESETS
 from tns.helpers.validators import UNDEFINED
 
@@ -101,6 +110,10 @@ CONFIG_WITH_SUBSTREAM: dict[str, Any] = {
 }
 
 MODULE = "tns.components.ffmpeg.stream"
+KEYFRAMES = (
+    "expr:if(isnan(prev_forced_t),1,"
+    f"gte(t,prev_forced_t+{CAMERA_SEGMENT_DURATION}))"
+)
 H265_ARGS = RECORDING_FORMAT_PRESETS["h265_plus"]["output_args"]
 
 
@@ -293,6 +306,8 @@ class TestStream:
             stream = Stream(
                 config, MockCamera(identifier="test_camera_identifier"), "test_camera"
             )
+            stream._config = {**config, CONFIG_RAW_COMMAND: None}
+            stream._substream = None
             result = stream.stream_command(config, "h264", "test_stream_url")
 
         timeout_option_index = result.index(expected_timeout_option[0])
@@ -522,7 +537,7 @@ class TestStream:
                 None,
                 [
                     "-force_key_frames",
-                    f"expr:gte(t,n_forced*{CAMERA_SEGMENT_DURATION})",
+                    KEYFRAMES,
                 ],
             ),
             (
@@ -530,7 +545,7 @@ class TestStream:
                 "mjpeg",
                 [
                     "-force_key_frames",
-                    f"expr:gte(t,n_forced*{CAMERA_SEGMENT_DURATION})",
+                    KEYFRAMES,
                 ],
             ),
             ("rtsp", "h264", []),
@@ -682,6 +697,131 @@ class TestStream:
             stream = _recording_stream("h264", UNDEFINED)
             assert stream.timestamp_smoothing_args() == []
 
+    @pytest.mark.parametrize(
+        ("changes", "expected"),
+        [
+            ({}, True),
+            ({"timestamps": "auto"}, True),
+            ({"timestamps": "arrival"}, False),
+            ({"codec": "libx265"}, False),
+            ({"input_args": ["-re"]}, False),
+            ({"has_sub_stream": False}, False),
+            ({"gave_up": True}, False),
+            ({"supported": False}, False),
+        ],
+    )
+    def test_when_recordings_get_camera_times(self, changes, expected) -> None:
+        """Everywhere else the arrival times stay."""
+        stream = _recording_stream(
+            "h264",
+            changes.get("codec", UNDEFINED),
+            input_args=changes.get("input_args"),
+        )
+        recorder = stream._config[CONFIG_RECORDER]
+        recorder[CONFIG_RECORDER_TIMESTAMPS] = changes.get("timestamps", "camera")
+        stream._substream = MagicMock() if changes.get("has_sub_stream", True) else None
+        stream.gave_up_camera_times = changes.get("gave_up", False)
+        supported = changes.get("supported", True)
+        with (
+            patch(f"{MODULE}.ffmpeg_supports_setts", return_value=supported),
+            patch(f"{MODULE}.ffmpeg_knows_arrival_times", return_value=supported),
+            patch.object(Stream, "get_decoder_codec", return_value=[]),
+        ):
+            assert stream.records_camera_times is expected
+            uses_arrival = "-use_wallclock_as_timestamps" in stream.stream_command(
+                {**stream._config, CONFIG_RTSP_TRANSPORT: "tcp"},
+                "h264",
+                "url",
+                from_go2rtc=True,
+            )
+            assert uses_arrival is not (expected or "input_args" in changes)
+            assert ("frag_discont" in " ".join(stream.recorder_time_args())) is (
+                expected or (supported and "codec" in changes)
+            )
+
+    def test_recorder_outlasts_go2rtc(self) -> None:
+        """Otherwise both would connect again, and more would be lost."""
+        stream = _recording_stream("h264", UNDEFINED)
+        config = {**stream._config, CONFIG_RTSP_TRANSPORT: "tcp"}
+        for from_go2rtc, seconds in ((False, 15), (True, 20)):
+            with patch.object(Stream, "get_decoder_codec", return_value=[]):
+                command = stream.stream_command(
+                    config, "h264", "url", from_go2rtc=from_go2rtc
+                )
+            timeout = command[command.index("-timeout") + 1]
+            assert timeout == str(seconds * 10**6)
+        assert seconds > CAMERA_SILENCE_SECONDS
+
+    @pytest.mark.parametrize(
+        ("codec", "expected"),
+        [("aac", ["-c:a", "copy", "-bsf:a"]), ("pcm_alaw", ["-c:a", "aac", "-af"])],
+    )
+    def test_sound_follows_the_clock_of_the_camera_too(self, codec, expected) -> None:
+        """Otherwise it would drift away from the picture."""
+        stream = _recording_stream("h264", UNDEFINED)
+        stream._mainstream.audio_codec = codec
+        stream._substream = MagicMock()
+        stream._config[CONFIG_RECORDER] |= {
+            CONFIG_RECORDER_TIMESTAMPS: "camera",
+            CONFIG_RECORDER_AUDIO_CODEC: DEFAULT_RECORDER_AUDIO_CODEC,
+            CONFIG_RECORDER_AUDIO_FILTERS: [],
+        }
+        with (
+            patch(f"{MODULE}.ffmpeg_supports_setts", return_value=True),
+            patch(f"{MODULE}.ffmpeg_knows_arrival_times", return_value=True),
+        ):
+            assert stream.recorder_audio_args()[:3] == expected
+
+    def test_camera_clock_repairs_only_what_can_not_be_true(self, tmp_path) -> None:
+        """A camera that connects again counts from another number."""
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg or not ffmpeg_supports_setts(ffmpeg):
+            pytest.skip("FFmpeg with setts is not installed")
+        # 0.6 s, a jump by four hours, 0.6 s, back to the start, one time twice
+        broken = (
+            "N*0.04/TB+if(between(N,15,29),14400/TB,0)"
+            "-if(gte(N,30),1/TB,0)-if(eq(N,40),0.04/TB,0)"
+        )
+        times = _filtered_times(
+            ffmpeg,
+            ["setts=ts=" + broken.replace(",", "\\,")]
+            + [f"setts=ts={_camera_clock('DTS', 'PREV_INDTS', 'PREV_OUTDTS')}"],
+            seconds=1.8,
+        )
+        assert len(times) == 45
+        steps = [later - earlier for earlier, later in pairwise(times)]
+        assert min(steps) > 0
+        assert max(steps) < 1
+        usual = [step for step in steps if step == pytest.approx(0.04, abs=0.002)]
+        assert len(usual) >= 41
+
+    def test_picture_without_a_time_does_not_spoil_the_others(self) -> None:
+        """Without a time for the first one, a converted recorder failed."""
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            pytest.skip("FFmpeg is not installed")
+        stream = _recording_stream("h264", "libx265")
+        stream._config[CONFIG_RECORDER][CONFIG_RECORDER_VIDEO_FILTERS] = []
+        with patch(f"{MODULE}.ffmpeg_knows_arrival_times", return_value=True):
+            own_filter = stream.recorder_video_filter_args()[1]
+        now = time.time()
+        result = subprocess.run(
+            [ffmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc=s=64x64:r=25:d=1"]
+            + ["-vf", f"setpts=if(eq(N\\,0)\\,NAN\\,PTS+{now}/TB),{own_filter}"]
+            + ["-fps_mode", "passthrough", "-enc_time_base", "1:1000", "-copyts"]
+            + ["-c:v", "rawvideo", "-f", "framecrc", "-"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        times = [
+            int(line.split(",")[2]) / 1000
+            for line in result.stdout.splitlines()
+            if line[0] != "#"
+        ]
+        assert len(times) == 25
+        assert min(times) > now - 5
+
     def test_missing_ffmpeg_has_no_smoothing(self) -> None:
         """An unusable FFmpeg disables the filter instead of failing."""
         assert ffmpeg_supports_setts("/does/not/exist/ffmpeg") is False
@@ -721,12 +861,33 @@ class TestStream:
         assert 18 < smoothed[-1] < 22
 
 
+def _filtered_times(ffmpeg: str, filters: list[str], seconds: float) -> list[float]:
+    """Return the times of a video after bitstream filters, one after the other."""
+    result = subprocess.run(
+        [ffmpeg, "-v", "error", "-f", "lavfi", "-i"]
+        + [f"testsrc=s=64x64:r=25:d={seconds}", "-c:v", "mpeg4", "-g", "1"]
+        + ["-bsf:v", ",".join(filters), "-f", "framecrc", "-"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    lines = result.stdout.splitlines()
+    timebase = next(line for line in lines if line.startswith("#tb"))
+    numerator, denominator = timebase.split(":")[1].strip().split("/")
+    return [
+        int(line.split(",")[1]) * int(numerator) / int(denominator)
+        for line in lines
+        if line[0] != "#"
+    ]
+
+
 def _recording_stream(
     source, codec, filters=(), output_args=(), *, fps=25, input_args=None
 ) -> Stream:
     stream = Stream.__new__(Stream)
     stream._logger = MagicMock()
-    stream._mainstream = MagicMock(codec=source, fps=fps)
+    stream._substream = None
+    stream._mainstream = MagicMock(codec=source, fps=fps, audio_codec=None)
     stream._config = {
         CONFIG_STREAM_FORMAT: "rtsp",
         CONFIG_INPUT_ARGS: input_args,

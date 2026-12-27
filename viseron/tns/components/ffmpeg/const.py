@@ -186,11 +186,21 @@ CONFIG_RECORDER_CODEC = "codec"
 CONFIG_RECORDER_AUDIO_CODEC = "audio_codec"
 CONFIG_RECORDER_VIDEO_FILTERS = "video_filters"
 CONFIG_RECORDER_AUDIO_FILTERS = "audio_filters"
+CONFIG_RECORDER_TIMESTAMPS = "timestamps"
 CONFIG_SEGMENTS_FOLDER = "segments_folder"
 CONFIG_RECORDER_OUPTUT_ARGS = "output_args"
 
 DEFAULT_RECORDER_HWACCEL_ARGS: list[str] = []
 DEFAULT_RECORDER_AUDIO_CODEC = "unset"
+RECORDER_TIMESTAMPS_AUTO = "auto"
+RECORDER_TIMESTAMPS_CAMERA = "camera"
+RECORDER_TIMESTAMPS_ARRIVAL = "arrival"
+RECORDER_TIMESTAMPS = (
+    RECORDER_TIMESTAMPS_AUTO,
+    RECORDER_TIMESTAMPS_CAMERA,
+    RECORDER_TIMESTAMPS_ARRIVAL,
+)
+DEFAULT_RECORDER_TIMESTAMPS = RECORDER_TIMESTAMPS_ARRIVAL
 DEFAULT_RECORDER_VIDEO_FILTERS: list[str] = []
 DEFAULT_RECORDER_AUDIO_FILTERS: list[str] = []
 DEFAULT_RECORDER_OUTPUT_ARGS: list[str] = []
@@ -209,6 +219,15 @@ DESC_RECORDER_CODEC = (
 DESC_RECORDER_AUDIO_CODEC = (
     "FFmpeg audio encoder codec, eg <code>aac</code>.<br>"
     "If your source has audio and you want to remove it, set this to <code>null</code>."
+)
+DESC_RECORDER_TIMESTAMPS = (
+    "Where the spacing of the pictures in a recording comes from. "
+    "<code>camera</code> uses the clock of the camera, so video that only arrives late "
+    "is not saved with a gap. <code>arrival</code> uses the time when a picture "
+    "arrives. <code>auto</code> uses the camera unless its clock proves useless.<br>"
+    "The time of day always comes from this PC. Recordings that are converted, and "
+    "cameras without a sub stream that are also analysed, always use "
+    "<code>arrival</code>."
 )
 DESC_RECORDER_VIDEO_FILTERS = (
     "A list of FFmpeg filter arguments. "

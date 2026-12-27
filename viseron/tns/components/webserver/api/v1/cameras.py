@@ -36,7 +36,11 @@ from tns.helpers.camera_sources import (
     resolve_camera_source_types,
 )
 from tns.helpers.direct_undo import forget_snapshots, undoable_cameras
-from tns.helpers.go2rtc_streams import infer_substream_path, make_substream_id
+from tns.helpers.go2rtc_streams import (
+    infer_substream_path,
+    make_substream_id,
+    with_time_limit,
+)
 from tns.helpers.notifications import (
     NOTIFICATIONS_SCHEMA,
     notifications_configured,
@@ -412,7 +416,7 @@ def _push_go2rtc_stream(info: dict[str, Any]) -> None:
     """Hot-replace one camera's go2rtc stream (and substream) via its API."""
     requests.put(
         f"{GO2RTC_API_URL}/api/streams",
-        params={"name": info["identifier"], "src": info["url"]},
+        params={"name": info["identifier"], "src": with_time_limit(info["url"])},
         timeout=5,
     )
     sub_id = info.get("sub_identifier")
@@ -420,7 +424,7 @@ def _push_go2rtc_stream(info: dict[str, Any]) -> None:
     if sub_id and sub_url:
         requests.put(
             f"{GO2RTC_API_URL}/api/streams",
-            params={"name": sub_id, "src": sub_url},
+            params={"name": sub_id, "src": with_time_limit(sub_url)},
             timeout=5,
         )
     elif sub_id:

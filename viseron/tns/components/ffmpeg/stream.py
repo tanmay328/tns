@@ -7,6 +7,7 @@ import logging
 import os
 import subprocess as sp
 import threading
+import time
 from dataclasses import dataclass
 from functools import cache
 from time import sleep
@@ -29,7 +30,7 @@ from tns.exceptions import (
     StreamInformationError,
 )
 from tns.helpers import escape_string
-from tns.helpers.go2rtc_streams import make_substream_id
+from tns.helpers.go2rtc_streams import CAMERA_SILENCE_SECONDS, make_substream_id
 from tns.helpers.logs import LogPipe, UnhelpfullLogFilter
 from tns.helpers.platform import (
     find_ffmpeg_binary,
@@ -78,6 +79,7 @@ from .const import (
     CONFIG_RECORDER_AUDIO_FILTERS,
     CONFIG_RECORDER_CODEC,
     CONFIG_RECORDER_OUPTUT_ARGS,
+    CONFIG_RECORDER_TIMESTAMPS,
     CONFIG_RECORDER_VIDEO_FILTERS,
     CONFIG_RTSP_TRANSPORT,
     CONFIG_SKIP_NON_KEYFRAMES,
@@ -90,6 +92,7 @@ from .const import (
     DEFAULT_CODEC,
     DEFAULT_FFMPEG_RECOVERABLE_ERRORS,
     DEFAULT_RECORDER_AUDIO_CODEC,
+    DEFAULT_RECORDER_TIMESTAMPS,
     DEFAULT_SKIP_NON_KEYFRAMES,
     ENV_FFMPEG_PATH,
     ENV_HWACCEL_BACKEND,
@@ -103,6 +106,7 @@ from .const import (
     HWACCEL_RPI3_DECODER_CODEC_MAP,
     HWACCEL_RPI4_DECODER_CODEC_MAP,
     ORIN_RAWVIDEO_OUTPUT,
+    RECORDER_TIMESTAMPS_ARRIVAL,
     STREAM_FORMAT_MAP,
 )
 from .hwaccel_probe import HwaccelResolution, resolve_effective_hwaccel
@@ -114,6 +118,14 @@ _DETECTION_SCALE_TARGET_WIDTH = 640
 # Frame spacing in copied recordings, see Stream.timestamp_smoothing_args().
 _SMOOTHING_GAIN = 0.03
 _SMOOTHING_MAX_GAP = 4
+# FFmpeg starts with what it received while it analysed the stream, so the clock of the
+# camera may run this far ahead of the PC.
+_CAMERA_CLOCK_LEAD_SECONDS = 3
+# The times inside converted recordings count from here
+_RECORDING_EPOCH = int(time.time())
+# Longer than go2rtc waits for the camera. It would connect again, and the recorder
+# would lose more by starting again as well.
+_RESTREAM_SILENCE_SECONDS = CAMERA_SILENCE_SECONDS + 5
 # Second input for recordings that need a silent track.
 _SILENCE = ["-f", "lavfi", "-i", "anullsrc=channel_layout=mono:sample_rate=16000"]
 _FFMPEG_CAPABILITY_TIMEOUT = 10
@@ -165,6 +177,62 @@ def ffmpeg_supports_setts(ffmpeg_path: str) -> bool:
     except (OSError, sp.SubprocessError):
         return False
     return "setts" in result.stdout.split()
+
+
+def _ffmpeg_help(ffmpeg_path: str, topic: str) -> str:
+    try:
+        return sp.run(
+            [ffmpeg_path, "-hide_banner", "-h", topic],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            check=False,
+            timeout=_FFMPEG_CAPABILITY_TIMEOUT,
+        ).stdout
+    except (OSError, sp.SubprocessError):
+        return ""
+
+
+@cache
+def ffmpeg_knows_arrival_times(ffmpeg_path: str) -> bool:
+    """Return True when converted recordings can keep the time of each frame (5.1+)."""
+    return "-hls_segment_options" in _ffmpeg_help(
+        ffmpeg_path, "muxer=hls"
+    ) and "-fps_mode" in _ffmpeg_help(ffmpeg_path, "long")
+
+
+def _camera_clock(ts: str, previous_in: str, previous_out: str) -> str:
+    """Return an FFmpeg expression that keeps the spacing of the camera.
+
+    Steps that can not be true are replaced: a picture can not come from the future, and
+    a camera that connects again counts from another number. Then the time that really
+    passed is used. Register 0 holds the start, 1 the time since then, 2 the step, and 3
+    how far the frames that were not late are ahead of 1.
+    """
+    lead = f"{_CAMERA_CLOCK_LEAD_SECONDS}/TB"
+    expression = (
+        f"if(eq(N,0),st(0,time(0)-{ts}*TB)*0+{ts},"
+        f"st(1,(floor(time(0)*50)/50-ld(0))/TB);st(2,{ts}-{previous_in});"
+        f"if(between(ld(2),-1/TB,0),{previous_out}+1,"
+        f"if(gt(ld(2),0)*lte({previous_out}+ld(2),ld(1)+{lead}),"
+        f"st(3,max(ld(3),{previous_out}+ld(2)-ld(1)))*0+{previous_out}+ld(2),"
+        f"max({previous_out}+1,ld(1)+ld(3)))))"
+    )
+    return expression.replace(",", "\\,").replace(";", "\\;")
+
+
+def _smoothing(fps: float, ts: str, previous_out: str) -> str:
+    """Return an FFmpeg expression that spreads bunched frames evenly."""
+    frame = f"(1/({fps}*TB))"
+    step = (
+        f"{frame}+clip(({ts}-{previous_out}-{frame})*{_SMOOTHING_GAIN}"
+        f",-0.75*{frame},1.5*{frame})"
+    )
+    expression = (
+        f"if(eq(N,0),{ts},if(gt(abs({ts}-{previous_out}),{_SMOOTHING_MAX_GAP}/TB)"
+        f",max({ts},{previous_out}+1),{previous_out}+max(1,{step})))"
+    )
+    return expression.replace(",", "\\,")
 
 
 def strip_managed_format_output_args(output_args: list[str]) -> list[str]:
@@ -219,6 +287,8 @@ class Stream:
 
     # Takes effect when the recorder is started the next time
     records_sub_stream = False
+    # The clock of the camera proved useless
+    gave_up_camera_times = False
 
     def __init__(
         self,
@@ -765,6 +835,70 @@ class Stream:
             return strip_managed_format_output_args(output_args)
         return output_args
 
+    @property
+    def recorder_timestamps(self) -> str:
+        """Return which times the user wants in the recordings of this camera."""
+        return self._config[CONFIG_RECORDER].get(
+            CONFIG_RECORDER_TIMESTAMPS, DEFAULT_RECORDER_TIMESTAMPS
+        )
+
+    @property
+    def records_camera_times(self) -> bool:
+        """Return if the spacing of recorded frames comes from the camera.
+
+        An encoder hides how late its pictures are. And a recorder that also delivers
+        the pictures for detection would fill every jump of the camera with copies.
+        """
+        return (
+            self.recorder_timestamps != RECORDER_TIMESTAMPS_ARRIVAL
+            and not self.gave_up_camera_times
+            and self._substream is not None
+            and self.copies_video
+            and not self._config.get(CONFIG_INPUT_ARGS)
+            and self._config[CONFIG_STREAM_FORMAT] == "rtsp"
+            and ffmpeg_supports_setts(self.resolve_ffmpeg_executable())
+            and ffmpeg_knows_arrival_times(self.resolve_ffmpeg_executable())
+        )
+
+    @property
+    def recording_epoch(self) -> int | None:
+        """Return what the times inside converted recordings count from.
+
+        They tell when each picture arrived. None if the files do not know that.
+        """
+        if (
+            self.copies_video
+            or self._config[CONFIG_RAW_COMMAND]
+            or self._config.get(CONFIG_INPUT_ARGS)
+            or self._needs_silent_track
+            # Such an expression counts from a start at zero
+            or "n_forced" in " ".join(self.recorder_output_args())
+            or not ffmpeg_knows_arrival_times(self.resolve_ffmpeg_executable())
+        ):
+            return None
+        return _RECORDING_EPOCH
+
+    def recorder_time_args(self) -> list[str]:
+        """Return the args that keep the times of the recorder in its files.
+
+        Otherwise the first picture is always at zero.
+        """
+        keep_times = ["-hls_segment_options", "movflags=+frag_discont"]
+        if self.records_camera_times:
+            return keep_times
+        if (epoch := self.recording_epoch) is None:
+            return []
+        return [
+            *keep_times,
+            "-output_ts_offset",
+            str(-epoch),
+            # A fixed frame rate would drop frames that arrive late, all at once
+            "-fps_mode",
+            "vfr",
+            "-enc_time_base",
+            "1:1000",
+        ]
+
     def timestamp_smoothing_args(self) -> list[str]:
         """Return a filter that spreads bunched frames evenly in copied recordings.
 
@@ -773,7 +907,12 @@ class Stream:
         the recording then plays as freeze, jump, freeze. Each frame is placed one
         frame interval after the previous one and pulled gently towards its arrival
         time. A real interruption is kept as a gap.
+
+        With the times of the camera, there is nothing to spread.
         """
+        if self.records_camera_times:
+            clock = _camera_clock("DTS", "PREV_INDTS", "PREV_OUTDTS")
+            return ["-bsf:v", f"setts=dts={clock}:pts={clock}+PTS-DTS"]
         if (
             self.encoder_codec != "copy"
             or self._config.get(CONFIG_INPUT_ARGS)
@@ -785,16 +924,7 @@ class Stream:
             return []
         if not ffmpeg_supports_setts(self.resolve_ffmpeg_executable()):
             return []
-        frame = f"(1/({fps}*TB))"
-        step = (
-            f"{frame}+clip((DTS-PREV_OUTDTS-{frame})*{_SMOOTHING_GAIN}"
-            f",-0.75*{frame},1.5*{frame})"
-        )
-        expression = (
-            f"if(eq(N,0),DTS,if(gt(abs(DTS-PREV_OUTDTS),{_SMOOTHING_MAX_GAP}/TB)"
-            f",max(DTS,PREV_OUTDTS+1),PREV_OUTDTS+max(1,{step})))"
-        )
-        return ["-bsf:v", "setts=ts=" + expression.replace(",", "\\,")]
+        return ["-bsf:v", f"setts=ts={_smoothing(fps, 'DTS', 'PREV_OUTDTS')}"]
 
     def should_skip_non_keyframes(
         self,
@@ -880,6 +1010,7 @@ class Stream:
         allow_skip_keyframes: bool = True,
         for_frame_reader: bool = False,
         has_attached_segments: bool = False,
+        from_go2rtc: bool = False,
     ) -> list[str]:
         """Return FFmpeg input stream."""
         if stream_config[CONFIG_INPUT_ARGS]:
@@ -897,11 +1028,20 @@ class Stream:
                 and timeout_option[0] == "-timeout"
             ):
                 timeout_option[0] = "-stimeout"
+            if from_go2rtc and timeout_option[:1] == ["-timeout"]:
+                timeout_option = ["-timeout", str(_RESTREAM_SILENCE_SECONDS * 10**6)]
             input_args = CAMERA_INPUT_ARGS + timeout_option
-            if (has_attached_segments or not for_frame_reader) and self.copies_video:
+            is_recorder = has_attached_segments or not for_frame_reader
+            if is_recorder and self.recording_epoch is not None:
+                input_args = ["-copyts", *input_args]
+            if not for_frame_reader and self.records_camera_times:
+                wallclock = input_args.index("-use_wallclock_as_timestamps")
+                input_args = input_args[:wallclock] + input_args[wallclock + 2 :]
+            if is_recorder and (
+                self.copies_video or self.recording_epoch is not None
+            ):
                 # With nobuffer, FFmpeg throws away what it reads to analyse the
                 # stream. Every start of a recorder would lose some seconds of video.
-                # The fragmenter only knows the right start time of copied video.
                 input_args = [arg.replace("+nobuffer", "") for arg in input_args]
 
         if for_frame_reader:
@@ -1024,14 +1164,26 @@ class Stream:
             return ["-c:a", "aac", "-shortest"]
         if not self._mainstream.audio_codec and self.recorded_stream.audio_codec:
             return ["-an"]
-        return (
-            self.get_encoder_audio_codec(self.recorded_stream.audio_codec)
-            + self.recorder_audio_filter_args()
-        )
+        codec_args = self.get_encoder_audio_codec(self.recorded_stream.audio_codec)
+        filter_args = self.recorder_audio_filter_args()
+        if self.records_camera_times and codec_args[0] == "-c:a":
+            if codec_args[1] == "copy":
+                clock = _camera_clock("DTS", "PREV_INDTS", "PREV_OUTDTS")
+                return [*codec_args, "-bsf:a", f"setts=ts={clock}"]
+            clock = _camera_clock("PTS", "PREV_INPTS", "PREV_OUTPTS")
+            filters = ",".join([f"asetpts={clock}", *filter_args[1:]])
+            return [*codec_args, "-af", filters]
+        return codec_args + filter_args
 
     def recorder_video_filter_args(self) -> list[str] | list:
         """Return video filter arguments."""
-        if filters := self._config[CONFIG_RECORDER][CONFIG_RECORDER_VIDEO_FILTERS]:
+        filters = list(self._config[CONFIG_RECORDER][CONFIG_RECORDER_VIDEO_FILTERS])
+        fps = self.recorded_stream.fps
+        if self.recording_epoch and isinstance(fps, (int, float)) and fps > 0:
+            # A frame can come out of the decoder without a time. It has just arrived
+            arrival = "if(isnan(PTS),time(0)/TB,PTS)"
+            filters.append(f"setpts={_smoothing(fps, arrival, 'PREV_OUTPTS')}")
+        if filters:
             return [
                 "-vf",
                 ",".join(filters),
@@ -1071,7 +1223,11 @@ class Stream:
         if self.is_mjpeg_stream:
             return [
                 "-force_key_frames",
-                f"expr:gte(t,n_forced*{CAMERA_SEGMENT_DURATION})",
+                # Counted from the last one, because the time need not start at zero
+                (
+                    "expr:if(isnan(prev_forced_t),1,"
+                    f"gte(t,prev_forced_t+{CAMERA_SEGMENT_DURATION}))"
+                ),
             ]
         return []
 
@@ -1080,8 +1236,9 @@ class Stream:
         suffix = (
             "" if self.recorded_stream is self._mainstream else SUB_STREAM_SUFFIX
         )
+        # Late video comes all at once, and then several files begin in one second
         segment_pattern = (
-            f"%Y%m%d%H%M%S{suffix}.m4s" if is_windows() else f"%s{suffix}.m4s"
+            f"{'%Y%m%d%H%M%S' if is_windows() else '%s'}_%%04d{suffix}.m4s"
         )
         init_name = init_filename(segment_pattern)
         init_path = (
@@ -1100,7 +1257,7 @@ class Stream:
                 "-hls_list_size",
                 "10",
                 "-hls_flags",
-                "program_date_time+delete_segments",
+                "program_date_time+delete_segments+second_level_segment_index",
                 "-hls_fmp4_init_filename",
                 init_path,
                 "-strftime",
@@ -1118,6 +1275,7 @@ class Stream:
             + self.recorder_video_filter_args()
             + self.timestamp_smoothing_args()
             + self.recorder_audio_args()
+            + self.recorder_time_args()
             + self.recorder_output_args()
             + [
                 os.path.join(
@@ -1206,10 +1364,10 @@ class Stream:
         is_substream = recorded is not self._mainstream
         seg_config = recorded.config if is_substream else self._config
         seg_codec = recorded.codec
-        seg_url = (
-            self._resolve_go2rtc_restream_url(seg_config, is_substream=is_substream)
-            or recorded.url
+        restream_url = self._resolve_go2rtc_restream_url(
+            seg_config, is_substream=is_substream
         )
+        seg_url = restream_url or recorded.url
         self._logger.info(
             "Continuous segments for %s use %s: %s",
             self._camera_identifier,
@@ -1222,6 +1380,7 @@ class Stream:
             seg_url,
             for_frame_reader=False,
             allow_skip_keyframes=False,
+            from_go2rtc=restream_url is not None,
         )
         return (
             [self.executable_for_command(self.segments_alias)]
@@ -1248,20 +1407,18 @@ class Stream:
                         "raw_command is unsupported with jetson_orin_r39"
                     )
                 return self._config[CONFIG_SUBSTREAM][CONFIG_RAW_COMMAND].split(" ")
-            sub_url = (
-                self._resolve_go2rtc_restream_url(
-                    self._substream.config, is_substream=True
-                )
-                or self._substream.url
+            restream_url = self._resolve_go2rtc_restream_url(
+                self._substream.config, is_substream=True
             )
             stream_input_command = self.stream_command(
                 self._substream.config,
                 self._substream.codec,
-                sub_url,
+                restream_url or self._substream.url,
                 force_software=force_software,
                 allow_skip_keyframes=allow_skip_keyframes,
                 for_frame_reader=for_frame_reader,
                 has_attached_segments=False,
+                from_go2rtc=restream_url is not None,
             )
             camera_segment_args = []
         else:
@@ -1271,20 +1428,18 @@ class Stream:
                         "raw_command is unsupported with jetson_orin_r39"
                     )
                 return self._config[CONFIG_RAW_COMMAND].split(" ")
-            main_url = (
-                self._resolve_go2rtc_restream_url(
-                    self._mainstream.config, is_substream=False
-                )
-                or self._mainstream.url
+            restream_url = self._resolve_go2rtc_restream_url(
+                self._mainstream.config, is_substream=False
             )
             stream_input_command = self.stream_command(
                 self._mainstream.config,
                 self._mainstream.codec,
-                main_url,
+                restream_url or self._mainstream.url,
                 force_software=force_software,
                 allow_skip_keyframes=allow_skip_keyframes,
                 for_frame_reader=for_frame_reader,
                 has_attached_segments=True,
+                from_go2rtc=restream_url is not None,
             )
             camera_segment_args = self.segment_args()
 

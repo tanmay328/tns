@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import hashlib
 import logging
 import os
 from dataclasses import dataclass
@@ -34,6 +35,8 @@ from tns.domains.camera.fragmenter import (
 )
 from tns.domains.camera.mp4_fmp4 import (
     get_hourly_fmp4_index,
+    is_damaged,
+    read_init_segment,
     render_virtual_segment,
 )
 from tns.helpers import client_current_datetime, daterange_to_utc, utcnow
@@ -54,6 +57,15 @@ if TYPE_CHECKING:
     from tns.domains.camera import FailedCamera
 
 LOGGER = logging.getLogger(__name__)
+
+
+# Pieces of the same start of a recorder follow each other this closely
+_SAME_RECORDER_SECONDS = 0.2
+# Header of a piece by the camera and the key of its file. None if it has none, and an
+# empty text if the piece is damaged.
+_PIECE_HEADERS: FixedSizeDict[tuple[str, int], str | None] = FixedSizeDict(maxlen=5000)
+_HEADERS: FixedSizeDict[tuple[str, str], bytes] = FixedSizeDict(maxlen=200)
+_DAMAGED = ""
 
 
 def count_files_removed(
@@ -176,6 +188,16 @@ class HlsAPIHandler(BaseAPIHandler):
             ),
             "supported_methods": ["GET"],
             "method": "get_compact_init",
+            "allow_token_parameter": True,
+        },
+        {
+            "requires_permission": [PLAYBACK_VIEW],
+            "path_pattern": (
+                r"/hls/(?P<camera_identifier>[A-Za-z0-9_]+)/header/"
+                r"(?P<digest>[0-9a-f]+)/init\.mp4"
+            ),
+            "supported_methods": ["GET"],
+            "method": "get_piece_header",
             "allow_token_parameter": True,
         },
         {
@@ -331,6 +353,21 @@ class HlsAPIHandler(BaseAPIHandler):
             },
         )
 
+    async def get_piece_header(self, camera_identifier: str, digest: str):
+        """Serve the header that pieces of a playlist were recorded with."""
+        camera = self._get_camera(camera_identifier, failed=True)
+        header = _HEADERS.get((camera.identifier, digest)) if camera else None
+        if header is None:
+            self.response_error(HTTPStatus.NOT_FOUND, reason="Header not found")
+            return
+        await self.response_success(
+            response=header,
+            headers={
+                "Content-Type": "video/mp4",
+                "Cache-Control": "private, max-age=3600",
+            },
+        )
+
     async def get_compact_segment(
         self, camera_identifier: str, file_key: str, segment_index: str
     ):
@@ -429,6 +466,74 @@ def _resolve_init_uris(
     if fragments and all(fragment.init_uri for fragment in fragments):
         return fragments[0].init_uri
     return None
+
+
+def _read_piece_header(camera_identifier: str, file: Files) -> str | None:
+    """Return which header a piece was recorded with, see _PIECE_HEADERS."""
+    key = (camera_identifier, file.file_key)
+    if key in _PIECE_HEADERS:
+        return _PIECE_HEADERS[key]
+    if is_damaged(file.path):
+        LOGGER.warning("%s is damaged and left out of playback", file.path)
+        digest: str | None = _DAMAGED
+    elif (header := read_init_segment(file.path)) is not None:
+        digest = hashlib.sha256(header).hexdigest()[:32]
+        _HEADERS[(camera_identifier, digest)] = header
+    elif not os.path.exists(file.path):
+        # It is just being moved to another tier
+        return None
+    else:
+        digest = None
+    _PIECE_HEADERS[key] = digest
+    return digest
+
+
+def _header_uri(camera_identifier: str, subpath: str, digest: str) -> str:
+    return f"{subpath}/api/v1/hls/{camera_identifier}/header/{digest}/init.mp4"
+
+
+def use_own_headers(
+    subpath: str, pieces: list[tuple[Fragment, Files]]
+) -> list[Fragment]:
+    """Point pieces to the header they were recorded with, and drop damaged ones.
+
+    The header changes with the settings of the camera and of its recording, and the
+    file with the current one does not fit older pieces. A recorder has only one header
+    from start to end, and only its last piece can be cut off. So not every file must
+    be opened.
+    """
+    kept: list[Fragment] = []
+    run_digest: str | None = None
+    for index, (fragment, file) in enumerate(pieces):
+        following = pieces[index + 1][0] if index + 1 < len(pieces) else None
+        starts_run = index == 0 or not _follows(pieces[index - 1][0], fragment)
+        ends_run = following is not None and not _follows(fragment, following)
+        digest = run_digest
+        if starts_run or ends_run:
+            digest = _read_piece_header(file.camera_identifier, file)
+        if digest == _DAMAGED:
+            continue
+        if starts_run or digest is not None:
+            run_digest = digest
+        if digest is not None:
+            if (file.camera_identifier, digest) not in _HEADERS:
+                # Pushed out by others in the meantime
+                _PIECE_HEADERS.pop((file.camera_identifier, file.file_key), None)
+                digest = _read_piece_header(file.camera_identifier, file)
+            if digest:
+                fragment.init_uri = _header_uri(file.camera_identifier, subpath, digest)
+        kept.append(fragment)
+    return kept
+
+
+def _follows(previous: Fragment, fragment: Fragment) -> bool:
+    """Return if a piece comes from the same start of the recorder."""
+    gap = (fragment.creation_time - previous.creation_time).total_seconds()
+    return (
+        abs(gap - previous.duration) <= _SAME_RECORDER_SECONDS
+        and is_sub_stream_file(previous.filename)
+        == is_sub_stream_file(fragment.filename)
+    )
 
 
 def get_target_duration(fragments: list[Fragment]) -> int:
@@ -550,6 +655,7 @@ def files_to_fragments(
     instantly without probing non-fragmented MP4 bytes as audio.
     """
     fragments: list[Fragment] = []
+    pieces: list[tuple[Fragment, Files]] = []
     for file in files:
         if is_hourly_file(file.filename):
             resolved_path: str | None = (
@@ -594,16 +700,20 @@ def files_to_fragments(
                     )
                 continue
 
-        fragments.append(
-            Fragment(
-                file.filename,
-                # file_key is converted to a hexadecimal string in the URL
-                f"{subpath}/file/{file.camera_identifier}/{file.file_key:x}",
-                file.duration,
-                file.orig_ctime,
-            )
+        fragment = Fragment(
+            file.filename,
+            # file_key is converted to a hexadecimal string in the URL
+            f"{subpath}/file/{file.camera_identifier}/{file.file_key:x}",
+            file.duration,
+            file.orig_ctime,
         )
-    return fragments
+        fragments.append(fragment)
+        if not is_hourly_file(file.filename):
+            pieces.append((fragment, file))
+
+    kept = {id(fragment) for fragment in use_own_headers(subpath, pieces)}
+    left_out = {id(fragment) for fragment, _file in pieces} - kept
+    return [fragment for fragment in fragments if id(fragment) not in left_out]
 
 
 def _render_client_playlist(

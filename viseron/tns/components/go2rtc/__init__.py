@@ -23,7 +23,7 @@ import tns
 from tns.const import CONFIG_DIR, TNS_SIGNAL_LAST_WRITE
 from tns.exceptions import ComponentNotReady, DataStreamNotLoaded
 from tns.helpers.config_model import ComponentRoot
-from tns.helpers.go2rtc_streams import is_same_source
+from tns.helpers.go2rtc_streams import is_same_source, with_time_limit
 from tns.helpers.platform import is_windows
 from tns.watchdog.subprocess_watchdog import RestartablePopen
 
@@ -308,6 +308,13 @@ class Go2RTC:
                     section,
                     listen,
                 )
+        if isinstance(streams := config.get("streams"), dict):
+            config["streams"] = {
+                name: [with_time_limit(source) for source in sources]
+                if isinstance(sources, list)
+                else with_time_limit(sources)
+                for name, sources in streams.items()
+            }
         return config
 
     def _create_config(self) -> None:
@@ -587,7 +594,9 @@ class Go2RTC:
                     continue
                 src_list = sources if isinstance(sources, list) else [sources]
                 params: list[tuple[str, str]] = [("name", str(name))]
-                params.extend(("src", str(src)) for src in src_list if src)
+                params.extend(
+                    ("src", with_time_limit(str(src))) for src in src_list if src
+                )
                 response = requests.put(
                     f"{GO2RTC_API_URL}/api/streams",
                     params=params,

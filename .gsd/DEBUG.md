@@ -4,6 +4,38 @@
 >
 > Form: `# Debug Session: SHORT-NAME (YYYY-MM-DD)`, then Symptom, Cause, Resolution, and "Still open" if something is.
 
+# Debug Session: GO2RTC-DROPS-LATE-VIDEO (2026-12-28)
+
+## Symptom
+- Recordings lost 2–10 s on several cameras at the same moment (26 December, 12:04:41), while the cameras had sent everything.
+
+## Causes (measured with fake cameras behind a relay that holds video back or cuts the connection)
+- go2rtc gives up on a camera after 5 s of silence and connects again. A stall of 2 s costs nothing, one of 5, 10 or 20 s costs all of it. Read directly, no frame is missing.
+- The name of a piece holds only the second. After a stall FFmpeg finishes several within one, and the later replaces the earlier (2–4 s lost).
+- With arrival times, a burst is saved as a gap and then pictures that run too fast: up to 10 s off.
+- Converted video was forced to a fixed frame rate, which drops what arrives at once. And it was started with `nobuffer`, because nobody knew when its first picture came: 2 s lost in two of three starts.
+- hls.js cannot add or drop a sound track while it plays, and fails as soon as it loads ahead.
+
+## Resolution
+- `with_time_limit()` adds `#timeout=15` to RTSP sources on their way to go2rtc; `config.yaml` stays as it is. The recorder waits 20 s, so that both do not connect again.
+- `_%%04d` with `second_level_segment_index` in the names of all pieces.
+- `_camera_clock()` (FFmpeg expression) keeps the steps of the camera. A step into the future or backwards, for example after the camera restarted (its stamps jump by hours), is replaced by the time that passed. `MediaClock` finds the time of day from the least delayed piece.
+- Converted: `-copyts` with `-output_ts_offset` and `frag_discont` write the time of arrival into the first piece; `-fps_mode vfr`.
+- `use_own_headers()` gives each piece the header it was recorded with; `setupRestarts()` in the player attaches the video again behind a change of tracks.
+
+## Traps
+- After a gap, FFmpeg goes on inside the file where the piece before ended. Only the first piece of a recorder tells a time.
+- `force_key_frames` with `n_forced` counts from zero. With real times every picture becomes a keyframe.
+- A decoder can return a first picture without a time. With real times that is 1970, and the recorder fails ("pts/dts pair unsupported").
+- Right after a gap a test that reads the picture sees damaged pictures until the next keyframe. That is not a wrong time.
+
+## Still open
+- If a stall hits the very first piece of a recorder, only that piece can have a wrong time, by a few seconds.
+- Converted recordings keep arrival times: an encoder hides how late its pictures are.
+- Whether real cameras send usable stamps shows Section 2 of the plan (`STATE.md`).
+
+---
+
 # Debug Session: PAGES-FOLDERS-AND-LEFTOVERS (2026-12-28)
 
 ## Symptom
@@ -143,7 +175,7 @@
 - `cut_out_pauses` for new pieces, `_shorten_pauses` for joined files while they are played. Checked in the browser with 18 skips around the pause, all played on.
 
 ## Still open
-- Downloads of an hour that was joined before this fix still contain the pause as a still picture. A piece of the current hour with a pause of 2–10 s is only corrected once the hour is joined.
+- A piece of the current hour with a pause of 2–10 s is only corrected once the hour is joined.
 
 ---
 
@@ -212,7 +244,6 @@
 - The 14–16 s freezes were not seen again. Cause 1 fits them (one of the five recordings shows a recorder at that very line), but the lists of threads were cut off, so it cannot be proven afterwards. If it happens again, look in `<config>/hang_dumps`: "All of TNS stood still" with a busy thread names the culprit; with little CPU time, look for a file call.
 - Why file access hangs on this PC is not known: the drive is 91 % full, a virus scanner runs, and it happened most while databases were writing. Recordings lost nothing meanwhile (8100 of 8100 frames per camera in five minutes with several hangs), because FFmpeg writes them itself.
 - On this PC Intel's `esrv_svc` ("Energy Server Service queencreek", from the Intel Computing Improvement Program) runs at high priority (base 13) and permanently uses about two of the fast cores. TNS does not need it.
-- `realpath` on the event loop took 0.2–0.47 s in rare cases.
 
 ## Lessons
 - `faulthandler` lists only the 100 newest threads. The event loop and the main thread are the oldest, so they are missing on a real system.
@@ -240,7 +271,6 @@
 
 ## Still open
 - Parts that earlier versions lost cannot be restored. On this PC, the files of 2026-12-24 10:00 hold 61–101 % of the length in the database.
-- Pieces of the running hour from before a change of format may not play until the hour is joined.
 
 ---
 
@@ -259,39 +289,7 @@
 - `FragmenterWork._start_time` / `_correct_start_error` (three pieces over 15 s must agree), `hourly_compactor._seconds_late` (the start that most of the settled pieces show; neither the last nor the earliest one is safe, because the recorder's clock can run ahead for a while after a slow phase), `mp4_fmp4._partition_segments` (counts from the first picture). Checked against a clock inside the picture: 0.2–0.5 s.
 
 ## Still open
-- In the first 15–25 s after a recorder start on a slow network, the times in the running hour can be off by a few seconds until enough pieces agree. The joined hour is right.
-
----
-
-# Debug Session: PLAYBACK-STOPS-AT-DAMAGED-PICTURES (2026-12-24)
-
-## Symptom
-- A recording stopped for good at some point; clicking further along helped.
-
-## Cause
-- `MEDIA_ERR_DECODE` (`video.error.code === 3`) ends playback in Chrome and Edge. hls.js emits nothing.
-
-## Resolution
-- `setupDamageRecovery` attaches the video again at the next fragment. Found while testing: (1) browsers round positions, so "the next fragment" must begin at least 0.1 s later, or the player loops at the same place for ever; (2) `hls.currentLevel` is −1 while a player waits, so the timeline uses `latestLevelDetails`.
-
-## Still open
-- A piece of the running hour that was cut off by a crash makes the browser stop while it loads ahead, so up to about 25 s are skipped.
-
----
-
-# Debug Session: RECORDER-STARTS-AND-DECODER-LOSE-VIDEO (2026-12-24)
-
-## Causes
-- `-fflags nobuffer` threw away what FFmpeg received while it analysed the stream: 2–4 s with every recorder start.
-- A problem of the decoder also stopped the recorder, although that was fine.
-- After a slow phase the expected frame rate was too high, so a complete recording could be reported as losing video.
-
-## Resolution
-- Recorders of copied video start without `nobuffer`; `Pipe.restart_decoder` leaves the recorder alone; a higher frame rate must last 10 minutes to become the usual one.
-
-## Still open
-- Converted recordings still lose the first seconds.
-- Turning the sound of a camera on or off stops playback at that moment.
+- With arrival times: in the first 15–25 s after a recorder start on a slow network, the times in the running hour can be off by a few seconds until enough pieces agree. The joined hour is right. Camera times (GO2RTC-DROPS-LATE-VIDEO) do not have this.
 
 ---
 

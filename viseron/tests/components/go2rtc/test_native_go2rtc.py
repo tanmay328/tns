@@ -200,7 +200,7 @@ def test_setup_writes_config_spawns_process_waits_ready_and_registers_shutdown(
         go2rtc = vis.data[COMPONENT]
 
         loaded_yaml = YAML().load(config_path.read_text(encoding="utf-8"))
-        assert loaded_yaml["streams"] == options["streams"]
+        assert loaded_yaml["streams"] == {"front": "rtsp://camera/live#timeout=15"}
 
         mock_popen.assert_called_once()
         popen_args, popen_kwargs = mock_popen.call_args
@@ -451,7 +451,7 @@ def test_config_layout_can_be_edited_by_go2rtc(tmp_path: Path) -> None:
     assert config_path.read_text(encoding="utf-8").splitlines() == [
         "streams:",
         "  cam_1:",
-        "    - rtsp://a",
+        "    - rtsp://a#timeout=15",
         "api:",
         f"  listen: 127.0.0.1:{GO2RTC_API_PORT}",
         "rtsp:",

@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import struct
 import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
@@ -15,16 +16,19 @@ from sqlalchemy import delete, func, insert, select, update
 
 from tns.components.storage.models import Files, Recordings
 from tns.components.webserver.api.v1.hls import (
+    _HEADERS,
     HlsAPIHandler,
     _get_init_file,
     _resolve_init_uris,
     count_discontinuities,
     count_files_removed,
+    files_to_fragments,
     update_hls_client,
 )
 from tns.domains.camera import AbstractCamera
 from tns.domains.camera.const import CONFIG_LOOKBACK, CONFIG_RECORDER
 from tns.domains.camera.fragmenter import Fragment, generate_playlist
+from tns.domains.camera.mp4_fmp4 import read_init_segment
 from tns.helpers import client_current_datetime, get_utc_offset, utcnow
 
 from tests.common import BaseTestWithRecordings, MockCamera
@@ -33,6 +37,8 @@ from tests.components.webserver.common import TestAppBaseNoAuth
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session, sessionmaker
     from tornado.httpclient import HTTPResponse
+
+HLS = "tns.components.webserver.api.v1.hls"
 
 
 class TestHlsApiHandler(TestAppBaseNoAuth, BaseTestWithRecordings):
@@ -956,3 +962,89 @@ class TestSubStreamInitFile:
         ]
         _resolve_init_uris(MagicMock(), camera, "", fragments)
         assert fragments[0].init_uri == "/own"
+
+
+class TestOwnHeaders:
+    """The settings of a recording can change, and then its header does."""
+
+    @staticmethod
+    def _piece(folder: Path, index: int, start: float, header: bytes, **extra):
+        media = extra.get("media", b"\x00\x00\x00\x08moof\x00\x00\x00\x0cmdat1234")
+        path = folder / f"{index}.mp4"
+        path.write_bytes(header + media)
+        created = datetime.datetime(2026, 6, 1, tzinfo=datetime.timezone.utc)
+        return MagicMock(
+            spec=Files,
+            camera_identifier="test",
+            file_key=uuid.uuid4().int >> 80,
+            filename=path.name,
+            path=str(path),
+            duration=5.0,
+            orig_ctime=created + datetime.timedelta(seconds=start),
+        )
+
+    @staticmethod
+    def _header(content: bytes) -> bytes:
+        return struct.pack(">I4s", 8 + len(content), b"moov") + content
+
+    @pytest.mark.parametrize("starts", [[], [0], [0, 5, 10, 20, 25, 40]])
+    def test_pieces_use_the_header_they_were_recorded_with(
+        self, tmp_path: Path, starts: list[int]
+    ) -> None:
+        """Also after TNS has replaced the file with the current header."""
+        old, new = self._header(b"sound"), self._header(b"none")
+        files = [
+            self._piece(tmp_path, index, start, old if start < 20 else new)
+            for index, start in enumerate(starts)
+        ]
+        with patch(f"{HLS}.read_init_segment", wraps=read_init_segment) as read:
+            fragments = files_to_fragments("/sub", files)
+            opened = read.call_count
+            assert files_to_fragments("/sub", files) == fragments
+            assert read.call_count == opened
+
+        headers = [
+            _HEADERS["test", (fragment.init_uri or "").split("/")[-2]]
+            for fragment in fragments
+        ]
+        assert headers == [old if start < 20 else new for start in starts]
+        assert len({fragment.init_uri for fragment in fragments}) <= 2
+        if starts:
+            playlist = generate_playlist(fragments, "/files/init.mp4")
+            assert "/files/init.mp4" not in playlist
+            # Not every piece is opened, only where a recorder starts or ends
+            assert opened == (5 if len(starts) > 1 else 1)
+
+    def test_piece_that_was_cut_off_is_left_out(self, tmp_path: Path) -> None:
+        """The PC went off, and the browser would stop while it loads ahead."""
+        header = self._header(b"x")
+        files = [self._piece(tmp_path, 0, 0, header)]
+        cut_off = b"\x00\x00\x00\x08moof\x00\x00\x10\x00mdat12"
+        files.append(self._piece(tmp_path, 1, 5, header, media=cut_off))
+        files.append(self._piece(tmp_path, 2, 30, header))
+        fragments = files_to_fragments("", files)
+        assert [fragment.filename for fragment in fragments] == ["0.mp4", "2.mp4"]
+
+    def test_piece_that_is_just_being_moved_stays(self, tmp_path: Path) -> None:
+        """It is looked at again as soon as it has arrived in the other tier."""
+        piece = self._piece(tmp_path, 0, 0, self._header(b"x"))
+        os.rename(piece.path, tmp_path / "moved.mp4")
+        assert files_to_fragments("", [piece])[0].init_uri is None
+        piece.path = str(tmp_path / "moved.mp4")
+        assert files_to_fragments("", [piece])[0].init_uri is not None
+
+
+class TestPieceHeader(TestAppBaseNoAuth):
+    """Test the address that the headers are loaded from."""
+
+    def test_get_piece_header(self) -> None:
+        """Only headers that a playlist mentions are there."""
+        _HEADERS["test", "ab12"] = b"header"
+        with patch(
+            "tns.components.webserver.request_handler.TNSRequestHandler._get_camera",
+            return_value=MockCamera(identifier="test"),
+        ):
+            found = self.fetch("/api/v1/hls/test/header/ab12/init.mp4")
+            missing = self.fetch("/api/v1/hls/test/header/ab13/init.mp4")
+        assert (found.code, found.body) == (200, b"header")
+        assert missing.code == 404

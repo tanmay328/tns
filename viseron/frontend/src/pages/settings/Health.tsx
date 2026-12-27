@@ -823,7 +823,9 @@ export default function Health() {
                                 <CameraStatusChip camera={cam} />
                               </TableCell>
                               <TableCell>
-                                {cam.decode_mode || cam.motion_backend ? (
+                                {cam.decode_mode ||
+                                cam.motion_backend ||
+                                cam.records_camera_times ? (
                                   <Stack
                                     direction="row"
                                     spacing={0.5}
@@ -861,6 +863,19 @@ export default function Health() {
                                         label={`Motion: ${formatMotionBackendBadge(cam.motion_backend)}`}
                                         sx={{ fontSize: "0.7rem", height: 22 }}
                                       />
+                                    )}
+                                    {cam.records_camera_times && (
+                                      <Tooltip title="The spacing of the pictures comes from the camera, so video that arrives late is saved without a gap">
+                                        <Chip
+                                          size="small"
+                                          variant="outlined"
+                                          label="Times: camera"
+                                          sx={{
+                                            fontSize: "0.7rem",
+                                            height: 22,
+                                          }}
+                                        />
+                                      </Tooltip>
                                     )}
                                   </Stack>
                                 ) : (

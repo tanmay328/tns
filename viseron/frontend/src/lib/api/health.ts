@@ -66,6 +66,8 @@ export interface CameraHealth {
   is_recording?: boolean;
   live_stream_available?: boolean;
   decode_mode?: string;
+  /** Recordings keep the spacing of the camera, so late video leaves no gap. */
+  records_camera_times?: boolean;
   motion_backend?: string;
   codec?: string | null;
   codecs?: string[];

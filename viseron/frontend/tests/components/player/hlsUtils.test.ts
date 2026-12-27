@@ -126,8 +126,10 @@ describe("a damaged picture", () => {
       video.dispatchEvent(new Event("play"));
     });
     const fragments = [0, 5, 10].map((start) => ({ start, gap: false }));
-    const handlers: Record<string, Array<(event: string, data: any) => void>> =
-      {};
+    const handlers: Record<
+      string,
+      Array<(event: string, data: any) => void>
+    > = {};
     const emit = (event: string, data: unknown) =>
       (handlers[event] ?? []).forEach((handler) => handler(event, data));
     const hls = {
@@ -150,6 +152,7 @@ describe("a damaged picture", () => {
         video.currentTime = 0;
       }),
       startLoad: vi.fn(),
+      stopLoad: vi.fn(),
       recoverMediaError: vi.fn(),
     };
     const hlsRef = { current: hls as unknown as Hls };
@@ -169,7 +172,29 @@ describe("a damaged picture", () => {
       video.dispatchEvent(new Event("error"));
       video.dispatchEvent(new Event("pause"));
     };
-    return { video, state, hls, fragments, stopAt, setHlsRefsError };
+    const loadTracks = (start: number, ...names: string[]) => {
+      emit(Hls.Events.FRAG_LOADING, { frag: { sn: start / 5, start } });
+      emit(Hls.Events.FRAG_LOADING, { frag: { sn: "initSegment", start: 0 } });
+      emit(Hls.Events.FRAG_PARSING_INIT_SEGMENT, {
+        tracks: Object.fromEntries(names.map((name) => [name, {}])),
+      });
+    };
+    const bufferUntil = (end: number) =>
+      Object.defineProperty(video, "buffered", {
+        configurable: true,
+        value: { length: 1, start: () => 0, end: () => end },
+      });
+    return {
+      video,
+      state,
+      hls,
+      fragments,
+      stopAt,
+      setHlsRefsError,
+      loadTracks,
+      bufferUntil,
+      emit,
+    };
   };
 
   beforeEach(() => {
@@ -277,5 +302,68 @@ describe("a damaged picture", () => {
     stopAt(3.2);
     expect(hls.attachMedia).toHaveBeenCalledTimes(1);
     expect(hls.startLoad).not.toHaveBeenCalled();
+  });
+
+  describe("where the sound begins or ends", () => {
+    const APPEND_ERROR = {
+      type: Hls.ErrorTypes.MEDIA_ERROR,
+      details: Hls.ErrorDetails.BUFFER_APPEND_ERROR,
+      fatal: true,
+      error: new Error("SourceBuffer does not exist"),
+    };
+
+    const setupChange = () => {
+      const player = setupRecording();
+      player.video.play();
+      player.video.playbackRate = 5;
+      player.bufferUntil(5);
+      player.loadTracks(0, "audiovideo", "tracks");
+      // In this order, HLS.js reports the error before it tells the tracks
+      player.emit(Hls.Events.ERROR, APPEND_ERROR);
+      player.loadTracks(5, "video");
+      return player;
+    };
+
+    it("plays until there, and goes on behind it without an error", async () => {
+      const { video, hls, setHlsRefsError } = setupChange();
+      await Promise.resolve();
+      expect(hls.stopLoad).toHaveBeenCalledTimes(1);
+      video.currentTime = 3;
+      video.dispatchEvent(new Event("timeupdate"));
+      expect(hls.detachMedia).not.toHaveBeenCalled();
+
+      video.currentTime = 4.9;
+      video.dispatchEvent(new Event("waiting"));
+      expect(hls.startLoad).toHaveBeenLastCalledWith(5.1);
+      expect(video.currentTime).toBe(5.1);
+      expect(video.playbackRate).toBe(5);
+      expect(video.paused).toBe(false);
+
+      vi.advanceTimersByTime(10000);
+      expect(hls.recoverMediaError).not.toHaveBeenCalled();
+      expect(setHlsRefsError).not.toHaveBeenCalled();
+      expect(toast.warning).not.toHaveBeenCalled();
+    });
+
+    it("loads again when the user goes to a part that is not there", () => {
+      const { video, hls } = setupChange();
+      video.currentTime = 2;
+      video.dispatchEvent(new Event("seeking"));
+      expect(hls.startLoad).not.toHaveBeenCalled();
+      video.currentTime = 12;
+      video.dispatchEvent(new Event("seeking"));
+      expect(hls.startLoad).toHaveBeenLastCalledWith(12);
+    });
+
+    it("does nothing when only the format changes", async () => {
+      const { hls, loadTracks, emit } = setupRecording();
+      loadTracks(0, "audiovideo");
+      loadTracks(5, "audiovideo");
+      expect(hls.stopLoad).not.toHaveBeenCalled();
+      emit(Hls.Events.ERROR, APPEND_ERROR);
+      await Promise.resolve();
+      vi.advanceTimersByTime(5000);
+      expect(hls.recoverMediaError).toHaveBeenCalledTimes(1);
+    });
   });
 });

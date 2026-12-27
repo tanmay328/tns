@@ -679,6 +679,8 @@ def _build_tns_camera_record(
         "live_stream_available": live_stream_available,
         "reconnecting": reconnecting,
         "decode_mode": decode_mode,
+        "records_camera_times": is_loaded
+        and _read_field(camera_obj, "records_camera_times", False) is True,
         "width": width,
         "height": height,
         "fps": fps,
@@ -986,6 +988,9 @@ def _collect_camera_health(
                 "view_first_idle": tns_cam["view_first_idle"] if tns_cam else False,
                 "live_stream_available": live_stream_available,
                 "decode_mode": decode_mode,
+                "records_camera_times": bool(
+                    tns_cam and tns_cam["records_camera_times"]
+                ),
                 "motion_backend": motion_backend,
                 "bytes_recv": stream_stats["bytes_recv"],
                 "codecs": codecs,

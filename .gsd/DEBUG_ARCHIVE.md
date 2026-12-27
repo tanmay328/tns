@@ -1,5 +1,30 @@
 # Archived debug sessions
 
+# Debug Session: PLAYBACK-STOPS-AT-DAMAGED-PICTURES (2026-12-24)
+
+## Symptom
+- A recording stopped for good at some point; clicking further along helped.
+
+## Cause
+- `MEDIA_ERR_DECODE` (`video.error.code === 3`) ends playback in Chrome and Edge. hls.js emits nothing.
+
+## Resolution
+- `setupDamageRecovery` attaches the video again at the next fragment. Found while testing: (1) browsers round positions, so "the next fragment" must begin at least 0.1 s later, or the player loops at the same place for ever; (2) `hls.currentLevel` is −1 while a player waits, so the timeline uses `latestLevelDetails`.
+
+---
+
+# Debug Session: RECORDER-STARTS-AND-DECODER-LOSE-VIDEO (2026-12-24)
+
+## Causes
+- `-fflags nobuffer` threw away what FFmpeg received while it analysed the stream: 2–4 s with every recorder start.
+- A problem of the decoder also stopped the recorder, although that was fine.
+- After a slow phase the expected frame rate was too high, so a complete recording could be reported as losing video.
+
+## Resolution
+- Recorders of copied video start without `nobuffer`; `Pipe.restart_decoder` leaves the recorder alone; a higher frame rate must last 10 minutes to become the usual one.
+
+---
+
 # Debug Session: PAGES-CANNOT-BE-REFRESHED (2026-12-24)
 
 ## Symptom

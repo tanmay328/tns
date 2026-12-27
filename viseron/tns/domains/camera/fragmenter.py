@@ -50,6 +50,7 @@ from tns.domains.camera.joining import (
     split_by_format,
     split_into_runs,
 )
+from tns.domains.camera.mp4_fmp4 import between_pauses_args, cuts_without_pauses
 from tns.domains.camera.stream_health import get_stream_health_monitor
 from tns.events import EventEmptyData
 from tns.helpers.logs import LogPipe
@@ -188,6 +189,8 @@ class FragmenterThreadPoolWorker:
             camera.temp_timelapse_folder,
             self._worker_event,
             copies_video=lambda: camera.saves_video_unchanged,
+            camera_times=lambda: camera.records_camera_times,
+            recording_epoch=lambda: camera.recording_epoch,
         )
         self._work.initialize()
         self._state_lock = threading.Lock()
@@ -289,6 +292,14 @@ class FragmenterThreadPoolWorker:
 
         if "path" in item:
             self.on_metadata(item)
+
+        if item.get("unusable_camera_times"):
+            # Waits for the recorder to finish its last piece, which is saved here
+            threading.Thread(
+                target=self._camera.give_up_camera_times,
+                name="tns.fragmenter.give_up_camera_times",
+                daemon=True,
+            ).start()
 
         if piece := item.get("saved_piece"):
             get_stream_health_monitor(self._vis).record_piece(
@@ -494,6 +505,57 @@ class Fragmenter:
                 index += len(run)
         return joined
 
+    def _cut_out(
+        self,
+        path: str,
+        output_path: str,
+        offset: float,
+        seconds: float,
+        *,
+        ffmpeg_bin: str,
+        loglevel: str,
+        log_pipe: LogPipe,
+        has_pauses: bool = False,
+    ) -> bool:
+        """Copy a part of a joined file into a file of its own."""
+        for audio_codec in ("copy", "aac"):
+            command = [
+                ffmpeg_bin,
+                "-hide_banner",
+                "-loglevel",
+                loglevel,
+                "-fflags",
+                "+genpts",
+                "-ss",
+                f"{offset:.3f}",
+                "-i",
+                path,
+                "-t",
+                f"{seconds:.3f}",
+                "-c:v",
+                "copy",
+                "-c:a",
+                audio_codec,
+                *(between_pauses_args(audio_codec) if has_pauses else ()),
+                "-avoid_negative_ts",
+                "make_zero",
+                "-movflags",
+                "+faststart",
+                "-y",
+                output_path,
+            ]
+            try:
+                sp.run(  # type: ignore[call-overload]
+                    command, stdout=log_pipe, stderr=log_pipe, check=True
+                )
+            except (sp.CalledProcessError, OSError) as err:
+                _safe_unlink(output_path)
+                if audio_codec == "aac":
+                    self._logger.error(err)
+            else:
+                return True
+        return False
+
     def _prepare_concat_inputs(
         self,
         *,
@@ -592,56 +654,29 @@ class Fragmenter:
                 if span_sec <= 0:
                     continue
 
+                cuts = cuts_without_pauses(frag.path, offset, span_sec)
                 if (
                     offset > _SUBCLIP_EPSILON_SECONDS
                     or span_sec < frag_dur - _SUBCLIP_EPSILON_SECONDS
+                    or len(cuts) > 1
                 ):
-                    tmp_part = os.path.join(
-                        TEMP_DIR, f"{file_uuid}_part_{idx}.mp4"
-                    )
-                    temp_parts.append(tmp_part)
-                    extracted = False
-                    for sub_audio_codec in ("copy", "aac"):
-                        sub_cmd = [
-                            ffmpeg_bin,
-                            "-hide_banner",
-                            "-loglevel",
-                            loglevel,
-                            "-fflags",
-                            "+genpts",
-                            "-ss",
-                            f"{offset:.3f}",
-                            "-i",
+                    for cut, (cut_offset, cut_seconds) in enumerate(cuts):
+                        tmp_part = os.path.join(
+                            TEMP_DIR, f"{file_uuid}_part_{idx}_{cut}.mp4"
+                        )
+                        temp_parts.append(tmp_part)
+                        if not self._cut_out(
                             frag.path,
-                            "-t",
-                            f"{span_sec:.3f}",
-                            "-c:v",
-                            "copy",
-                            "-c:a",
-                            sub_audio_codec,
-                            "-avoid_negative_ts",
-                            "make_zero",
-                            "-movflags",
-                            "+faststart",
-                            "-y",
                             tmp_part,
-                        ]
-                        try:
-                            sp.run(  # type: ignore[call-overload]
-                                sub_cmd,
-                                stdout=log_pipe,
-                                stderr=log_pipe,
-                                check=True,
-                            )
-                            extracted = True
-                            break
-                        except (sp.CalledProcessError, OSError) as err:
-                            _safe_unlink(tmp_part)
-                            if sub_audio_codec == "aac":
-                                self._logger.error(err)
-                    if not extracted:
-                        return []
-                    concat_inputs.append((tmp_part, None))
+                            cut_offset,
+                            cut_seconds,
+                            ffmpeg_bin=ffmpeg_bin,
+                            loglevel=loglevel,
+                            log_pipe=log_pipe,
+                            has_pauses=len(cuts) > 1,
+                        ):
+                            return []
+                        concat_inputs.append((tmp_part, None))
                     continue
 
             if (
