@@ -11,6 +11,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 
+import httpcore  # noqa: F401  # httpx imports it on the first client; do it at startup, not on the event loop
 import httpx
 import psutil
 from sqlalchemy import make_url

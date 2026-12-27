@@ -1,2 +1,4 @@
+* text=auto
 # Shell needs LF, also in a checkout on Windows
+*.sh text eol=lf
 .githooks/* text eol=lf

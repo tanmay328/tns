@@ -131,3 +131,55 @@ def test_probe_nvr_channels_staggers_concurrency_and_caps_large_timeout() -> Non
 
     assert small_res["total_probed"] == 4
     assert small_timeouts == [5.0, 5.0, 5.0, 5.0]
+
+
+def test_probe_nvr_channels_retries_only_timeouts_with_full_timeout() -> None:
+    """Channels that miss the short window are re-probed once at full timeout.
+
+    Auth/404 failures are not retried; a channel that times out twice stays
+    offline, and healthy channels are probed exactly once.
+    """
+    calls: list[tuple[str, float]] = []
+    lock = threading.Lock()
+    success_json = json.dumps(
+        {"streams": [{"codec_type": "video", "codec_name": "h264", "width": 1280}]}
+    )
+
+    def _fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+        url = cmd[-1]
+        timeout = float(kwargs["timeout"])  # type: ignore[arg-type]
+        with lock:
+            calls.append((url, timeout))
+        channel = url.rsplit("/", 1)[-1]
+        if channel == "c3" or (channel == "c5" and timeout < 5.0):
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        if channel == "c7":
+            return subprocess.CompletedProcess(cmd, 1, "", "401 Unauthorized")
+        return subprocess.CompletedProcess(cmd, 0, success_json, "")
+
+    with patch("tns.helpers.nvr_presets.subprocess.run", side_effect=_fake_run):
+        res = probe_nvr_channels(
+            host="10.20.30.40",
+            port=554,
+            stream_format="rtsp",
+            path_template="/live/c{ch}",
+            channels=list(range(1, 13)),
+            timeout_seconds=5.0,
+        )
+
+    by_ch = {item["channel"]: item for item in res["channels"]}
+    assert [item["channel"] for item in res["channels"]] == list(range(1, 13))
+    assert by_ch[5]["status"] == "online"
+    assert by_ch[3]["status"] == "offline"
+    assert by_ch[3]["error"] == "Connection timed out"
+    assert by_ch[7]["status"] == "auth_error"
+    assert res["online_count"] == 10
+    assert res["auth_failed"] is True
+
+    attempts: dict[str, list[float]] = {}
+    for url, timeout in calls:
+        attempts.setdefault(url.rsplit("/", 1)[-1], []).append(timeout)
+    assert attempts["c3"] == [3.0, 5.0]
+    assert attempts["c5"] == [3.0, 5.0]
+    assert attempts["c7"] == [3.0]
+    assert all(len(v) == 1 for k, v in attempts.items() if k not in {"c3", "c5"})

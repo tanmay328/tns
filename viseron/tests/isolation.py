@@ -56,6 +56,8 @@ def isolate() -> int:
     # A request in a test may load PyTorch while other tests use the drive
     os.environ.setdefault("ASYNC_TEST_TIMEOUT", "30")
     _refuse_the_real_database()
+    # Nothing listens here, so a stray request can not reach the go2rtc of a real TNS
+    os.environ["TNS_GO2RTC_PORT"] = str(_free_port())
     port = _free_port()
     os.environ["TNS_PG_PORT"] = str(port)
     os.environ["POSTGRES_DATABASE_URL"] = (

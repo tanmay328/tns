@@ -70,7 +70,7 @@ Native Linux must use XDG dirs (`~/.config/tns`, `~/.local/share/tns`), **not** 
 
 `/config` and `/segments` are used **only** when `is_container()` is true (host folders with those names no longer force Docker layout).
 
-**Fresh Linux after `git pull origin win`:** do not copy Windows `config.yaml`. Re-add cameras in the UI and choose a Linux recording directory.
+**Fresh Linux after `git clone`:** do not copy Windows `config.yaml`. Re-add cameras in the UI and choose a Linux recording directory.
 
 ```bash
 bash scripts/setup-linux.sh
@@ -121,8 +121,8 @@ cd ../..
 When pulling changes made after `77a9354` (`2026-12-08`) onto an existing Linux machine:
 1. **Pull latest branch & sync Python dependencies:**
    ```bash
-   git switch win
-   git pull origin win
+   git switch main
+   git pull origin main
    source .venv/bin/activate
    pip install -r viseron/requirements.txt
    pip install opencv-python opencv-contrib-python zeep compreface-sdk
@@ -190,6 +190,7 @@ sudo ufw allow 8555/tcp
 sudo ufw allow 8555/udp
 # Ensure LAN subnet allows ONVIF WS-Discovery UDP 3702 multicast/replies (host networking, no NAT isolation)
 ```
+- **ONVIF multicast replies** come back from the camera's IP, which `ufw` conntrack can't match to the probe sent to `239.255.255.250`, so a default-deny `ufw` (and VirtualBox/WSL NAT) drops them. Discovery still works: unicast probes to the responders' subnets, configured-camera subnets and remembered subnets (`<CONFIG_DIR>/onvif_discovery_subnets.json`) pass conntrack. For cameras on a subnet nothing answers from (routed VLAN, VM on NAT), enter it once in **Target Subnet / IP**; it's remembered for every later blank scan. In a VM, prefer a *Bridged* adapter.
 
 ---
 

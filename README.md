@@ -4,7 +4,7 @@ Native Windows & Ubuntu NVR / AI computer vision. Runs bare metal (no Docker).
 
 ## Quick start (fresh clone)
 
-Use branch `win`. Config and recordings are **per-user** — do not copy another machine’s `config.yaml`.
+Use branch `main` on Windows and Linux. Config and recordings are **per-user** — do not copy another machine’s `config.yaml`.
 
 ### Windows
 

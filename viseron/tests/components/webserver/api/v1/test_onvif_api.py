@@ -57,9 +57,15 @@ def isolate_onvif_config_path(tmp_path) -> Iterator[None]:
     cameras configured would otherwise change what discover_onvif_devices sees.
     Tests that need a config patch CONFIG_PATH themselves, which overrides this.
     """
-    with patch(
-        "tns.components.webserver.api.v1.onvif.CONFIG_PATH",
-        str(tmp_path / "config.yaml"),
+    with (
+        patch(
+            "tns.components.webserver.api.v1.onvif.CONFIG_PATH",
+            str(tmp_path / "config.yaml"),
+        ),
+        patch(
+            "tns.components.webserver.api.v1.onvif._DISCOVERY_SUBNETS_PATH",
+            str(tmp_path / "onvif_discovery_subnets.json"),
+        ),
     ):
         yield
 
@@ -156,8 +162,12 @@ class TestOnvifAPI(TestAppBaseAuth):
                 ),
             )
             assert resp_params.code == HTTPStatus.OK
+            # The first scan's device subnet is remembered and auto-scanned next time
             mock_discover.assert_called_once_with(
-                timeout=2.0, interface="192.168.1.5", search="nv"
+                timeout=2.0,
+                interface="192.168.1.5",
+                search="nv",
+                known_subnets=["192.168.1.0/24"],
             )
 
         resp_bad_timeout = self.fetch_with_auth(

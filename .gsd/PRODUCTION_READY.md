@@ -23,7 +23,7 @@ Ship a clean product where:
 
 > Finished; kept as history. What comes next is in [`STATE.md`](STATE.md).
 
-**Branch to pull on Linux:** `win` (`origin/win`).  
+**Branch to pull on Linux:** `main` (`origin/main`).  
 **Config on Linux:** **fresh setup** — do not copy Windows `%LOCALAPPDATA%\TNS\config`; re-add cameras and pick a Linux storage path in the UI.
 
 ### Already done (other chat)
@@ -37,7 +37,7 @@ Ship a clean product where:
 1. Root `README.md` + `scripts/setup-linux.sh` + `scripts/setup-windows.ps1`
 2. **Docker path heuristics fixed** — `/config` and `/segments` only when `is_container()`
 3. `viseron/requirements_native.txt` shared by both setup scripts + guides
-4. Pull `win` → run OS setup script → `npm run dev` → add cameras + storage in UI
+4. Pull `main` → run OS setup script → `npm run dev` → add cameras + storage in UI
 
 Canonical runtime tree: **`viseron/` only** (`npm run dev` → `python -m tns` cwd `viseron/`, UI from built `viseron/frontend/dist/`).
 

@@ -373,3 +373,22 @@ A separate viewing app (live view with playback, or live view only) is planned. 
 - Another program that reads RTSP from TNS on another computer needs `go2rtc: rtsp: listen` in `config.yaml`, set on purpose.
 
 ---
+
+## [DECISION-020] One Branch, `main`, for Windows and Linux
+**Date**: 2026-12-28
+**Status**: Accepted
+
+### Context
+Windows work went to `win` and Linux work to `linux`. The branches drifted apart: the same problems were solved twice, and fixes made on one system were missing on the other.
+
+### Decision
+1. Both PCs pull from and push to `main`. Differences between the systems are handled in the code (`sys.platform`, `helpers/platform.py`), never by a branch.
+2. Large or risky work gets a short branch named after the task (`feature/...`), which is merged to `main` and deleted.
+3. A release is one tag on `main`. Both installers are built from it.
+
+### Consequences
+- `git pull` before starting and `git push` before changing the PC.
+- A change made on one system can break the other: test on both before a release.
+- The last states of the old branches are kept as the tags `archive/win` and `archive/linux`.
+
+---

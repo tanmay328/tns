@@ -21,13 +21,16 @@ from tns.helpers.onvif_discovery import (
     _collect_auto_subnet_cidrs,
     _get_discovery_interfaces,
     _is_likely_onvif_device,
+    _responder_subnet_cidrs,
     _select_best_xaddrs,
     collect_configured_camera_hosts,
     discover_onvif_devices,
     enable_onvif_for_existing_cameras,
     extract_rtsp_path,
     extract_rtsp_port,
+    load_remembered_discovery_subnets,
     parse_discovery_subnets,
+    remember_discovery_subnets,
     parse_onvif_port,
     probe_onvif_profiles,
     redact_rtsp_credentials,
@@ -1205,6 +1208,10 @@ def test_discover_onvif_devices_multiprobe_and_filters_non_onvif() -> None:
             "tns.helpers.onvif_discovery._collect_auto_subnet_cidrs",
             return_value=[],
         ),
+        patch(
+            "tns.helpers.onvif_discovery._responder_subnet_cidrs",
+            return_value=[],
+        ),
         patch("tns.helpers.onvif_discovery.socket.socket", side_effect=_FakeUdpSocket),
         patch(
             "tns.helpers.onvif_discovery.selectors.DefaultSelector",
@@ -1403,4 +1410,168 @@ def test_discover_onvif_devices_cross_subnet_unicast_and_http_fallback() -> None
     assert [(d["host"], d["port"], d["name"]) for d in devices] == [
         ("192.168.11.40", 80, "CP-VNR-3216"),
         ("192.168.11.75", 80, "CP-NVR-75"),
+    ]
+
+
+def test_collect_auto_subnet_cidrs_includes_known_subnets(tmp_path: Path) -> None:
+    """Remembered subnets join the NIC-derived auto scan without duplicates."""
+    with patch(
+        "tns.helpers.onvif_discovery._LINUX_ARP_PATH", str(tmp_path / "missing")
+    ):
+        cidrs = _collect_auto_subnet_cidrs(
+            ["10.0.2.15"], None, ["172.20.5.0/24", "10.0.2.0/24"]
+        )
+    assert cidrs == ["10.0.2.0/24", "172.20.5.0/24"]
+
+
+def test_responder_subnet_cidrs_new_private_only() -> None:
+    """Any private multicast responder adds its /24 once; scanned/public skipped."""
+    responses = [
+        ("<x/>", "172.20.4.91"),
+        ("<x/>", "172.20.4.57"),
+        ("<x/>", "172.20.9.3"),
+        ("<x/>", "10.0.2.2"),
+        ("<x/>", "8.8.8.8"),
+        ("<x/>", "not-an-ip"),
+    ]
+    assert _responder_subnet_cidrs(responses, {"10.0.2.0/24"}) == [
+        "172.20.4.0/24",
+        "172.20.9.0/24",
+    ]
+    assert _responder_subnet_cidrs([], set()) == []
+
+
+def test_remember_discovery_subnets_roundtrip_and_bounds(tmp_path: Path) -> None:
+    """Found-device /24s persist newest-first, bounded, tolerant of bad files."""
+    state = str(tmp_path / "state" / "subnets.json")
+    assert load_remembered_discovery_subnets(state) == []
+
+    remember_discovery_subnets(state, [])
+    assert not os.path.exists(state)
+
+    remember_discovery_subnets(state, ["172.20.5.13", "172.20.5.40", "bad", ""])
+    assert load_remembered_discovery_subnets(state) == ["172.20.5.0/24"]
+
+    remember_discovery_subnets(state, ["172.20.6.7"])
+    assert load_remembered_discovery_subnets(state) == [
+        "172.20.6.0/24",
+        "172.20.5.0/24",
+    ]
+
+    remember_discovery_subnets(state, [f"172.21.{idx}.1" for idx in range(40)])
+    remembered = load_remembered_discovery_subnets(state)
+    assert len(remembered) == 16
+    assert remembered[0] == "172.21.0.0/24"
+
+    with open(state, "w", encoding="utf-8") as handle:
+        handle.write("{not json")
+    assert load_remembered_discovery_subnets(state) == []
+    with open(state, "w", encoding="utf-8") as handle:
+        handle.write('{"subnets": ["172.22.1.0/24", 5, null, "x"]}')
+    assert load_remembered_discovery_subnets(state) == ["172.22.1.0/24"]
+
+
+def test_discover_onvif_devices_behind_nat_sweeps_responder_subnets() -> None:
+    """Host on a NAT subnet: multicast responders' LAN /24 gets the unicast sweep.
+
+    Mirrors a VM/NAT host whose only NIC subnet holds no cameras: a PC on the
+    real LAN answers the multicast probe, and the camera there is found by the
+    follow-up unicast probe even though it never answered multicast.
+    """
+    pc_reply = _make_probe_match_xml(
+        epr="urn:uuid:pc-57",
+        types="wsdp:Device pub:Computer",
+        scopes="",
+        xaddrs="http://172.20.4.57:5357/abc/",
+    )
+    cam_reply = _make_probe_match_xml(
+        epr="urn:uuid:cam-13",
+        types="dn:NetworkVideoTransmitter",
+        scopes="onvif://www.onvif.org/hardware/SYNTH-CAM",
+        xaddrs="http://172.20.4.13:80/onvif/device_service",
+    )
+    unicast_targets: list[str] = []
+
+    class _FakeNatSocket:
+        def __init__(self, *_args: Any, **_kwargs: Any) -> None:
+            self._packets: list[tuple[bytes, tuple[str, int]]] = []
+
+        def setsockopt(self, *_args: Any, **_kwargs: Any) -> None:
+            return None
+
+        def bind(self, _address: tuple[str, int]) -> None:  # type: ignore[override]
+            return None
+
+        def setblocking(self, _flag: bool) -> None:
+            return None
+
+        def sendto(self, data: bytes, target: tuple[str, int]) -> int:  # type: ignore[override]
+            if target[0] == "239.255.255.250":
+                if not self._packets:
+                    self._packets.append((pc_reply, ("172.20.4.57", 3702)))
+            else:
+                unicast_targets.append(target[0])
+                if target[0] == "172.20.4.13":
+                    self._packets.append((cam_reply, ("172.20.4.13", 3702)))
+            return len(data)
+
+        def recvfrom(self, _bufsize: int) -> tuple[bytes, tuple[str, int]]:  # type: ignore[override]
+            if self._packets:
+                return self._packets.pop(0)
+            raise BlockingIOError
+
+        def close(self) -> None:
+            return None
+
+    class _FakeSelector:
+        def __init__(self) -> None:
+            self._socks: list[Any] = []
+
+        def register(self, fileobj: Any, _events: int) -> None:
+            self._socks.append(fileobj)
+
+        def select(self, timeout: float | None = None) -> list[tuple[Any, int]]:
+            _ = timeout
+            return [
+                (SimpleNamespace(fileobj=sock), 1)
+                for sock in self._socks
+                if getattr(sock, "_packets", None)
+            ]
+
+        def close(self) -> None:
+            return None
+
+    fake_client = MagicMock()
+    fake_client.devicemgmt.return_value.GetHostname.return_value = SimpleNamespace(
+        Name="(none)"
+    )
+    fake_client.services = []
+    scanned: list[str] = []
+
+    with (
+        patch(
+            "tns.helpers.onvif_discovery._get_discovery_interfaces",
+            return_value=["10.0.2.15"],
+        ),
+        patch("tns.helpers.onvif_discovery._read_arp_neighbor_ips", return_value=[]),
+        patch(
+            "tns.helpers.onvif_discovery.socket.socket",
+            side_effect=_FakeNatSocket,
+        ),
+        patch(
+            "tns.helpers.onvif_discovery.selectors.DefaultSelector",
+            side_effect=_FakeSelector,
+        ),
+        patch(
+            "tns.helpers.onvif_discovery._check_tcp_port_open",
+            return_value=None,
+        ),
+        patch("tns.helpers.onvif_discovery.ONVIFClient", return_value=fake_client),
+    ):
+        devices = discover_onvif_devices(timeout=1.0, scanned_subnets_out=scanned)
+
+    assert scanned == ["10.0.2.0/24", "172.20.4.0/24"]
+    assert "172.20.4.13" in unicast_targets
+    assert [(d["host"], d["port"], d["hardware"]) for d in devices] == [
+        ("172.20.4.13", 80, "SYNTH-CAM"),
     ]

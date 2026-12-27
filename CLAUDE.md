@@ -37,7 +37,7 @@ Every task, feature, bug fix, API, config schema, migration, UI screen, test, an
 
 ## Hard conventions
 
-- **PowerShell 5.1 shell** — never chain commands with `&&` or `||`; use separate commands or `;`. Git Bash is also available for POSIX scripts.
+- **PowerShell 5.1 shell** — never chain commands with `&&` or `||`; use separate commands or `;`. Git Bash works for POSIX scripts.
 - **Branding** — "TNS" / "TNS Surveillance" everywhere user-facing. The upstream name is Viseron; do not surface it.
 - **After every code, dependency, API, UI or runtime change:**
   1. Add **one** entry at the top of `.gsd/CHANGELOG.md`. If the systems differ, add a **Windows:** and a **Linux:** sentence to it. Then run `npm run changelog:rotate`; never trim by hand.
@@ -46,7 +46,7 @@ Every task, feature, bug fix, API, config schema, migration, UI screen, test, an
   4. For a bug fix, add a session at the top of `.gsd/DEBUG.md`.
 - **`STATE.md` is replaced, not extended.** Remove what is no longer true. No session summaries.
 - **`npm run docs:check` must pass** before you report done. It also runs before every commit. Fix the document, not the check.
-- **Commit, push and tag only when the user asks.** Stage files by name.
+- **Commit, push, tag only when asked**, files by name, to `main`; no OS branches (DECISION-020).
 - **Do not publish project content outside this PC** (artifacts, shared documents) unless the user asks.
 - **Rebuild the frontend** — after any `viseron/frontend/src` change, rebuild `viseron/frontend/dist/` (Tornado serves the built bundle, not a dev server, in production).
 - **No comments unless the "why" is non-obvious.**
@@ -57,7 +57,7 @@ Every task, feature, bug fix, API, config schema, migration, UI screen, test, an
 - **No Docker / s6 / Nginx assumptions** — never assume `/config`, `/tmp/viseron`, `/segments`, `s6-setuidgid`, or an external Nginx container.
 - **Guard POSIX APIs** with `sys.platform == "win32"`: `signal.SIGHUP/SIGKILL/pause`, `os.setsid/getpgid/killpg`, `resource`, `pwd`, `grp`, `fcntl`. Multiprocessing uses `"spawn"` on Windows / `"forkserver"` on POSIX via `tns.helpers.child_process_context`; worker payloads stay picklable. Ruff `PTH` ignore — prefer `os.path` over `pathlib`.
 - **Managed PostgreSQL** defaults to port `55432` (`DEFAULT_PG_PORT`, `storage/const.py`) so it never collides with a host `5432`.
-- **Bundled `go2rtc`** must be auto-discoverable (`<venv>/Scripts`, `tns/bin`, `<CONFIG_DIR>/bin`, `PATH`) or set `TNS_GO2RTC_BIN`; a stale one is ended on start. No login: `1984`/`8554` stay on `127.0.0.1`.
+- **Bundled `go2rtc`** must be auto-discoverable (`<venv>/Scripts`, `tns/bin`, `<CONFIG_DIR>/bin`, `PATH`) or set `TNS_GO2RTC_BIN`; stale ones are ended. No login: `1984`/`8554` stay on `127.0.0.1`.
 - **Windows path escaping in Tornado routes** — convert `\`→`/` and `re.escape(...)` any filesystem path in a URL regex/redirect; build `/files` URLs with `to_files_url()` (`helpers/platform.py`).
 - **FFmpeg** — pass full `<segments>/init.mp4` to `-hls_fmp4_init_filename` on Windows, relative `"init.mp4"` on POSIX; never pass the removed `-vsync` flag (breaks FFmpeg 8/9+). Avoid `psutil.Process.open_files()` on Windows FFmpeg pipes.
 - **Default object detector** is `yolo` (Ultralytics, auto-downloading), not `darknet`. Percent-encode reserved chars in `go2rtc` RTSP creds (`@`→`%40`).
@@ -93,9 +93,9 @@ Rebuilds `dist/` — required after any frontend source change.
 ```powershell
 cd viseron; ..\.venv\Scripts\pytest.exe tests\path\to\test_x.py -q
 ```
-Backend tests. Run from `viseron/` so the `tns` package resolves. Every test process gets its own database and folders (`tests/isolation.py`); never work around that, tests once deleted real recordings. Slow (~15-50s per file); background long runs.
+Backend tests. Run from `viseron/` so the `tns` package resolves. Every test process gets its own database and folders (`tests/isolation.py`); never work around that, tests once deleted real recordings. ~15-50s a file; background long runs.
 
-**Runtime data (this dev machine):** config + recordings under `C:\Users\ACER\Desktop\tns recordings\`; logs at `%LOCALAPPDATA%\TNS\config\tns.log` (absolute: `C:\Users\ACER\AppData\Local\TNS\config\tns.log`). These paths are machine-specific — never hardcode them in product code.
+**Runtime data (this dev machine):** config + recordings under `C:\Users\ACER\Desktop\tns recordings\`; logs at `%LOCALAPPDATA%\TNS\config\tns.log`. These paths are machine-specific — never hardcode them in product code.
 
 ## Gotchas learned
 

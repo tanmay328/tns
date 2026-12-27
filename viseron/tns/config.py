@@ -14,7 +14,9 @@ from tns.const import (
     CONFIG_PATH,
     DEFAULT_COMPONENTS,
     DEFAULT_CONFIG,
+    DEFAULT_CONFIG_TEMPLATES,
     DEFAULT_PORT,
+    LEGACY_DEFAULT_CONFIG,
     SECRETS_PATH,
 )
 from tns.helpers.go2rtc_streams import sync_go2rtc_streams
@@ -134,8 +136,14 @@ def load_config(create_default=True):
             return load_config(create_default=False)
         raise error
 
-    # If we are loading the default config, treat it as an empty config
-    if raw_config == DEFAULT_CONFIG:
+    if raw_config == LEGACY_DEFAULT_CONFIG:
+        # Untouched old template: replace it before any UI/API writer merges
+        # cameras into it and turns its placeholder cameras into failed ones.
+        if create_default_config(CONFIG_PATH):
+            LOGGER.info("Upgraded untouched starter config at %s", CONFIG_PATH)
+
+    # If we are loading a starter template, treat it as an empty config
+    if raw_config in DEFAULT_CONFIG_TEMPLATES:
         yaml_config = {}
 
     if yaml_config is None:
