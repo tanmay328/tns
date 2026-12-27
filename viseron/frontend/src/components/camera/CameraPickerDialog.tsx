@@ -22,7 +22,7 @@ type CameraPickerDialogProps = {
   setOpen: (open: boolean) => void;
 };
 export function CameraPickerDialog({ open, setOpen }: CameraPickerDialogProps) {
-  const { cameras, clearSelectedCameras, selectAllCameras, selectedCameras } =
+  const { cameras, selectVisibleCameras, deselectVisibleCameras } =
     useCameraStore();
   const camerasAll = useCamerasAll();
   const sourceFilter = useSourceFilterStore((state) => state.sourceFilter);
@@ -91,13 +91,13 @@ export function CameraPickerDialog({ open, setOpen }: CameraPickerDialogProps) {
       <DialogActions>
         <Button
           disabled={visibleCameraIds.length === 0 || allVisibleSelected}
-          onClick={() => selectAllCameras(visibleCameraIds)}
+          onClick={() => selectVisibleCameras(visibleCameraIds)}
         >
           Select All
         </Button>
         <Button
-          disabled={selectedCameras.length === 0}
-          onClick={clearSelectedCameras}
+          disabled={selectedVisibleCount === 0}
+          onClick={() => deselectVisibleCameras(visibleCameraIds)}
         >
           Deselect All
         </Button>

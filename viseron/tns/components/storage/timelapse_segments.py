@@ -30,7 +30,7 @@ from tns.components.storage.queries import (
     get_timelapse_frame_paths,
 )
 from tns.helpers import create_directory
-from tns.helpers.platform import find_ffmpeg_binary
+from tns.helpers.platform import find_ffmpeg_binary, list_names, set_file_time
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -256,7 +256,7 @@ class TimelapseSegmentEncoder:
                 return self._in_flight[request.cache_key]
             if os.path.exists(path):
                 # Marks the segment as recently used for eviction
-                os.utime(path)
+                set_file_time(path, time.time())
                 cached: Future[str] = Future()
                 cached.set_result(path)
                 return cached
@@ -300,7 +300,7 @@ class TimelapseSegmentEncoder:
         """Remove the least recently used segments until the cache fits."""
         with self._lock:
             entries: list[tuple[float, int, str]] = []
-            for name in os.listdir(self._cache_dir):
+            for name in list_names(self._cache_dir):
                 if not name.endswith(".ts"):
                     continue
                 path = os.path.join(self._cache_dir, name)

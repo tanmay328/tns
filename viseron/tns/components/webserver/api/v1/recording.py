@@ -25,6 +25,8 @@ from tns.components.yolo.object_detector import (
     trigger_yolo_warmup,
 )
 from tns.const import CONFIG_PATH
+from tns.domains.camera.const import DOMAIN as CAMERA_DOMAIN
+from tns.exceptions import DomainNotRegisteredError
 from tns.helpers.filesystem_browser import (
     browse_directory,
     create_directory_safe,
@@ -35,9 +37,12 @@ from tns.helpers.platform import get_default_data_dir
 from tns.helpers.recording_config import (
     ALLOWED_PLAYBACK_SPEEDS,
     ALLOWED_PLAYBACK_TABS,
+    SLOW_NETWORK_ACTIONS,
     get_playback_summary,
     get_recording_settings,
+    get_slow_network_settings,
     save_playback_settings,
+    save_slow_network_settings,
     update_camera_recording_override,
     update_recording_settings,
 )
@@ -160,6 +165,13 @@ OPEN_NATIVE_DIRECTORY_SCHEMA = vol.Schema(
 )
 
 _CAMERA_ID_RE = re.compile(r"^[A-Za-z0-9_]+$")
+
+SLOW_NETWORK_SCHEMA = vol.Schema(
+    {
+        vol.Optional("action"): vol.In(SLOW_NETWORK_ACTIONS),
+        vol.Optional("full_quality"): [vol.All(str, vol.Match(_CAMERA_ID_RE))],
+    }
+)
 
 CAMERA_RECORDING_SCHEMA = vol.Schema(
     {
@@ -287,6 +299,19 @@ class RecordingAPIHandler(BaseAPIHandler):
             "method": "put_playback_endpoint",
             "requires_role": [Role.ADMIN],
             "json_body_schema": PLAYBACK_SETTINGS_SCHEMA,
+        },
+        {
+            "path_pattern": r"/recording/slow_network",
+            "supported_methods": ["GET"],
+            "method": "get_slow_network_endpoint",
+            "requires_role": [Role.ADMIN],
+        },
+        {
+            "path_pattern": r"/recording/slow_network",
+            "supported_methods": ["PUT"],
+            "method": "put_slow_network_endpoint",
+            "requires_role": [Role.ADMIN],
+            "json_body_schema": SLOW_NETWORK_SCHEMA,
         },
         {
             "path_pattern": r"/recording/yolo/warmup",
@@ -674,6 +699,41 @@ class RecordingAPIHandler(BaseAPIHandler):
                 "restart_required": False,
             }
         )
+
+    def _slow_network_response(self, settings: dict[str, Any]) -> dict[str, Any]:
+        """Add which cameras can not follow the settings."""
+        try:
+            cameras = self._vis.get_registered_identifiers(CAMERA_DOMAIN)
+        except DomainNotRegisteredError:
+            cameras = {}
+        return {
+            **settings,
+            "without_sub_stream": sorted(
+                identifier
+                for identifier, camera in cameras.items()
+                if not camera.can_record_sub_stream
+            ),
+        }
+
+    async def get_slow_network_endpoint(self) -> None:
+        """Return what happens when the network is too slow for the main streams."""
+        settings = await self.run_in_executor(get_slow_network_settings, self._vis)
+        await self.response_success(response=self._slow_network_response(settings))
+
+    async def put_slow_network_endpoint(self) -> None:
+        """Save what to do when the network is too slow. It applies at once."""
+        try:
+            settings = await self.run_in_executor(
+                save_slow_network_settings, self._vis, self.json_body
+            )
+        except OSError as error:
+            LOGGER.error("Failed saving slow network settings: %s", error)
+            self.response_error(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                reason="Failed writing slow network settings",
+            )
+            return
+        await self.response_success(response=self._slow_network_response(settings))
 
     def _start_yolo_warmup(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Resolve configured model/device defaults and trigger background YOLO warmup."""

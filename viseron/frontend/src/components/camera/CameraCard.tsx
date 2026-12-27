@@ -33,9 +33,9 @@ import { EditCredentialsButton } from "components/camera/EditCredentialsDialog";
 import { FailedCameraCard } from "components/camera/FailedCameraCard";
 import { RemoveCameraButton } from "components/camera/RemoveCameraButton";
 import { useAuthContext } from "context/AuthContext";
-import { usePermissions } from "hooks/usePermissions";
 import { ViseronContext } from "context/ViseronContext";
 import useOnScreen from "hooks/UseOnScreen";
+import { usePermissions } from "hooks/usePermissions";
 import { useCamera, useCameraStartStop } from "lib/api/camera";
 import { useRetryCamera } from "lib/api/cameras";
 import { BASE_PATH } from "lib/api/client";
@@ -57,6 +57,7 @@ interface SuccessCameraCardProps {
   buttons?: boolean;
   onClick?: OnClick;
   border?: string;
+  sourceType?: types.CameraSourceType;
 }
 
 interface CameraCardProps {
@@ -65,6 +66,8 @@ interface CameraCardProps {
   buttons?: boolean;
   onClick?: OnClick | FailedOnClick;
   border?: string;
+  /** Shows how the camera is connected (direct or through a recorder). */
+  sourceType?: types.CameraSourceType;
 }
 
 const CARD_ASPECT_RATIO = 16 / 9;
@@ -83,6 +86,7 @@ function SuccessCameraCard({
   buttons = true,
   onClick,
   border,
+  sourceType,
 }: SuccessCameraCardProps) {
   const { connected } = useContext(ViseronContext);
   const { auth, user } = useAuthContext();
@@ -427,6 +431,25 @@ function SuccessCameraCard({
                 : {}),
             }}
           />
+          {sourceType ? (
+            <Chip
+              data-testid="camera-source-badge"
+              label={sourceType === "nvr" ? "Via NVR" : "Direct"}
+              size="small"
+              variant="outlined"
+              sx={{
+                position: "absolute",
+                top: 36,
+                left: 8,
+                zIndex: 3,
+                pointerEvents: "none",
+                height: 22,
+                fontSize: "0.7rem",
+                fontWeight: 600,
+                bgcolor: "background.paper",
+              }}
+            />
+          ) : null}
           {onClick ? (
             <CardActionArea
               onClick={(event) => (onClick as OnClick)(event, camera)}
@@ -634,6 +657,7 @@ export function CameraCard({
   buttons = true,
   onClick,
   border,
+  sourceType,
 }: CameraCardProps) {
   const { connected } = useContext(ViseronContext);
   const cameraQuery = useCamera(camera_identifier, true, {
@@ -658,6 +682,7 @@ export function CameraCard({
       buttons={buttons}
       onClick={onClick as OnClick | undefined}
       border={border}
+      sourceType={sourceType}
     />
   );
 }

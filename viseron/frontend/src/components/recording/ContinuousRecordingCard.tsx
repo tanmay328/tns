@@ -19,6 +19,7 @@ import DialogContent from "@mui/material/DialogContent";
 import DialogTitle from "@mui/material/DialogTitle";
 import Divider from "@mui/material/Divider";
 import IconButton from "@mui/material/IconButton";
+import LinearProgress from "@mui/material/LinearProgress";
 import ListItemText from "@mui/material/ListItemText";
 import Menu from "@mui/material/Menu";
 import MenuItem from "@mui/material/MenuItem";
@@ -34,18 +35,21 @@ import { Link } from "react-router-dom";
 import MutationIconButton from "components/buttons/MutationIconButton";
 import ConfirmDeleteDialog from "components/dialog/ConfirmDeleteDialog";
 import VideoPlayerPlaceholder from "components/player/videoplayer/VideoPlayerPlaceholder";
+import { IncludeProof } from "components/recording/IncludeProof";
+import { LockButton, useRecordingLock } from "components/recording/LockButton";
 import {
   formatBlockTimeRange,
   formatDuration,
 } from "components/recording/utils";
-import { usePermissions } from "hooks/usePermissions";
-import { PERMISSIONS } from "lib/permissions";
 import { useToast } from "hooks/UseToast";
+import { usePermissions } from "hooks/usePermissions";
 import {
+  type DownloadProgress,
   downloadContinuousRecording,
   useDeleteContinuousRecording,
 } from "lib/api/recordings";
 import { formatBytes } from "lib/helpers";
+import { PERMISSIONS } from "lib/permissions";
 import * as types from "lib/types";
 
 const HlsVodPlayer = lazy(
@@ -102,6 +106,35 @@ const HEVC_FORMATS: ReadonlySet<types.RecordingFormatId> = new Set([
   "h265_plus",
 ]);
 
+const PHASE_LABELS: Record<DownloadProgress["phase"], string> = {
+  converting: "Preparing",
+  downloading: "Downloading",
+};
+
+const describeProgress = ({ phase, percent }: DownloadProgress) =>
+  `${PHASE_LABELS[phase]}${percent === null ? "..." : ` ${percent}%`}`;
+
+function DownloadStatus({
+  text,
+  percent,
+}: {
+  text: string;
+  percent: number | null;
+}) {
+  return (
+    <Box>
+      {text}
+      {percent === null ? "..." : ` – ${percent}%`}
+      <LinearProgress
+        color="inherit"
+        variant={percent === null ? "indeterminate" : "determinate"}
+        value={percent ?? undefined}
+        sx={{ mt: 1, borderRadius: 1 }}
+      />
+    </Box>
+  );
+}
+
 interface ContinuousRecordingCardProps {
   camera: types.Camera | types.FailedCamera;
   block: types.ContinuousRecordingBlock;
@@ -122,13 +155,20 @@ export default function ContinuousRecordingCard({
     useState<HTMLElement | null>(null);
   const [downloadingFormat, setDownloadingFormat] =
     useState<types.RecordingFormatId | null>(null);
+  const [downloadProgress, setDownloadProgress] =
+    useState<DownloadProgress | null>(null);
+  const [includeProof, setIncludeProof] = useState(false);
   const [downloadContainer, setDownloadContainer] =
     useState<types.DownloadContainerId>("mp4");
   const containerOption =
     DOWNLOAD_CONTAINER_OPTIONS.find((item) => item.id === downloadContainer) ??
     DOWNLOAD_CONTAINER_OPTIONS[0];
 
-  const canDelete = isAdmin;
+  // The times of a block are rounded outwards, and its neighbours must stay free
+  const lockStart = block.start_timestamp + 1;
+  const lockEnd = Math.max(block.end_timestamp - 1, lockStart + 1);
+  const lock = useRecordingLock(camera.identifier, lockStart, lockEnd);
+  const canDelete = isAdmin && !lock;
   const timeRange = formatBlockTimeRange(block);
   const durationLabel = formatDuration(block.duration_seconds);
   const sizeLabel = formatBytes(block.size_bytes);
@@ -137,7 +177,6 @@ export default function ContinuousRecordingCard({
     : null;
   const isRecordingInProgress =
     block.in_progress ?? block.consolidated === false;
-  const hasDirectMp4 = Boolean(block.consolidated && block.video_url);
   const timelineHref = `/events?tab=timeline&date=${encodeURIComponent(block.date)}&camera=${encodeURIComponent(camera.identifier)}`;
 
   const handleOpenPlayer = () => {
@@ -166,12 +205,23 @@ export default function ContinuousRecordingCard({
       downloadContainer === "mp4" &&
       block.consolidated === true &&
       (format === "copy" || format === block.recording_format);
+    const describe = ({ phase, percent }: DownloadProgress) => (
+      <DownloadStatus
+        text={`${camera.name}: ${PHASE_LABELS[phase]} ${label}`}
+        percent={percent}
+      />
+    );
     const toastId = toast.info(
-      isInstant
-        ? `${camera.name}: Downloading ${label}...`
-        : `${camera.name}: Converting and preparing ${label} download...`,
+      describe({
+        phase: isInstant ? "downloading" : "converting",
+        percent: null,
+      }),
       { autoClose: false },
     );
+    const show = (progress: DownloadProgress) => {
+      setDownloadProgress(progress);
+      toast.update(toastId, { render: describe(progress) });
+    };
 
     setDownloadingFormat(format);
     try {
@@ -183,6 +233,8 @@ export default function ContinuousRecordingCard({
         container: downloadContainer,
         date: block.date,
         failed: camera.failed,
+        proof: includeProof,
+        onProgress: show,
       });
       toast.update(toastId, {
         type: "success",
@@ -190,8 +242,7 @@ export default function ContinuousRecordingCard({
         autoClose: 4000,
       });
     } catch (error) {
-      const message =
-        error instanceof Error ? error.message : String(error);
+      const message = error instanceof Error ? error.message : String(error);
       toast.update(toastId, {
         type: "error",
         render: `${camera.name}: Download failed (${message})`,
@@ -199,6 +250,7 @@ export default function ContinuousRecordingCard({
       });
     } finally {
       setDownloadingFormat(null);
+      setDownloadProgress(null);
     }
   };
 
@@ -211,7 +263,6 @@ export default function ContinuousRecordingCard({
           height: "100%",
           display: "flex",
           flexDirection: "column",
-          justifyContent: "space-between",
         },
         camera.failed && {
           border: `2px solid ${
@@ -229,12 +280,7 @@ export default function ContinuousRecordingCard({
           alignItems="center"
           justifyContent="space-between"
         >
-          <Chip
-            label="24/7"
-            size="small"
-            color="success"
-            variant="outlined"
-          />
+          <Chip label="24/7" size="small" color="success" variant="outlined" />
           <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
             {timeRange}
           </Typography>
@@ -358,7 +404,7 @@ export default function ContinuousRecordingCard({
         </Box>
       </CardMedia>
 
-      <CardContent sx={{ py: 1 }}>
+      <CardContent sx={{ py: 1, flexGrow: 1 }}>
         <Stack
           direction="row"
           spacing={1}
@@ -395,7 +441,7 @@ export default function ContinuousRecordingCard({
               color="success"
               data-testid={`continuous-consolidated-chip-${block.id}`}
             />
-          ) : block.consolidated === false ? (
+          ) : isRecordingInProgress ? (
             <Chip
               label="Live Hour"
               size="small"
@@ -403,6 +449,11 @@ export default function ContinuousRecordingCard({
               color="warning"
               data-testid={`continuous-live-chip-${block.id}`}
             />
+          ) : null}
+          {block.has_sub_stream ? (
+            <Tooltip title="The network was too slow for full quality, so a part of this hour has less detail.">
+              <Chip label="Sub stream" size="small" variant="outlined" />
+            </Tooltip>
           ) : null}
         </Stack>
       </CardContent>
@@ -416,31 +467,26 @@ export default function ContinuousRecordingCard({
           sx={{ width: "100%" }}
         >
           <Stack direction="row" spacing={1}>
-            {isRecordingInProgress ? (
-              <Tooltip title="Recording is currently in progress. Wait for this hour to complete or open Timeline.">
-                <span>
-                  <Button
-                    size="small"
-                    variant="contained"
-                    disabled
-                    startIcon={<Play size={16} />}
-                    data-testid={`play-continuous-${block.id}`}
-                  >
-                    Recording...
-                  </Button>
-                </span>
-              </Tooltip>
-            ) : (
-              <Button
-                size="small"
-                variant="contained"
-                startIcon={<Play size={16} />}
-                data-testid={`play-continuous-${block.id}`}
-                onClick={handleOpenPlayer}
-              >
-                Play
-              </Button>
-            )}
+            <Tooltip
+              title={
+                isRecordingInProgress
+                  ? "Recording is currently in progress. Wait for this hour to complete or open Timeline."
+                  : ""
+              }
+            >
+              <span>
+                <Button
+                  size="small"
+                  variant="contained"
+                  disabled={isRecordingInProgress}
+                  startIcon={<Play size={16} />}
+                  data-testid={`play-continuous-${block.id}`}
+                  onClick={handleOpenPlayer}
+                >
+                  Play
+                </Button>
+              </span>
+            </Tooltip>
             <Tooltip title="Open in Timeline">
               <Button
                 size="small"
@@ -455,42 +501,50 @@ export default function ContinuousRecordingCard({
             </Tooltip>
           </Stack>
 
-          {canDelete ? (
-            <>
-              <Tooltip title="Delete Continuous Block">
-                <span>
-                  <MutationIconButton
-                    mutation={deleteContinuous}
-                    color="error"
-                    data-testid={`delete-continuous-${block.id}`}
-                    aria-label={`Delete continuous recording ${timeRange}`}
-                    onClick={() => setConfirmOpen(true)}
-                  >
-                    <TrashCan size={20} />
-                  </MutationIconButton>
-                </span>
-              </Tooltip>
-              <ConfirmDeleteDialog
-                open={confirmOpen}
-                onClose={() => setConfirmOpen(false)}
-                onConfirm={() => {
-                  deleteContinuous.mutate(
-                    {
-                      camera_identifier: camera.identifier,
-                      date: block.date,
-                      start_timestamp: block.start_timestamp,
-                      end_timestamp: block.end_timestamp,
-                      failed: camera.failed,
-                    },
-                    { onSuccess: () => setConfirmOpen(false) },
-                  );
-                }}
-                isPending={deleteContinuous.isPending}
-                title="Delete continuous recording"
-                description={`Delete the 24/7 continuous recording block (${timeRange}, ${sizeLabel}) for ${camera.name}? This action cannot be undone.`}
-              />
-            </>
-          ) : null}
+          <Stack direction="row">
+            <LockButton
+              camera={camera}
+              start={lockStart}
+              end={lockEnd}
+              lock={lock}
+            />
+            {canDelete ? (
+              <>
+                <Tooltip title="Delete Continuous Block">
+                  <span>
+                    <MutationIconButton
+                      mutation={deleteContinuous}
+                      color="error"
+                      data-testid={`delete-continuous-${block.id}`}
+                      aria-label={`Delete continuous recording ${timeRange}`}
+                      onClick={() => setConfirmOpen(true)}
+                    >
+                      <TrashCan size={20} />
+                    </MutationIconButton>
+                  </span>
+                </Tooltip>
+                <ConfirmDeleteDialog
+                  open={confirmOpen}
+                  onClose={() => setConfirmOpen(false)}
+                  onConfirm={() => {
+                    deleteContinuous.mutate(
+                      {
+                        camera_identifier: camera.identifier,
+                        date: block.date,
+                        start_timestamp: block.start_timestamp,
+                        end_timestamp: block.end_timestamp,
+                        failed: camera.failed,
+                      },
+                      { onSuccess: () => setConfirmOpen(false) },
+                    );
+                  }}
+                  isPending={deleteContinuous.isPending}
+                  title="Delete continuous recording"
+                  description={`Delete the 24/7 continuous recording block (${timeRange}, ${sizeLabel}) for ${camera.name}? This action cannot be undone.`}
+                />
+              </>
+            ) : null}
+          </Stack>
         </Stack>
       </CardActions>
 
@@ -518,7 +572,12 @@ export default function ContinuousRecordingCard({
             flexWrap="wrap"
             useFlexGap
           >
-            <Chip label="24/7" size="small" color="success" variant="outlined" />
+            <Chip
+              label="24/7"
+              size="small"
+              color="success"
+              variant="outlined"
+            />
             {formatLabel ? (
               <Chip
                 label={formatLabel}
@@ -558,7 +617,11 @@ export default function ContinuousRecordingCard({
               aria-expanded={Boolean(downloadMenuAnchor)}
               data-testid="continuous-download-menu-button"
             >
-              {downloadingFormat !== null ? "Downloading..." : "Download"}
+              {downloadingFormat === null
+                ? "Download"
+                : downloadProgress === null
+                  ? "Preparing..."
+                  : describeProgress(downloadProgress)}
             </Button>
             <Menu
               anchorEl={downloadMenuAnchor}
@@ -580,7 +643,10 @@ export default function ContinuousRecordingCard({
                   exclusive
                   fullWidth
                   value={downloadContainer}
-                  onChange={(_event, value: types.DownloadContainerId | null) => {
+                  onChange={(
+                    _event,
+                    value: types.DownloadContainerId | null,
+                  ) => {
                     if (value) {
                       setDownloadContainer(value);
                     }
@@ -598,6 +664,10 @@ export default function ContinuousRecordingCard({
                     </ToggleButton>
                   ))}
                 </ToggleButtonGroup>
+                <IncludeProof
+                  checked={includeProof}
+                  onChange={setIncludeProof}
+                />
               </Box>
               <Divider />
               {DOWNLOAD_FORMAT_OPTIONS.map((option) => {
@@ -658,23 +728,13 @@ export default function ContinuousRecordingCard({
         </DialogTitle>
         <DialogContent sx={{ p: 0 }}>
           {playerOpen && !isRecordingInProgress ? (
-            hasDirectMp4 && block.video_url ? (
-              <video
-                data-testid="continuous-mp4-video"
-                src={block.video_url}
-                poster={block.thumbnail_path}
-                controls
-                autoPlay
-                muted
-                playsInline
-                style={{
-                  width: "100%",
-                  maxHeight: "75vh",
-                  backgroundColor: "#000",
-                  display: "block",
-                }}
-              />
-            ) : (
+            <Box
+              sx={{
+                width: "100%",
+                maxHeight: "75vh",
+                aspectRatio: `${camera.mainstream.width} / ${camera.mainstream.height}`,
+              }}
+            >
               <Suspense
                 fallback={
                   <VideoPlayerPlaceholder
@@ -692,7 +752,7 @@ export default function ContinuousRecordingCard({
                   autoPlay
                 />
               </Suspense>
-            )
+            </Box>
           ) : null}
         </DialogContent>
       </Dialog>

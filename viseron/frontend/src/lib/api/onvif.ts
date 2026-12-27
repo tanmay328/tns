@@ -8,6 +8,8 @@ import { AxiosError } from "axios";
 
 import { useToast } from "hooks/UseToast";
 import { viseronAPI } from "lib/api/client";
+import { namedCameras } from "lib/helpers/cameraNames";
+import type * as types from "lib/types";
 
 export interface OnvifDiscoveredDevice {
   host: string;
@@ -21,6 +23,9 @@ export interface OnvifDiscoveredDevice {
   scopes: string[];
   types: string[];
   services?: string[];
+  onvif_uuid?: string | null;
+  /** False for a host that only has an open RTSP port. */
+  onvif_available?: boolean;
 }
 
 export interface OnvifDiscoverRequest {
@@ -29,6 +34,7 @@ export interface OnvifDiscoverRequest {
   interface?: string;
   subnets?: string[];
   hint_hosts?: string[];
+  include_rtsp_hosts?: boolean;
 }
 
 export interface OnvifDiscoverResponse {
@@ -85,6 +91,9 @@ export interface OnvifProfilesResponse {
   resolved_port: number;
   use_https: boolean;
   device_info: OnvifDeviceInfo;
+  mac?: string | null;
+  channel_count?: number;
+  is_recorder?: boolean;
   ptz_supported: boolean;
   profiles: OnvifProfileInfo[];
   channels: OnvifChannelProfiles[];
@@ -454,9 +463,14 @@ export const useEnableOnvifAll = (
           `Enabled ONVIF for ${data.added.length} camera${data.added.length === 1 ? "" : "s"}`,
         );
       } else if (data.failed.length > 0) {
-        toast.warning(
-          `Could not enable ONVIF for ${data.failed.length} camera${data.failed.length === 1 ? "" : "s"}`,
-        );
+        const cameras = activeQueryClient.getQueryData<types.Cameras>([
+          "cameras",
+        ]);
+        const names = data.failed.map(({ identifier, camera_id }) => {
+          const id = identifier ?? camera_id ?? "unknown";
+          return cameras?.[id]?.name ?? id;
+        });
+        toast.warning(`Could not enable ONVIF for ${namedCameras(names)}`);
       } else {
         toast.info(
           `ONVIF already enabled for all ${data.total_configured} camera${data.total_configured === 1 ? "" : "s"}`,

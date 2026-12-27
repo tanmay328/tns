@@ -1,4 +1,10 @@
-import { ChevronDown, DataBase, Password, TrashCan } from "@carbon/icons-react";
+import {
+  ChevronDown,
+  DataBase,
+  Network_2 as NetworkIcon,
+  Password,
+  TrashCan,
+} from "@carbon/icons-react";
 import Accordion from "@mui/material/Accordion";
 import AccordionDetails from "@mui/material/AccordionDetails";
 import AccordionSummary from "@mui/material/AccordionSummary";
@@ -158,11 +164,13 @@ export function NvrDeviceTree({
   canManage,
   renderChannel,
   onRemoveDevice,
+  onMoveToDirect,
 }: {
   groups: DeviceGroup[];
   canManage: boolean;
   renderChannel: (identifier: string) => ReactNode;
   onRemoveDevice: (device: CameraDevice, channelIds: string[]) => void;
+  onMoveToDirect: (device: CameraDevice) => void;
 }) {
   const [editing, setEditing] = useState<CameraDevice | null>(null);
 
@@ -228,6 +236,14 @@ export function NvrDeviceTree({
                       onClick={() => setEditing(device)}
                     >
                       Credentials / IP
+                    </Button>
+                    <Button
+                      size="small"
+                      variant="outlined"
+                      startIcon={<NetworkIcon size={16} />}
+                      onClick={() => onMoveToDirect(device)}
+                    >
+                      Move to direct
                     </Button>
                     <Button
                       size="small"

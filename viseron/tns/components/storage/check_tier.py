@@ -5,7 +5,6 @@ from __future__ import annotations
 import datetime
 import logging
 import os
-import re
 import shutil
 import threading
 from typing import TYPE_CHECKING, cast
@@ -15,12 +14,18 @@ from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.orm import scoped_session, sessionmaker
 
 from tns.components.storage.const import TIER_SUBCATEGORY_EVENT_CLIPS, get_worker_engine
+from tns.components.storage.locks import (
+    file_is_locked,
+    is_path_locked,
+    recording_is_locked,
+)
 from tns.components.storage.models import Files, Recordings
 from tns.const import CAMERA_SEGMENT_DURATION
 from tns.domains.camera.const import CHUNKS_DIR_NAME
 from tns.domains.camera.schedule import schedule_state_changes
 from tns.helpers import utcnow
 from tns.helpers.platform import hide_path
+from tns.helpers.recording_files import INIT_FILENAMES, is_hourly_file
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -39,7 +44,6 @@ LOGGER = logging.getLogger(__name__)
 # Upper bound on the schedule windows the fast-path gate resolves before giving
 # up and letting the full check decide.
 MAX_SCHEDULE_CHANGES = 100
-_HOURLY_FILENAME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}_\d{2}-00\.mp4$")
 
 FILES_DTYPE = np.dtype(
     [
@@ -123,6 +127,8 @@ class Worker:
             Files.tier_id == item.tier_id,
             Files.category == item.category,
             Files.subcategory.in_(item.subcategories),
+            # Locked video stays, and must not push newer recordings out either
+            *((~file_is_locked(),) if item.may_delete else ()),
         )
 
     def _inactive_files_exist(
@@ -412,6 +418,7 @@ class Worker:
             item.subcategories,
             item.tier_id,
             item.camera_identifier,
+            without_locked=item.may_delete,
         )
         LOGGER.debug(
             "Loaded %d files into numpy array",
@@ -424,6 +431,7 @@ class Worker:
         data = load_recordings(
             self._get_session,
             item.camera_identifier,
+            without_locked=item.may_delete,
         )
         LOGGER.debug(
             "Loaded %d recordings into numpy array",
@@ -576,6 +584,8 @@ def load_tier(
     subcategories: list[str],
     tier_id: int,
     camera_identifier: str,
+    *,
+    without_locked: bool = False,
 ):
     """Load the tier files data for the camera."""
     with get_session() as session:
@@ -592,6 +602,8 @@ def load_tier(
             Files.category == category,
             Files.subcategory.in_(subcategories),
         )
+        if without_locked:
+            stmt = stmt.where(~file_is_locked())
         result = session.execute(stmt).yield_per(1000)
         data = [
             (
@@ -617,6 +629,8 @@ def load_tier(
 def load_recordings(
     get_session: Callable[..., Session],
     camera_identifier: str,
+    *,
+    without_locked: bool = False,
 ):
     """Load the tier recordings data for the camera."""
     with get_session() as session:
@@ -629,6 +643,8 @@ def load_recordings(
         ).where(
             Recordings.camera_identifier == camera_identifier,
         )
+        if without_locked:
+            stmt = stmt.where(~recording_is_locked())
         result = session.execute(stmt).yield_per(1000)
         data = [
             (
@@ -838,7 +854,7 @@ def get_recordings_to_move(
             int(file_row["id"])
             for file_row, dur in zip(files_data, file_durations, strict=True)
             if float(dur) > float(segment_length)
-            or bool(_HOURLY_FILENAME_RE.match(os.path.basename(str(file_row["path"]))))
+            or is_hourly_file(os.path.basename(str(file_row["path"])))
         }
     else:
         file_starts = np.empty(0, dtype=np.float64)
@@ -988,14 +1004,16 @@ def get_recordings_to_move(
         ["recording_id", "id", "path", "tier_path"]
     ]
 
-    # Keep only segment files (.m4s and .mp4, excluding init.mp4 and event clips)
+    # Keep only segment files (.m4s and .mp4, excluding headers and event clips)
     normalized_paths = np.char.replace(stripped_files_to_move["path"], "\\", "/")
     is_segment_ext = np.char.endswith(normalized_paths, ".m4s") | np.char.endswith(
         normalized_paths, ".mp4"
     )
-    is_init_segment = (normalized_paths == "init.mp4") | np.char.endswith(
-        normalized_paths, "/init.mp4"
-    )
+    is_init_segment = np.zeros(normalized_paths.shape, dtype=bool)
+    for init_name in INIT_FILENAMES:
+        is_init_segment |= (normalized_paths == init_name) | np.char.endswith(
+            normalized_paths, f"/{init_name}"
+        )
     is_event_clip = (
         np.char.find(normalized_paths, f"/{TIER_SUBCATEGORY_EVENT_CLIPS}/") >= 0
     )
@@ -1015,10 +1033,15 @@ def delete_file(
     Missing files are treated as success: the DB row is removed and no error is
     raised. Tier checks can hand us numpy scalar paths (``np.str_``); coerce to
     ``str`` so SQLAlchemy path matching and ``os.remove`` behave consistently.
+
+    This is the last check for locked video. If it fails, nothing is deleted.
     """
     path = str(path)
     logger.debug("Deleting file %s", path)
     with get_session() as session:
+        if is_path_locked(session, path):
+            logger.debug("Keeping %s, because it is locked", path)
+            return
         stmt = delete(Files).where(Files.path == path)
         session.execute(stmt)
         session.commit()
@@ -1061,6 +1084,8 @@ def move_file(
     except OSError as error:
         logger.debug(f"Failed to move file {src} to {dst}: {error}")
         with get_session() as session:
+            if is_path_locked(session, src):
+                raise
             stmt = delete(Files).where(Files.path == src)
             session.execute(stmt)
             session.commit()

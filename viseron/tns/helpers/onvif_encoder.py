@@ -8,7 +8,7 @@ import re
 import threading
 import time
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from tns.const import SECRETS_PATH
 from tns.helpers.onvif_discovery import (
@@ -421,80 +421,123 @@ def _sanitize_vec_for_write(vec: Any) -> None:
         _set_attr(addr, "IPv6Address", "::")
 
 
-def list_onvif_devices_from_config(config_path: str) -> list[dict[str, Any]]:
-    """Group configured cameras/NVRs from config.yaml into unique ONVIF targets."""
-    if not config_path or not os.path.isfile(config_path):
-        return []
-    try:
-        _, data = _load_rt_yaml(config_path)
-    except Exception:  # pylint: disable=broad-except
-        LOGGER.debug("Failed loading config.yaml for ONVIF devices", exc_info=True)
-        return []
+def _mapping(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
 
-    secrets_map = _load_secrets_map(config_path)
-    ffmpeg_cams = (
-        data.get("ffmpeg", {}).get("camera", {})
-        if isinstance(data.get("ffmpeg"), dict)
-        and isinstance(data.get("ffmpeg", {}).get("camera"), dict)
-        else {}
-    )
-    onvif_cams = (
-        data.get("onvif", {}).get("camera", {})
-        if isinstance(data.get("onvif"), dict)
-        and isinstance(data.get("onvif", {}).get("camera"), dict)
-        else {}
-    )
 
-    all_ids = list(dict.fromkeys([*ffmpeg_cams.keys(), *onvif_cams.keys()]))
-    grouped: dict[tuple[str, int | None, bool], dict[str, Any]] = {}
+def _configured_onvif_targets(
+    data: dict[str, Any], secrets_map: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Merge each configured camera with its saved ONVIF entry.
 
-    for cam_id in all_ids:
-        ff_cfg = ffmpeg_cams.get(cam_id)
-        onv_cfg = onvif_cams.get(cam_id)
-        ff_dict = ff_cfg if isinstance(ff_cfg, dict) else {}
-        onv_dict = onv_cfg if isinstance(onv_cfg, dict) else {}
+    ONVIF entries live under ``onvif.cameras.<id>`` (the ONVIF component's key)
+    and carry port/login but no host, which belongs to the camera. The old
+    singular ``onvif.camera`` is still read; ``cameras`` wins.
+    """
+    onvif_root = _mapping(data.get("onvif"))
+    onvif_cams = {
+        **_mapping(onvif_root.get("camera")),
+        **_mapping(onvif_root.get("cameras")),
+    }
+    ffmpeg_cams = _mapping(_mapping(data.get("ffmpeg")).get("camera"))
 
+    targets: list[dict[str, Any]] = []
+    for cam_id in dict.fromkeys([*ffmpeg_cams.keys(), *onvif_cams.keys()]):
+        ff_dict = _mapping(ffmpeg_cams.get(cam_id))
+        onv_dict = _mapping(onvif_cams.get(cam_id))
         host = str(onv_dict.get("host") or ff_dict.get("host") or "").strip()
         if not host:
             continue
-
         raw_port = onv_dict.get("port")
         try:
             port = parse_onvif_port(raw_port) if raw_port is not None else None
         except (ValueError, TypeError):
             port = None
-        use_https = bool(onv_dict.get("use_https", False))
-
-        username = _resolve_secret_value(
-            onv_dict.get("username") or ff_dict.get("username"), secrets_map
+        targets.append(
+            {
+                "camera_id": str(cam_id),
+                "name": str(ff_dict.get("name") or cam_id).strip() or str(cam_id),
+                "host": host,
+                "port": port,
+                "use_https": bool(onv_dict.get("use_https", False)),
+                "onvif_username": _resolve_secret_value(
+                    onv_dict.get("username"), secrets_map
+                ),
+                "onvif_password": _resolve_secret_value(
+                    onv_dict.get("password"), secrets_map
+                ),
+                "device_username": _resolve_secret_value(
+                    ff_dict.get("username"), secrets_map
+                ),
+                "device_password": _resolve_secret_value(
+                    ff_dict.get("password"), secrets_map
+                ),
+                "has_onvif_config": bool(onv_dict),
+            }
         )
-        password = _resolve_secret_value(
-            onv_dict.get("password") or ff_dict.get("password"), secrets_map
-        )
-        cam_name = str(ff_dict.get("name") or cam_id).strip() or str(cam_id)
+    return targets
 
-        key = (host, port, use_https)
+
+def _load_onvif_targets(config_path: str) -> list[dict[str, Any]] | None:
+    if not config_path or not os.path.isfile(config_path):
+        return None
+    try:
+        _, data = _load_rt_yaml(config_path)
+    except Exception:  # pylint: disable=broad-except
+        LOGGER.debug("Failed loading config.yaml for ONVIF devices", exc_info=True)
+        return None
+    return _configured_onvif_targets(data, _load_secrets_map(config_path))
+
+
+def list_onvif_devices_from_config(config_path: str) -> list[dict[str, Any]]:
+    """Group configured cameras/NVRs from config.yaml into unique ONVIF targets."""
+    targets = _load_onvif_targets(config_path)
+    if not targets:
+        return []
+
+    ported_keys: dict[tuple[str, bool], set[int]] = {}
+    for target in targets:
+        if target["port"] is not None:
+            ported_keys.setdefault(
+                (target["host"], target["use_https"]), set()
+            ).add(target["port"])
+
+    grouped: dict[tuple[str, int | None, bool], dict[str, Any]] = {}
+    for target in targets:
+        port = target["port"]
+        if port is None:
+            # A channel without its own ONVIF entry belongs to the same
+            # device as its host's channels that have one (one NVR, one row).
+            host_ports = ported_keys.get((target["host"], target["use_https"]))
+            if host_ports and len(host_ports) == 1:
+                port = next(iter(host_ports))
+        key = (target["host"], port, target["use_https"])
+        has_login = bool(
+            target["onvif_username"]
+            or target["onvif_password"]
+            or target["device_username"]
+            or target["device_password"]
+        )
         entry = grouped.get(key)
         if entry is None:
             entry = {
-                "host": host,
+                "host": target["host"],
                 "port": port,
-                "use_https": use_https,
+                "use_https": target["use_https"],
                 "camera_count": 0,
                 "camera_ids": [],
                 "camera_names": [],
-                "has_credentials": bool(username),
-                "has_onvif_config": bool(onv_dict),
+                "has_credentials": False,
+                "has_onvif_config": False,
             }
             grouped[key] = entry
-
         entry["camera_count"] += 1
-        entry["camera_ids"].append(str(cam_id))
-        entry["camera_names"].append(cam_name)
-        if username or password:
-            entry["has_credentials"] = True
-        if onv_dict:
-            entry["has_onvif_config"] = True
+        entry["camera_ids"].append(target["camera_id"])
+        entry["camera_names"].append(target["name"])
+        entry["has_credentials"] = entry["has_credentials"] or has_login
+        entry["has_onvif_config"] = (
+            entry["has_onvif_config"] or target["has_onvif_config"]
+        )
 
     devices = list(grouped.values())
     devices.sort(key=lambda item: (-item["camera_count"], item["host"]))
@@ -502,54 +545,47 @@ def list_onvif_devices_from_config(config_path: str) -> list[dict[str, Any]]:
 
 
 def resolve_device_credentials_from_config(
-    config_path: str, host: str, target_port: int | None = None
+    config_path: str,
+    host: str,
+    target_port: int | None = None,
+    *,
+    login: Literal["device", "onvif"] = "device",
 ) -> tuple[str, str, int | None, bool]:
-    """Look up stored username, password, ONVIF port, and use_https for host."""
-    if not config_path or not os.path.isfile(config_path):
-        return "", "", None, False
-    try:
-        _, data = _load_rt_yaml(config_path)
-    except Exception:  # pylint: disable=broad-except
+    """Look up stored username, password, ONVIF port, and use_https for host.
+
+    ``login="onvif"`` prefers the saved ONVIF login (ONVIF calls); the default
+    ``"device"`` prefers the camera's own login, which vendor HTTP APIs need
+    (some brands keep ONVIF users separate from web users). Either falls back
+    to the other when its own is empty.
+    """
+    targets = _load_onvif_targets(config_path)
+    if not targets:
         return "", "", None, False
 
-    secrets_map = _load_secrets_map(config_path)
     target_host = host.strip().lower()
-    onvif_cams = (
-        data.get("onvif", {}).get("camera", {})
-        if isinstance(data.get("onvif"), dict)
-        and isinstance(data.get("onvif", {}).get("camera"), dict)
-        else {}
-    )
-    ffmpeg_cams = (
-        data.get("ffmpeg", {}).get("camera", {})
-        if isinstance(data.get("ffmpeg"), dict)
-        and isinstance(data.get("ffmpeg", {}).get("camera"), dict)
-        else {}
-    )
+    order = ("onvif", "device") if login == "onvif" else ("device", "onvif")
+    candidates: list[tuple[tuple[str, str, int | None, bool], bool]] = []
+    for target in targets:
+        if target["host"].lower() != target_host:
+            continue
+        username, password = "", ""
+        for kind in order:
+            if target[f"{kind}_username"] or target[f"{kind}_password"]:
+                username = target[f"{kind}_username"]
+                password = target[f"{kind}_password"]
+                break
+        candidate = (username, password, target["port"], target["use_https"])
+        if target_port is not None and target["port"] == target_port:
+            return candidate
+        candidates.append((candidate, target["has_onvif_config"]))
 
-    fallback: tuple[str, str, int | None, bool] | None = None
-    for source in (onvif_cams, ffmpeg_cams):
-        for cam_cfg in source.values():
-            if not isinstance(cam_cfg, dict):
-                continue
-            cam_host = str(cam_cfg.get("host") or "").strip().lower()
-            if cam_host != target_host:
-                continue
-            username = _resolve_secret_value(cam_cfg.get("username"), secrets_map)
-            password = _resolve_secret_value(cam_cfg.get("password"), secrets_map)
-            raw_port = cam_cfg.get("port") if source is onvif_cams else None
-            try:
-                port = parse_onvif_port(raw_port) if raw_port is not None else None
-            except (ValueError, TypeError):
-                port = None
-            use_https = bool(cam_cfg.get("use_https", False))
-            candidate = (username, password, port, use_https)
-            if target_port is not None and port == target_port:
-                return candidate
-            if fallback is None and (username or password or source is onvif_cams):
-                fallback = candidate
-
-    return fallback if fallback is not None else ("", "", None, False)
+    for candidate, has_onvif in candidates:
+        if has_onvif:
+            return candidate
+    for candidate, _has_onvif in candidates:
+        if candidate[0] or candidate[1]:
+            return candidate
+    return ("", "", None, False)
 
 
 def _connect_onvif_media(

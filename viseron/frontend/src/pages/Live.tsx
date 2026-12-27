@@ -57,6 +57,7 @@ import { useShallow } from "zustand/react/shallow";
 import { CameraPickerDialog } from "components/camera/CameraPickerDialog";
 import { NoCamerasConfigured } from "components/camera/NoCamerasConfigured";
 import { SourceFilterToggle } from "components/camera/SourceFilterToggle";
+import { VideoLossBanner } from "components/camera/VideoLossBanner";
 import {
   useCameraStore,
   useFilteredCameras,
@@ -66,6 +67,7 @@ import { PlayerMenu, PlayerMenuItems } from "components/player/PlayerMenu";
 import { usePlayerSettingsStore } from "components/player/UsePlayerSettingsStore";
 import CustomGridLayout, {
   type CustomGridPlayerSlotMeta,
+  getCustomLayoutSlotCount,
 } from "components/player/grid/CustomGridLayout";
 import { GridLayoutSelectorDialog } from "components/player/grid/GridLayoutSelectorDialog";
 import { PlayerGrid } from "components/player/grid/PlayerGrid";
@@ -705,6 +707,7 @@ const CameraPlayer = memo(
     playerRef,
     preferredTier = "main",
     totalTiles = 1,
+    isMainTile = false,
     connectDelayMs = 0,
     streamMode,
   }: {
@@ -712,6 +715,7 @@ const CameraPlayer = memo(
     playerRef: React.RefObject<VideoRTC | null>;
     preferredTier?: LiveStreamTier;
     totalTiles?: number;
+    isMainTile?: boolean;
     connectDelayMs?: number;
     streamMode?: string;
   }) => {
@@ -888,6 +892,7 @@ const CameraPlayer = memo(
           preferredTier={preferredTier}
           streamQualityMode={streamQualityMode}
           totalTiles={totalTiles}
+          isMainTile={isMainTile}
           showTierBadge
           tripwirePopups
           connectDelayMs={connectDelayMs}
@@ -910,6 +915,19 @@ const CameraPlayer = memo(
   },
 );
 
+/** Return how many cameras Live shows at once, which can be fewer than selected. */
+function useShownTileCount(): number {
+  const { currentLayout } = useGridLayoutStore();
+  const theme = useTheme();
+  const isMobileOrSmall = useMediaQuery(theme.breakpoints.down("md"));
+  const selected = Object.keys(useFilteredCameras()).length;
+  // Small windows show the custom layouts as the auto layout
+  const slots =
+    getNumericGridSlotCount(currentLayout) ??
+    (isMobileOrSmall ? null : getCustomLayoutSlotCount(currentLayout));
+  return Math.min(slots ?? selected, selected);
+}
+
 export function PlayerCard({
   onOpenCameraPicker,
 }: {
@@ -927,6 +945,7 @@ export function PlayerCard({
     [filteredCameras],
   );
   const numericSlotCount = getNumericGridSlotCount(currentLayout);
+  const totalTiles = useShownTileCount();
   const isMatrixLayout = numericSlotCount !== null;
 
   const renderPlayer = useCallback(
@@ -935,10 +954,6 @@ export function PlayerCard({
       playerRef: React.RefObject<VideoRTC | null>,
       slotMeta?: CustomGridPlayerSlotMeta,
     ) => {
-      const totalTiles =
-        numericSlotCount !== null
-          ? Math.min(numericSlotCount, visibleCameraCount)
-          : visibleCameraCount;
       const slotIndex = slotMeta?.slotIndex ?? 0;
       const preferredTier = resolveAutoLiveStreamTier({
         slotCount: numericSlotCount,
@@ -958,12 +973,13 @@ export function PlayerCard({
           playerRef={playerRef}
           preferredTier={preferredTier}
           totalTiles={totalTiles}
+          isMainTile={slotMeta?.isMainSlot}
           connectDelayMs={connectDelayMs}
           streamMode={streamMode}
         />
       );
     },
-    [numericSlotCount, visibleCameraCount],
+    [numericSlotCount, totalTiles, visibleCameraCount],
   );
 
   const handleEmptySlotClick = useCallback(() => {
@@ -1051,14 +1067,11 @@ export function PlayerCard({
           ) : shouldUseAutoLayout ? (
             <PlayerGrid
               cameras={filteredCameras as types.Cameras}
-              containerRef={paperRef}
               renderPlayer={renderPlayer}
-              forceBreakpoint
             />
           ) : (
             <CustomGridLayout
               cameras={filteredCameras as types.Cameras}
-              containerRef={paperRef}
               renderPlayer={renderPlayer}
             />
           )}
@@ -1085,7 +1098,7 @@ const STREAM_QUALITY_PRESETS: ReadonlyArray<{
     value: "auto",
     label: "AUTO",
     tooltip:
-      "Auto (Default): SD Substream in multi-camera grids (5+); HD Main Stream in 1–4 view, Fullscreen, or Digital Zoom",
+      "Auto (Default): SD Substream in multi-camera grids (5+); HD Main Stream in 1–4 view, Fullscreen, or Digital Zoom. In 2–4 view, cameras that are losing video change to SD until the connection is good again",
   },
   {
     value: "main",
@@ -1129,20 +1142,12 @@ function Live() {
     () => filterCamerasBySource(cameras.data, sourceFilter),
     [cameras.data, sourceFilter],
   );
-  const toolbarSlotCount = getNumericGridSlotCount(currentLayout);
-  const toolbarVisibleCount = useMemo(
-    () => Object.keys(sourceFilteredCameras).length,
-    [sourceFilteredCameras],
-  );
-  const activeTileCount =
-    toolbarSlotCount !== null
-      ? Math.min(toolbarSlotCount, toolbarVisibleCount)
-      : toolbarVisibleCount;
+  const activeTileCount = useShownTileCount();
   const hdCappedToSd = exceedsHdDecoderBudget(activeTileCount);
 
   const notifyHdCappedToSd = useCallback(() => {
     toast.info(
-      "HD plays on up to 4 tiles. Larger grids show SD so every tile stays live; open a tile fullscreen or zoom in for HD.",
+      "HD plays on up to 4 tiles. Larger grids show SD, except in their large tile, so every tile stays live; open a tile fullscreen or zoom in for HD.",
       { toastId: "live-hd-capped-sd" },
     );
   }, [toast]);
@@ -1222,6 +1227,18 @@ function Live() {
             : `calc(100dvh - var(--header-height, ${theme.headerHeight}px) - ${theme.headerMargin})`,
         }}
       >
+        {!isFullscreen && (
+          <VideoLossBanner
+            hint={
+              globalStreamQuality === "main" &&
+              activeTileCount > 1 &&
+              !hdCappedToSd
+                ? "Set Stream to AUTO for a smoother picture."
+                : undefined
+            }
+            sx={{ mb: 0.75, py: 0.25 }}
+          />
+        )}
         {!isFullscreen && (
           <Box
             sx={{

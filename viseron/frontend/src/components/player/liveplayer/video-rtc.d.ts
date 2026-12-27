@@ -1,14 +1,6 @@
 export function isLocalOrPrivateHost(hostname: string): boolean;
 
-export const MAX_COVER_CROP: number;
-export type VideoObjectFit = "contain" | "cover";
-export function chooseObjectFit(
-  boxWidth: number,
-  boxHeight: number,
-  mediaWidth: number,
-  mediaHeight: number,
-  maxCrop?: number,
-): VideoObjectFit;
+export const LIVE_PICTURE_FIT: "fill";
 
 export const MSE_MAX_BUFFER_SEC: number;
 export const MSE_KEEP_BUFFER_SEC: number;

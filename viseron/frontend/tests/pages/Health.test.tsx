@@ -546,4 +546,49 @@ describe("Health Monitoring Dashboard, Settings, and Header Offline Counter", ()
     expect(screen.getByText("Recording Only")).toBeInTheDocument();
     expect(screen.getByText("Motion: ONVIF")).toBeInTheDocument();
   });
+
+  test("shows saved frames, received data and the reason for lost video", async () => {
+    const payload = buildHealthPayload();
+    const [camera] = payload.cameras;
+    server.use(
+      http.get(`${API_BASE_URL}/system/health`, () =>
+        HttpResponse.json({
+          ...payload,
+          cameras: [
+            {
+              ...camera,
+              recording_quality: "poor",
+              saved_fps: 7.5,
+              expected_fps: 25,
+              receive_mbps: 0.6,
+            },
+            {
+              ...camera,
+              identifier: "switched",
+              recording_quality: "ok",
+              saved_fps: 10,
+              expected_fps: 10,
+              records_sub_stream: true,
+            },
+          ],
+          recording_quality: {
+            judged: 1,
+            poor: [camera.identifier],
+            cause: "camera_or_network",
+            hosts: ["192.0.2.10"],
+          },
+        }),
+      ),
+    );
+    renderWithContext(<Health />, { user: adminUser });
+    expect(await screen.findByText("7.5 of 25 fps")).toBeInTheDocument();
+    expect(screen.getByText("0.6 Mbps")).toBeInTheDocument();
+    expect(screen.getByText("10 of 10 fps (sub stream)")).toBeInTheDocument();
+    expect(screen.getByTestId("video-loss-alert")).toHaveTextContent(
+      "192.0.2.10",
+    );
+    expect(
+      screen.getByRole("link", { name: "Slow network setting" }),
+    ).toHaveAttribute("href", "/settings/recording");
+  });
 });

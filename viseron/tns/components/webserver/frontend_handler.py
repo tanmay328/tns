@@ -16,6 +16,7 @@ import tornado.web
 
 import tns
 from tns.components.webserver.request_handler import TNSRequestHandler
+from tns.components.webserver.static_file_handler import NonBlockingFileHandler
 
 if TYPE_CHECKING:
     from tns import TNS
@@ -253,7 +254,7 @@ def _load_frontend_asset(
     return _FrontendAssetResult(available=True, status=HTTPStatus.NOT_FOUND)
 
 
-class ImmutableStaticFileHandler(tornado.web.StaticFileHandler):
+class ImmutableStaticFileHandler(NonBlockingFileHandler):
     """Static file handler for immutable hashed frontend assets."""
 
     def set_extra_headers(self, path: str) -> None:

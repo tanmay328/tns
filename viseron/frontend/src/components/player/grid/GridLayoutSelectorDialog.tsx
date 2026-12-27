@@ -18,6 +18,7 @@ import {
   NUMERIC_GRID_LAYOUT_TYPES,
   NUMERIC_GRID_TIERS,
   type NumericGridLayoutType,
+  describeGridTier,
   isNumericGridLayout,
 } from "types/GridLayoutTypes";
 
@@ -43,7 +44,7 @@ const HIGH_DENSITY_TIER_COUNT = 64;
 const NUMERIC_LAYOUT_DESCRIPTIONS = Object.fromEntries(
   NUMERIC_GRID_TIERS.map((tier) => [
     String(tier.count),
-    `Paginated ${tier.cols}×${tier.rows}${
+    `Paginated ${describeGridTier(tier)}${
       tier.count >= HIGH_DENSITY_TIER_COUNT ? " high-density" : ""
     } surveillance matrix showing up to ${tier.count} live cameras per page${
       tier.count > HIGH_DENSITY_TIER_COUNT
@@ -63,7 +64,7 @@ const LAYOUT_DESCRIPTIONS: Record<GridLayoutType, string> = {
   square_center:
     "Cameras arranged in a square pattern with one main camera in the center position.",
   "2plus1":
-    "Two cameras on the top row with one large camera spanning the full width below them.",
+    "One large camera on the left with two cameras on top of each other beside it.",
 };
 
 function GridPreview({ layoutType }: { layoutType: GridLayoutType }) {
@@ -71,6 +72,7 @@ function GridPreview({ layoutType }: { layoutType: GridLayoutType }) {
   const isNumeric = isNumericGridLayout(layoutType);
   const numericCount = isNumeric ? Number(layoutType) : 0;
   const isDenseMatrix = numericCount >= 32;
+  const largeSpan = MATRIX_LAYOUT_SPECS[numericCount]?.largeSpan ?? 1;
 
   const getPreviewStyle = () => {
     const baseStyle = {
@@ -104,7 +106,7 @@ function GridPreview({ layoutType }: { layoutType: GridLayoutType }) {
       case "3plus1":
         return {
           ...baseStyle,
-          gridTemplateColumns: "1fr 2fr",
+          gridTemplateColumns: "1fr 3fr",
           gridTemplateRows: "1fr 1fr 1fr",
         };
       case "lshape":
@@ -122,7 +124,7 @@ function GridPreview({ layoutType }: { layoutType: GridLayoutType }) {
       case "2plus1":
         return {
           ...baseStyle,
-          gridTemplateColumns: "1fr 1fr",
+          gridTemplateColumns: "2fr 1fr",
           gridTemplateRows: "1fr 1fr",
         };
       default:
@@ -141,7 +143,16 @@ function GridPreview({ layoutType }: { layoutType: GridLayoutType }) {
   const renderPreviewCells = () => {
     if (isNumeric) {
       return Array.from({ length: numericCount }, (_, i) => (
-        <Box key={i} sx={getCellStyle()} />
+        <Box
+          key={i}
+          sx={{
+            ...getCellStyle(i === 0 && largeSpan > 1),
+            ...(i === 0 && {
+              gridColumn: `span ${largeSpan}`,
+              gridRow: `span ${largeSpan}`,
+            }),
+          }}
+        />
       ));
     }
 
@@ -197,17 +208,11 @@ function GridPreview({ layoutType }: { layoutType: GridLayoutType }) {
       case "2plus1":
         return (
           <>
-            {/* Top row - 2 cameras */}
             <Box
-              sx={{ ...getCellStyle(true), gridColumn: "1", gridRow: "1" }}
+              sx={{ ...getCellStyle(true), gridColumn: "1", gridRow: "1 / 3" }}
             />
-            <Box
-              sx={{ ...getCellStyle(true), gridColumn: "2", gridRow: "1" }}
-            />
-            {/* Bottom row - 1 large camera */}
-            <Box
-              sx={{ ...getCellStyle(true), gridColumn: "1 / 3", gridRow: "2" }}
-            />
+            <Box sx={{ ...getCellStyle(), gridColumn: "2", gridRow: "1" }} />
+            <Box sx={{ ...getCellStyle(), gridColumn: "2", gridRow: "2" }} />
           </>
         );
       default:

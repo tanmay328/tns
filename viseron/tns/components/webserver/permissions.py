@@ -28,6 +28,7 @@ LIVE_PTZ = "live.ptz"
 LIVE_SNAPSHOT = "live.snapshot"
 PLAYBACK_VIEW = "playback.view"
 PLAYBACK_EXPORT = "playback.export"
+PLAYBACK_LOCK = "playback.lock"
 
 ALL_PERMISSIONS: frozenset[str] = frozenset(
     {
@@ -38,6 +39,7 @@ ALL_PERMISSIONS: frozenset[str] = frozenset(
         LIVE_SNAPSHOT,
         PLAYBACK_VIEW,
         PLAYBACK_EXPORT,
+        PLAYBACK_LOCK,
     }
 )
 
@@ -48,11 +50,14 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
 }
 
 TOGGLEABLE_PERMISSIONS: frozenset[str] = frozenset(
-    {LIVE_PTZ, LIVE_SNAPSHOT, PLAYBACK_EXPORT}
+    {LIVE_PTZ, LIVE_SNAPSHOT, PLAYBACK_EXPORT, PLAYBACK_LOCK}
 )
 
 # A toggle only means something when the role already has its prerequisite.
-PERMISSION_REQUIRES: dict[str, str] = {PLAYBACK_EXPORT: PLAYBACK_VIEW}
+PERMISSION_REQUIRES: dict[str, str] = {
+    PLAYBACK_EXPORT: PLAYBACK_VIEW,
+    PLAYBACK_LOCK: PLAYBACK_VIEW,
+}
 
 OVERRIDE_GRANT = "grant"
 OVERRIDE_REVOKE = "revoke"

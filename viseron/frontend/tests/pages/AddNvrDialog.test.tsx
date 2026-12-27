@@ -6,6 +6,7 @@ import queryClient from "lib/api/client";
 import Cameras from "pages/Cameras";
 
 import { server } from "../mocks/server";
+import { openAddDialog } from "../utils/openAddDialog";
 import { renderWithContext } from "../utils/renderWithContext";
 
 beforeAll(() => {
@@ -138,10 +139,7 @@ describe("Cameras Add NVR / DVR button and dialog", () => {
       },
     });
 
-    const addNvrBtn = await screen.findByRole("button", {
-      name: /add nvr \/ dvr/i,
-    });
-    fireEvent.click(addNvrBtn);
+    await openAddDialog("nvr");
 
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
 
@@ -401,9 +399,7 @@ describe("Cameras Add NVR / DVR button and dialog", () => {
       },
     });
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: /add nvr \/ dvr/i }),
-    );
+    await openAddDialog("nvr");
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
 
     // Defaults to ONVIF mode and hides Manual RTSP fields.
@@ -639,9 +635,7 @@ describe("Cameras Add NVR / DVR button and dialog", () => {
       },
     });
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: /add nvr \/ dvr/i }),
-    );
+    await openAddDialog("nvr");
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /^manual rtsp$/i }));
@@ -674,9 +668,7 @@ describe("Cameras Add NVR / DVR button and dialog", () => {
     });
 
     // Reopen, switch to Manual RTSP, and disable Enable ONVIF switch
-    fireEvent.click(
-      await screen.findByRole("button", { name: /add nvr \/ dvr/i }),
-    );
+    await openAddDialog("nvr");
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /^manual rtsp$/i }));
@@ -749,9 +741,7 @@ describe("Cameras Add NVR / DVR button and dialog", () => {
       },
     });
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: /add nvr \/ dvr/i }),
-    );
+    await openAddDialog("nvr");
     const dialog = await screen.findByRole("dialog");
 
     expect(
@@ -831,7 +821,7 @@ describe("Cameras Add NVR / DVR button and dialog", () => {
     });
   });
 
-  it("hides Add NVR / DVR button for non-admin users", async () => {
+  it("hides Add Devices button for non-admin users", async () => {
     queryClient.clear();
     renderWithContext(<Cameras />, {
       queryClient,
@@ -850,7 +840,7 @@ describe("Cameras Add NVR / DVR button and dialog", () => {
       expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
     });
     expect(
-      screen.queryByRole("button", { name: /add nvr \/ dvr/i }),
+      screen.queryByRole("button", { name: /add devices/i }),
     ).not.toBeInTheDocument();
   });
 
@@ -942,9 +932,7 @@ describe("Cameras Add NVR / DVR button and dialog", () => {
       },
     });
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: /add nvr \/ dvr/i }),
-    );
+    await openAddDialog("nvr");
     const dialog = await screen.findByRole("dialog");
 
     fireEvent.click(

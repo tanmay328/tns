@@ -15,12 +15,28 @@ import logging
 import re
 from urllib.parse import quote
 
-from tns.helpers.camera_control.base import CameraControlAdapter, SubstreamEncoding
+from tns.helpers.camera_control.base import (
+    CameraControlAdapter,
+    ChannelSource,
+    NetworkSettings,
+    SubstreamEncoding,
+    usable_ipv4,
+)
 
 LOGGER = logging.getLogger(__name__)
 
 _ENCODE_GET_PATH = "/cgi-bin/configManager.cgi?action=getConfig&name=Encode"
 _ENCODE_SET_PATH = "/cgi-bin/configManager.cgi?action=setConfig"
+_NETWORK_GET_PATH = "/cgi-bin/configManager.cgi?action=getConfig&name=Network"
+_PASSWORD_PATH = "/cgi-bin/userManager.cgi?action=modifyPassword"  # noqa: S105
+_DEFAULT_INTERFACE = "eth0"
+_NTP_PORT = 123
+_REMOTE_DEVICE_PATH = "/cgi-bin/configManager.cgi?action=getConfig&name=RemoteDevice"
+# Remote cameras are keyed by 0-based channel, e.g.
+# ``table.RemoteDevice.uuid:System_CONFIG_NETCAMERA_INFO_0.Address``.
+_REMOTE_DEVICE_KEY_RE = re.compile(
+    r"^table\.RemoteDevice\.[^.]*NETCAMERA_INFO_(\d+)\.(\w+)$"
+)
 _SUBSTREAM_KEY_RE = re.compile(r"^table\.Encode\[(\d+)\]\.ExtraFormat\[0\]\.Video\.")
 
 
@@ -80,6 +96,32 @@ class DahuaControlAdapter(CameraControlAdapter):
         }
         return sorted(indices)
 
+    def list_channel_sources(self) -> dict[int, ChannelSource]:
+        """Read each IP channel's camera address from the RemoteDevice table."""
+        try:
+            resp = self._request("GET", _REMOTE_DEVICE_PATH)
+        except Exception as err:  # noqa: BLE001
+            LOGGER.debug("Dahua RemoteDevice transport error on %s: %s", self.host, err)
+            return {}
+        if not resp.ok:
+            return {}
+        records: dict[int, dict[str, str]] = {}
+        for key, value in _parse_encode_table(resp.text).items():
+            if match := _REMOTE_DEVICE_KEY_RE.match(key):
+                records.setdefault(int(match.group(1)) + 1, {})[match.group(2)] = value
+        sources: dict[int, ChannelSource] = {}
+        for channel, record in records.items():
+            address = usable_ipv4(record.get("Address"))
+            if address is None or record.get("Enable", "true").lower() == "false":
+                continue
+            sources[channel] = ChannelSource(
+                ip=address,
+                port=_to_int(record.get("Port")),
+                model=record.get("DeviceType") or None,
+                serial=record.get("SerialNo") or None,
+            )
+        return sources
+
     def get_substream_encoding(self, channel: int) -> SubstreamEncoding | None:
         """Read ``Encode[ch-1].ExtraFormat[0]`` for a 1-based channel."""
         try:
@@ -132,3 +174,49 @@ class DahuaControlAdapter(CameraControlAdapter):
             return False
         # Dahua answers "OK" (200) on success; some firmwares return "Error".
         return resp.ok and "error" not in resp.text.strip().lower()
+
+    def _send(self, path: str) -> bool:
+        """GET a write path; never logs the error, which can quote a password."""
+        try:
+            resp = self._request("GET", path)
+        except Exception as err:  # noqa: BLE001
+            LOGGER.debug("Dahua write failed on %s: %s", self.host, type(err).__name__)
+            return False
+        return resp.ok and "error" not in resp.text.strip().lower()
+
+    def change_password(self, username: str, new_password: str) -> bool:
+        """Change an account's password with ``userManager.cgi``."""
+        return self._send(
+            f"{_PASSWORD_PATH}&name={quote(username, safe='')}"
+            f"&pwd={quote(new_password, safe='')}"
+            f"&pwdOld={quote(self.password, safe='')}"
+        )
+
+    def set_network(self, settings: NetworkSettings) -> bool:
+        """Write a static address on the default network interface."""
+        try:
+            resp = self._request("GET", _NETWORK_GET_PATH)
+        except Exception as err:  # noqa: BLE001
+            LOGGER.debug("Dahua network read failed on %s: %s", self.host, err)
+            return False
+        table = _parse_encode_table(resp.text) if resp.ok else {}
+        interface = table.get("table.Network.DefaultInterface") or _DEFAULT_INTERFACE
+        prefix = f"Network.{interface}"
+        if not any(key.startswith(f"table.{prefix}.") for key in table):
+            return False
+        params = [
+            f"{prefix}.DhcpEnable=false",
+            f"{prefix}.IPAddress={settings.ip}",
+            f"{prefix}.SubnetMask={settings.netmask}",
+            f"{prefix}.DefaultGateway={settings.gateway}",
+        ]
+        if settings.dns:
+            params.append(f"{prefix}.DnsServers[0]={settings.dns}")
+        return self._send(f"{_ENCODE_SET_PATH}&{'&'.join(params)}")
+
+    def set_ntp_server(self, server: str) -> bool:
+        """Enable NTP with the given server."""
+        return self._send(
+            f"{_ENCODE_SET_PATH}&NTP.Enable=true"
+            f"&NTP.Address={quote(server, safe='')}&NTP.Port={_NTP_PORT}"
+        )

@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { viseronAPI } from "lib/api/client";
+import type { RecordingQuality } from "lib/api/recordingQuality";
 
 export interface MemoryMetrics {
   total_gb: number;
@@ -71,6 +72,12 @@ export interface CameraHealth {
   width?: number | null;
   height?: number | null;
   fps?: number | null;
+  recording_quality?: "ok" | "poor" | "unknown";
+  saved_fps?: number | null;
+  expected_fps?: number | null;
+  receive_mbps?: number | null;
+  /** The sub stream is recorded until the network recovers. */
+  records_sub_stream?: boolean;
   error?: string | null;
 }
 
@@ -107,6 +114,7 @@ export interface SystemHealthResponse {
   hardware?: HardwareTelemetry;
   cameras: CameraHealth[];
   camera_summary: CameraSummary;
+  recording_quality?: RecordingQuality;
   timestamp: number;
 }
 

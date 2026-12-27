@@ -21,9 +21,12 @@ import os
 import struct
 import threading
 from array import array
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from dataclasses import dataclass
-from typing import BinaryIO
+from typing import TYPE_CHECKING, BinaryIO, NamedTuple
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator, Sequence
 
 LOGGER = logging.getLogger(__name__)
 
@@ -38,6 +41,12 @@ _TIMESCALE_V0_MIN_BYTES = 20
 _TIMESCALE_V1_MIN_BYTES = 28
 
 _MEDIA_HANDLER_TYPES = {b"vide", b"soun"}
+
+# A frame that lasts this long is a pause, for example because the PC slept while the
+# recorder was running. Players stop for good when somebody jumps into it.
+_PAUSE_SECONDS = 2.0
+# A shorter pause within a piece is no reason to leave a gap in the recording
+SPLIT_PAUSE_SECONDS = 10.0
 
 _VIDEO_SYNC_SAMPLE_FLAG = 0x02000000
 _VIDEO_NON_SYNC_SAMPLE_FLAG = 0x01010000
@@ -504,6 +513,459 @@ def _parse_track(
     return table, offset_seconds
 
 
+def _shorten_pauses(track: _TrackSampleTable) -> list[int]:
+    """Let no frame last through a pause, and return the frames that did.
+
+    ``dts_starts`` still says when each frame came.
+    """
+    usual = sorted(track.durations)[len(track.durations) // 2]
+    longest = max(_PAUSE_SECONDS * track.timescale, 10 * usual)
+    pauses = [index for index, length in enumerate(track.durations) if length > longest]
+    for index in pauses:
+        track.durations[index] = usual
+    return pauses
+
+
+class TrackFormat(NamedTuple):
+    """What must be equal to put two recordings into one file without encoding."""
+
+    kind: bytes
+    codec: bytes
+    # Picture size and decoder settings, or channels and sample rate
+    details: bytes
+    timescale: int
+
+
+# Both names of a codec mean the same, they differ in where the settings may be.
+_SAME_CODEC = {b"hev1": b"hvc1", b"avc3": b"avc1"}
+_DECODER_SETTINGS = {b"avcC", b"hvcC", b"av1C", b"vpcC"}
+_SAMPLE_ENTRY_OFFSET = 8
+_VIDEO_SIZE = slice(24, 28)
+_VIDEO_BOXES_OFFSET = 78
+_AUDIO_CHANNELS = slice(16, 18)
+_AUDIO_SAMPLE_RATE = slice(24, 28)
+_MDHD_V0 = struct.Struct(">II")
+_MDHD_V1 = struct.Struct(">IQ")
+
+
+def _iter_file_boxes(
+    handle: BinaryIO, start: int, end: int
+) -> Iterator[tuple[bytes, int, int]]:
+    """Yield type, start of the content, and end of the boxes in a part of a file.
+
+    The content is skipped, so the size of the file does not matter.
+    """
+    pos = start
+    while pos + _BOX_HEADER_SIZE <= end:
+        handle.seek(pos)
+        header = handle.read(_EXTENDED_BOX_HEADER_SIZE)
+        size, box_type = struct.unpack_from(">I4s", header)
+        content = pos + _BOX_HEADER_SIZE
+        if size == 1 and len(header) == _EXTENDED_BOX_HEADER_SIZE:
+            size = struct.unpack_from(">Q", header, _BOX_HEADER_SIZE)[0]
+            content = pos + _EXTENDED_BOX_HEADER_SIZE
+        elif size == 0:
+            size = end - pos
+        if size < content - pos or pos + size > end:
+            return
+        yield box_type, content, pos + size
+        pos += size
+
+
+def _read_file_box(
+    handle: BinaryIO, start: int, end: int, *path: bytes
+) -> bytes | None:
+    """Return the content of a box inside other boxes, None if it is missing."""
+    for name in path:
+        for box_type, box_start, box_end in _iter_file_boxes(handle, start, end):
+            if box_type == name:
+                start, end = box_start, box_end
+                break
+        else:
+            return None
+    handle.seek(start)
+    return handle.read(end - start)
+
+
+def _iter_tracks(
+    handle: BinaryIO,
+) -> Iterator[tuple[bytes, bytes, tuple[int, int]]]:
+    """Yield the kind, the ``mdhd`` content, and the place of every media track."""
+    size = os.fstat(handle.fileno()).st_size
+    for name, moov_start, moov_end in _iter_file_boxes(handle, 0, size):
+        if name != b"moov":
+            continue
+        for box_type, start, end in _iter_file_boxes(handle, moov_start, moov_end):
+            if box_type != b"trak":
+                continue
+            hdlr = _read_file_box(handle, start, end, b"mdia", b"hdlr") or b""
+            mdhd = _read_file_box(handle, start, end, b"mdia", b"mdhd")
+            if mdhd and hdlr[8:12] in _MEDIA_HANDLER_TYPES:
+                yield hdlr[8:12], mdhd, (start, end)
+        return
+
+
+def _read_mdhd(mdhd: bytes) -> tuple[int, int]:
+    """Return the timescale and the duration of a track."""
+    layout, offset = (_MDHD_V1, 20) if mdhd[0] == 1 else (_MDHD_V0, 12)
+    timescale, duration = layout.unpack_from(mdhd, offset)
+    return timescale, duration
+
+
+def read_track_formats(path: str) -> tuple[TrackFormat, ...] | None:
+    """Return the format of the tracks in an MP4 file, None if it can not be read."""
+    formats: list[TrackFormat] = []
+    try:
+        with open(path, "rb") as handle:
+            for kind, mdhd, (start, end) in _iter_tracks(handle):
+                stsd = _read_file_box(
+                    handle, start, end, b"mdia", b"minf", b"stbl", b"stsd"
+                )
+                size, codec = struct.unpack_from(
+                    ">I4s", stsd or b"", _SAMPLE_ENTRY_OFFSET
+                )
+                body = (stsd or b"")[_SAMPLE_ENTRY_OFFSET:][8:size]
+                if kind == b"vide":
+                    details = body[_VIDEO_SIZE] + b"".join(
+                        body[content:box_end]
+                        for box_type, _start, content, box_end in _iter_boxes(
+                            body, _VIDEO_BOXES_OFFSET
+                        )
+                        if box_type in _DECODER_SETTINGS
+                    )
+                else:
+                    details = body[_AUDIO_CHANNELS] + body[_AUDIO_SAMPLE_RATE]
+                formats.append(
+                    TrackFormat(
+                        kind,
+                        _SAME_CODEC.get(codec, codec),
+                        details,
+                        _read_mdhd(mdhd)[0],
+                    )
+                )
+    except (OSError, IndexError, struct.error) as err:
+        LOGGER.debug("Could not read the format of %s: %s", path, err)
+        return None
+    return tuple(formats) or None
+
+
+def is_damaged(path: str) -> bool:
+    """Return if an MP4 file was cut off, or has no media in it.
+
+    A file that can not be opened is not damaged. It may just be locked for a moment.
+    """
+    try:
+        with open(path, "rb") as handle:
+            size = os.fstat(handle.fileno()).st_size
+            boxes = list(_iter_file_boxes(handle, 0, size))
+    except OSError:
+        return False
+    found = {box_type for box_type, _content, _end in boxes}
+    return (
+        b"mdat" not in found
+        or found.isdisjoint((b"moov", b"moof"))
+        or boxes[-1][2] < size
+    )
+
+
+class JoinedVideo(NamedTuple):
+    """The video in a joined file, in seconds."""
+
+    frames: int
+    seconds: float
+    # A file can hold more video than its edit list lets players show
+    shown_seconds: float
+    # The sound of a recording can begin before its first picture
+    begins_at: float
+
+
+def read_joined_video(path: str) -> JoinedVideo | None:
+    """Return how much video a joined file holds, None if it can not be read."""
+    try:
+        with open(path, "rb") as handle:
+            for kind, mdhd, (start, end) in _iter_tracks(handle):
+                if kind != b"vide":
+                    continue
+                stsz = _read_file_box(
+                    handle, start, end, b"mdia", b"minf", b"stbl", b"stsz"
+                )
+                timescale, duration = _read_mdhd(mdhd)
+                seconds = duration / timescale
+                elst = _read_file_box(handle, start, end, b"edts", b"elst")
+                begins_at, shown = _read_edits(handle, elst) if elst else (0.0, seconds)
+                frames = struct.unpack_from(">I", stsz or b"", 8)[0]
+                return JoinedVideo(frames, seconds, shown, begins_at)
+    except (OSError, IndexError, ZeroDivisionError, struct.error) as err:
+        LOGGER.debug("Could not read the length of %s: %s", path, err)
+    return None
+
+
+def _read_edits(handle: BinaryIO, elst: bytes) -> tuple[float, float]:
+    """Return the seconds before something is shown, and those that are shown."""
+    size = os.fstat(handle.fileno()).st_size
+    mvhd = _read_file_box(handle, 0, size, b"moov", b"mvhd") or b""
+    timescale = _read_mdhd(mvhd)[0]
+    edits = struct.Struct(">Qqi" if elst[0] == 1 else ">Iii")
+    count = struct.unpack_from(">I", elst, 4)[0]
+    begins_at = shown = 0
+    for duration, media_time, _rate in edits.iter_unpack(
+        elst[8 : 8 + count * edits.size]
+    ):
+        if media_time >= 0:
+            shown += duration
+        elif not shown:
+            begins_at += duration
+    return begins_at / timescale, shown / timescale
+
+
+class PieceClock(NamedTuple):
+    """When the first and the last frame of a piece came, by the recorder's clock.
+
+    That clock starts at zero whenever the recorder is started, and is in seconds.
+    """
+
+    first: float
+    last: float
+    frames: int
+
+
+def read_piece_clock(path: str, init_path: str | None = None) -> PieceClock | None:
+    """Return the times of the video in a piece, None if they can not be read.
+
+    ``init_path`` is the header of a piece that does not begin with one.
+    """
+    try:
+        with open(init_path or path, "rb") as handle:
+            for kind, mdhd, (start, end) in _iter_tracks(handle):
+                if kind == b"vide":
+                    track_id = _parse_tkhd_id(
+                        _read_file_box(handle, start, end, b"tkhd") or b""
+                    )
+                    timescale = _read_mdhd(mdhd)[0]
+                    break
+            else:
+                return None
+        times: list[int] = []
+        with open(path, "rb") as handle:
+            size = os.fstat(handle.fileno()).st_size
+            for box_type, box_start, box_end in _iter_file_boxes(handle, 0, size):
+                if box_type == b"moof":
+                    handle.seek(box_start)
+                    times += _read_decode_times(
+                        handle.read(box_end - box_start), track_id
+                    )
+        if times:
+            return PieceClock(times[0] / timescale, times[-1] / timescale, len(times))
+    except (OSError, IndexError, ValueError, ZeroDivisionError, struct.error) as err:
+        LOGGER.debug("Could not read the times in %s: %s", path, err)
+    return None
+
+
+def _read_decode_times(moof: bytes, track_id: int) -> list[int]:
+    """Return the decode time of every frame of a track in a ``moof`` box."""
+    times: list[int] = []
+    for box_type, _start, traf_start, traf_end in _iter_boxes(moof):
+        if box_type != b"traf":
+            continue
+        tfhd = _find_box(moof, b"tfhd", traf_start, traf_end)
+        tfdt = _find_box(moof, b"tfdt", traf_start, traf_end)
+        if tfhd is None or tfdt is None:
+            continue
+        flags, found_id = struct.unpack_from(">II", moof, tfhd[1])
+        if found_id != track_id:
+            continue
+        default_duration = 0
+        if flags & 0x8:
+            offset = tfhd[1] + 8 + (8 if flags & 0x1 else 0) + (4 if flags & 0x2 else 0)
+            default_duration = struct.unpack_from(">I", moof, offset)[0]
+        time = struct.unpack_from(">Q" if moof[tfdt[1]] else ">I", moof, tfdt[1] + 4)[0]
+        for child_type, _box, content, _end in _iter_boxes(moof, traf_start, traf_end):
+            if child_type != b"trun":
+                continue
+            flags, count = struct.unpack_from(">II", moof, content)
+            offset = content + 8 + (4 if flags & 0x1 else 0) + (4 if flags & 0x4 else 0)
+            step = 4 * sum(bool(flags & bit) for bit in (0x100, 0x200, 0x400, 0x800))
+            for index in range(count):
+                times.append(time)
+                time += (
+                    struct.unpack_from(">I", moof, offset + index * step)[0]
+                    if flags & 0x100
+                    else default_duration
+                )
+    return times
+
+
+def _media_timescales(init_path: str) -> dict[int, tuple[bytes, int]]:
+    """Return the kind and the timescale of every track, by its ID."""
+    found = {}
+    with open(init_path, "rb") as handle:
+        for kind, mdhd, (start, end) in _iter_tracks(handle):
+            track_id = _parse_tkhd_id(
+                _read_file_box(handle, start, end, b"tkhd") or b""
+            )
+            found[track_id] = kind, _read_mdhd(mdhd)[0]
+    return found
+
+
+def _shorten_fragment_pauses(
+    moof: bytearray, timescales: dict[int, tuple[bytes, int]]
+) -> dict[int, int]:
+    """Shorten the frames before a pause in a ``moof`` box, return by how much."""
+    removed: dict[int, int] = {}
+    for box_type, _start, traf_start, traf_end in _iter_boxes(moof):
+        tfhd = _find_box(moof, b"tfhd", traf_start, traf_end)
+        if box_type != b"traf" or tfhd is None:
+            continue
+        track_id = struct.unpack_from(">I", moof, tfhd[1] + 4)[0]
+        if track_id not in timescales:
+            continue
+        limit = SPLIT_PAUSE_SECONDS * timescales[track_id][1]
+        for child_type, _box, content, _end in _iter_boxes(moof, traf_start, traf_end):
+            if child_type != b"trun":
+                continue
+            flags, count = struct.unpack_from(">II", moof, content)
+            if not flags & 0x100:
+                # All frames last equally long
+                continue
+            offset = content + 8 + (4 if flags & 0x1 else 0) + (4 if flags & 0x4 else 0)
+            step = 4 * sum(bool(flags & bit) for bit in (0x100, 0x200, 0x400, 0x800))
+            places = range(offset, offset + count * step, step)
+            lengths = [struct.unpack_from(">I", moof, place)[0] for place in places]
+            usual = sorted(lengths)[len(lengths) // 2]
+            for place, length in zip(places, lengths, strict=True):
+                if length > limit > usual:
+                    struct.pack_into(">I", moof, place, usual)
+                    removed[track_id] = removed.get(track_id, 0) + length - usual
+    return removed
+
+
+def cut_out_pauses(path: str, init_path: str) -> float:
+    """Shorten a piece that contains a long pause, and return by how many seconds.
+
+    The frames after the pause move up to those before it. That is wrong for a few
+    seconds of video at most, because the next piece starts at its own time again.
+    """
+    timescales = _media_timescales(init_path)
+    seconds = 0.0
+    with open(path, "r+b") as handle:
+        size = os.fstat(handle.fileno()).st_size
+        boxes = list(_iter_file_boxes(handle, 0, size))
+        total: dict[int, int] = {}
+        for box_type, start, end in boxes:
+            if box_type != b"moof":
+                continue
+            handle.seek(start)
+            moof = bytearray(handle.read(end - start))
+            removed = _shorten_fragment_pauses(moof, timescales)
+            if removed:
+                handle.seek(start)
+                handle.write(moof)
+            for track_id, ticks in removed.items():
+                total[track_id] = total.get(track_id, 0) + ticks
+        for box_type, start, end in boxes if total else ():
+            if box_type != b"sidx":
+                continue
+            handle.seek(start)
+            sidx = bytearray(handle.read(end - start))
+            track_id = struct.unpack_from(">I", sidx, 4)[0]
+            # Behind the version, ID, timescale, two times, and the number of parts
+            place = 12 + (16 if sidx[0] else 8) + 4 + 4
+            length = struct.unpack_from(">I", sidx, place)[0]
+            if total.get(track_id, 0) < length:
+                struct.pack_into(">I", sidx, place, length - total.get(track_id, 0))
+                handle.seek(start)
+                handle.write(sidx)
+    for track_id, ticks in total.items():
+        kind, timescale = timescales[track_id]
+        if kind == b"vide":
+            seconds = ticks / timescale
+    return seconds
+
+
+def read_init_segment(path: str) -> bytes | None:
+    """Return the header a piece begins with, None if the file is not such a piece.
+
+    Every piece has the header it was recorded with. The init file beside the pieces is
+    replaced whenever the recorder starts, and may not fit the older ones.
+    """
+    try:
+        with open(path, "rb") as handle:
+            size = os.fstat(handle.fileno()).st_size
+            header_end = None
+            for box_type, _content, end in _iter_file_boxes(handle, 0, size):
+                if box_type == b"moov":
+                    header_end = end
+                elif box_type == b"moof" and header_end is not None:
+                    handle.seek(0)
+                    return handle.read(header_end)
+                elif box_type in (b"moof", b"mdat"):
+                    return None
+    except (OSError, struct.error) as err:
+        LOGGER.debug("Could not read the header of %s: %s", path, err)
+    return None
+
+
+def read_video_track_id(init_path: str) -> int | None:
+    """Return the track ID of the video in an fMP4 init segment."""
+    with open(init_path, "rb") as handle:
+        buf = handle.read()
+    moov = _find_box(buf, b"moov")
+    if moov is None:
+        return None
+    for box_type, _start, trak_start, trak_end in _iter_boxes(buf, moov[1], moov[2]):
+        if box_type != b"trak":
+            continue
+        tkhd = _find_box(buf, b"tkhd", trak_start, trak_end)
+        mdia = _find_box(buf, b"mdia", trak_start, trak_end)
+        hdlr = _find_box(buf, b"hdlr", mdia[1], mdia[2]) if mdia else None
+        if tkhd and hdlr and buf[hdlr[1] + 8 : hdlr[1] + 12] == b"vide":
+            return _parse_tkhd_id(buf[tkhd[1] : tkhd[2]])
+    return None
+
+
+def has_only_sound(path: str) -> bool:
+    """Return if a file or its header describes sound, but no video."""
+    try:
+        with open(path, "rb") as handle:
+            kinds = [kind for kind, _mdhd, _box in _iter_tracks(handle)]
+    except (OSError, IndexError, ValueError, struct.error) as err:
+        LOGGER.debug("Could not read the tracks of %s: %s", path, err)
+        return False
+    return bool(kinds) and b"vide" not in kinds
+
+
+def count_fragment_frames(path: str, track_id: int) -> int | None:
+    """Count the frames of a track in an fMP4 media segment.
+
+    Only the ``moof`` boxes are read, so the cost does not depend on the bitrate.
+    Returns None when the file has no fragments.
+    """
+    frames: int | None = None
+    with open(path, "rb") as handle:
+        size = os.fstat(handle.fileno()).st_size
+        for box_type, start, end in _iter_file_boxes(handle, 0, size):
+            if box_type == b"moof":
+                handle.seek(start)
+                frames = (frames or 0) + _count_moof_frames(
+                    handle.read(end - start), track_id
+                )
+    return frames
+
+
+def _count_moof_frames(moof: bytes, track_id: int) -> int:
+    frames = 0
+    for box_type, _start, traf_start, traf_end in _iter_boxes(moof):
+        if box_type != b"traf":
+            continue
+        tfhd = _find_box(moof, b"tfhd", traf_start, traf_end)
+        if tfhd is None or struct.unpack_from(">I", moof, tfhd[1] + 4)[0] != track_id:
+            continue
+        for child_type, _box, content, _end in _iter_boxes(moof, traf_start, traf_end):
+            if child_type == b"trun":
+                frames += struct.unpack_from(">I", moof, content + 4)[0]
+    return frames
+
+
 def _build_init_segment(
     mvhd_content: bytes,
     tracks: list[_TrackSampleTable],
@@ -549,19 +1011,33 @@ def _partition_segments(
     audio: _TrackSampleTable | None,
     *,
     target_seconds: float,
+    video_offset_seconds: float = 0.0,
+    pauses: Sequence[int] = (),
 ) -> list[VirtualSegmentSpec]:
-    """Partition video keyframes (and corresponding audio samples) into segments."""
+    """Partition video keyframes (and corresponding audio samples) into segments.
+
+    ``pauses`` are frames with nothing after them for a while. A segment ends at the
+    first keyframe after that, so the playlist can leave out the pause.
+
+    The segments start when players show their first picture. ``video_offset_seconds``
+    is the offset from the edit list of the video. Sound before that can be hidden.
+    """
     num_video = len(video.sizes)
     v_boundaries: list[int] = [0]
     seg_start_idx = 0
+    pauses_left = deque(pauses)
 
     for kf_idx in video.sync_samples:
         if kf_idx <= seg_start_idx:
             continue
+        paused = False
+        while pauses_left and pauses_left[0] < kf_idx:
+            pauses_left.popleft()
+            paused = True
         elapsed = (
             video.dts_starts[kf_idx] - video.dts_starts[seg_start_idx]
         ) / video.timescale
-        if elapsed >= target_seconds:
+        if elapsed >= target_seconds or paused:
             v_boundaries.append(kf_idx)
             seg_start_idx = kf_idx
 
@@ -578,13 +1054,14 @@ def _partition_segments(
         if v_end <= v_start:
             continue
 
-        start_sec = (
-            video.dts_starts[v_start] + video.timeline_offset_ticks
-        ) / video.timescale
         end_sec = (
             video.dts_starts[v_end] + video.timeline_offset_ticks
         ) / video.timescale
-        duration_sec = max(end_sec - start_sec, 0.001)
+        duration_sec = max(sum(video.durations[v_start:v_end]) / video.timescale, 0.001)
+
+        first_shown = video.dts_starts[v_start]
+        if video.cts_offsets is not None:
+            first_shown += video.cts_offsets[v_start]
 
         a_start = a_cursor
         if audio is None or seq == len(v_boundaries) - 2:
@@ -603,7 +1080,8 @@ def _partition_segments(
         segments.append(
             VirtualSegmentSpec(
                 seq=len(segments),
-                start_offset_seconds=start_sec,
+                start_offset_seconds=first_shown / video.timescale
+                + video_offset_seconds,
                 duration_seconds=duration_sec,
                 v_start=v_start,
                 v_end=v_end,
@@ -700,10 +1178,14 @@ def _build_hourly_fmp4_index(
 
     video_track = video_entry[0]
     audio_track = audio_entry[0] if audio_entry is not None else None
+    if audio_track is not None:
+        _shorten_pauses(audio_track)
     segments = _partition_segments(
         video_track,
         audio_track,
         target_seconds=_DEFAULT_SEGMENT_SECONDS,
+        video_offset_seconds=video_entry[1],
+        pauses=_shorten_pauses(video_track),
     )
     if not segments:
         return None

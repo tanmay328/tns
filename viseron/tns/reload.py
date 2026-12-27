@@ -561,11 +561,16 @@ def _configured_camera_ids(config: dict) -> set[str]:
 
 
 def retry_camera_domains(
-    vis: TNS, camera_identifiers: list[str] | None = None
+    vis: TNS,
+    camera_identifiers: list[str] | None = None,
+    *,
+    automatic: bool = False,
 ) -> dict[str, list[str]]:
     """Retry connection for specific cameras or all offline/failed cameras.
 
-    Leaves already-healthy running cameras untouched.
+    Leaves already-healthy running cameras untouched. ``automatic`` is for pages that
+    ask by themselves: cameras that run connect again on their own, and starting them
+    again would interrupt their recording.
     """
     with vis.reload_lock:
         vis.initialized_event.wait()
@@ -625,6 +630,8 @@ def retry_camera_domains(
             )
 
             if domains_healthy:
+                if automatic and getattr(cam, "is_on", False):
+                    continue
                 try:
                     if getattr(cam, "is_on", False):
                         cam.stop_camera()

@@ -5,12 +5,14 @@ from __future__ import annotations
 from typing import Any
 
 API_V1_ENDPOINTS: tuple[str, ...] = (
+    "alerts",
     "auth",
     "camera",
     "cameras",
     "components",
     "compreface",
     "config",
+    "direct",
     "download",
     "events",
     "hls",
@@ -19,6 +21,7 @@ API_V1_ENDPOINTS: tuple[str, ...] = (
     "onboarding",
     "onvif",
     "profile",
+    "provision",
     "ptz",
     "publicimage",
     "recording",

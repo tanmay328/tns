@@ -62,6 +62,8 @@ from tns.helpers import (
     utcnow,
 )
 from tns.helpers.json import JSONEncoder
+from tns.helpers.memory import keep_clean_ups_short
+from tns.helpers.platform import prefer_python_threads
 from tns.states import States, validate_entity_ownership
 from tns.tns_types import Domain, SupportedDomains, TNSData
 from tns.watchdog.process_watchdog import ProcessWatchDog
@@ -101,6 +103,8 @@ SIGNAL_SCHEMA = vol.Schema(
 )
 
 LOGGER = logging.getLogger(f"{__name__}.core")
+
+THREAD_PREFERENCE_INTERVAL = 5
 
 
 def _dump_all_thread_stacks(label: str) -> None:
@@ -158,6 +162,29 @@ def _arm_startup_stall_watchdog(vis: TNS) -> None:
     ).start()
 
 
+def _start_alert_monitor(vis: TNS) -> None:
+    """Alerts are a help, so cameras also run without them."""
+    try:
+        # pylint: disable-next=import-outside-toplevel
+        from tns.helpers.alert_monitor import start_alert_monitor  # noqa: PLC0415
+
+        start_alert_monitor(vis)
+    except Exception:  # pylint: disable=broad-except
+        LOGGER.exception("Could not start to watch for alerts")
+
+
+def _start_audit_log(vis: TNS) -> None:
+    """Remember who did what. Everything else also works without it."""
+    try:
+        # pylint: disable-next=import-outside-toplevel
+        from tns.helpers.audit_log import start_audit_log  # noqa: PLC0415
+
+        if log := start_audit_log(vis):
+            vis.register_signal_handler(TNS_SIGNAL_LAST_WRITE, log.stop)
+    except Exception:  # pylint: disable=broad-except
+        LOGGER.exception("Could not start the activity log")
+
+
 def setup_tns(vis: TNS) -> None:
     """Set up and run TNS."""
     start = timer()
@@ -207,6 +234,8 @@ def setup_tns(vis: TNS) -> None:
 
     setup_domains(vis)
     vis.setup()
+    _start_alert_monitor(vis)
+    _start_audit_log(vis)
 
     if vis.safe_mode:
         LOGGER.warning("TNS is running in safe mode")
@@ -667,6 +696,13 @@ class TNS:
 
     def setup(self) -> None:
         """Set up TNS."""
+        # Threads come and go, so this is repeated
+        prefer_python_threads()
+        self.background_scheduler.add_job(
+            prefer_python_threads, "interval", seconds=THREAD_PREFERENCE_INTERVAL
+        )
+        keep_clean_ups_short()
+
         if os.getenv(ENV_PROFILE_MEMORY) == "true":
             tracemalloc.start()
             self.background_scheduler.add_job(

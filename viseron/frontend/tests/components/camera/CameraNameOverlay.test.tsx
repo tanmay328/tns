@@ -1,4 +1,4 @@
-import { screen } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { API_BASE_URL } from "tests/mocks/handlers";
 import { server } from "tests/mocks/server";
@@ -51,6 +51,19 @@ function mockCamera(overrides: Partial<types.Camera> = {}) {
     ),
   );
 }
+
+test("explains the status when pointing at it", async () => {
+  mockCamera();
+  renderWithContext(
+    <CameraNameOverlay
+      camera_identifier="camera1"
+      extraStatusText="RTC · HD"
+      extraStatusHint="No sub stream"
+    />,
+  );
+  fireEvent.mouseOver(await screen.findByText("RTC · HD"));
+  expect(await screen.findByRole("tooltip")).toHaveTextContent("No sub stream");
+});
 
 describe("CameraNameOverlay notifications", () => {
   test("shows the pause toggle when asked to", async () => {
@@ -106,5 +119,50 @@ describe("CameraNameOverlay notifications", () => {
     expect(
       screen.queryByTestId("camera-notifications-button"),
     ).not.toBeInTheDocument();
+  });
+});
+
+describe("CameraNameOverlay lost video", () => {
+  test.each([
+    ["Losing video", { poor: ["camera1"], not_saved: [] }, {}],
+    ["Not recorded", { poor: ["camera1"], not_saved: ["camera1"] }, {}],
+    ["Recording sub stream", { poor: [], on_sub_stream: ["camera1"] }, {}],
+    // Losing video is worse than less detail
+    [
+      "Losing video",
+      { poor: ["camera1"], not_saved: [], on_sub_stream: ["camera1"] },
+      {},
+    ],
+    [
+      null,
+      {
+        poor: ["camera2"],
+        not_saved: ["camera2"],
+        on_sub_stream: ["camera3"],
+      },
+      {},
+    ],
+    // "Disconnected" already says it
+    [null, { poor: ["camera1"], not_saved: [] }, { connected: false }],
+  ])("shows %s", async (label, answer, overrides) => {
+    let asked = false;
+    mockCamera(overrides);
+    server.use(
+      http.get(`${API_BASE_URL}/system/recording_quality`, () => {
+        asked = true;
+        return HttpResponse.json({ judged: 2, cause: "network", ...answer });
+      }),
+    );
+    renderWithContext(<CameraNameOverlay camera_identifier="camera1" />);
+
+    if (label) {
+      expect(await screen.findByText(label)).toBeInTheDocument();
+      return;
+    }
+    expect(await screen.findByText("Camera 1")).toBeInTheDocument();
+    await waitFor(() => expect(asked).toBe(true));
+    expect(screen.queryByText("Losing video")).toBeNull();
+    expect(screen.queryByText("Not recorded")).toBeNull();
+    expect(screen.queryByText("Recording sub stream")).toBeNull();
   });
 });

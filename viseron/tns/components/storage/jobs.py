@@ -22,6 +22,11 @@ from tns.components.storage.const import (
     CleanupJobNames,
     get_worker_engine,
 )
+from tns.components.storage.locks import (
+    LockedFiles,
+    file_is_locked,
+    recording_is_locked,
+)
 from tns.components.storage.models import (
     Events,
     Files,
@@ -301,6 +306,7 @@ class OrphanedFilesCleanup(BaseCleanupJob):
 
         total_files_processed = 0
         with runner.get_session() as session:
+            locked = LockedFiles.read(session)
             for path in runner.paths:
                 if runner.kill_event.is_set():
                     break
@@ -322,7 +328,11 @@ class OrphanedFilesCleanup(BaseCleanupJob):
                         file_exists = session.execute(
                             select(Files).where(Files.path == file_path)
                         ).first()
-                        if not file_exists and os.path.exists(file_path):
+                        if (
+                            not file_exists
+                            and os.path.exists(file_path)
+                            and file_path not in locked
+                        ):
                             os.remove(file_path)
                             LOGGER.debug("%s deleted %s", runner.name, file_path)
                             deleted_count += 1
@@ -399,7 +409,12 @@ class OrphanedDatabaseFilesCleanup(BaseCleanupJob):
                 if to_delete:
                     result = cast(
                         "CursorResult[Any]",
-                        session.execute(delete(Files).where(Files.id.in_(to_delete))),
+                        # A drive that is away for a moment must not lose the rows
+                        session.execute(
+                            delete(Files).where(
+                                Files.id.in_(to_delete), ~file_is_locked()
+                            )
+                        ),
                     )
                     session.commit()
                     total_deleted += result.rowcount
@@ -457,6 +472,7 @@ class ZeroSizeFilesCleanup(BaseCleanupJob):
                                 Files.id > last_id,
                                 Files.size == 0,
                                 Files.created_at < cutoff_time,
+                                ~file_is_locked(),
                             )
                         )
                         .order_by(Files.id)
@@ -583,6 +599,7 @@ class OrphanedThumbnailsCleanup(BaseCleanupJob):
             return
 
         with runner.get_session() as session:
+            locked = LockedFiles.read(session)
             for thumbnails_path in runner.paths:
                 files_processed = 0
                 if not os.path.exists(thumbnails_path):
@@ -613,8 +630,10 @@ class OrphanedThumbnailsCleanup(BaseCleanupJob):
 
                     # Delete files that don't exist in database
                     for file_path in batch:
-                        if file_path not in existing_thumbnails and os.path.exists(
-                            file_path
+                        if (
+                            file_path not in existing_thumbnails
+                            and os.path.exists(file_path)
+                            and file_path not in locked
                         ):
                             os.remove(file_path)
                             deleted_count += 1
@@ -670,6 +689,7 @@ class OrphanedEventClipsCleanup(BaseCleanupJob):
             return
 
         with runner.get_session() as session:
+            locked = LockedFiles.read(session)
             for event_clips_path in runner.paths:
                 files_processed = 0
                 if not os.path.exists(event_clips_path):
@@ -701,8 +721,10 @@ class OrphanedEventClipsCleanup(BaseCleanupJob):
 
                     # Delete files that don't exist in database
                     for file_path in batch:
-                        if file_path not in existing_clips and os.path.exists(
-                            file_path
+                        if (
+                            file_path not in existing_clips
+                            and os.path.exists(file_path)
+                            and file_path not in locked
                         ):
                             os.remove(file_path)
                             deleted_count += 1
@@ -807,7 +829,9 @@ class OrphanedRecordingsCleanup(BaseCleanupJob):
                     result = cast(
                         "CursorResult[Any]",
                         session.execute(
-                            delete(Recordings).where(Recordings.id.in_(to_delete))
+                            delete(Recordings).where(
+                                Recordings.id.in_(to_delete), ~recording_is_locked()
+                            )
                         ),
                     )
                     session.commit()

@@ -8,6 +8,7 @@ require) when it is installed, and degrades to a clear error otherwise.
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 from dataclasses import dataclass, field
 from http import HTTPStatus
@@ -126,6 +127,42 @@ class ControlResult:
         }
 
 
+@dataclass(slots=True)
+class ChannelSource:
+    """The network camera a recorder channel pulls its video from."""
+
+    ip: str
+    port: int | None = None
+    model: str | None = None
+    serial: str | None = None
+
+
+@dataclass(slots=True)
+class NetworkSettings:
+    """A static IPv4 address to give a device."""
+
+    ip: str
+    prefix: int
+    gateway: str
+    dns: str = ""
+
+    @property
+    def netmask(self) -> str:
+        """Return the prefix as a dotted mask."""
+        return str(ipaddress.IPv4Network(f"0.0.0.0/{self.prefix}").netmask)
+
+
+def usable_ipv4(value: Any) -> str | None:
+    """Return a unicast IPv4 address, or None for blanks and placeholders."""
+    try:
+        address = ipaddress.IPv4Address(str(value or "").strip())
+    except ValueError:
+        return None
+    if address.is_unspecified or address.is_loopback or address.is_multicast:
+        return None
+    return str(address)
+
+
 class CameraControlAdapter:
     """Base vendor adapter. Subclasses implement the native HTTP dialect.
 
@@ -137,6 +174,8 @@ class CameraControlAdapter:
     brand_tokens: tuple[str, ...] = ()
     #: Short, stable adapter id surfaced in results and logs.
     adapter_id: str = "generic"
+    #: Login a factory-new device ships with, for brands that still have one.
+    factory_login: tuple[str, str] | None = None
 
     def __init__(
         self,
@@ -220,6 +259,46 @@ class CameraControlAdapter:
         verification, which the orchestrator performs separately).
         """
         raise NotImplementedError
+
+    def list_channel_sources(self) -> dict[int, ChannelSource]:
+        """Map 1-based recorder channels to the cameras behind them.
+
+        Optional: an empty result means the device does not say, and the
+        operator pairs channels with cameras by hand.
+        """
+        return {}
+
+    # --- device administration ---------------------------------------------
+    # Optional. ``None`` means the vendor API offers no such call and the caller
+    # should use ONVIF; ``False`` means the device refused it.
+    #
+    # Vendor APIs may carry the password in the URL, and transport errors quote
+    # the URL, so implementations must never log the error text of these calls.
+
+    def change_password(self, username: str, new_password: str) -> bool | None:
+        """Set a new password for an existing device account."""
+        del username, new_password
+        return None
+
+    def set_network(self, settings: NetworkSettings) -> bool | None:
+        """Give the device a static address. It may drop the connection."""
+        del settings
+        return None
+
+    def set_ntp_server(self, server: str) -> bool | None:
+        """Make the device keep its clock from an NTP server."""
+        del server
+        return None
+
+    def enable_onvif(self, username: str, password: str) -> bool | None:
+        """Turn ONVIF on and give it a login, where the vendor separates them."""
+        del username, password
+        return None
+
+    def activate(self, password: str) -> bool | None:
+        """Set the first admin password on a factory-new device."""
+        del password
+        return None
 
 
 def default_http_transport(

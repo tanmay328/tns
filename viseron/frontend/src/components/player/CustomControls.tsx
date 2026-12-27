@@ -156,6 +156,7 @@ export function CustomControls({
   const [isDragging, setIsDragging] = useState(false);
   const [isProgressDragging, setIsProgressDragging] = useState(false);
   const [anchorEl, setAnchorEl] = useState<null | HTMLElement>(null);
+  const [menuContainer, setMenuContainer] = useState<Element | null>(null);
   const volumeControlRef = useRef<HTMLDivElement>(null);
   const { isAdmin } = usePermissions();
 
@@ -188,6 +189,9 @@ export function CustomControls({
   }, []);
 
   const handleSpeedClick = (event: React.MouseEvent<HTMLButtonElement>) => {
+    // Only what is inside the fullscreen element can be seen. A menu that moves to
+    // another place while it closes never goes away.
+    setMenuContainer(document.fullscreenElement);
     setAnchorEl(event.currentTarget);
   };
 
@@ -470,6 +474,7 @@ export function CustomControls({
                 </CustomFab>
                 <Menu
                   anchorEl={anchorEl}
+                  container={menuContainer ?? undefined}
                   open={Boolean(anchorEl)}
                   onClose={handleClose}
                   onTouchStart={(e) => e.stopPropagation()}

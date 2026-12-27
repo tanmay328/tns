@@ -2,11 +2,13 @@ import {
   Activity,
   Book,
   Clean,
+  Certificate,
   Cube,
   DataBlob,
   Demo,
   Hourglass,
   IntrusionPrevention,
+  Locked,
   LogoDiscord,
   LogoGithub,
   Need,
@@ -16,6 +18,7 @@ import {
   SettingsEdit,
   TableSplit,
   Trigger,
+  UserActivity,
   UserMultiple,
   Video,
   VideoChat,
@@ -82,6 +85,18 @@ export const getDrawerItems = (
             icon: IntrusionPrevention,
             path: "/events",
           } as DrawerItemTypes,
+          {
+            type: "link",
+            title: "Locked Recordings",
+            icon: Locked,
+            path: "/locked-recordings",
+          } as DrawerItemTypes,
+          {
+            type: "link",
+            title: "Check a File",
+            icon: Certificate,
+            path: "/check-file",
+          } as DrawerItemTypes,
         ]
       : []),
     {
@@ -128,6 +143,12 @@ export const getDrawerItems = (
             title: "Users Management",
             icon: UserMultiple,
             path: "/settings/users",
+          } as DrawerItemTypes,
+          {
+            type: "link",
+            title: "Activity Log",
+            icon: UserActivity,
+            path: "/settings/activity-log",
           } as DrawerItemTypes,
           {
             type: "link",

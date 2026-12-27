@@ -22,6 +22,7 @@ from tns.components.storage import Storage
 from tns.components.storage.const import COMPONENT as STORAGE_COMPONENT
 from tns.components.webserver.auth import Role, User
 from tns.const import TEMP_DIR
+from tns.exceptions import DomainNotRegisteredError
 from tns.reload import ReloadResult
 
 if TYPE_CHECKING:
@@ -514,6 +515,71 @@ class TestRecordingAPI(TestAppBaseAuth):
             assert get_data["playback"]["default_tab"] == "timeline"
             assert get_data["playback"]["default_playback_speed"] == 2
             assert get_data["summary"]["events_enabled"] is True
+
+    def test_slow_network_settings(self) -> None:
+        """Admins choose what happens on a slow network, and it applies at once."""
+        path = "/api/v1/recording/slow_network"
+        cameras = {
+            "cam_2": MagicMock(can_record_sub_stream=False),
+            "cam_1": MagicMock(can_record_sub_stream=True),
+        }
+
+        def _request(method: str = "GET", body: Any = None) -> tuple[int, Any]:
+            response = self.fetch_with_auth(
+                path, method=method, body=json.dumps(body) if body else None
+            )
+            return response.code, json.loads(response.body)
+
+        with (
+            patch.object(TNS, "get_registered_identifiers", return_value=cameras),
+            patch(RECORDING_RELOAD_TARGET) as mock_reload,
+        ):
+            assert _request() == (
+                HTTPStatus.OK,
+                {
+                    "action": "warn",
+                    "full_quality": [],
+                    "without_sub_stream": ["cam_2"],
+                },
+            )
+            saved = {
+                "action": "sub_stream",
+                "full_quality": ["cam_1"],
+                "without_sub_stream": ["cam_2"],
+            }
+            change = {"action": "sub_stream", "full_quality": ["cam_1"]}
+            assert _request("PUT", change) == (HTTPStatus.OK, saved)
+            assert _request() == (HTTPStatus.OK, saved)
+            for wrong in (
+                {"action": "delete"},
+                {"full_quality": "cam_1"},
+                {"full_quality": ["../cam_1"]},
+                {"unknown": True},
+            ):
+                assert _request("PUT", wrong)[0] == HTTPStatus.BAD_REQUEST
+            assert _request() == (HTTPStatus.OK, saved)
+            mock_reload.assert_not_called()
+
+            for role in (Role.READ, Role.WRITE):
+                for method, body in (("GET", None), ("PUT", json.dumps(change))):
+                    response = self._fetch_as_role(role, path, method=method, body=body)
+                    assert response.code == HTTPStatus.FORBIDDEN
+
+        with (
+            patch.object(
+                TNS,
+                "get_registered_identifiers",
+                side_effect=DomainNotRegisteredError("camera"),
+            ),
+            patch(
+                "tns.components.webserver.api.v1.recording.save_slow_network_settings",
+                side_effect=OSError("disk full"),
+            ),
+        ):
+            # Without any camera
+            assert _request()[1]["without_sub_stream"] == []
+            code, _ = _request("PUT", {"action": "warn"})
+            assert code == HTTPStatus.INTERNAL_SERVER_ERROR
 
     def test_post_cameras_and_nvr_bulk_sync_recording_defaults(self) -> None:
         """POST /cameras and /nvr/bulk sync recording triggers and saved defaults."""

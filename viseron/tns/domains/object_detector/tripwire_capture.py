@@ -34,7 +34,7 @@ from tns.domains.object_detector.tripwire import (
     effective_line,
 )
 from tns.events import EventData
-from tns.helpers.platform import to_files_url
+from tns.helpers.platform import set_file_time, to_files_url
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
@@ -309,7 +309,7 @@ class TripwireCaptureWriter:
             path = os.path.join(folder, filename)
             try:
                 if _write_jpeg_atomic(path, frame, self._logger):
-                    os.utime(path, (capture.timestamp, capture.timestamp))
+                    set_file_time(path, capture.timestamp)
                     saved_path = saved_path or path
             except Exception:  # noqa: BLE001
                 self._logger.warning(

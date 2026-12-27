@@ -70,8 +70,17 @@ from tns.domains.camera.fragmenter import (
     Timespan,
     get_available_timespans,
 )
-from tns.exceptions import DomainNotRegisteredError, Unauthorized
-from tns.helpers import create_directory, daterange_to_utc, get_utc_offset
+from tns.domains.camera.joining import split_by_format
+from tns.exceptions import DomainNotRegisteredError, TNSError, Unauthorized
+from tns.helpers.audit_log import RESULT_FAILED
+from tns.helpers import (
+    create_directory,
+    daterange_to_utc,
+    get_utc_offset,
+    utc_from_timestamp,
+)
+from tns.helpers.export_proof import Export, write_with_proof
+from tns.helpers.platform import move_file
 from tns.helpers.template import render_template
 from tns.helpers.validators import TIMESTAMP, jinja2_template
 from tns.reload import reload_config
@@ -91,6 +100,7 @@ if TYPE_CHECKING:
 
     from tns import Event, TNS
     from tns.components.storage.util import EventFileCreated, EventFileDeleted
+    from tns.domains.camera import AbstractCamera, FailedCamera
     from tns.states import EventStateChangedData
 
     from . import WebSocketHandler
@@ -422,6 +432,7 @@ async def save_config(connection: WebSocketHandler, message) -> None:
     try:
         await connection.run_in_executor(_save_config)
     except Exception as exception:  # pylint: disable=broad-except
+        connection.add_to_audit_log("save_config", RESULT_FAILED)
         await connection.async_send_message(
             error_message(
                 message["command_id"],
@@ -431,6 +442,7 @@ async def save_config(connection: WebSocketHandler, message) -> None:
         )
         return
 
+    connection.add_to_audit_log("save_config")
     await connection.async_send_message(
         result_message(
             message["command_id"],
@@ -442,6 +454,7 @@ async def save_config(connection: WebSocketHandler, message) -> None:
 @websocket_command({vol.Required("type"): "restart_tns"})
 async def restart_tns(connection: WebSocketHandler, message) -> None:
     """Restart TNS."""
+    connection.add_to_audit_log("restart_tns")
     connection.vis.exit_code = RESTART_EXIT_CODE
     # os.kill(pid, SIGINT) hard-kills the process on Windows (TerminateProcess),
     # skipping graceful shutdown and the restart exit code.
@@ -460,6 +473,7 @@ async def handle_reload_config(connection: WebSocketHandler, message) -> None:
     try:
         result = await connection.run_in_executor(reload_config, connection.vis)
     except Exception as exception:  # pylint: disable=broad-except # noqa: BLE001
+        connection.add_to_audit_log("reload_config", RESULT_FAILED)
         await connection.async_send_message(
             error_message(
                 message["command_id"],
@@ -469,6 +483,7 @@ async def handle_reload_config(connection: WebSocketHandler, message) -> None:
         )
         return
 
+    connection.add_to_audit_log("reload_config")
     await connection.async_send_message(
         result_message(
             message["command_id"],
@@ -607,11 +622,63 @@ async def unsubscribe_timespans(connection: WebSocketHandler, message) -> None:
     await unsubscribe_event(connection, message)
 
 
+def _offer_video(  # noqa: PLR0913
+    connection: WebSocketHandler,
+    camera: AbstractCamera | FailedCamera,
+    temp_path: str,
+    video_name: str,
+    start: float,
+    end: float | None,
+    *,
+    proof_from: float | None,
+    converted: bool,
+) -> DownloadToken:
+    """Offer a video for download, with a proof if that has a start."""
+    create_directory(DOWNLOAD_PATH)
+    path = os.path.join(DOWNLOAD_PATH, video_name)
+    if proof_from is None:
+        move_file(temp_path, path)
+    else:
+        path = f"{os.path.splitext(path)[0]}.zip"
+        user = connection.current_user
+        try:
+            write_with_proof(
+                connection.vis,
+                connection.get_session,
+                temp_path,
+                video_name,
+                path,
+                Export(
+                    camera_identifier=camera.identifier,
+                    camera_name=camera.name,
+                    start=proof_from,
+                    end=time.time() if end is None else end,
+                    exported_by=user.username if user else None,
+                    converted=converted,
+                ),
+            )
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(temp_path)
+    token = DownloadToken(
+        filename=path,
+        token=str(uuid.uuid4()),
+        delete_after_download=True,
+        camera_identifier=camera.identifier,
+        description="Downloaded a recording"
+        + ("" if proof_from is None else " with proof"),
+        period=(start, end),
+    )
+    connection.webserver.download_tokens[token.token] = token
+    return token
+
+
 @websocket_command(
     {
         vol.Required("type"): "export_recording",
         vol.Required("camera_identifier"): str,
         vol.Required("recording_id"): int,
+        vol.Optional("proof", default=False): bool,
     }
 )
 @require_permission(PLAYBACK_EXPORT)
@@ -658,7 +725,12 @@ async def export_recording(connection: WebSocketHandler, message) -> None:
                 WS_ERROR_NOT_FOUND,
                 "No fragments found for recording.",
             )
-        recording_mp4 = camera.fragmenter.concatenate_fragments(fragments)
+        recording_mp4 = camera.fragmenter.concatenate_fragments(
+            fragments,
+            clip_start=recording.start_time
+            - datetime.timedelta(seconds=camera.recorder.lookback),
+            clip_end=recording.end_time,
+        )
         if not recording_mp4:
             return subscription_error_message(
                 message["command_id"],
@@ -666,20 +738,30 @@ async def export_recording(connection: WebSocketHandler, message) -> None:
                 "Failed to concatenate fragments for recording.",
             )
 
-        create_directory(DOWNLOAD_PATH)
         time_string = (recording.start_time + get_utc_offset()).strftime(
             "%Y-%m-%d-%H-%M-%S"
         )
-        video_name = f"{camera.identifier}-{time_string}.{camera.extension}"
-        new_path = os.path.join(DOWNLOAD_PATH, video_name)
-        shutil.move(recording_mp4, new_path)
-
-        download_token = DownloadToken(
-            filename=new_path,
-            token=str(uuid.uuid4()),
-            delete_after_download=True,
-        )
-        connection.webserver.download_tokens[download_token.token] = download_token
+        lookback = datetime.timedelta(seconds=camera.recorder.lookback)
+        try:
+            download_token = _offer_video(
+                connection,
+                camera,
+                recording_mp4,
+                f"{camera.identifier}-{time_string}.{camera.extension}",
+                recording.start_time.timestamp(),
+                recording.end_time.timestamp() if recording.end_time else None,
+                proof_from=(recording.start_time - lookback).timestamp()
+                if message["proof"]
+                else None,
+                converted=len(split_by_format(fragments)) > 1,
+            )
+        except (OSError, TNSError) as error:
+            LOGGER.error("Could not offer a recording for download: %s", error)
+            return subscription_error_message(
+                message["command_id"],
+                WS_ERROR_UNKNOWN_ERROR,
+                "Failed to save the recording for the download.",
+            )
 
         return subscription_result_message(
             message["command_id"],
@@ -767,6 +849,9 @@ async def export_snapshot(connection: WebSocketHandler, message) -> None:
             filename=new_path,
             token=str(uuid.uuid4()),
             delete_after_download=True,
+            camera_identifier=camera.identifier,
+            description="Downloaded a snapshot",
+            period=(event.created_at.timestamp(), None),
         )
         connection.webserver.download_tokens[download_token.token] = download_token
 
@@ -791,6 +876,7 @@ async def export_snapshot(connection: WebSocketHandler, message) -> None:
         vol.Required("camera_identifier"): str,
         vol.Required("start"): int,
         vol.Required("end"): int,
+        vol.Optional("proof", default=False): bool,
     }
 )
 @require_permission(PLAYBACK_EXPORT)
@@ -825,7 +911,11 @@ async def export_timespan(connection: WebSocketHandler, message) -> None:
             Fragment(file.filename, file.path, file.duration, file.orig_ctime)
             for file in files
         ]
-        timespan_video = camera.fragmenter.concatenate_fragments(fragments)
+        timespan_video = camera.fragmenter.concatenate_fragments(
+            fragments,
+            clip_start=utc_from_timestamp(message["start"]),
+            clip_end=utc_from_timestamp(message["end"]),
+        )
         if not timespan_video:
             return subscription_error_message(
                 message["command_id"],
@@ -833,7 +923,6 @@ async def export_timespan(connection: WebSocketHandler, message) -> None:
                 "Failed to concatenate fragments.",
             )
 
-        create_directory(DOWNLOAD_PATH)
         # fromtimestamp automatically converts to server timezone
         time_string = (datetime.datetime.fromtimestamp(message["start"])).strftime(
             "%Y-%m-%d-%H-%M-%S"
@@ -841,15 +930,24 @@ async def export_timespan(connection: WebSocketHandler, message) -> None:
         video_name = (
             f"{camera.identifier}-{time_string}{os.path.splitext(timespan_video)[1]}"
         )
-        new_path = os.path.join(DOWNLOAD_PATH, video_name)
-        shutil.move(timespan_video, new_path)
-
-        download_token = DownloadToken(
-            filename=new_path,
-            token=str(uuid.uuid4()),
-            delete_after_download=True,
-        )
-        connection.webserver.download_tokens[download_token.token] = download_token
+        try:
+            download_token = _offer_video(
+                connection,
+                camera,
+                timespan_video,
+                video_name,
+                message["start"],
+                message["end"],
+                proof_from=message["start"] if message["proof"] else None,
+                converted=len(split_by_format(fragments)) > 1,
+            )
+        except (OSError, TNSError) as error:
+            LOGGER.error("Could not offer a recording for download: %s", error)
+            return subscription_error_message(
+                message["command_id"],
+                WS_ERROR_UNKNOWN_ERROR,
+                "Failed to save the recording for the download.",
+            )
 
         return subscription_result_message(
             message["command_id"],
@@ -956,7 +1054,7 @@ async def render_timelapse(connection: WebSocketHandler, message) -> None:
             f"{token[:8]}.mp4",
         )
         try:
-            shutil.move(temp_path, new_path)
+            move_file(temp_path, new_path)
         except BaseException:
             # A move across filesystems can fail halfway, leaving both files
             for path in (temp_path, new_path):
@@ -985,6 +1083,9 @@ async def render_timelapse(connection: WebSocketHandler, message) -> None:
             filename=path,
             token=token,
             delete_after_download=True,
+            camera_identifier=camera.identifier,
+            description="Downloaded a timelapse",
+            period=(message["start"], message["end"]),
         )
         connection.webserver.download_tokens[download_token.token] = download_token
         return subscription_result_message(

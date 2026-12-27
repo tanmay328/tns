@@ -433,3 +433,81 @@ class TripwireEvents(Base):
     crossed_at: Mapped[datetime.datetime] = mapped_column(
         UTCDateTime(timezone=False), nullable=False
     )
+
+
+class Alerts(Base):
+    """Problems the user was told about, for example a camera that is offline."""
+
+    __tablename__ = "alerts"
+
+    __table_args__ = (Index("idx_alerts_opened_at", "opened_at"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    # Names by camera identifier or drive, and which of them still fail
+    subjects: Mapped[dict[str, str]] = mapped_column(JSONB, nullable=False)
+    failing: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
+    details: Mapped[dict[str, object]] = mapped_column(JSONB, nullable=False)
+    opened_at: Mapped[datetime.datetime] = mapped_column(
+        UTCDateTime(timezone=False), nullable=False
+    )
+    closed_at: Mapped[datetime.datetime | None] = mapped_column(
+        UTCDateTime(timezone=False), nullable=True
+    )
+
+
+class AuditLogEntries(Base):
+    """Who did what. TNS never changes a row, and only removes them by age."""
+
+    __tablename__ = "audit_log"
+
+    __table_args__ = (Index("idx_audit_log_created_at", "created_at"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        UTCDateTime(timezone=False), nullable=False
+    )
+    # As text, so the entry stays readable when the user or camera is gone
+    user_name: Mapped[str | None] = mapped_column(String, nullable=True)
+    user_role: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    address: Mapped[str | None] = mapped_column(String, nullable=True)
+    forwarded_for: Mapped[str | None] = mapped_column(String, nullable=True)
+    action: Mapped[str] = mapped_column(String(32), nullable=False)
+    description: Mapped[str] = mapped_column(String, nullable=False)
+    target: Mapped[str] = mapped_column(String, nullable=False)
+    cameras: Mapped[dict[str, str]] = mapped_column(JSONB, nullable=False)
+    result: Mapped[str] = mapped_column(String(16), nullable=False)
+
+
+class RecordingLocks(Base):
+    """Periods of a camera that must not be deleted, see locks.py."""
+
+    __tablename__ = "recording_locks"
+
+    __table_args__ = (
+        Index(
+            "idx_recording_locks_camera_times",
+            "camera_identifier",
+            "start_time",
+            "end_time",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    camera_identifier: Mapped[str] = mapped_column(String, nullable=False)
+    # As text, so the lock stays readable when the camera or user is gone
+    camera_name: Mapped[str] = mapped_column(String, nullable=False)
+    start_time: Mapped[datetime.datetime] = mapped_column(
+        UTCDateTime(timezone=False), nullable=False
+    )
+    end_time: Mapped[datetime.datetime] = mapped_column(
+        UTCDateTime(timezone=False), nullable=False
+    )
+    reason: Mapped[str] = mapped_column(String, nullable=False)
+    locked_by: Mapped[str | None] = mapped_column(String, nullable=True)
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        UTCDateTime(timezone=False), nullable=False
+    )
+    expires_at: Mapped[datetime.datetime | None] = mapped_column(
+        UTCDateTime(timezone=False), nullable=True
+    )

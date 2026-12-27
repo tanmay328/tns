@@ -19,6 +19,7 @@ import { useLivePlayerControls } from "components/player/liveplayer/useLivePlaye
 import { VideoRTC } from "components/player/liveplayer/video-rtc.js";
 import "components/player/liveplayer/video-stream.js";
 import { viseronAPI } from "lib/api/client";
+import { useRecordingProblem } from "lib/api/recordingQuality";
 import { useCanHover } from "lib/hooks/useCanHover";
 import {
   type LiveStreamQualityMode,
@@ -300,6 +301,8 @@ interface LivePlayerProps extends React.HTMLAttributes<HTMLElement> {
   streamQualityMode?: LiveStreamQualityMode;
   /** Visible tile count for multi-grid SD hard-guard (>4 forces sub). */
   totalTiles?: number;
+  /** The one large tile of a layout, which may show HD beside many SD tiles. */
+  isMainTile?: boolean;
   showTierBadge?: boolean;
   /** Show this camera's tripwire snapshot pop-ups on the tile (live grid). */
   tripwirePopups?: boolean;
@@ -342,6 +345,7 @@ export function LivePlayer({
   preferredTier = "main",
   streamQualityMode = "auto",
   totalTiles = 1,
+  isMainTile = false,
   showTierBadge = false,
   tripwirePopups = false,
   connectDelayMs = 0,
@@ -399,6 +403,7 @@ export function LivePlayer({
   const forceMultiGridSub =
     streamQualityMode === "auto" &&
     totalTiles > 4 &&
+    !isMainTile &&
     !isFullscreen &&
     !zoomUpgraded &&
     Boolean(subSrc);
@@ -408,9 +413,18 @@ export function LivePlayer({
   // digital-zoom) is exempt and still gets the main stream.
   const forceHighDensitySub =
     exceedsHdDecoderBudget(totalTiles) &&
+    !isMainTile &&
     !isFullscreen &&
     !zoomUpgraded &&
     Boolean(subSrc);
+
+  // The sub stream needs far less of a connection that already loses video. The
+  // server waits minutes before it changes its judgement, so tiles do not flip.
+  const recordingProblem = useRecordingProblem(camera.identifier);
+  const forcePoorConnectionSub =
+    (recordingProblem === "losing" || recordingProblem === "sub_stream") &&
+    streamQualityMode === "auto" &&
+    totalTiles > 1;
 
   let activeTier: LiveStreamTier = "main";
   if (subSrc && !substreamFailed) {
@@ -419,7 +433,11 @@ export function LivePlayer({
     // the operator wants full resolution. This overrides explicit SD too.
     if (isFullscreen || zoomUpgraded) {
       activeTier = "main";
-    } else if (forceHighDensitySub || forceMultiGridSub) {
+    } else if (
+      forceHighDensitySub ||
+      forceMultiGridSub ||
+      forcePoorConnectionSub
+    ) {
       activeTier = "sub";
     } else if (streamQualityMode === "main") {
       activeTier = "main";
@@ -427,6 +445,15 @@ export function LivePlayer({
       activeTier = "sub";
     } else {
       activeTier = preferredTier;
+    }
+  }
+
+  let tierHint: string | null = null;
+  if (streamQualityMode === "sub" && !isFullscreen && !zoomUpgraded) {
+    if (!subSrc) {
+      tierHint = "This camera has no sub stream, so it stays on HD.";
+    } else if (substreamFailed) {
+      tierHint = "The sub stream of this camera does not work, so it shows HD.";
     }
   }
 
@@ -839,6 +866,7 @@ export function LivePlayer({
       <CameraNameOverlay
         camera_identifier={camera.identifier}
         hideRecordingStatus
+        extraStatusHint={showTierBadge ? tierHint : null}
         extraStatusText={
           isPictureInPicture
             ? "Picture-in-Picture Mode"

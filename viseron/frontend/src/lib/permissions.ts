@@ -9,6 +9,7 @@ export const PERMISSIONS = {
   liveSnapshot: "live.snapshot",
   playbackView: "playback.view",
   playbackExport: "playback.export",
+  playbackLock: "playback.lock",
 } as const;
 
 export type Permission = (typeof PERMISSIONS)[keyof typeof PERMISSIONS];
@@ -36,6 +37,7 @@ export const TOGGLEABLE_PERMISSIONS: readonly Permission[] = [
   PERMISSIONS.livePtz,
   PERMISSIONS.liveSnapshot,
   PERMISSIONS.playbackExport,
+  PERMISSIONS.playbackLock,
 ];
 
 export const PERMISSION_LABELS: Record<Permission, string> = {
@@ -46,10 +48,12 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   "live.snapshot": "Live snapshot",
   "playback.view": "Playback",
   "playback.export": "Export / download",
+  "playback.lock": "Lock recordings",
 };
 
 const PERMISSION_REQUIRES: Partial<Record<Permission, Permission>> = {
   "playback.export": PERMISSIONS.playbackView,
+  "playback.lock": PERMISSIONS.playbackView,
 };
 
 export function roleDefaultPermissions(role: string): readonly Permission[] {

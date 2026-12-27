@@ -32,6 +32,11 @@ from tns.helpers.platform import (
     is_container,
     is_windows,
 )
+from tns.helpers.recording_files import (
+    SUB_STREAM_SUFFIX,
+    init_filename,
+    playlist_filename,
+)
 from tns.helpers.rtsp_throttle import acquire_host_slot, extract_rtsp_host
 from tns.helpers.validators import UNDEFINED
 from tns.watchdog.subprocess_watchdog import RestartablePopen
@@ -94,6 +99,19 @@ from .pipe import FFmpegPipe
 _AUTO_NOKEY_MAX_OUTPUT_FPS = 1.5
 _DETECTION_SCALE_WIDTH_THRESHOLD = 1280
 _DETECTION_SCALE_TARGET_WIDTH = 640
+# Frame spacing in copied recordings, see Stream.timestamp_smoothing_args().
+_SMOOTHING_GAIN = 0.03
+_SMOOTHING_MAX_GAP = 4
+# Second input for recordings that need a silent track.
+_SILENCE = ["-f", "lavfi", "-i", "anullsrc=channel_layout=mono:sample_rate=16000"]
+_FFMPEG_CAPABILITY_TIMEOUT = 10
+_CODEC_FAMILY = {
+    "h264": "h264",
+    "libx264": "h264",
+    "h265": "hevc",
+    "hevc": "hevc",
+    "libx265": "hevc",
+}
 _HARDWARE_DECODER_SUFFIXES = (
     "_cuvid",
     "_qsv",
@@ -118,6 +136,33 @@ class StreamInformation:
     audio_codec: str | None
     url: str
     config: dict[str, Any]
+
+
+@cache
+def ffmpeg_supports_setts(ffmpeg_path: str) -> bool:
+    """Return True when this FFmpeg can rewrite timestamps while copying (4.4+)."""
+    try:
+        result = sp.run(
+            [ffmpeg_path, "-hide_banner", "-bsfs"],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            check=False,
+            timeout=_FFMPEG_CAPABILITY_TIMEOUT,
+        )
+    except (OSError, sp.SubprocessError):
+        return False
+    return "setts" in result.stdout.split()
+
+
+def strip_managed_format_output_args(output_args: list[str]) -> list[str]:
+    """Return the output args that do not belong to a recording format preset."""
+    # Imported here because recording_config depends on the camera components.
+    from tns.helpers.recording_config import (  # noqa: PLC0415
+        _strip_managed_format_output_args,
+    )
+
+    return _strip_managed_format_output_args(output_args)
 
 
 @cache
@@ -159,6 +204,9 @@ def validate_jetson_orin_r39_ffmpeg(ffmpeg_path: str) -> None:
 
 class Stream:
     """Represents a stream of frames from a camera."""
+
+    # Takes effect when the recorder is started the next time
+    records_sub_stream = False
 
     def __init__(
         self,
@@ -450,6 +498,54 @@ class Stream:
             f"{stream_config[CONFIG_PATH]}"
         )
 
+    def _probe_restream(
+        self, stream_config: dict[str, Any], stream_url: str
+    ) -> tuple[int, int, int, str | None, str | None] | None:
+        """Probe the stream go2rtc already receives, without another connection.
+
+        Returns None when go2rtc does not offer this stream with the current settings
+        or does not tell everything that is needed.
+        """
+        # GStreamer streams inherit this method but do not know the TNS instance
+        vis_data = getattr(getattr(self, "_vis", None), "data", None)
+        go2rtc = (
+            vis_data.get(GO2RTC_COMPONENT) if isinstance(vis_data, dict) else None
+        )
+        serves_source = getattr(go2rtc, "serves_source", None)
+        is_substream = stream_config is self._config.get(CONFIG_SUBSTREAM)
+        name = (
+            make_substream_id(self._camera_identifier)
+            if is_substream
+            else self._camera_identifier
+        )
+        if not callable(serves_source) or serves_source(name, stream_url) is not True:
+            return None
+        restream_url = self._resolve_go2rtc_restream_url(
+            stream_config, is_substream=is_substream
+        )
+        if restream_url is None:
+            return None
+        try:
+            information = self._ffprobe.stream_information(
+                restream_url,
+                {**stream_config, CONFIG_RTSP_TRANSPORT: "tcp"},
+                source_url=stream_url,
+            )
+        except (FFprobeError, FFprobeTimeout) as error:
+            # On Windows FFprobe waits for its timeout when go2rtc is restarting and
+            # refuses the connection, which says nothing about the camera.
+            self._logger.debug("Could not probe the go2rtc restream: %s", error)
+            return None
+        return information if all(information[:4]) else None
+
+    def _probe_stream(
+        self, stream_config: dict[str, Any], stream_url: str
+    ) -> tuple[int, int, int, str | None, str | None]:
+        """Probe a stream through go2rtc, or directly when that is not possible."""
+        return self._probe_restream(
+            stream_config, stream_url
+        ) or self._ffprobe.stream_information(stream_url, stream_config)
+
     def get_stream_information(
         self, stream_config: dict[str, Any]
     ) -> StreamInformation:
@@ -465,8 +561,8 @@ class Stream:
             or stream_config[CONFIG_AUDIO_CODEC] == DEFAULT_AUDIO_CODEC
         ):
             self._logger.debug(f"Getting stream information for {stream_url}")
-            width, height, fps, codec, audio_codec = self._ffprobe.stream_information(
-                stream_url, stream_config
+            width, height, fps, codec, audio_codec = self._probe_stream(
+                stream_config, stream_url
             )
 
         width = (
@@ -564,19 +660,74 @@ class Stream:
         return []
 
     @property
-    def is_mjpeg_stream(self) -> bool:
-        """Return whether the mainstream contains MJPEG video."""
-        return (
-            self._config[CONFIG_STREAM_FORMAT] == "mjpeg"
-            or self._mainstream.codec.lower() == "mjpeg"
+    def can_record_sub_stream(self) -> bool:
+        """Return if the sub stream can be recorded in place of the main stream."""
+        return bool(
+            self._substream
+            and not self._config[CONFIG_RAW_COMMAND]
+            and not self._config[CONFIG_SUBSTREAM][CONFIG_RAW_COMMAND]
         )
+
+    @property
+    def recorded_stream(self) -> StreamInformation:
+        """Return the stream that recordings are made of."""
+        if self.records_sub_stream and self._substream:
+            return self._substream
+        return self._mainstream
+
+    @property
+    def is_mjpeg_stream(self) -> bool:
+        """Return whether the recorded stream contains MJPEG video."""
+        stream = self.recorded_stream
+        config = self._config if stream is self._mainstream else stream.config
+        return (
+            config[CONFIG_STREAM_FORMAT] == "mjpeg" or stream.codec.lower() == "mjpeg"
+        )
+
+    @property
+    def _camera_already_sends_recording_codec(self) -> bool:
+        """Return True when the chosen recording format is what the camera sends.
+
+        Re-encoding H.265 to H.265 only costs CPU and quality. Setups with their own
+        video filters or encoder arguments are left alone.
+        """
+        recorder = self._config[CONFIG_RECORDER]
+        source = _CODEC_FAMILY.get(str(self.recorded_stream.codec or "").lower())
+        return (
+            source is not None
+            and _CODEC_FAMILY.get(str(recorder[CONFIG_RECORDER_CODEC]).lower())
+            == source
+            and not recorder[CONFIG_RECORDER_VIDEO_FILTERS]
+            and not strip_managed_format_output_args(
+                recorder[CONFIG_RECORDER_OUPTUT_ARGS]
+            )
+        )
+
+    @property
+    def _sends_browser_incompatible_codec(self) -> bool:
+        return self.is_mjpeg_stream or self.recorded_stream.codec.lower() in [
+            "mpeg4",
+            "mp4v",
+        ]
+
+    @property
+    def copies_video(self) -> bool:
+        """Return if the recorder saves the frames exactly as the camera sends them."""
+        if self._config[CONFIG_RAW_COMMAND]:
+            return False
+        codec = self._config[CONFIG_RECORDER][CONFIG_RECORDER_CODEC]
+        if codec != UNDEFINED:
+            return codec == "copy" or self._camera_already_sends_recording_codec
+        return not self._sends_browser_incompatible_codec
 
     @property
     def encoder_codec(self) -> str:
         """Return encoder codec set in config."""
         if self._config[CONFIG_RECORDER][CONFIG_RECORDER_CODEC] != UNDEFINED:
+            if self._camera_already_sends_recording_codec:
+                return "copy"
             return self._config[CONFIG_RECORDER][CONFIG_RECORDER_CODEC]
-        if self.is_mjpeg_stream or self._mainstream.codec.lower() in ["mpeg4", "mp4v"]:
+        if self._sends_browser_incompatible_codec:
             self._logger.warning(
                 "Browser-incompatible stream codec detected. Defaulting to h264 "
                 "encoder codec. "
@@ -589,6 +740,47 @@ class Stream:
     def encoder_codec_args(self) -> list[str]:
         """Return encoder codec set in config."""
         return ["-c:v", self.encoder_codec]
+
+    def recorder_output_args(self) -> list[str]:
+        """Return the recorder output args that apply to the codec in use."""
+        output_args = self._config[CONFIG_RECORDER][CONFIG_RECORDER_OUPTUT_ARGS]
+        if (
+            self._config[CONFIG_RECORDER][CONFIG_RECORDER_CODEC] != UNDEFINED
+            and self._camera_already_sends_recording_codec
+        ):
+            return strip_managed_format_output_args(output_args)
+        return output_args
+
+    def timestamp_smoothing_args(self) -> list[str]:
+        """Return a filter that spreads bunched frames evenly in copied recordings.
+
+        Frames are stamped with their arrival time, which keeps the timeline right
+        when a camera reconnects. On a busy PC they arrive in bunches though, and
+        the recording then plays as freeze, jump, freeze. Each frame is placed one
+        frame interval after the previous one and pulled gently towards its arrival
+        time. A real interruption is kept as a gap.
+        """
+        if (
+            self.encoder_codec != "copy"
+            or self._config.get(CONFIG_INPUT_ARGS)
+            or self._config[CONFIG_STREAM_FORMAT] != "rtsp"
+        ):
+            return []
+        fps = self.recorded_stream.fps
+        if not isinstance(fps, (int, float)) or fps <= 0:
+            return []
+        if not ffmpeg_supports_setts(self.resolve_ffmpeg_executable()):
+            return []
+        frame = f"(1/({fps}*TB))"
+        step = (
+            f"{frame}+clip((DTS-PREV_OUTDTS-{frame})*{_SMOOTHING_GAIN}"
+            f",-0.75*{frame},1.5*{frame})"
+        )
+        expression = (
+            f"if(eq(N,0),DTS,if(gt(abs(DTS-PREV_OUTDTS),{_SMOOTHING_MAX_GAP}/TB)"
+            f",max(DTS,PREV_OUTDTS+1),PREV_OUTDTS+max(1,{step})))"
+        )
+        return ["-bsf:v", "setts=ts=" + expression.replace(",", "\\,")]
 
     def should_skip_non_keyframes(
         self,
@@ -692,6 +884,11 @@ class Stream:
             ):
                 timeout_option[0] = "-stimeout"
             input_args = CAMERA_INPUT_ARGS + timeout_option
+            if (has_attached_segments or not for_frame_reader) and self.copies_video:
+                # With nobuffer, FFmpeg throws away what it reads to analyse the
+                # stream. Every start of a recorder would lose some seconds of video.
+                # The fragmenter only knows the right start time of copied video.
+                input_args = [arg.replace("+nobuffer", "") for arg in input_args]
 
         if for_frame_reader:
             if force_software or self.use_rawvideo_fd:
@@ -780,6 +977,44 @@ class Stream:
 
         return ["-an"]
 
+    @property
+    def _needs_silent_track(self) -> bool:
+        """Return if the recorded stream lacks the sound that recordings normally have.
+
+        Browsers stop playing where the sound of a recording begins or ends. A sub
+        stream is therefore saved with the same tracks as the main stream.
+        """
+        return bool(
+            self._mainstream.audio_codec
+            and not self.recorded_stream.audio_codec
+            and self._config[CONFIG_RECORDER][CONFIG_RECORDER_AUDIO_CODEC] is not None
+        )
+
+    def recorder_map_args(self) -> list[str]:
+        """Return which streams are recorded.
+
+        Without this FFmpeg takes what it finds. When a camera connects again, that can
+        be the sound alone, and it would go on without a picture. Now it stops instead,
+        and is started again.
+        """
+        if "-map" in self.recorder_output_args():
+            return []
+        if self._needs_silent_track:
+            return ["-map", "0:v:0", "-map", "1:a:0"]
+        return ["-map", "0:v:0", "-map", "0:a:0?"]
+
+    def recorder_audio_args(self) -> list[str]:
+        """Return the args for the sound of the recording."""
+        if self._needs_silent_track:
+            # Silence never ends, so FFmpeg has to stop together with the video
+            return ["-c:a", "aac", "-shortest"]
+        if not self._mainstream.audio_codec and self.recorded_stream.audio_codec:
+            return ["-an"]
+        return (
+            self.get_encoder_audio_codec(self.recorded_stream.audio_codec)
+            + self.recorder_audio_filter_args()
+        )
+
     def recorder_video_filter_args(self) -> list[str] | list:
         """Return video filter arguments."""
         if filters := self._config[CONFIG_RECORDER][CONFIG_RECORDER_VIDEO_FILTERS]:
@@ -828,11 +1063,17 @@ class Stream:
 
     def segment_args(self) -> list[str]:
         """Generate FFmpeg segment args."""
-        segment_pattern = "%Y%m%d%H%M%S.m4s" if is_windows() else "%s.m4s"
-        init_filename = (
-            os.path.join(self._camera.temp_segments_folder, "init.mp4")
+        suffix = (
+            "" if self.recorded_stream is self._mainstream else SUB_STREAM_SUFFIX
+        )
+        segment_pattern = (
+            f"%Y%m%d%H%M%S{suffix}.m4s" if is_windows() else f"%s{suffix}.m4s"
+        )
+        init_name = init_filename(segment_pattern)
+        init_path = (
+            os.path.join(self._camera.temp_segments_folder, init_name)
             if is_windows()
-            else "init.mp4"
+            else init_name
         )
         return (
             [
@@ -847,7 +1088,7 @@ class Stream:
                 "-hls_flags",
                 "program_date_time+delete_segments",
                 "-hls_fmp4_init_filename",
-                init_filename,
+                init_path,
                 "-strftime",
                 "1",
                 "-hls_segment_filename",
@@ -856,17 +1097,18 @@ class Stream:
                     segment_pattern,
                 ),
             ]
+            + self.recorder_map_args()
             + self.encoder_codec_args()
             + self.encoder_tuning_args()
             + self.force_keyframe_args()
             + self.recorder_video_filter_args()
-            + self.get_encoder_audio_codec(self._mainstream.audio_codec)
-            + self.recorder_audio_filter_args()
-            + self._camera.config[CONFIG_RECORDER][CONFIG_RECORDER_OUPTUT_ARGS]
+            + self.timestamp_smoothing_args()
+            + self.recorder_audio_args()
+            + self.recorder_output_args()
             + [
                 os.path.join(
                     self._camera.temp_segments_folder,
-                    "index.m3u8",
+                    playlist_filename(segment_pattern),
                 ),
             ]
         )
@@ -938,22 +1180,26 @@ class Stream:
     def build_segment_command(self) -> list[str]:
         """Return command for writing continuous segments.
 
-        Segments always record from the **mainstream** (via go2rtc restream when
+        Segments record from the **mainstream** (via go2rtc restream when
         available), matching stock Viseron and keeping HD Stream Copy recordings.
-        Substream remains for Live SD grids and motion/frame analysis only.
+        Substream remains for Live SD grids and motion/frame analysis, unless
+        ``records_sub_stream`` is set because the network is too slow for the rest.
         """
         if self._config[CONFIG_RAW_COMMAND]:
             return self._config[CONFIG_RAW_COMMAND].split(" ")
 
-        seg_config = self._config
-        seg_codec = self._mainstream.codec
+        recorded = self.recorded_stream
+        is_substream = recorded is not self._mainstream
+        seg_config = recorded.config if is_substream else self._config
+        seg_codec = recorded.codec
         seg_url = (
-            self._resolve_go2rtc_restream_url(seg_config, is_substream=False)
-            or self._mainstream.url
+            self._resolve_go2rtc_restream_url(seg_config, is_substream=is_substream)
+            or recorded.url
         )
         self._logger.info(
-            "Continuous segments for %s use mainstream: %s",
+            "Continuous segments for %s use %s: %s",
             self._camera_identifier,
+            "substream" if is_substream else "mainstream",
             seg_url,
         )
         stream_input_command = self.stream_command(
@@ -969,6 +1215,7 @@ class Stream:
             + ["-loglevel"]
             + [self._config[CONFIG_FFMPEG_LOGLEVEL]]
             + stream_input_command
+            + (_SILENCE if self._needs_silent_track else [])
             + self.segment_args()
         )
 
@@ -1039,6 +1286,11 @@ class Stream:
         )
 
     @property
+    def recorder_pipe(self) -> FFmpegPipe | None:
+        """Return the pipe that only records, if there was one."""
+        return self._ffmpeg_pipe
+
+    @property
     def segment_process(self) -> RestartablePopen | None:
         """Return the segment subprocess."""
         if self._ffmpeg_pipe:
@@ -1056,7 +1308,7 @@ class Stream:
             self._camera_identifier,
             self._logger,
             FFMPEG_LOGLEVELS[self._config[CONFIG_FFMPEG_LOGLEVEL]],
-            segment_command=self.build_segment_command(),
+            segment_command=self.build_segment_command,
         )
         self._ffmpeg_pipe.start()
 
@@ -1088,11 +1340,21 @@ class FFprobe:
             return 0
 
     def stream_information(
-        self, stream_url: str, stream_config: dict[str, Any]
+        self,
+        stream_url: str,
+        stream_config: dict[str, Any],
+        source_url: str | None = None,
     ) -> tuple[int, int, int, str | None, str | None]:
-        """Return stream information using FFprobe."""
+        """Return stream information using FFprobe.
+
+        ``source_url`` is the camera behind a restream, whose connections are limited.
+        """
         width, height, fps, codec, audio_codec = 0, 0, 0, None, None
-        streams = self.run_ffprobe(stream_url, stream_config)
+        streams = (
+            self.run_ffprobe(stream_url, stream_config, source_url)
+            if source_url
+            else self.run_ffprobe(stream_url, stream_config)
+        )
 
         video_stream: dict[str, Any] | None = None
         audio_stream: dict[str, Any] | None = None
@@ -1136,6 +1398,7 @@ class FFprobe:
         self,
         stream_url: str,
         stream_config: dict[str, Any],
+        source_url: str | None = None,
     ) -> dict[str, Any]:
         """Run FFprobe command."""
         ffprobe_command = (
@@ -1161,7 +1424,7 @@ class FFprobe:
         )
         self._logger.debug(f"FFprobe command: {' '.join(ffprobe_command)}")
 
-        with acquire_host_slot(self._extract_probe_host(stream_url)):
+        with acquire_host_slot(self._extract_probe_host(source_url or stream_url)):
             log_pipe = LogPipe(
                 self._logger,
                 FFPROBE_LOGLEVELS[self._config[CONFIG_FFPROBE_LOGLEVEL]],

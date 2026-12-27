@@ -124,8 +124,17 @@ def test_ffmpeg_stream_prefers_local_go2rtc_restream() -> None:
     )
 
 
-def test_build_segment_command_uses_mainstream_when_substream_configured() -> None:
-    """Continuous segments use mainstream; Live SD/MOG2 keep the substream."""
+@pytest.mark.parametrize(
+    ("records_sub_stream", "source", "name"),
+    [(False, "nvr_ch1", "mainstream"), (True, "nvr_ch1__sub", "substream")],
+)
+def test_build_segment_command_uses_mainstream_when_substream_configured(
+    records_sub_stream: bool, source: str, name: str
+) -> None:
+    """Continuous segments use mainstream; Live SD/MOG2 keep the substream.
+
+    Only on a slow network the substream can be recorded for a while.
+    """
     from tns.components.ffmpeg.const import (  # pylint: disable=import-outside-toplevel
         CONFIG_FFMPEG_LOGLEVEL,
         CONFIG_GLOBAL_ARGS,
@@ -178,11 +187,12 @@ def test_build_segment_command_uses_mainstream_when_substream_configured() -> No
     )
     stream.segment_args = Mock(return_value=["-f", "hls", "out.m3u8"])  # type: ignore[method-assign]
     stream.executable_for_command = Mock(return_value="ffmpeg")  # type: ignore[method-assign]
+    stream.records_sub_stream = records_sub_stream
 
     cmd = stream.build_segment_command()
     assert cmd[0] == "ffmpeg"
     stream.stream_command.assert_called_once()
     call_args = stream.stream_command.call_args
-    assert call_args[0][2] == "rtsp://127.0.0.1:8554/nvr_ch1"
+    assert call_args[0][2] == f"rtsp://127.0.0.1:8554/{source}"
     stream._logger.info.assert_called()  # pylint: disable=protected-access
-    assert "mainstream" in stream._logger.info.call_args[0][0]  # pylint: disable=protected-access
+    assert name in stream._logger.info.call_args[0]  # pylint: disable=protected-access

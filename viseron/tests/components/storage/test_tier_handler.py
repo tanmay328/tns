@@ -513,7 +513,7 @@ class TestCheckTierCallbackLifecycle:
             tier_config,
             None,
         )
-        tier_handler._storage = Mock(spec=Storage)
+        tier_handler._storage = Mock(spec=Storage, camera_tier_handlers={})
         # No throttling, so only the in-flight guard can suppress a request.
         tier_handler._throttle_period = datetime.timedelta(0)
         tier_handler._time_of_last_call = utcnow() - datetime.timedelta(hours=1)

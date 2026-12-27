@@ -6,7 +6,7 @@ import asyncio
 import logging
 import os
 from threading import Lock
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import aiofiles.os
 import requests
@@ -15,7 +15,9 @@ from tns.const import TNS_SIGNAL_SHUTDOWN
 from tns.domains.camera.const import EVENT_RECORDER_COMPLETE, EVENT_RECORDER_START
 from tns.helpers.notifications import (
     notifications_paused,
+    register_alert_channel,
     register_notification_cameras,
+    unregister_alert_channel,
     unregister_notification_cameras,
 )
 from tns.watchdog.thread_watchdog import RestartableThread
@@ -40,6 +42,7 @@ def setup(vis: TNS, config: DiscordRoot) -> bool:
     """Set up the Discord component."""
     vis.data[COMPONENT] = DiscordNotifier(vis, config.discord)
     register_notification_cameras(vis, COMPONENT, config.discord.cameras)
+    register_alert_channel(vis, COMPONENT, vis.data[COMPONENT].send_alert)
 
     return True
 
@@ -51,6 +54,7 @@ def unload(vis: TNS) -> None:
         notifier.stop()
         del vis.data[COMPONENT]
     unregister_notification_cameras(vis, COMPONENT)
+    unregister_alert_channel(vis, COMPONENT)
 
 
 class DiscordNotifier:
@@ -307,6 +311,10 @@ class DiscordNotifier:
                 if success:
                     with self._lock:
                         self._sent_recordings.add(recording.id)
+
+    def send_alert(self, title: str, message: str, _alert: dict[str, Any]) -> None:
+        """Send an alert about the system."""
+        self._send_discord_message(f"**{title}**\n{message}", "")
 
     def _send_discord_message(self, content: str, camera_identifier: str) -> bool:
         """Send a text message to Discord webhook."""

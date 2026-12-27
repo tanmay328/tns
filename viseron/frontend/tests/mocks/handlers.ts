@@ -800,6 +800,9 @@ export const createHandlers = (
     ),
 
     // Continuous recordings & delete handlers
+    http.get(`${API_BASE_URL}/locks`, () =>
+      HttpResponse.json({ locks: [], size_bytes: 0 }),
+    ),
     http.get(`${API_BASE_URL}/recordings/continuous`, () =>
       HttpResponse.json({} as types.ContinuousRecordingsAll, { status: 200 }),
     ),
@@ -2088,6 +2091,34 @@ export const createHandlers = (
         { status: 200 },
       );
     }),
+
+    http.get(`${API_BASE_URL}/system/recording_quality`, () =>
+      HttpResponse.json({ judged: 0, poor: [], cause: null }, { status: 200 }),
+    ),
+
+    http.get(`${API_BASE_URL}/alerts`, () =>
+      HttpResponse.json({ alerts: [] }, { status: 200 }),
+    ),
+
+    http.get(`${API_BASE_URL}/alerts/settings`, () =>
+      HttpResponse.json(
+        {
+          offline_after_seconds: 60,
+          channels: [],
+          disk_action: "warn",
+          disk_reserve_gb: null,
+          available_channels: [],
+        },
+        { status: 200 },
+      ),
+    ),
+
+    http.get(`${API_BASE_URL}/recording/slow_network`, () =>
+      HttpResponse.json(
+        { action: "warn", full_quality: [], without_sub_stream: [] },
+        { status: 200 },
+      ),
+    ),
 
     http.get(`${API_BASE_URL}/system/health`, () =>
       HttpResponse.json(

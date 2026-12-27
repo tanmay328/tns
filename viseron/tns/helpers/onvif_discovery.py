@@ -55,6 +55,7 @@ except ImportError:
 LOGGER = logging.getLogger(__name__)
 
 DEFAULT_ONVIF_PORTS: tuple[int, ...] = (80, 8000, 8080, 8899, 2020)
+DEFAULT_RTSP_PORT = 554
 _MAX_PORT = 65535
 _MAX_NVR_CHANNELS = 64
 _STREAM_ROLE_MAIN = 2
@@ -151,6 +152,8 @@ _AUTH_ERROR_PHRASES: tuple[str, ...] = (
     "invalid username",
     "invalid password",
 )
+_MAC_RE = re.compile(r"^[0-9a-f]{2}(?::[0-9a-f]{2}){5}$")
+_NULL_MACS = frozenset({"00:00:00:00:00:00", "ff:ff:ff:ff:ff:ff"})
 _SCOPE_NAME_PREFIX = "onvif://www.onvif.org/name/"
 _SCOPE_HARDWARE_PREFIX = "onvif://www.onvif.org/hardware/"
 _SCOPE_LOCATION_PREFIX = "onvif://www.onvif.org/location/"
@@ -794,11 +797,13 @@ def collect_configured_camera_hosts(config_path: str) -> list[str]:
     return hosts
 
 
-def _check_tcp_port_open(target: tuple[str, int]) -> tuple[str, int] | None:
-    """Return (ip, port) when TCP connect succeeds within short LAN timeout."""
+def _check_tcp_port_open(
+    target: tuple[str, int], timeout: float = _TCP_PROBE_TIMEOUT
+) -> tuple[str, int] | None:
+    """Return (ip, port) when TCP connect succeeds within ``timeout`` seconds."""
     ip_str, port = target
     with suppress(OSError):
-        with socket.create_connection((ip_str, port), timeout=_TCP_PROBE_TIMEOUT):
+        with socket.create_connection((ip_str, port), timeout=timeout):
             return (ip_str, port)
     return None
 
@@ -1245,11 +1250,44 @@ def discover_onvif_devices(
                 "scopes": scopes,
                 "types": types,
                 "services": services,
+                "onvif_uuid": normalize_onvif_uuid(dev.get("epr")),
             }
         )
 
     results.sort(key=_discovery_sort_key)
     return results
+
+
+def find_rtsp_only_hosts(
+    subnets: list[str], exclude_hosts: set[str]
+) -> list[dict[str, Any]]:
+    """Return hosts with an open RTSP port that did not answer ONVIF discovery."""
+    _, hosts = parse_discovery_subnets(subnets)
+    targets = [(ip, DEFAULT_RTSP_PORT) for ip in hosts if ip not in exclude_hosts]
+    if not targets:
+        return []
+    with ThreadPoolExecutor(
+        max_workers=min(len(targets), _TCP_SCAN_WORKERS)
+    ) as executor:
+        found = [res[0] for res in executor.map(_check_tcp_port_open, targets) if res]
+    return [
+        {
+            "host": host,
+            "port": 0,
+            "use_https": False,
+            "name": host,
+            "hardware": None,
+            "location": None,
+            "hostname": None,
+            "xaddrs": [],
+            "scopes": [],
+            "types": [],
+            "services": [],
+            "onvif_uuid": None,
+            "onvif_available": False,
+        }
+        for host in found
+    ]
 
 
 def extract_rtsp_port(rtsp_url: str) -> int | None:
@@ -1360,6 +1398,35 @@ def _optional_str(value: Any) -> str | None:
     if isinstance(value, (str, int, float)) and not isinstance(value, bool):
         stripped = str(value).strip()
         return stripped or None
+    return None
+
+
+def normalize_mac(value: Any) -> str | None:
+    """Return a lowercase colon-separated MAC, or None when it is not one."""
+    if not isinstance(value, str):
+        return None
+    digits = re.sub(r"[^0-9a-f]", "", value.strip().lower())
+    mac = ":".join(digits[i : i + 2] for i in range(0, len(digits), 2))
+    return mac if _MAC_RE.match(mac) and mac not in _NULL_MACS else None
+
+
+def normalize_onvif_uuid(value: Any) -> str | None:
+    """Return the bare lowercase UUID of a WS-Discovery endpoint reference."""
+    if not isinstance(value, str):
+        return None
+    return value.strip().lower().rsplit(":", maxsplit=1)[-1] or None
+
+
+def _read_mac_address(client: Any) -> str | None:
+    """Read the first usable MAC via GetNetworkInterfaces; never raises."""
+    try:
+        interfaces = client.devicemgmt().GetNetworkInterfaces() or []
+        for interface in interfaces if isinstance(interfaces, list) else [interfaces]:
+            info = getattr(interface, "Info", None)
+            if mac := normalize_mac(getattr(info, "HwAddress", None)):
+                return mac
+    except Exception as err:  # pylint: disable=broad-except
+        LOGGER.debug("GetNetworkInterfaces unsupported or failed: %s", err)
     return None
 
 
@@ -1954,6 +2021,9 @@ def _probe_single_port(
             "resolved_port": port,
             "use_https": use_https,
             "device_info": device_info,
+            "mac": _read_mac_address(client),
+            "channel_count": len(channels),
+            "is_recorder": len(channels) > 1,
             "ptz_supported": any(p.get("has_ptz") for p in ranked_profiles),
             "profiles": ranked_profiles,
             "channels": channels,

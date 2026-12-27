@@ -1,5 +1,6 @@
 import Hls, { HlsConfig } from "hls.js";
 import React from "react";
+import { toast } from "react-toastify";
 
 import { getToken } from "lib/tokens";
 import * as types from "lib/types";
@@ -46,6 +47,151 @@ const IGNORABLE_ERROR_DETAILS = new Set([
   Hls.ErrorDetails.BUFFER_STALLED_ERROR,
   Hls.ErrorDetails.BUFFER_SEEK_OVER_HOLE,
 ]);
+
+const STUCK_AFTER_MS = 1000;
+const STUCK_MIN_BUFFERED_SECONDS = 0.5;
+
+function secondsBuffered({ buffered, currentTime }: HTMLMediaElement): number {
+  for (let i = 0; i < buffered.length; i++) {
+    if (buffered.start(i) <= currentTime && currentTime < buffered.end(i)) {
+      return buffered.end(i) - currentTime;
+    }
+  }
+  return 0;
+}
+
+// Chrome can stop for good after a spot where the sound goes on without a picture, for
+// example where the recorder was restarted. This happens at high playback speeds. Any
+// seek gets it going again, but HLS.js does not try that when all data is there.
+function resumeWhenStuck(hls: Hls): void {
+  const { media } = hls;
+  if (!media) {
+    return;
+  }
+  const stuckAt = media.currentTime;
+  setTimeout(() => {
+    if (
+      hls.media === media &&
+      media.currentTime === stuckAt &&
+      !media.paused &&
+      !media.seeking &&
+      !media.ended &&
+      secondsBuffered(media) > STUCK_MIN_BUFFERED_SECONDS
+    ) {
+      media.currentTime = stuckAt + 0.01;
+    }
+  }, STUCK_AFTER_MS);
+}
+
+const MEDIA_ERR_DECODE = 3;
+// Browsers round the position they are given
+const POSITION_TOLERANCE_SECONDS = 0.1;
+const DAMAGE_TOAST_ID = "damagedRecording";
+
+// The browser stops for good at a picture that was damaged on its way from the camera, and
+// HLS.js does not react to that. Every fragment begins with a complete picture, so playback
+// can go on with the next one.
+function setupDamageRecovery(hls: Hls, retryLater: () => void): void {
+  let video: HTMLMediaElement | null = null;
+  let wasPlaying = false;
+
+  const restartAt = (position: number) => {
+    const media = video;
+    if (!media) {
+      return;
+    }
+    const { playbackRate } = media;
+    const play = wasPlaying || !media.paused;
+    hls.detachMedia();
+    hls.attachMedia(media);
+    hls.startLoad(position);
+    media.currentTime = position;
+    media.playbackRate = playbackRate;
+    if (play) {
+      media.play().catch(() => {
+        // Ignore play errors
+      });
+    }
+  };
+
+  const onError = () => {
+    const details = hls.latestLevelDetails;
+    if (video?.error?.code !== MEDIA_ERR_DECODE || !details) {
+      return;
+    }
+    const { currentTime } = video;
+    const { fragments, live } = details;
+    const next = fragments.findIndex(
+      ({ start }) => start > currentTime + POSITION_TOLERANCE_SECONDS,
+    );
+    if (next === -1) {
+      if (live) {
+        retryLater();
+      } else {
+        toast.warning("The rest of this recording is damaged.", {
+          toastId: DAMAGE_TOAST_ID,
+        });
+      }
+      return;
+    }
+
+    // Other players must not be kept in step with a part that cannot be shown
+    if (next > 0) {
+      fragments[next - 1].gap = true;
+    }
+    restartAt(fragments[next].start);
+    toast.warning("Skipped a damaged part of the recording.", {
+      toastId: DAMAGE_TOAST_ID,
+    });
+    hls.trigger(Hls.Events.ERROR, {
+      type: Hls.ErrorTypes.MEDIA_ERROR,
+      details: Hls.ErrorDetails.BUFFER_SEEK_OVER_HOLE,
+      fatal: false,
+      error: new Error(`Skipped a damaged part at ${currentTime}`),
+    });
+  };
+
+  // A stopped video still takes these, but does nothing with them
+  const onSeeking = () => {
+    if (video?.error) {
+      restartAt(video.currentTime);
+    }
+  };
+  const onPlay = () => {
+    wasPlaying = true;
+    if (video?.error) {
+      restartAt(0);
+    }
+  };
+  // The browser also pauses a video that it stops because of an error
+  const onPause = () => {
+    if (video?.paused && !video.error) {
+      wasPlaying = false;
+    }
+  };
+
+  const forget = () => {
+    video?.removeEventListener("error", onError);
+    video?.removeEventListener("seeking", onSeeking);
+    video?.removeEventListener("play", onPlay);
+    video?.removeEventListener("pause", onPause);
+    video = null;
+  };
+  const watch = (media: HTMLMediaElement) => {
+    forget();
+    video = media;
+    video.addEventListener("error", onError);
+    video.addEventListener("seeking", onSeeking);
+    video.addEventListener("play", onPlay);
+    video.addEventListener("pause", onPause);
+  };
+
+  hls.on(Hls.Events.MEDIA_ATTACHING, (_event, { media }) => watch(media));
+  hls.on(Hls.Events.MEDIA_DETACHING, forget);
+  if (hls.media) {
+    watch(hls.media);
+  }
+}
 
 export interface HlsErrorHandlerOptions {
   hlsRef: React.MutableRefObject<Hls | null>;
@@ -103,12 +249,18 @@ export function setupHlsErrorHandling(
     }, 5000);
   };
 
+  setupDamageRecovery(hls, delayedRecovery);
+
   // Main error handler
   hls.on(Hls.Events.ERROR, (_event, data) => {
     // Check if this is an ignorable error
     if (!IGNORABLE_ERROR_DETAILS.has(data.details)) {
       console.log("HLSJS Error:", data);
       setHlsRefsError(hlsRef, data.error.message.slice(0, 200));
+    }
+
+    if (data.details === Hls.ErrorDetails.BUFFER_STALLED_ERROR) {
+      resumeWhenStuck(hls);
     }
 
     if (data.fatal) {

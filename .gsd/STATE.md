@@ -1,5 +1,5 @@
 ---
-updated: 2026-12-23T12:00:00+05:30
+updated: 2026-12-25T18:45:00+05:30
 ---
 
 # Project State
@@ -19,6 +19,47 @@ updated: 2026-12-23T12:00:00+05:30
 - **Phase 5.9 & Items 38–67:** Lazy SQLAlchemy pools, in-process Fragmenter/`frame_reader`, RTSP throttle, Option C View-First Smart Idle, canvas JPEG cache, card unification, virtual fMP4 HLS, MSE watchdog, ONVIF encoder, live auto-retry.
 - **Phase 5.10:** Global FFmpeg hwaccel + all-camera CPU fallback, nokey/GOP/scale guards, retention/download audit, async thumbnails + event coalescing, ONVIF `PullMessages` motion + demand-gated readers, YOLO tiering, health telemetry, 7-mode e2e.
 - **Note (2026-12-19):** Phase folders `.gsd/phases/5.12/`, `5.13/`, and `5.14/` were removed at user request. Uncommitted analytics/tripwire/compute/recordings code remains in `viseron/` untouched unless explicitly reverted.
+
+## Session Summary (2026-12-26, afternoon) — tests on the real cameras
+
+- **On TNSPL_1:** 15 of 16 cameras complete for 12 minutes without a gap. Channel 16 saved only sound (fixed, `DEBUG.md` RECORDING-WITHOUT-A-PICTURE). **On ceoitbox at 14:42:** the router itself answered up to 1.0 s late with only TNS on the network, and most cameras lost video. The PC had gone back to ceoitbox by itself at 13:27.
+- **Built, uncommitted, `frontend/dist` rebuilt:** full tiles in every Live layout, recordings that must have a picture, no false "losing video" for cameras with a rhythm. Top entry of the OS guides.
+- **Almost all continuous recordings from before 14:28 on 26 December are gone:** the drive fell below the reserve of 50 GB, and "delete the oldest" was on (both set in the app at 11:53). 6.5 GB of the drive were test recordings of the assistant (deleted since). What else took the space is not known.
+- **Owed on TNSPL_1:** Live for 5 minutes, one hour of playback, two cameras in the timeline, unplug one camera, lock and proof, one event recording with proof. Stage 3: the recorder of channels 1–14 and 16 offers ONVIF search and replay, the device of channel 15 does not; no camera with a card was checked.
+- **Set aside by the user:** phase 5.25 (camera time stamps, full speed, old rules).
+
+## Session Summary (2026-12-26) — Phase 5.24 Stage 4: evidence
+
+- **All three parts built, uncommitted, `frontend/dist` rebuilt:** activity log, locked recordings, downloads with proof. Plan and results: `.gsd/phases/5.24/`. Tried with fake cameras on the isolated copy; the user asked not to be stopped for tests in between. **Owed:** one lock and one download with proof on real cameras.
+- **Every new way of deleting recordings must ask `components/storage/locks.py`.**
+- **Next:** Stage 3 (5.23) needs the user's OK and a real camera with a memory card. After all stages, remind the user of the page refresh fix (`DEBUG.md`, PAGES-CANNOT-BE-REFRESHED).
+- **The real recordings of this PC from before 24 December, 22:04 are gone:** a test run deleted them (`DEBUG.md`, TESTS-DELETED-REAL-RECORDINGS). Told to the user on 26 December. Tests can not reach the installed TNS any more.
+
+## Session Summary (2026-12-25) — Phase 5.22 Stage 2: alerts, and follow-ups to Stage 1
+
+- **Executed, uncommitted, `frontend/dist` rebuilt.** Bell with alerts for offline cameras, lost video, cameras that are not recorded and full drives; optional sending through Telegram, Discord, Gotify and MQTT; optional deletion of the oldest continuous recordings when a drive gets full (off by default). Details: top two entries of the OS guides.
+- **Follow-ups to Stage 1:** shorter memory clean-ups, one player with the same buttons for all hours, cards that line up, percentage of downloads, conversions longer than 10 minutes, conversions that end when the page is closed.
+- **Checked with fake cameras** on an isolated copy. Suites: backend 3322 passed and one failure from a race in `HangWatchdog.start`, fixed and that group passed 6 of 6 times; frontend 531 passed.
+- **Tried by the user with fake cameras (2026-12-25, evening):** one camera, all cameras, drive almost full: all as planned. Four things came out of it and are built: alerts in the bell within about 15 s, alerts that close as soon as the video is back, a PC that stays awake while it records and tells when it slept, and pages that do not restart running cameras. Details: top entry of the OS guides, `DEBUG.md` OLD-CAMERA-STATUS-RESTARTS-CAMERAS. Last full run (2026-12-26): backend 3368 passed (13 skipped) and one failure, frontend 535 passed and one failure. Both were time limits under load and pass on their own; the backend one loaded PyTorch within a 5 s request and does not any more.
+- **Messages to phones are not set up until the user asks for them** (the user's decision).
+- **Owed:** tried by the user too, with a real sleep of 41 minutes and one of 6 hours. A camera whose sub stream fails stays online while it is recorded and gets an alert of its own, and every warning names its cameras (both asked for by the user); on site: unplug one camera, and the checks of Stage 1.
+- **Open:** rare pauses without CPU time (`DEBUG.md`, MEMORY-CLEAN-UPS-STOP-ALL-THREADS). Question to the user: cards of record-only cameras show the picture of the last live view.
+- **Next:** Stage 3 needs the user's OK for a check on a real camera with a memory card. Stage 4 (evidence) can be built with fake cameras.
+
+## Session Summary (2026-12-24) — Phase 5.21 Stage 1: notice lost video, handle a slow network
+
+- **Executed, uncommitted, `frontend/dist` rebuilt.** TNS measures whether recordings are complete, says why they are not (banner, badge, Health), loses less, and can record the sub stream while the network is too slow (off by default). Also: joining, exports and times corrected, far fewer pauses of the web server, playback gets past damaged pictures. Details: the four top entries of the OS guides; causes and open points: top sessions of `DEBUG.md`.
+- **Checked with fake cameras only**, on an isolated copy: speed limits from 0.5 to 15 Mbps, switches, restarts, a decoder that dies, load bursts, playback, timeline, downloads and clips. All suites pass: backend 3230 (13 skipped), frontend 521.
+- **Owed on-site, when this PC is on the camera network (the user says when):** (1) quiet on the good network (TNSPL_1); (2) a banner with the right reason on the weak one (ceoitbox), about 10 minutes each; (3) compare the saved frames with the "before" figures; (4) one download and one playback of a real hour. Settings stay as they are; only the user changes them.
+- **Pauses of all live pictures:** main cause found and fixed: on Windows, `os.listdir` and `os.utime` stop every thread while the drive hangs. It fits the 14–16 s freezes too, but that cannot be proven afterwards (`DEBUG.md`, WEB-SERVER-PAUSES).
+- **Next:** Stage 2 (alerts, camera offline, disk filling) starts after the user has tried Stage 1. The go2rtc test plan is separate and not approved.
+
+## Session Summary (2026-12-23) — Phase 5.20 Direct cameras + Device tools
+
+- **Executed, uncommitted:** sites without an NVR (one Add Devices button, direct wizard, move NVR channels to direct with undo) and Device tools (set up new cameras, change password / IP / clock, find moved cameras). Details: top two entries of the OS guides.
+- **Overlap with 5.16:** NTP / clock and password changes are done here (`helpers/onvif_admin.py`, `camera_provisioning.py`); 5.16 should reuse them, not rebuild them.
+- **On-site checks owed:** channel addresses from the real recorder and whether its cameras are reachable; ONVIF direct add; activation of one factory-new camera per brand (the feature stays marked Beta until then); password, IP and clock change on a real direct camera.
+- **Known limits:** Dahua-firmware cameras need their first password set on their own page; undo of a move lasts until TNS restarts.
 
 ## This Session Summary (2026-12-23) — Phase 5.11 + Part C
 

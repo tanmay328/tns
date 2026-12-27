@@ -164,7 +164,9 @@ describe("Camera vs NVR/DVR SourceFilterToggle & Drawer navigation", () => {
 
     // Switch to NVR / DVR
     fireEvent.click(screen.getByTestId("source-filter-nvr"));
-    expect(await screen.findByTestId("camera-card-nvr_ch1")).toBeInTheDocument();
+    expect(
+      await screen.findByTestId("camera-card-nvr_ch1"),
+    ).toBeInTheDocument();
     expect(screen.queryByTestId("camera-card-cam_front")).toBeNull();
     unmount();
 
@@ -181,9 +183,7 @@ describe("Camera vs NVR/DVR SourceFilterToggle & Drawer navigation", () => {
       await screen.findByTestId("source-filter-empty-state"),
     ).toHaveTextContent("No NVR / DVR channels configured");
     expect(screen.getByTestId("source-filter-toggle")).toBeInTheDocument();
-    expect(
-      screen.getByTestId("retry-all-cameras-button"),
-    ).toBeInTheDocument();
+    expect(screen.getByTestId("retry-all-cameras-button")).toBeInTheDocument();
   });
 
   test("Recordings page filters standalone cameras vs NVR/DVR channels", async () => {
@@ -295,6 +295,27 @@ describe("Camera vs NVR/DVR SourceFilterToggle & Drawer navigation", () => {
       expect(players).toHaveLength(1);
       expect(players[0]).toHaveAttribute("data-camera-player", "nvr_ch1");
     });
+
+    // Both kinds can share one grid.
+    fireEvent.click(screen.getByTestId("source-filter-all"));
+    await waitFor(() => {
+      expect(document.querySelectorAll("[data-camera-player]")).toHaveLength(2);
+    });
+
+    // Selecting everything in one section keeps the cameras of the other one.
+    fireEvent.click(screen.getByTestId("source-filter-nvr"));
+    fireEvent.click(
+      screen.getAllByRole("button", { name: "Select Cameras" })[0],
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Deselect All" }),
+    );
+    expect(useCameraStore.getState().selectedCameras).toEqual(["cam_front"]);
+    fireEvent.click(screen.getByRole("button", { name: "Select All" }));
+    expect(useCameraStore.getState().selectionOrder).toEqual([
+      "cam_front",
+      "nvr_ch1",
+    ]);
     unmount();
 
     // Empty state when 0 NVR channels exist

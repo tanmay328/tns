@@ -1,7 +1,4 @@
-import { ChevronDown, Renew, Search, View, ViewOff } from "@carbon/icons-react";
-import Accordion from "@mui/material/Accordion";
-import AccordionDetails from "@mui/material/AccordionDetails";
-import AccordionSummary from "@mui/material/AccordionSummary";
+import { Renew, Search, View, ViewOff } from "@carbon/icons-react";
 import Alert from "@mui/material/Alert";
 import Autocomplete from "@mui/material/Autocomplete";
 import Box from "@mui/material/Box";
@@ -33,6 +30,10 @@ import {
   useState,
 } from "react";
 
+import {
+  RecordingAiOptions,
+  RecordingAiValues,
+} from "components/camera/RecordingAiOptions";
 import { AddCameraPayload, useAddCamera } from "lib/api/cameras";
 import {
   OnvifDiscoveredDevice,
@@ -44,6 +45,7 @@ import {
   useFetchOnvifProfiles,
 } from "lib/api/onvif";
 import { useRecordingSettings } from "lib/api/recording";
+import { slugifyCameraId } from "lib/cameraIds";
 import { inferSubstreamPath } from "lib/streamUtils";
 
 interface AddCameraDialogProps {
@@ -54,14 +56,6 @@ interface AddCameraDialogProps {
 
 type ConnectionMode = "onvif" | "manual";
 type OnvifPortMode = "auto" | "manual";
-
-function slugifyCameraId(value: string): string {
-  return value
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "_")
-    .replace(/^_+|_+$/g, "");
-}
 
 function nextDefaultCameraId(existingIds: string[]): string {
   const existing = new Set(existingIds.map((id) => id.toLowerCase()));
@@ -390,6 +384,21 @@ export function AddCameraDialog({
     discoverOnvif.reset();
     fetchProfiles.reset();
     resetRecordingOverrides();
+  };
+
+  const handleRecordingAiChange = (change: Partial<RecordingAiValues>) => {
+    if (change.motionDetector !== undefined) {
+      setMotionDetectorOverride(change.motionDetector);
+    }
+    if (change.enableYolo !== undefined) {
+      setEnableYoloOverride(change.enableYolo);
+    }
+    if (change.triggerMotionRecording !== undefined) {
+      setTriggerMotionRecordingOverride(change.triggerMotionRecording);
+    }
+    if (change.continuousRecording !== undefined) {
+      setContinuousRecordingOverride(change.continuousRecording);
+    }
   };
 
   const handleClose = () => {
@@ -1175,112 +1184,22 @@ export function AddCameraDialog({
                 label="Enable ONVIF (PTZ / Imaging / Device)"
               />
 
-              <Accordion
-                variant="outlined"
+              <RecordingAiOptions
+                values={{
+                  motionDetector,
+                  enableYolo,
+                  triggerMotionRecording,
+                  continuousRecording,
+                }}
+                onChange={handleRecordingAiChange}
                 expanded={advancedOpen}
-                onChange={(_event, expanded) => setAdvancedOpen(expanded)}
-                slotProps={{ transition: { unmountOnExit: true } }}
-                data-testid="advanced-recording-ai-accordion"
-              >
-                <AccordionSummary expandIcon={<ChevronDown size={18} />}>
-                  <Typography variant="subtitle2">
-                    Advanced Recording &amp; AI
-                  </Typography>
-                </AccordionSummary>
-                <AccordionDetails>
-                  <Stack spacing={1.5}>
-                    <Grid container spacing={2} alignItems="center">
-                      <Grid size={{ xs: 12, sm: 6 }}>
-                        <TextField
-                          select
-                          label="Motion Detector"
-                          value={motionDetector}
-                          onChange={(e) =>
-                            setMotionDetectorOverride(
-                              e.target
-                                .value as AddCameraPayload["motion_detector"],
-                            )
-                          }
-                          fullWidth
-                          size="small"
-                        >
-                          <MenuItem value="onvif">
-                            ONVIF Camera / NVR Hardware Events (Ultra-Low CPU,
-                            Auto-Fallback to MOG2)
-                          </MenuItem>
-                          <MenuItem value="mog2">
-                            MOG2 (Local Hardware-Accelerated Video Analysis)
-                          </MenuItem>
-                          <MenuItem value="background_subtractor">
-                            Background Subtractor (Local Video Analysis)
-                          </MenuItem>
-                          <MenuItem value="none">None</MenuItem>
-                        </TextField>
-                      </Grid>
-                      <Grid size={{ xs: 12, sm: 6 }}>
-                        <Stack spacing={0.25}>
-                          <FormControlLabel
-                            control={
-                              <Switch
-                                checked={enableYolo}
-                                onChange={(e) =>
-                                  setEnableYoloOverride(e.target.checked)
-                                }
-                                size="small"
-                              />
-                            }
-                            label="Enable AI Detection (YOLO)"
-                          />
-                          <FormControlLabel
-                            control={
-                              <Switch
-                                checked={triggerMotionRecording}
-                                disabled={motionDetector === "none"}
-                                onChange={(e) =>
-                                  setTriggerMotionRecordingOverride(
-                                    e.target.checked,
-                                  )
-                                }
-                                size="small"
-                              />
-                            }
-                            label="Record on Motion"
-                          />
-                          <FormControlLabel
-                            control={
-                              <Switch
-                                checked={continuousRecording}
-                                onChange={(e) =>
-                                  setContinuousRecordingOverride(
-                                    e.target.checked,
-                                  )
-                                }
-                                size="small"
-                              />
-                            }
-                            label="24/7 Continuous Recording"
-                          />
-                        </Stack>
-                      </Grid>
-                    </Grid>
-
-                    {continuousRecording &&
-                    recordingDefaults &&
-                    !globalContinuousStorageEnabled ? (
-                      <Alert severity="info">
-                        Continuous Storage retention is currently off in
-                        Settings → Recording &amp; Storage. Enable it there (and
-                        restart TNS) for 24/7 continuous footage to be retained.
-                      </Alert>
-                    ) : null}
-                  </Stack>
-                </AccordionDetails>
-              </Accordion>
-
-              <Typography variant="caption" color="text.secondary">
-                Everything starts Off for instant Live View — enable Recording,
-                Motion, or AI anytime here or in Settings → Recording
-              </Typography>
+                onExpandedChange={setAdvancedOpen}
+                showStorageHint={
+                  continuousRecording &&
+                  Boolean(recordingDefaults) &&
+                  !globalContinuousStorageEnabled
+                }
+              />
             </Stack>
 
             {previewUrl ? (

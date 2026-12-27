@@ -225,6 +225,26 @@ updated: 2026-12-17T14:50:00+05:30
 **Depends on:** Phase 5.15 (event registry + capabilities), Phase 5.16
 - [ ] ~1–2 waves
 
+### Phase 5.20: Direct Cameras & Device Tools (no NVR needed)
+**Status:** ✅ Executed 2026-12-23 (synthetic-verified; on-site checks owed, see `STATE.md`)
+**Objective:** Run a site without a recorder: add many IP cameras directly, move NVR channels to direct connections, and set up and administer the cameras (first password, password, address, clock) from TNS.
+
+### Phase 5.21: Notice Lost Video, Handle a Slow Network
+**Status:** ✅ Executed 2026-12-24 (verified with fake cameras; on-site figures owed, see `STATE.md`)
+**Objective:** Say when recordings are incomplete and why, lose less on a slow network, and optionally record the sub stream until it recovers. Includes the fixes found on the way: joining, exports, times, web server pauses, damaged pictures.
+
+### Phase 5.22: Alerts
+**Status:** ✅ Executed 2026-12-25 (tried by the user with fake cameras; part 2 from that test: faster, always true, PC stays awake; not yet on site)
+**Objective:** One alert service with a bell menu and optional sending: camera offline, video being lost, disk filling (warns by default; deleting the oldest continuous recordings is optional), recorder failing.
+
+### Phase 5.23: Fill Gaps from the Camera's Memory Card (direct cameras)
+**Status:** ⬜ Not Started (needs the user's OK for a check on a real camera first)
+**Objective:** Fetch missing video over ONVIF Profile G once the connection is healthy again. Stops after the check if the cameras do not support it.
+
+### Phase 5.24: Evidence
+**Status:** ✅ Built 2026-12-26, all three parts, tried with fake cameras; the check with real cameras is open (`.gsd/phases/5.24/`)
+**Objective:** Audit log of who did what, locks for important video that every way of deleting respects, and a signed proof file for exports with a page to check it.
+
 ---
 
 ### Phase 5.11: Granular Per-User Role-Based Access Control (RBAC)
@@ -268,6 +288,11 @@ updated: 2026-12-17T14:50:00+05:30
 | 5.17 | ⬜ | 0/~2 | 0% |
 | 5.18 | ⬜ | 0/~2 | 0% |
 | 5.19 | ⬜ | 0/~2 | 0% |
+| 5.20 | ✅ executed (on-site checks owed) | 2/2 | 100% |
+| 5.21 | ✅ executed (on-site figures owed) | 1/1 | 100% |
+| 5.22 | ✅ executed (on-site check owed) | 1/1 | 100% |
+| 5.23 | ⬜ | 0/1 | 0% |
+| 5.24 | ✅ executed (on-site check owed) | 1/1 | 100% |
 | 5.11 | ⬜ | 0/TBD | 0% |
 | 6 | ⬜ | 0/3 | 0% |
 
@@ -289,5 +314,8 @@ updated: 2026-12-17T14:50:00+05:30
 | 5.9 | 2026-12-09 | 2026-12-10 | — |
 | 5.10 | 2026-12-14 | 2026-12-15 | — |
 | 5.15 | 2026-12-19 | — | planned |
+| 5.20 | 2026-12-23 | 2026-12-23 | — |
+| 5.21 | 2026-12-24 | 2026-12-24 | — |
+| 5.22 | 2026-12-25 | 2026-12-25 | — |
 | 5.11 | — | — | — |
 | 6 | — | — | — |

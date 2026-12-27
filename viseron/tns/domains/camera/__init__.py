@@ -61,8 +61,10 @@ from tns.helpers import (
     zoom_boundingbox,
 )
 from tns.helpers.logs import SensitiveInformationFilterTracker
+from tns.helpers.memory import look_at_everything_again
 from tns.helpers.notifications import notifications_configured
-from tns.helpers.platform import find_ffmpeg_binary
+from tns.helpers.platform import find_ffmpeg_binary, list_names
+from tns.helpers.recording_files import is_init_file
 from tns.tns_types import SnapshotDomain
 
 from .const import (
@@ -156,6 +158,8 @@ def _reflect_lifecycle_state(camera: Any, state_name: str) -> None:
 
 class AbstractCamera(AbstractDomain):
     """Represent a camera."""
+
+    unloading = False
 
     def __init__(self, vis: TNS, component: str, config: dict, identifier: str) -> None:
         self._vis = vis
@@ -451,6 +455,9 @@ class AbstractCamera(AbstractDomain):
                 self.identifier,
             )
             return
+        if self.unloading:
+            self._logger.debug("Ignoring start_camera, the camera is unloaded")
+            return
         self._view_first_idle = False
         self.stopped.clear()
         self.fragmenter.start()
@@ -645,6 +652,39 @@ class AbstractCamera(AbstractDomain):
                 else EVENT_CAMERA_STATUS_DISCONNECTED
             ),
         )
+
+    @property
+    def receives_pictures(self) -> bool | None:
+        """Return if detection gets pictures, None if it does not need any.
+
+        A camera can record its main stream while its sub stream for detection fails.
+        """
+        return None
+
+    @property
+    def saves_video_unchanged(self) -> bool:
+        """Return if recordings hold exactly the frames the camera sends.
+
+        Converted recordings do not, lost frames are filled up with copies there.
+        """
+        return False
+
+    @property
+    def can_record_sub_stream(self) -> bool:
+        """Return if the sub stream can be recorded in place of the main stream."""
+        return False
+
+    @property
+    def records_sub_stream(self) -> bool:
+        """Return if the sub stream is recorded in place of the main stream."""
+        return False
+
+    def record_sub_stream(self, enabled: bool) -> None:
+        """Record the sub stream in place of the main stream, or the main one again.
+
+        Only called when ``can_record_sub_stream`` is true.
+        """
+        raise NotImplementedError
 
     @property
     def view_first_idle(self) -> bool:
@@ -898,7 +938,11 @@ class AbstractCamera(AbstractDomain):
         return frame
 
     def _newest_mainstream_segment_path(self) -> str | None:
-        """Return newest standalone mainstream MP4 used for HD still extraction."""
+        """Return newest standalone mainstream MP4 used for HD still extraction.
+
+        While the sub stream is recorded instead, the newest piece is one of those: a
+        still must show the present, even if it is smaller.
+        """
         folders: list[str] = []
         temp_folder = getattr(self, "temp_segments_folder", None)
         segments_folder = getattr(self, "segments_folder", None)
@@ -914,12 +958,12 @@ class AbstractCamera(AbstractDomain):
             if not os.path.isdir(folder):
                 continue
             try:
-                names = os.listdir(folder)
+                names = list_names(folder)
             except OSError:
                 continue
             for name in names:
                 lower = name.lower()
-                if not lower.endswith(".mp4") or lower == "init.mp4":
+                if not lower.endswith(".mp4") or is_init_file(lower):
                     continue
                 path = os.path.join(folder, name)
                 try:
@@ -1075,6 +1119,7 @@ class AbstractCamera(AbstractDomain):
 
     def unload(self) -> None:
         """Unload camera."""
+        self.unloading = True
         if self._clear_cache_timer:
             self._clear_cache_timer.cancel()
 
@@ -1088,6 +1133,7 @@ class AbstractCamera(AbstractDomain):
         self._sensitive_string_tracker.clear_sensitive_strings()
 
         self.get_snapshot.cache_clear()
+        look_at_everything_again()
 
 
 class FailedCamera:

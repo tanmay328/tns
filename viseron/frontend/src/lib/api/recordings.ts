@@ -4,10 +4,12 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
+import { v4 as uuidv4 } from "uuid";
 
 import { useToast } from "hooks/UseToast";
 import queryClient, { viseronAPI } from "lib/api/client";
 import { useInvalidateQueryOnEvent } from "lib/api/utils";
+import { namedCameras } from "lib/helpers/cameraNames";
 import * as types from "lib/types";
 
 // Crossings can burst; the server debounces the notice (seconds).
@@ -35,6 +37,9 @@ async function invalidateRecordingCaches(
     ]),
   );
 }
+
+const describeLocked = (cameras: string[] | undefined) =>
+  cameras?.length ? ` Locked recordings of ${namedCameras(cameras)} stay.` : "";
 
 type RecordingsVariables = {
   camera_identifier: string | null;
@@ -284,10 +289,11 @@ async function deleteContinuousRecording({
     params.failed = true;
   }
 
-  const response = await viseronAPI.delete<types.DeleteContinuousRecordingResponse>(
-    url,
-    Object.keys(params).length > 0 ? { params } : undefined,
-  );
+  const response =
+    await viseronAPI.delete<types.DeleteContinuousRecordingResponse>(
+      url,
+      Object.keys(params).length > 0 ? { params } : undefined,
+    );
   return response.data;
 }
 
@@ -300,8 +306,10 @@ export const useDeleteContinuousRecording = () => {
     DeleteContinuousRecordingParams
   >({
     mutationFn: deleteContinuousRecording,
-    onSuccess: async () => {
-      toast.success("Continuous recording deleted successfully");
+    onSuccess: async ({ locked_cameras }) => {
+      toast.success(
+        `Continuous recording deleted successfully.${describeLocked(locked_cameras)}`,
+      );
       await invalidateRecordingCaches(activeQueryClient);
     },
     onError: async (error) => {
@@ -348,12 +356,12 @@ export const useDeleteAllRecordings = () => {
     DeleteAllRecordingsParams
   >({
     mutationFn: deleteAllRecordings,
-    onSuccess: async () => {
+    onSuccess: async ({ locked_cameras }) => {
       // Backend returns immediately (fire-and-forget): pausing 16 writers,
       // deleting GBs of fragments, then staggered resume can take 30-60s.
       // Keep invalidating a few times so the list reflects progress.
       toast.success(
-        "Delete All started — the list will update as recordings are purged.",
+        `Delete All started. The list will update as recordings are deleted.${describeLocked(locked_cameras)}`,
       );
       await invalidateRecordingCaches(activeQueryClient);
       const refreshDelaysMs = [2_000, 8_000, 20_000, 45_000];
@@ -381,6 +389,9 @@ export type DownloadContinuousRecordingParams = {
   container?: types.DownloadContainerId;
   date?: string;
   failed?: boolean;
+  /** A ZIP file with the video and a proof that it was not changed. */
+  proof?: boolean;
+  onProgress?: (progress: DownloadProgress) => void;
 };
 
 function extractDownloadFilename(
@@ -401,9 +412,7 @@ function extractDownloadFilename(
 }
 
 export type AnalyticsSnapshotKind =
-  | "trespass"
-  | "people_counter"
-  | "license_plate";
+  "trespass" | "people_counter" | "license_plate";
 
 export type AnalyticsSnapshot = {
   path: string;
@@ -636,6 +645,48 @@ export const useAnalyticsSnapshots = ({
   });
 };
 
+const DOWNLOAD_PROGRESS_INTERVAL_MS = 1000;
+
+export interface DownloadProgress {
+  phase: "converting" | "downloading";
+  /** Whole percent, null while it is not known yet. */
+  percent: number | null;
+}
+
+/** Ask the server how much is converted until the returned function is called. */
+function followConversion(
+  camera_identifier: string,
+  download_id: string,
+  onProgress: (progress: DownloadProgress) => void,
+): () => void {
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout>;
+  const ask = async () => {
+    try {
+      const { data } = await viseronAPI.get<{ percent: number | null }>(
+        `recordings/continuous/${camera_identifier}/download/progress`,
+        { params: { download_id } },
+      );
+      if (!stopped && typeof data.percent === "number") {
+        onProgress({
+          phase: "converting",
+          percent: Math.floor(data.percent),
+        });
+      }
+    } catch {
+      // The download itself reports what is wrong
+    }
+    if (!stopped) {
+      timer = setTimeout(ask, DOWNLOAD_PROGRESS_INTERVAL_MS);
+    }
+  };
+  timer = setTimeout(ask, DOWNLOAD_PROGRESS_INTERVAL_MS);
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+  };
+}
+
 // Blob responses hide the JSON error body; recover the server's reason.
 async function readBlobErrorReason(error: unknown): Promise<string | null> {
   const data = (error as { response?: { data?: unknown } })?.response?.data;
@@ -660,17 +711,27 @@ export async function downloadContinuousRecording({
   container = "mp4",
   date,
   failed,
+  proof = false,
+  onProgress,
 }: DownloadContinuousRecordingParams): Promise<string> {
+  const download_id = uuidv4();
   const params: Record<string, string | number | boolean> = {
     start_timestamp,
     end_timestamp,
     format,
     container,
+    download_id,
   };
   if (failed) {
     params.failed = true;
   }
+  if (proof) {
+    params.proof = true;
+  }
 
+  const stopFollowing = onProgress
+    ? followConversion(camera_identifier, download_id, onProgress)
+    : () => {};
   let response;
   try {
     response = await viseronAPI.get(
@@ -678,6 +739,13 @@ export async function downloadContinuousRecording({
       {
         params,
         responseType: "blob",
+        onDownloadProgress: ({ loaded, total }) => {
+          stopFollowing();
+          onProgress?.({
+            phase: "downloading",
+            percent: total ? Math.floor((100 * loaded) / total) : null,
+          });
+        },
       },
     );
   } catch (error) {
@@ -686,9 +754,11 @@ export async function downloadContinuousRecording({
       throw new Error(reason);
     }
     throw error;
+  } finally {
+    stopFollowing();
   }
 
-  const fallbackName = `${camera_identifier}_${date ?? start_timestamp}_${format}.${container}`;
+  const fallbackName = `${camera_identifier}_${date ?? start_timestamp}_${format}.${proof ? "zip" : container}`;
   const filename = extractDownloadFilename(
     response.headers["content-disposition"],
     fallbackName,
@@ -696,7 +766,9 @@ export async function downloadContinuousRecording({
   const contentType = response.headers["content-type"];
   const blob = new Blob([response.data], {
     type:
-      typeof contentType === "string" ? contentType : "application/octet-stream",
+      typeof contentType === "string"
+        ? contentType
+        : "application/octet-stream",
   });
   const url = window.URL.createObjectURL(blob);
   const link = document.createElement("a");

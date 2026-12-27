@@ -1,10 +1,8 @@
-import { DataBase, Video } from "@carbon/icons-react";
+import { DataBase, Grid, Video } from "@carbon/icons-react";
 import ToggleButton from "@mui/material/ToggleButton";
 import ToggleButtonGroup from "@mui/material/ToggleButtonGroup";
 import type { SxProps, Theme } from "@mui/material/styles";
-import { useSourceFilterStore } from "stores/SourceFilterStore";
-
-import type { CameraSourceType } from "lib/types";
+import { SourceFilter, useSourceFilterStore } from "stores/SourceFilterStore";
 
 export interface SourceFilterToggleProps {
   cameraCount?: number;
@@ -28,7 +26,7 @@ export function SourceFilterToggle({
       size="small"
       color="primary"
       value={sourceFilter}
-      onChange={(_event, nextValue: CameraSourceType | null) => {
+      onChange={(_event, nextValue: SourceFilter | null) => {
         if (nextValue !== null) {
           setSourceFilter(nextValue);
         }
@@ -59,6 +57,12 @@ export function SourceFilterToggle({
         {nvrCount !== undefined
           ? `Show NVR / DVR (${nvrCount})`
           : "Show NVR / DVR"}
+      </ToggleButton>
+      <ToggleButton value="all" data-testid="source-filter-all">
+        <Grid size={16} />
+        {cameraCount !== undefined && nvrCount !== undefined
+          ? `Show All (${cameraCount + nvrCount})`
+          : "Show All"}
       </ToggleButton>
     </ToggleButtonGroup>
   );

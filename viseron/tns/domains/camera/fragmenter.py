@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import datetime
+import itertools
 import logging
 import os
-import re
 import subprocess as sp
 import threading
 import uuid
@@ -39,9 +39,22 @@ from tns.domains.camera.const import (
     CONFIG_RECORDER,
 )
 from tns.domains.camera.fragmenter_process import FragmenterWork
+from tns.domains.camera.joining import (
+    concat_list,
+    join_in_one_size,
+    join_pieces,
+    split_by_format,
+    split_into_runs,
+)
+from tns.domains.camera.stream_health import get_stream_health_monitor
 from tns.events import EventEmptyData
 from tns.helpers.logs import LogPipe
 from tns.helpers.platform import find_ffmpeg_binary
+from tns.helpers.recording_files import (
+    INIT_FILENAMES,
+    init_filename,
+    is_hourly_file,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -55,7 +68,6 @@ if TYPE_CHECKING:
 
 LOGGER = logging.getLogger(__name__)
 FRAGMENTER_DRAIN_TIMEOUT = CAMERA_SEGMENT_DURATION * 2
-_HOURLY_FILENAME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}_\d{2}-00\.mp4$")
 _SUBCLIP_EPSILON_SECONDS = 0.5
 _DEFAULT_LOOKBACK_SECONDS = 15.0
 
@@ -80,7 +92,7 @@ def _safe_unlink(path: str) -> None:
 def _is_progressive_fragment(frag: Fragment) -> bool:
     """Return True if fragment is a compacted hourly or multi-segment MP4."""
     return bool(
-        _HOURLY_FILENAME_RE.match(frag.filename or "")
+        is_hourly_file(frag.filename or "")
         or (
             frag.duration is not None
             and float(frag.duration) > CAMERA_SEGMENT_DURATION * 4
@@ -171,6 +183,7 @@ class FragmenterThreadPoolWorker:
             camera.timelapse_folder,
             camera.temp_timelapse_folder,
             self._worker_event,
+            copies_video=lambda: camera.saves_video_unchanged,
         )
         self._work.initialize()
         self._state_lock = threading.Lock()
@@ -273,6 +286,18 @@ class FragmenterThreadPoolWorker:
         if "path" in item:
             self.on_metadata(item)
 
+        if piece := item.get("saved_piece"):
+            get_stream_health_monitor(self._vis).record_piece(
+                self._camera.identifier,
+                _ensure_utc(piece["orig_ctime"]).timestamp(),
+                piece["duration"],
+                # Converted video has another number of frames, but never none
+                piece["frames"]
+                if self._camera.saves_video_unchanged or piece["frames"] == 0
+                else None,
+                sub_stream=piece["sub_stream"],
+            )
+
         self._worker_event.set()
 
 
@@ -291,7 +316,8 @@ class Fragmenter:
         os.makedirs(camera.temp_segments_folder, exist_ok=True)
         if camera.temp_timelapse_folder is not None:
             os.makedirs(camera.temp_timelapse_folder, exist_ok=True)
-        self._storage.ignore_file("init.mp4")
+        for init_name in INIT_FILENAMES:
+            self._storage.ignore_file(init_name)
 
         self._log_pipe_lock = threading.Lock()
         self._log_pipe_ffmpeg_instance: LogPipe | None = None
@@ -359,9 +385,11 @@ class Fragmenter:
                 coalesce=True,
                 replace_existing=True,
             )
+        get_stream_health_monitor(self._vis).start_camera(self._camera.identifier)
 
     def stop(self) -> None:
         """Stop the fragmentation thread-pool worker and the job that feeds it."""
+        get_stream_health_monitor(self._vis).stop_camera(self._camera.identifier)
         with self._lock:
             if self._fragment_worker is not None:
                 self._logger.debug("Stopping fragmenter")
@@ -411,6 +439,41 @@ class Fragmenter:
         for unsubscribe in self._event_listeners:
             unsubscribe()
 
+    def _join_runs(
+        self,
+        fragments: list[Fragment],
+        file_uuid: str,
+        init_path: str | None,
+        temp_parts: list[str],
+    ) -> dict[int, str | None]:
+        """Join the pieces of every run of the recorder into a temporary file.
+
+        Returns that file for the first fragment of a run, and None for the others.
+        """
+        joined: dict[int, str | None] = {}
+        index = 0
+        for progressive, group in itertools.groupby(
+            fragments, key=_is_progressive_fragment
+        ):
+            pieces = list(group)
+            if progressive:
+                index += len(pieces)
+                continue
+            for run in split_into_runs(pieces):
+                if len(run) > 1:
+                    part = os.path.join(TEMP_DIR, f"{file_uuid}_run_{index}.mp4")
+                    temp_parts.append(part)
+                    if join_pieces(
+                        [(piece.path, piece.duration) for piece in run],
+                        part,
+                        temp_dir=TEMP_DIR,
+                        init_path=init_path,
+                    ):
+                        joined |= dict.fromkeys(range(index, index + len(run)))
+                        joined[index] = part
+                index += len(run)
+        return joined
+
     def _prepare_concat_inputs(
         self,
         *,
@@ -423,9 +486,10 @@ class Fragmenter:
         has_init: bool,
         clip_start: datetime.datetime | None,
         clip_end: datetime.datetime | None,
+        joined_runs: dict[int, str | None],
         temp_parts: list[str],
-    ) -> list[str]:
-        """Build local MP4 paths for concat demuxer, sub-clipping compacted MP4s."""
+    ) -> list[tuple[str, float | None]]:
+        """Build the input for concat_list, sub-clipping compacted MP4s."""
         recorder_obj = getattr(self._camera, "recorder", None)
         raw_lookback = getattr(recorder_obj, "lookback", _DEFAULT_LOOKBACK_SECONDS)
         lookback = (
@@ -435,8 +499,13 @@ class Fragmenter:
             else _DEFAULT_LOOKBACK_SECONDS
         )
 
-        concat_inputs: list[str] = []
+        concat_inputs: list[tuple[str, float | None]] = []
         for idx, frag in enumerate(fragments):
+            if idx in joined_runs:
+                if joined_run := joined_runs[idx]:
+                    concat_inputs.append((joined_run, None))
+                continue
+
             if _is_progressive_fragment(frag):
                 frag_start = _ensure_utc(frag.creation_time)
                 frag_dur = (
@@ -552,7 +621,7 @@ class Fragmenter:
                                 self._logger.error(err)
                     if not extracted:
                         return []
-                    concat_inputs.append(tmp_part)
+                    concat_inputs.append((tmp_part, None))
                     continue
 
             if (
@@ -571,17 +640,45 @@ class Fragmenter:
                 ):
                     out_f.write(init_f.read())
                     out_f.write(seg_f.read())
-                concat_inputs.append(tmp_m4s_mp4)
+                concat_inputs.append((tmp_m4s_mp4, frag.duration))
                 continue
 
-            concat_inputs.append(frag.path)
+            concat_inputs.append((frag.path, frag.duration))
 
         return concat_inputs
+
+    def _concatenate_formats(
+        self,
+        runs: list[list[Fragment]],
+        filename: str,
+        clip_start: datetime.datetime | None,
+        clip_end: datetime.datetime | None,
+    ) -> str | Literal[False]:
+        """Concatenate fragments that do not fit into one file without encoding."""
+        parts: list[str] = []
+        try:
+            for run in runs:
+                part = self.concatenate_fragments(
+                    run, clip_start=clip_start, clip_end=clip_end
+                )
+                if part:
+                    parts.append(part)
+            if len(parts) < len(runs):
+                self._logger.warning(
+                    "%d of %d parts are missing in the joined recording",
+                    len(runs) - len(parts),
+                    len(runs),
+                )
+            if not parts or not join_in_one_size(parts, filename):
+                return False
+        finally:
+            for part in parts:
+                _safe_unlink(part)
+        return filename
 
     def concatenate_fragments(
         self,
         fragments: list[Fragment],
-        media_sequence: int = 0,
         clip_start: datetime.datetime | None = None,
         clip_end: datetime.datetime | None = None,
     ) -> str | Literal[False]:
@@ -593,13 +690,21 @@ class Fragmenter:
         file_uuid = str(uuid.uuid4())
         filename = os.path.join(TEMP_DIR, f"{file_uuid}.mp4")
 
+        runs = split_by_format(fragments)
+        if not runs:
+            return False
+        if len(runs) > 1:
+            return self._concatenate_formats(runs, filename, clip_start, clip_end)
+
+        fragments = runs[0]
+        init_name = init_filename(fragments[0].filename or "")
         chunks_init = os.path.join(
-            self._camera.segments_folder, CHUNKS_DIR_NAME, "init.mp4"
+            self._camera.segments_folder, CHUNKS_DIR_NAME, init_name
         )
         init_path = (
             chunks_init
             if os.path.isfile(chunks_init)
-            else os.path.join(self._camera.segments_folder, "init.mp4")
+            else os.path.join(self._camera.segments_folder, init_name)
         )
         has_init = os.path.isfile(init_path)
         has_progressive = any(_is_progressive_fragment(frag) for frag in fragments)
@@ -608,59 +713,23 @@ class Fragmenter:
         loglevel = self._camera.config[CONFIG_RECORDER][CONFIG_FFMPEG_LOGLEVEL]
         log_pipe = self._log_pipe_ffmpeg
 
-        if has_init and not has_progressive:
-            playlist = generate_playlist(
-                fragments,
-                init_path,
-                media_sequence=media_sequence,
-                end=True,
-                file_directive=True,
-            )
-            self._logger.debug(f"HLS Playlist for concatenation: {playlist}")
-            ffmpeg_cmd = [
-                ffmpeg_bin,
-                "-hide_banner",
-                "-loglevel",
-                loglevel,
-                "-fflags",
-                "+genpts",
-                "-f",
-                "hls",
-                "-protocol_whitelist",
-                "file,pipe,fd",
-                "-i",
-                "-",
-                "-c:v",
-                "copy",
-                "-c:a",
-                "copy",
-                "-avoid_negative_ts",
-                "make_zero",
-                "-movflags",
-                "+faststart",
-                filename,
-            ]
-            self._logger.debug(f"Concatenation command: {' '.join(ffmpeg_cmd)}")
-            try:
-                sp.run(  # type: ignore[call-overload]
-                    ffmpeg_cmd,
-                    input=playlist.encode("utf-8"),
-                    stdout=log_pipe,
-                    stderr=log_pipe,
-                    check=True,
-                )
-            except (sp.CalledProcessError, OSError) as err:
-                _safe_unlink(filename)
-                self._logger.debug(
-                    "HLS concatenation failed, falling back to concat demuxer: %s",
-                    err,
-                )
-            else:
-                return filename
+        one_run = not has_progressive and len(split_into_runs(fragments)) == 1
+        if one_run and join_pieces(
+            [(frag.path, frag.duration) for frag in fragments],
+            filename,
+            temp_dir=TEMP_DIR,
+            init_path=init_path if has_init else None,
+        ):
+            return filename
 
         temp_parts: list[str] = []
         concat_list_path = os.path.join(TEMP_DIR, f"{file_uuid}.concat.txt")
         try:
+            joined_runs: dict[int, str | None] = {}
+            if not one_run:
+                joined_runs = self._join_runs(
+                    fragments, file_uuid, init_path if has_init else None, temp_parts
+                )
             concat_inputs = self._prepare_concat_inputs(
                 fragments=fragments,
                 file_uuid=file_uuid,
@@ -671,15 +740,14 @@ class Fragmenter:
                 has_init=has_init,
                 clip_start=clip_start,
                 clip_end=clip_end,
+                joined_runs=joined_runs,
                 temp_parts=temp_parts,
             )
             if not concat_inputs:
                 return False
 
             with open(concat_list_path, "w", encoding="utf-8") as list_file:
-                for input_path in concat_inputs:
-                    escaped = input_path.replace("\\", "/").replace("'", "'\\''")
-                    list_file.write(f"file '{escaped}'\n")
+                list_file.write(concat_list(concat_inputs))
 
             for audio_codec in ("copy", "aac"):
                 concat_cmd = [
@@ -751,7 +819,7 @@ def _get_file_path(
     when the file exists. Forward slashes work (see hourly_compactor._ffmpeg_path).
     """
     if file_directive:
-        return f"file:{file.replace('\\', '/')}"
+        return "file:" + file.replace("\\", "/")
     return file
 
 

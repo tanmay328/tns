@@ -3,9 +3,10 @@ import PrivateLayout, {
   RequirePermission,
   RequireRole,
 } from "layouts/PrivateLayout";
-import { PERMISSIONS } from "lib/permissions";
 import { lazy } from "react";
 import { Navigate, useRoutes } from "react-router-dom";
+
+import { PERMISSIONS } from "lib/permissions";
 
 const Cameras = lazy(() => import("pages/Cameras"));
 const Tuning = lazy(() => import("pages/Tuning"));
@@ -35,6 +36,11 @@ const SystemEvents = lazy(() => import("pages/settings/SystemEvents"));
 const Users = lazy(() => import("pages/settings/Users"));
 const TemplateEditor = lazy(() => import("pages/settings/TemplateEditor"));
 const Logs = lazy(() => import("pages/settings/Logs"));
+const CheckFile = lazy(() => import("pages/CheckFile"));
+const LockedRecordings = lazy(
+  () => import("pages/recordings/LockedRecordings"),
+);
+const ActivityLog = lazy(() => import("pages/settings/ActivityLog"));
 const StorageCleanup = lazy(() => import("pages/settings/StorageCleanup"));
 const Timelapse = lazy(() => import("pages/timelapse/Timelapse"));
 const CameraTimelapse = lazy(() => import("pages/timelapse/CameraTimelapse"));
@@ -85,6 +91,14 @@ function App() {
                   ],
                 },
               ],
+            },
+            {
+              path: "/check-file",
+              element: <CheckFile />,
+            },
+            {
+              path: "/locked-recordings",
+              element: <LockedRecordings />,
             },
             {
               path: "/timelapse",
@@ -156,6 +170,10 @@ function App() {
                 {
                   path: "/settings/logs",
                   element: <Logs />,
+                },
+                {
+                  path: "/settings/activity-log",
+                  element: <ActivityLog />,
                 },
                 {
                   path: "/settings/storage-cleanup",

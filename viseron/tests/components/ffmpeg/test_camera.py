@@ -5,11 +5,13 @@ from __future__ import annotations
 import logging
 import queue
 import threading
+import time
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from tns.components.ffmpeg import camera as camera_module
 from tns.components.ffmpeg.camera import Camera
 from tns.components.ffmpeg.const import (
     CONFIG_FFMPEG_LOGLEVEL,
@@ -101,6 +103,78 @@ def test_stop_camera_stops_and_unregisters_threads(camera: Camera) -> None:
     relay_join.assert_called_once_with(timeout=5)
     assert camera._frame_reader is None
     assert camera._frame_relay is None
+
+
+def test_watchdog_cannot_restart_a_camera_that_is_stopping(camera: Camera) -> None:
+    """Threads leave the watchdog before they are told to end."""
+    camera._frame_reader, camera._frame_relay = camera._create_frame_reader()
+    threads = {camera._frame_reader, camera._frame_relay}
+    camera._active_frame_pipe = MagicMock()
+    still_watched: list[bool] = []
+    camera._active_frame_pipe.close.side_effect = lambda: still_watched.append(
+        any(item in threads for item in ThreadWatchDog.registered_items)
+    )
+    with (
+        patch.object(camera._frame_reader, "join"),
+        patch.object(camera._frame_relay, "join"),
+    ):
+        camera._stop_camera()
+    assert still_watched
+    assert not any(still_watched)
+
+
+def test_unloaded_camera_does_not_start_again(camera: Camera) -> None:
+    """A late restart request leaves an unloaded camera stopped."""
+    camera.unloading = True
+    with patch.object(camera, "_create_frame_reader") as create:
+        camera.start_camera()
+        camera._start_camera()
+    create.assert_not_called()
+    assert not camera._capture_frames.is_set()
+
+
+@pytest.mark.parametrize("decodes", [True, False])
+def test_switching_the_stream_only_restarts_the_recorder(
+    camera: Camera, decodes: bool
+) -> None:
+    """Whichever pipe records takes over the other stream, nothing else stops."""
+    recorder_pipe = MagicMock()
+    camera.stream = MagicMock(records_sub_stream=False, recorder_pipe=recorder_pipe)
+    camera._active_frame_pipe = MagicMock() if decodes else None
+
+    camera.record_sub_stream(False)
+    recorder_pipe.restart_segment_process.assert_not_called()
+
+    camera.record_sub_stream(True)
+    assert camera.records_sub_stream
+    assert camera.can_record_sub_stream is camera.stream.can_record_sub_stream
+    recorder_pipe.restart_segment_process.assert_called_once_with()
+    recorder_pipe.close.assert_not_called()
+    if camera._active_frame_pipe:
+        camera._active_frame_pipe.restart_segment_process.assert_called_once_with()
+        camera._active_frame_pipe.close.assert_not_called()
+
+
+def test_switching_the_stream_of_a_stopped_camera(camera: Camera) -> None:
+    """The choice applies when the camera is started the next time."""
+    camera.stream = MagicMock(records_sub_stream=False, recorder_pipe=None)
+    camera._active_frame_pipe = None
+    camera.record_sub_stream(True)
+    assert camera.stream.records_sub_stream is True
+
+
+def test_restart_replaces_watched_threads(camera: Camera) -> None:
+    """Restarting after a crash does not keep watching the dead threads."""
+    camera._frame_reader, camera._frame_relay = camera._create_frame_reader()
+    dead = [camera._frame_reader, camera._frame_relay]
+    fresh = (MagicMock(), MagicMock())
+    with (
+        patch.object(Camera, "is_recording_only", False),
+        patch.object(camera, "_create_frame_reader", return_value=fresh),
+    ):
+        camera._start_camera()
+    assert not any(thread in ThreadWatchDog.registered_items for thread in dead)
+    fresh[1].start.assert_called_once()
 
 
 def test_run_frame_reader_thread_attaches_filter_idempotently() -> None:
@@ -200,8 +274,8 @@ def test_auto_recording_only_when_no_frame_scanners_configured(
     mock_reader.assert_not_called()
 
     # Enabling motion_detector switches back to frame_reader.
-    mock_vis.domain_registry.is_configured.side_effect = (
-        lambda domain, _cid: domain == "motion_detector"
+    mock_vis.domain_registry.is_configured.side_effect = lambda domain, _cid: (
+        domain == "motion_detector"
     )
     assert camera.is_recording_only is False
 
@@ -210,3 +284,96 @@ def test_auto_recording_only_when_no_frame_scanners_configured(
     mock_vis.domain_registry.is_configured.return_value = False
     camera._woke_from_idle = True
     assert camera.is_recording_only is False
+
+
+@pytest.mark.parametrize("is_saved", [True, False])
+def test_camera_without_pictures_for_detection(
+    camera: Camera, monkeypatch: pytest.MonkeyPatch, is_saved: bool
+) -> None:
+    """The sub stream fails. What counts is whether the video is recorded."""
+    health = MagicMock()
+    health.arrival.side_effect = lambda _identifier: MagicMock(
+        silent_since=None, saved_at=time.monotonic() if is_saved else None
+    )
+    monkeypatch.setattr(camera_module, "get_stream_health_monitor", lambda _vis: health)
+    seen: list[bool] = []
+    monkeypatch.setattr(
+        Camera, "connected", property(lambda _s: None, lambda _s, v: seen.append(v))
+    )
+    monkeypatch.setattr(Camera, "still_image_configured", False)
+    monkeypatch.setattr(Camera, "still_image_available", False)
+    camera._vis = MagicMock()
+    camera.decode_error.set()
+    camera._capture_frames.set()
+    camera._pictures_arrive = True
+    frames = MagicMock()
+
+    def nothing(timeout: float) -> None:
+        del timeout
+        camera._frame_reader_stop_event.set()
+        raise queue.Empty
+
+    frames.get.side_effect = nothing
+    camera._frame_queue = frames
+    camera.relay_frame()
+    assert seen
+    assert set(seen) == {is_saved}
+    camera._frame_relay = MagicMock()
+    assert camera.receives_pictures is False
+    # Waiting for pictures does not interrupt the recording
+    camera._poll_timer = 0.0
+    assert camera.poll_method() is not is_saved
+    camera._frame_relay = None
+    assert camera.receives_pictures is None
+
+
+def test_waiting_for_a_camera_is_not_connected(
+    camera: Camera, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """FFmpeg keeps running while a camera is gone, so saved video counts."""
+    now = [1000.0]
+    saved_at: list[float | None] = [None]
+    silent_since: list[float | None] = [None]
+    seen: list[bool] = []
+    steps = iter(
+        [
+            (1, None, None),  # Just started
+            (60, None, None),  # Nothing came
+            (61, 1061.0, None),
+            (100, 1061.0, None),
+            (120, 1061.0, None),  # Gone
+            (130, 1130.0, None),
+            (135, 1130.0, 1125.0),  # Connected, but sends nothing
+        ]
+    )
+
+    def sleep(_seconds: float) -> None:
+        try:
+            after, saved_at[0], silent_since[0] = next(steps)
+        except StopIteration:
+            camera._capture_frames.clear()
+            return
+        now[0] = 1000.0 + after
+
+    health = MagicMock()
+    health.arrival.side_effect = lambda _identifier: MagicMock(
+        saved_at=saved_at[0], silent_since=silent_since[0]
+    )
+    monkeypatch.setattr(camera_module, "get_stream_health_monitor", lambda _vis: health)
+    monkeypatch.setattr(
+        camera_module, "time", MagicMock(sleep=sleep, monotonic=lambda: now[0])
+    )
+    monkeypatch.setattr(
+        Camera, "connected", property(lambda _self: None, lambda _s, v: seen.append(v))
+    )
+    monkeypatch.setattr(camera_module, "RestartableThread", MagicMock())
+    camera._vis = MagicMock()
+    monkeypatch.setattr(Camera, "_set_decode_mode", MagicMock())
+    monkeypatch.setattr(Camera, "get_cached_snapshot_path", lambda _self: None)
+    camera.stream.segment_process.subprocess.poll.return_value = None
+    camera._start_recording_only()
+    target = camera_module.RestartableThread.call_args.kwargs["target"]
+    camera._capture_frames.set()
+    target()
+    assert seen[:7] == [True, False, True, True, False, True, False]
+    camera._check_segment_process_thread = None

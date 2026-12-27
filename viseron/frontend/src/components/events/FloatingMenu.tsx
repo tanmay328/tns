@@ -1,4 +1,4 @@
-import { CalendarHeatMap, Download, VideoAdd } from "@carbon/icons-react";
+import { CalendarHeatMap, Download, Locked, VideoAdd } from "@carbon/icons-react";
 import Box from "@mui/material/Box";
 import Fab from "@mui/material/Fab";
 import Tooltip from "@mui/material/Tooltip";
@@ -9,7 +9,10 @@ import { CameraPickerDialog } from "components/camera/CameraPickerDialog";
 import { useFilteredCameras } from "components/camera/useCameraStore";
 import { DatePickerDialog } from "components/events/DatePickerDialog";
 import { ExportDialog } from "components/events/ExportDialog";
+import { LockDialog } from "components/recording/LockDialog";
+import { usePermissions } from "hooks/usePermissions";
 import { useEventsDatesOfInterest } from "lib/api/events";
+import { PERMISSIONS } from "lib/permissions";
 
 type FloatingMenuProps = {
   date: Dayjs;
@@ -20,6 +23,9 @@ export const FloatingMenu = memo(({ date, setDate }: FloatingMenuProps) => {
   const [cameraDialogOpen, setCameraDialogOpen] = useState(false);
   const [dateDialogOpen, setDateDialogOpen] = useState(false);
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
+
+  const [lockDialogOpen, setLockDialogOpen] = useState(false);
+  const { can } = usePermissions();
 
   const filteredCameras = useFilteredCameras();
   const eventsDatesOfInterest = useEventsDatesOfInterest({
@@ -57,6 +63,12 @@ export const FloatingMenu = memo(({ date, setDate }: FloatingMenuProps) => {
         }}
       />
       <ExportDialog open={exportDialogOpen} setOpen={setExportDialogOpen} />
+      {lockDialogOpen ? (
+        <LockDialog
+          cameras={Object.values(filteredCameras)}
+          onClose={() => setLockDialogOpen(false)}
+        />
+      ) : null}
       <Box sx={{ position: "absolute", bottom: 16, right: 24 }}>
         <Tooltip title="Select Cameras">
           <Fab
@@ -87,6 +99,18 @@ export const FloatingMenu = memo(({ date, setDate }: FloatingMenuProps) => {
             <Download size={20} />
           </Fab>
         </Tooltip>
+        {can(PERMISSIONS.playbackLock) ? (
+          <Tooltip title="Lock recordings">
+            <Fab
+              size="small"
+              color="primary"
+              sx={{ marginLeft: 1 }}
+              onClick={() => setLockDialogOpen(true)}
+            >
+              <Locked size={20} />
+            </Fab>
+          </Tooltip>
+        ) : null}
       </Box>
     </>
   );

@@ -1,18 +1,15 @@
-import { useMediaQuery } from "@mui/material";
 import Box from "@mui/material/Box";
-import {
-  forwardRef,
-  useCallback,
-  useImperativeHandle,
-  useMemo,
-  useRef,
-} from "react";
+import { useMemo, useRef } from "react";
 import { useGridLayoutStore } from "stores/GridLayoutStore";
-import type { GridLayoutType } from "types/GridLayoutTypes";
+import {
+  type GridLayoutType,
+  type NumericGridLayoutType,
+} from "types/GridLayoutTypes";
 
 import { useCameraStore } from "components/camera/useCameraStore";
-import { useFullscreen } from "context/FullscreenContext";
 import * as types from "lib/types";
+
+type AnyCamera = types.Camera | types.FailedCamera;
 
 export interface CustomGridPlayerSlotMeta {
   isMainSlot?: boolean;
@@ -20,320 +17,180 @@ export interface CustomGridPlayerSlotMeta {
   slotIndex?: number;
 }
 
+type RenderPlayer = (
+  camera: AnyCamera,
+  playerRef: React.RefObject<any>,
+  slotMeta?: CustomGridPlayerSlotMeta,
+) => React.ReactElement;
+
 interface CustomGridLayoutProps {
   cameras: types.CamerasOrFailedCameras;
-  containerRef: React.RefObject<HTMLDivElement | null>;
-  renderPlayer: (
-    camera: types.Camera | types.FailedCamera,
-    playerRef: React.RefObject<any>,
-    slotMeta?: CustomGridPlayerSlotMeta,
-  ) => React.ReactElement;
+  renderPlayer: RenderPlayer;
 }
 
-export interface CustomGridLayoutRef {
-  setSize: () => void;
+/** Grid lines, counted from 1, `end` is the line after the last cell. */
+interface SlotArea {
+  column: [start: number, end: number];
+  row: [start: number, end: number];
 }
 
-// Individual camera player component that manages its own ref
+interface CustomLayoutSpec {
+  /** Relative widths and heights. */
+  columns: number[];
+  rows: number[];
+  main: SlotArea;
+  sides: SlotArea[];
+}
+
+const cell = (column: number, row: number): SlotArea => ({
+  column: [column, column + 1],
+  row: [row, row + 1],
+});
+
+// Live pictures fill their slot, so every slot has to be about as wide as a
+// camera picture when the grid covers a wide screen.
+export const CUSTOM_LAYOUT_SPECS: Record<
+  Exclude<GridLayoutType, "auto" | NumericGridLayoutType>,
+  CustomLayoutSpec
+> = {
+  "3plus1": {
+    columns: [1, 3],
+    rows: [1, 1, 1],
+    main: { column: [2, 3], row: [1, 4] },
+    sides: [cell(1, 1), cell(1, 2), cell(1, 3)],
+  },
+  lshape: {
+    columns: [1, 1, 1],
+    rows: [1, 1, 1],
+    main: { column: [1, 3], row: [1, 3] },
+    sides: [cell(3, 1), cell(3, 2), cell(1, 3), cell(2, 3), cell(3, 3)],
+  },
+  square_center: {
+    columns: [1, 1, 1],
+    rows: [1, 1, 1],
+    main: cell(2, 2),
+    sides: [
+      cell(1, 1),
+      cell(2, 1),
+      cell(3, 1),
+      cell(1, 2),
+      cell(3, 2),
+      cell(1, 3),
+      cell(2, 3),
+      cell(3, 3),
+    ],
+  },
+  "2plus1": {
+    columns: [2, 1],
+    rows: [1, 1],
+    main: { column: [1, 2], row: [1, 3] },
+    sides: [cell(2, 1), cell(2, 2)],
+  },
+};
+
+/** Return how many cameras a layout shows at once, null if there is no limit. */
+export function getCustomLayoutSlotCount(
+  layout: GridLayoutType,
+): number | null {
+  const spec = CUSTOM_LAYOUT_SPECS[layout as keyof typeof CUSTOM_LAYOUT_SPECS];
+  return spec ? spec.sides.length + 1 : null;
+}
+
+const tracks = (sizes: number[]) =>
+  sizes.map((size) => `minmax(0, ${size}fr)`).join(" ");
+
 function CameraPlayerItem({
   camera,
-  style,
+  area,
   renderPlayer,
   slotMeta,
 }: {
-  camera: types.Camera | types.FailedCamera;
-  style: any;
-  renderPlayer: (
-    camera: types.Camera | types.FailedCamera,
-    playerRef: React.RefObject<any>,
-    slotMeta?: CustomGridPlayerSlotMeta,
-  ) => React.ReactElement;
-  slotMeta?: CustomGridPlayerSlotMeta;
+  camera: AnyCamera;
+  area: SlotArea;
+  renderPlayer: RenderPlayer;
+  slotMeta: CustomGridPlayerSlotMeta;
 }) {
   // Each camera gets its own ref - this prevents stale ref issues
   const playerRef = useRef<any>(null);
 
   return (
     <Box
+      data-testid={`custom-slot-${slotMeta.slotIndex}`}
       sx={{
-        ...style,
+        gridColumn: area.column.join(" / "),
+        gridRow: area.row.join(" / "),
         position: "relative",
         overflow: "hidden",
         backgroundColor: "#000000",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
         minHeight: 0,
         minWidth: 0,
-        maxHeight: "100%",
-        maxWidth: "100%",
-        "& > *": {
-          width: "100%",
-          height: "100%",
-          minHeight: 0,
-          minWidth: 0,
-          maxHeight: "100%",
-          maxWidth: "100%",
-        },
       }}
     >
       {renderPlayer(camera, playerRef, slotMeta)}
     </Box>
   );
 }
-const CustomGridLayout = forwardRef<CustomGridLayoutRef, CustomGridLayoutProps>(
-  ({ cameras, containerRef: _containerRef, renderPlayer }, ref) => {
-    const { currentLayout, layoutConfig } = useGridLayoutStore();
-    const { selectionOrder } = useCameraStore();
-    const { isFullscreen } = useFullscreen();
 
-    const is4K = useMediaQuery("(min-width:3840px)"); // 4K breakpoint
-    const HorizontalPadding = is4K ? "8.5vw" : "10.7vw";
+export default function CustomGridLayout({
+  cameras,
+  renderPlayer,
+}: CustomGridLayoutProps) {
+  const { currentLayout, layoutConfig } = useGridLayoutStore();
+  const { selectionOrder } = useCameraStore();
+  const spec =
+    CUSTOM_LAYOUT_SPECS[currentLayout as keyof typeof CUSTOM_LAYOUT_SPECS];
 
-    useImperativeHandle(ref, () => ({
-      setSize: () => {
-        // Custom grid layouts handle sizing internally
-      },
-    }));
+  const { main, sides } = useMemo(() => {
+    const ordered = selectionOrder
+      .map((identifier: string) => cameras[identifier])
+      .filter((camera): camera is AnyCamera => Boolean(camera));
+    // The chosen main camera may not be selected any more
+    const mainCamera =
+      ordered.find(({ identifier }) => identifier === layoutConfig.mainSlot) ??
+      ordered[0];
+    return {
+      main: mainCamera,
+      sides: ordered.filter((camera) => camera !== mainCamera),
+    };
+  }, [cameras, layoutConfig.mainSlot, selectionOrder]);
 
-    const getGridStyle = (layoutType: GridLayoutType) => {
-      const baseStyle = {
+  if (!spec) {
+    return null;
+  }
+
+  return (
+    <Box
+      sx={{
         width: "100%",
         height: "100%",
         display: "grid",
-        gap: 0,
-        padding: 0,
-        boxSizing: "border-box" as const,
+        gridTemplateColumns: tracks(spec.columns),
+        gridTemplateRows: tracks(spec.rows),
         overflow: "hidden",
-        maxHeight: "100%",
-        maxWidth: "100%",
-      };
-
-      switch (layoutType) {
-        case "3plus1":
-          return {
-            ...baseStyle,
-            gridTemplateColumns: "1fr 2fr",
-            gridTemplateRows: "1fr 1fr 1fr",
-            padding: isFullscreen
-              ? 0
-              : `0 ${HorizontalPadding} 0 ${HorizontalPadding}`,
-          };
-        case "lshape":
-          return {
-            ...baseStyle,
-            gridTemplateColumns: "1fr 1fr 1fr",
-            gridTemplateRows: "1fr 1fr 1fr",
-            padding: isFullscreen ? 0 : `0 ${HorizontalPadding}`,
-          };
-        case "square_center":
-          return {
-            ...baseStyle,
-            gridTemplateColumns: "1fr 1fr 1fr",
-            gridTemplateRows: "1fr 1fr 1fr",
-            padding: isFullscreen
-              ? 0
-              : `0 ${HorizontalPadding} 0 ${HorizontalPadding}`,
-          };
-        case "2plus1":
-          return {
-            ...baseStyle,
-            gridTemplateColumns: "1fr 1fr",
-            gridTemplateRows: "1fr 1fr",
-            padding: isFullscreen
-              ? 0
-              : `0 ${HorizontalPadding} 0 ${HorizontalPadding}`,
-          };
-        default:
-          return baseStyle;
-      }
-    };
-
-    const getCameraPositions = useCallback(() => {
-      // Get cameras in selection order
-      const orderedCameras = selectionOrder
-        .map((cameraId: string) => cameras[cameraId])
-        .filter((camera): camera is types.Camera | types.FailedCamera =>
-          Boolean(camera),
-        );
-
-      // If we have a main slot configured, use it; otherwise use the first camera
-      const mainCameraId =
-        layoutConfig.mainSlot || orderedCameras[0]?.identifier;
-      const mainCamera = orderedCameras.find(
-        (cam: types.Camera | types.FailedCamera) =>
-          cam.identifier === mainCameraId,
-      );
-
-      // Side cameras are all cameras except the main camera, in selection order
-      const sideCameras = orderedCameras.filter(
-        (cam: types.Camera | types.FailedCamera) =>
-          cam.identifier !== mainCameraId,
-      );
-
-      switch (currentLayout) {
-        case "3plus1":
-          return {
-            main: mainCamera
-              ? {
-                  camera: mainCamera,
-                  style: { gridColumn: "2", gridRow: "1 / 4" },
-                }
-              : null,
-            sides: sideCameras
-              .slice(0, 3)
-              .map(
-                (camera: types.Camera | types.FailedCamera, index: number) => ({
-                  camera,
-                  style: { gridColumn: "1", gridRow: `${index + 1}` },
-                }),
-              ),
-          };
-
-        case "lshape":
-          return {
-            main: mainCamera
-              ? {
-                  camera: mainCamera,
-                  style: { gridColumn: "1 / 3", gridRow: "1 / 3" },
-                }
-              : null,
-            sides: [
-              ...sideCameras
-                .slice(0, 2)
-                .map(
-                  (
-                    camera: types.Camera | types.FailedCamera,
-                    index: number,
-                  ) => ({
-                    camera,
-                    style: { gridColumn: "3", gridRow: `${index + 1}` },
-                  }),
-                ),
-              ...sideCameras
-                .slice(2, 5)
-                .map(
-                  (
-                    camera: types.Camera | types.FailedCamera,
-                    index: number,
-                  ) => ({
-                    camera,
-                    style: { gridColumn: `${index + 1}`, gridRow: "3" },
-                  }),
-                ),
-            ],
-          };
-
-        case "square_center": {
-          const positions = [
-            { gridColumn: "1", gridRow: "1" },
-            { gridColumn: "2", gridRow: "1" },
-            { gridColumn: "3", gridRow: "1" },
-            { gridColumn: "1", gridRow: "2" },
-            { gridColumn: "3", gridRow: "2" },
-            { gridColumn: "1", gridRow: "3" },
-            { gridColumn: "2", gridRow: "3" },
-            { gridColumn: "3", gridRow: "3" },
-          ];
-          return {
-            main: mainCamera
-              ? {
-                  camera: mainCamera,
-                  style: { gridColumn: "2", gridRow: "2" },
-                }
-              : null,
-            sides: sideCameras
-              .slice(0, 8)
-              .map(
-                (camera: types.Camera | types.FailedCamera, index: number) => ({
-                  camera,
-                  style: positions[index] || { gridColumn: "1", gridRow: "1" },
-                }),
-              ),
-          };
-        }
-
-        case "2plus1": {
-          // For 2+1 layout, use first 3 cameras in selection order
-          // Top row: 2 cameras, Bottom row: 1 camera
-          return {
-            main: null, // No specific main camera in this layout
-            sides: [
-              // Top row - first 2 cameras
-              ...orderedCameras
-                .slice(0, 2)
-                .map(
-                  (
-                    camera: types.Camera | types.FailedCamera,
-                    index: number,
-                  ) => ({
-                    camera,
-                    style: {
-                      gridColumn: `${index + 1}`,
-                      gridRow: "1",
-                    },
-                  }),
-                ),
-              // Bottom row - third camera (spans full width)
-              ...orderedCameras
-                .slice(2, 3)
-                .map((camera: types.Camera | types.FailedCamera) => ({
-                  camera,
-                  style: {
-                    gridColumn: "1 / 3",
-                    gridRow: "2",
-                  },
-                })),
-            ],
-          };
-        }
-
-        default:
-          return { main: null, sides: [] };
-      }
-    }, [cameras, currentLayout, layoutConfig.mainSlot, selectionOrder]);
-
-    const { main, sides } = useMemo(
-      () => getCameraPositions(),
-      [getCameraPositions],
-    );
-
-    if (currentLayout === "auto") {
-      return null; // Use default PlayerGrid
-    }
-
-    return (
-      <Box sx={getGridStyle(currentLayout)}>
-        {/* Main camera */}
-        {main && (
-          <CameraPlayerItem
-            key={`main-${main.camera.identifier}`}
-            camera={main.camera}
-            style={main.style}
-            renderPlayer={renderPlayer}
-            slotMeta={{ isMainSlot: true, isSideSlot: false, slotIndex: 0 }}
-          />
-        )}
-
-        {/* Side cameras */}
-        {sides.map(({ camera, style }, sideIdx) => (
-          <CameraPlayerItem
-            key={`side-${camera.identifier}`}
-            camera={camera}
-            style={style}
-            renderPlayer={renderPlayer}
-            slotMeta={{
-              isMainSlot: false,
-              isSideSlot: Boolean(main),
-              slotIndex: main ? sideIdx + 1 : sideIdx,
-            }}
-          />
-        ))}
-      </Box>
-    );
-  },
-);
-
-CustomGridLayout.displayName = "CustomGridLayout";
-
-export default CustomGridLayout;
+      }}
+    >
+      {main && (
+        <CameraPlayerItem
+          key={`main-${main.identifier}`}
+          camera={main}
+          area={spec.main}
+          renderPlayer={renderPlayer}
+          slotMeta={{ isMainSlot: true, isSideSlot: false, slotIndex: 0 }}
+        />
+      )}
+      {sides.slice(0, spec.sides.length).map((camera, index) => (
+        <CameraPlayerItem
+          key={`side-${camera.identifier}`}
+          camera={camera}
+          area={spec.sides[index]}
+          renderPlayer={renderPlayer}
+          slotMeta={{
+            isMainSlot: false,
+            isSideSlot: true,
+            slotIndex: index + 1,
+          }}
+        />
+      ))}
+    </Box>
+  );
+}

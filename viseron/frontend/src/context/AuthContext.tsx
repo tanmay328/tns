@@ -140,6 +140,8 @@ const useAuthAxiosInterceptor = (
           error?.response?.status !== 401 ||
           !config ||
           config._authRetried ||
+          // The camera refused its own login; asking again could lock it out.
+          error.response.data?.error === "onvif_auth_failed" ||
           AUTH_RETRY_EXEMPT.test(config.url ?? "")
         ) {
           throw error;

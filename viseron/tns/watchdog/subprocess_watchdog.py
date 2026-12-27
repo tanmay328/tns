@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import subprocess as sp
+import threading
 from typing import TYPE_CHECKING
 
 from tns.const import TNS_SIGNAL_SHUTDOWN
@@ -18,6 +20,14 @@ else:
     _Base = object
 
 LOGGER = logging.getLogger(__name__)
+
+# Seconds between tries to restart a process that asked for a quick restart. The last
+# value repeats, so a camera that stays away is not flooded with connections.
+QUICK_RESTART_DELAYS = (1, 2, 4, 8, 16, 30)
+# A process that ran this long worked, so its next restart is quick again.
+QUICK_RESTART_RESET_SECONDS = 60
+# How long a process may take to end by itself before it is terminated.
+QUIT_TIMEOUT_SECONDS = 3
 
 
 class RestartablePopen(_Base):
@@ -35,6 +45,7 @@ class RestartablePopen(_Base):
         register: bool = True,
         stage: str | None = TNS_SIGNAL_SHUTDOWN,
         start_new_session: bool = True,
+        quick_restart: bool = False,
         **kwargs,
     ) -> None:
         self._args = args
@@ -44,6 +55,11 @@ class RestartablePopen(_Base):
         self._kwargs["start_new_session"] = start_new_session
         self._subprocess: sp.Popen | None = None
         self._started = False
+        self._quick_restart = quick_restart
+        self._quick_restarts = 0
+        self._restart_at: float | None = None
+        self._terminated = False
+        self._restart_lock = threading.RLock()
         self.start()
         if register:
             SubprocessWatchDog.register(self)
@@ -87,6 +103,33 @@ class RestartablePopen(_Base):
         """Return subprocess start time."""
         return self._start_time
 
+    @property
+    def quick_restart(self) -> bool:
+        """Return if the subprocess is restarted within seconds."""
+        return self._quick_restart
+
+    def quick_restart_due(self, now: float) -> bool:
+        """Return if the ended subprocess should be started again now.
+
+        The first call after the end plans the restart, with a growing delay when the
+        subprocess keeps ending soon after it was started.
+        """
+        if self._restart_at is None:
+            if now - self._start_time >= QUICK_RESTART_RESET_SECONDS:
+                self._quick_restarts = 0
+            delay = QUICK_RESTART_DELAYS[
+                min(self._quick_restarts, len(QUICK_RESTART_DELAYS) - 1)
+            ]
+            self._restart_at = now + delay
+            self._quick_restarts += 1
+            return False
+        return now >= self._restart_at
+
+    def retry_later(self) -> None:
+        """Plan another try after a restart that failed."""
+        self._restart_at = None
+        self._started = not self._terminated
+
     def start(self) -> None:
         """Start the subprocess."""
         self._subprocess = sp.Popen(
@@ -94,27 +137,55 @@ class RestartablePopen(_Base):
             **self._kwargs,
         )
         self._start_time = utcnow().timestamp()
+        self._restart_at = None
         self._started = True
 
     def restart(self) -> None:
-        """Restart the subprocess."""
-        self._started = False
-        if self._subprocess:
-            self._subprocess.terminate()
+        """Restart the subprocess, unless it was terminated in the meantime."""
+        with self._restart_lock:
+            if self._terminated:
+                return
+            self._started = False
+            if self._subprocess:
+                self._subprocess.terminate()
+                try:
+                    self._subprocess.communicate(timeout=5)
+                except sp.TimeoutExpired:
+                    LOGGER.debug("Subprocess did not terminate, killing instead.")
+                    self._subprocess.kill()
+                    self._subprocess.communicate()
+            self.start()
+
+    def restart_with(self, command: list[str], quit_input: bytes) -> None:
+        """Run another command from now on.
+
+        ``quit_input`` makes the subprocess end by itself. Unlike being terminated, that
+        lets it finish what it is writing.
+        """
+        with self._restart_lock:
+            if self._terminated:
+                return
+            # Keeps the watchdog from restarting it when it ends
+            self._started = False
+            self._args = (command, *self._args[1:])
+            if self._subprocess:
+                with contextlib.suppress(OSError, ValueError, sp.TimeoutExpired):
+                    self._subprocess.communicate(quit_input, QUIT_TIMEOUT_SECONDS)
             try:
-                self._subprocess.communicate(timeout=5)
-            except sp.TimeoutExpired:
-                LOGGER.debug("Subprocess did not terminate, killing instead.")
-                self._subprocess.kill()
-                self._subprocess.communicate()
-        self.start()
+                self.restart()
+            except OSError as error:
+                LOGGER.error(f"Process {self.name} could not be started: {error}")
+                self.retry_later()
 
     def terminate(self) -> None:
         """Terminate the subprocess."""
-        self._started = False
         SubprocessWatchDog.unregister(self)
-        if self._subprocess:
-            self._subprocess.terminate()
+        # Waits for a restart in progress, which would leave a second copy running
+        with self._restart_lock:
+            self._terminated = True
+            self._started = False
+            if self._subprocess:
+                self._subprocess.terminate()
 
 
 class SubprocessWatchDog(WatchDog):
@@ -135,14 +206,24 @@ class SubprocessWatchDog(WatchDog):
             coalesce=True,
             replace_existing=True,
         )
+        background_scheduler.add_job(
+            self.quick_watchdog,
+            "interval",
+            id="subprocess_quick_watchdog",
+            name="subprocess_quick_watchdog",
+            seconds=1,
+            max_instances=1,
+            coalesce=True,
+            replace_existing=True,
+        )
         # Clear registered items on creation, useful when start watchdogs in child procs
         SubprocessWatchDog.registered_items = []
         SubprocessWatchDog.started = True
 
     def watchdog(self) -> None:
         """Check for stopped processes and restart them."""
-        for registered_process in self.registered_items:
-            if not registered_process.started:
+        for registered_process in list(self.registered_items):
+            if registered_process.quick_restart or not registered_process.started:
                 continue
             if (
                 registered_process.subprocess
@@ -155,3 +236,20 @@ class SubprocessWatchDog(WatchDog):
 
             LOGGER.error(f"Process {registered_process.name} has exited, restarting")
             registered_process.restart()
+
+    def quick_watchdog(self) -> None:
+        """Restart stopped processes that asked for a quick restart."""
+        for process in list(self.registered_items):
+            if (
+                not process.quick_restart
+                or not process.started
+                or (process.subprocess and process.subprocess.poll() is None)
+                or not process.quick_restart_due(utcnow().timestamp())
+            ):
+                continue
+            LOGGER.error(f"Process {process.name} has exited, restarting")
+            try:
+                process.restart()
+            except OSError as error:
+                LOGGER.error(f"Process {process.name} could not be started: {error}")
+                process.retry_later()

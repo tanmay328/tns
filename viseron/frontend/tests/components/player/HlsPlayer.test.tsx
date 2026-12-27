@@ -34,9 +34,7 @@ vi.mock("hls.js", () => {
   class MockHls {
     media: HTMLMediaElement | null = null;
 
-    levels: any[] = [];
-
-    currentLevel = 0;
+    latestLevelDetails: any = null;
 
     // Stores the once-handlers so tests can invoke them manually.
     handlers: Record<string, (...callbackArgs: any[]) => void> = {};
@@ -170,7 +168,7 @@ describe("HlsPlayer requestedTimestamp seeking", () => {
 
     const view = renderWithContext(<HlsPlayer camera={mockCamera} />);
     const hls = latestHls();
-    hls.levels = [{ details: { fragments } }];
+    hls.latestLevelDetails = { fragments };
     act(() => {
       hls.handlers.hlsLevelLoaded(null, { details: { fragments } });
     });

@@ -450,6 +450,21 @@ class TNSRequestHandler(tornado.web.RequestHandler):
         """Get a database session."""
         return self._get_session()
 
+    def session_user(self) -> User | None:
+        """Return whose session a request for a file belongs to.
+
+        ``current_user`` comes from a cookie that anybody can set, so it only counts
+        after a personal access token was checked.
+        """
+        auth = self._webserver.auth
+        if not auth:
+            return None
+        if self.request.headers.get("Authorization", "").startswith("Bearer vpat_"):
+            return self.current_user
+        cookie = self.get_secure_cookie("refresh_token")
+        token = auth.get_refresh_token_from_token(cookie.decode()) if cookie else None
+        return auth.get_user(token.user_id) if token else None
+
     def validate_camera_token(
         self, camera: AbstractCamera, permission: str | None = None
     ) -> bool:

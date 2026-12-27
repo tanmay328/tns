@@ -30,6 +30,10 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
 
+# The structure of an MP4 file without any video in it
+EMPTY_MP4 = b"\x00\x00\x00\x08moov\x00\x00\x00\x08mdat"
+
+
 def _insert_segment_row(
     session: Session,
     *,
@@ -317,9 +321,9 @@ def test_prepare_continuous_download_cross_hour_trims_boundaries(
     path_10 = str(seg_dir / "2026-12-14_10-00.mp4")
     path_11 = str(seg_dir / "2026-12-14_11-00.mp4")
     with open(path_10, "wb") as handle:
-        handle.write(b"10")
+        handle.write(EMPTY_MP4)
     with open(path_11, "wb") as handle:
-        handle.write(b"11")
+        handle.write(EMPTY_MP4)
 
     with get_db_session() as session:
         _insert_segment_row(
@@ -400,8 +404,8 @@ def test_fragmenter_concat_fallback_and_hourly_subclip_and_cleanup(
     init_file.write_bytes(b"INIT")
     seg_a = chunks_dir / "1700000000.mp4"
     seg_b = chunks_dir / "1700000005.mp4"
-    seg_a.write_bytes(b"SEGA")
-    seg_b.write_bytes(b"SEGB")
+    seg_a.write_bytes(EMPTY_MP4)
+    seg_b.write_bytes(EMPTY_MP4)
 
     temp_dir = tmp_path / "temp_out"
     temp_dir.mkdir(parents=True, exist_ok=True)
@@ -443,7 +447,7 @@ def test_fragmenter_concat_fallback_and_hourly_subclip_and_cleanup(
 
     # 2. Compacted hourly MP4 + boundary segment sub-clips hourly MP4 & cleans up
     hourly_path = tmp_path / "segments" / "2026-12-14_10-00.mp4"
-    hourly_path.write_bytes(b"HOURLY")
+    hourly_path.write_bytes(EMPTY_MP4)
     hourly_frags = [
         Fragment("2026-12-14_10-00.mp4", str(hourly_path), 3600.0, base),
         Fragment(

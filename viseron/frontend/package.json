@@ -43,6 +43,7 @@
     "buffer": "^6.0.3",
     "dayjs": "^1.11.23",
     "dompurify": "^3.4.17",
+    "hash-wasm": "^4.13.0",
     "hls.js": "^1.7.4",
     "http-proxy-middleware": "^4.2.1",
     "js-cookie": "^3.0.8",

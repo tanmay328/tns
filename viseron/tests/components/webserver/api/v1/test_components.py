@@ -56,6 +56,11 @@ def mock_storage_for_webserver() -> Iterator[None]:
         patch("tns.components.storage.config._check_path_exists"),
         patch("tns.components.storage.setup", side_effect=_fake_storage_setup),
         patch.object(TNS, "start_event_writer"),
+        # Loads PyTorch, which can take longer than a request may take in a test
+        patch(
+            "tns.components.yolo.object_detector._probe_cuda_available",
+            return_value=False,
+        ),
     ):
         yield
 

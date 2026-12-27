@@ -27,27 +27,11 @@ export function isLocalOrPrivateHost(hostname) {
   return Boolean(hostname && LOCAL_PRIVATE_HOST_RE.test(hostname.trim()));
 }
 
-// Largest share of the picture "cover" may trim before a tile switches to
-// "contain". Near-matching tiles (16:9 camera in a 16:9-ish cell) stay filled
-// edge to edge; very different shapes (tall custom slots, 4x2 / 8x4 matrices
-// on a wide screen) show the whole picture instead of cutting half of it off.
-export const MAX_COVER_CROP = 0.08;
-
-export function chooseObjectFit(
-  boxWidth,
-  boxHeight,
-  mediaWidth,
-  mediaHeight,
-  maxCrop = MAX_COVER_CROP,
-) {
-  if (!(boxWidth > 0 && boxHeight > 0 && mediaWidth > 0 && mediaHeight > 0)) {
-    return "contain";
-  }
-  const boxRatio = boxWidth / boxHeight;
-  const mediaRatio = mediaWidth / mediaHeight;
-  const crop = 1 - Math.min(boxRatio / mediaRatio, mediaRatio / boxRatio);
-  return crop <= maxCrop ? "cover" : "contain";
-}
+// Live pictures always fill their tile, whole and without bars. Sub streams are
+// often squeezed by the camera (704x576 for a 16:9 picture), so the shape of the
+// stream is not the shape of the picture: keeping it ("contain") shows bars and
+// thin people, and "cover" cuts parts off. The grids give tiles a camera's shape.
+export const LIVE_PICTURE_FIT = "fill";
 
 export const MSE_MAX_BUFFER_SEC = 10;
 export const MSE_KEEP_BUFFER_SEC = 4;
@@ -531,22 +515,8 @@ export class VideoRTC extends HTMLElement {
   _applyFit() {
     if (!this.video) return;
     const forced = this.getAttribute("fit");
-    const fit =
-      forced === "contain" || forced === "cover"
-        ? forced
-        : chooseObjectFit(
-            this.clientWidth,
-            this.clientHeight,
-            this.video.videoWidth,
-            this.video.videoHeight,
-          );
-    if (this.video.style.objectFit !== fit) this.video.style.objectFit = fit;
-  }
-
-  _observeSize() {
-    if (this._resizeObserver || typeof ResizeObserver === "undefined") return;
-    this._resizeObserver = new ResizeObserver(() => this._applyFit());
-    this._resizeObserver.observe(this);
+    this.video.style.objectFit =
+      forced === "contain" || forced === "cover" ? forced : LIVE_PICTURE_FIT;
   }
 
   connectedCallback() {
@@ -554,7 +524,6 @@ export class VideoRTC extends HTMLElement {
       clearTimeout(this.disconnectTID);
       this.disconnectTID = 0;
     }
-    this._observeSize();
 
     // because video autopause on disconnected from DOM. Skip back to live with
     // a cushion: seeking to the exact buffer end stalls on the next chunk.
@@ -613,10 +582,6 @@ export class VideoRTC extends HTMLElement {
     if (this._intersectionObserver) {
       this._intersectionObserver.disconnect();
       this._intersectionObserver = null;
-    }
-    if (this._resizeObserver) {
-      this._resizeObserver.disconnect();
-      this._resizeObserver = null;
     }
   }
 
@@ -940,11 +905,8 @@ export class VideoRTC extends HTMLElement {
     this.video.style.width = "100%";
     this.video.style.height = "100%";
     // A host style of object-fit does not reach this inner <video>, so the
-    // element owns it: the `fit` attribute ("contain" | "cover") forces one,
-    // otherwise it follows chooseObjectFit for the tile's current shape.
-    this.video.style.objectFit = "contain";
-    this.video.addEventListener("loadedmetadata", () => this._applyFit());
-    this.video.addEventListener("resize", () => this._applyFit());
+    // element owns it. The `fit` attribute ("contain" | "cover") overrides it.
+    this._applyFit();
 
     this.appendChild(this.video);
 

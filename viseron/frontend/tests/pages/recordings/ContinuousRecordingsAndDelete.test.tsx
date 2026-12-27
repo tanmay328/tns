@@ -8,6 +8,7 @@ import { server } from "tests/mocks/server";
 import { renderWithContext } from "tests/utils/renderWithContext";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
+import ContinuousRecordingCard from "components/recording/ContinuousRecordingCard";
 import queryClient from "lib/api/client";
 import * as types from "lib/types";
 import CameraRecordings from "pages/recordings/CameraRecordings";
@@ -18,11 +19,16 @@ vi.mock("components/player/hlsplayer/HlsVodPlayer", () => ({
   default: ({
     recording,
   }: {
-    recording?: { id: string | number; hls_url: string } | null;
+    recording?: {
+      id: string | number;
+      hls_url: string;
+      video_url?: string | null;
+    } | null;
   }) => (
     <div
       data-testid="mock-hls-vod-player"
       data-hls-url={recording?.hls_url ?? ""}
+      data-video-url={recording?.video_url ?? ""}
     />
   ),
 }));
@@ -660,6 +666,105 @@ describe("Continuous 24/7 recordings and delete workflows", () => {
     ).toBeInTheDocument();
   });
 
+  test.each([
+    ["one file", { consolidated: true, in_progress: false }, "1h MP4"],
+    ["several files", { consolidated: false, in_progress: false }, null],
+    ["still recording", { consolidated: false, in_progress: true }, "Live Hour"],
+  ])("an hour with the sub stream: %s", (_name, state, label) => {
+    renderWithContext(
+      <ContinuousRecordingCard
+        camera={
+          {
+            identifier: "camera3",
+            name: "Camera 3",
+            failed: false,
+            mainstream: { width: 1920, height: 1080 },
+          } as types.Camera
+        }
+        block={{ ...BLOCK_14, ...state, has_sub_stream: true }}
+      />,
+      { user: adminUser, queryClient },
+    );
+    expect(screen.getByText("Sub stream")).toBeInTheDocument();
+    for (const chip of ["1h MP4", "Live Hour"]) {
+      expect(screen.queryAllByText(chip)).toHaveLength(chip === label ? 1 : 0);
+    }
+    const play = screen.getByTestId(`play-continuous-${BLOCK_14.id}`);
+    expect((play as HTMLButtonElement).disabled).toBe(state.in_progress);
+  });
+
+  test("ContinuousRecordingCard shows how much of a download is converted and received", async () => {
+    let finish = () => {};
+    let percent: number | null = null;
+    const asked = new Set<string | null>();
+    server.use(
+      http.get(
+        `${API_BASE_URL}/recordings/continuous/camera3/download/progress`,
+        ({ request }) => {
+          asked.add(new URL(request.url).searchParams.get("download_id"));
+          percent = percent === null ? 7.9 : 41.2;
+          return HttpResponse.json({ percent });
+        },
+      ),
+      http.get(
+        `${API_BASE_URL}/recordings/continuous/camera3/download`,
+        async ({ request }) => {
+          asked.add(new URL(request.url).searchParams.get("download_id"));
+          await new Promise<void>((resolve) => {
+            finish = resolve;
+          });
+          return HttpResponse.arrayBuffer(new ArrayBuffer(8));
+        },
+      ),
+    );
+    const createObjectURL = vi
+      .spyOn(window.URL, "createObjectURL")
+      .mockReturnValue("blob:x");
+    const revokeObjectURL = vi
+      .spyOn(window.URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const click = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+    try {
+      renderWithContext(
+        <ContinuousRecordingCard
+          camera={
+            {
+              identifier: "camera3",
+              name: "Camera 3",
+              failed: false,
+              mainstream: { width: 1920, height: 1080 },
+            } as types.Camera
+          }
+          block={BLOCK_14}
+        />,
+        { user: adminUser, queryClient },
+      );
+      fireEvent.click(screen.getByTestId(`play-continuous-${BLOCK_14.id}`));
+      const button = await screen.findByTestId(
+        "continuous-download-menu-button",
+      );
+      fireEvent.click(button);
+      fireEvent.click(await screen.findByTestId("download-format-option-mp4"));
+
+      await waitFor(() => expect(button).toHaveTextContent("Preparing 7%"), {
+        timeout: 4000,
+      });
+      await waitFor(() => expect(button).toHaveTextContent("Preparing 41%"), {
+        timeout: 4000,
+      });
+      finish();
+      await waitFor(() => expect(button).toHaveTextContent(/^Download$/));
+      expect(click).toHaveBeenCalledTimes(1);
+      expect(asked.size).toBe(1);
+    } finally {
+      createObjectURL.mockRestore();
+      revokeObjectURL.mockRestore();
+      click.mockRestore();
+    }
+  });
+
   test("ContinuousRecordingCard disables playback for in-progress Live Hour and offers multi-format Download menu for completed recordings", async () => {
     const consolidatedBlock: types.ContinuousRecordingBlock = {
       ...BLOCK_14,
@@ -754,7 +859,7 @@ describe("Continuous 24/7 recordings and delete workflows", () => {
         `play-continuous-${liveHourBlock.id}`,
       );
       expect(livePlayBtn).toBeDisabled();
-      expect(livePlayBtn).toHaveTextContent("Recording...");
+      expect(livePlayBtn).toHaveTextContent("Play");
       // Clicking the in-progress thumbnail does not open a player dialog
       fireEvent.click(
         within(liveCard).getByTestId(
@@ -769,16 +874,17 @@ describe("Continuous 24/7 recordings and delete workflows", () => {
         within(liveCard).getByTestId(`timeline-continuous-${liveHourBlock.id}`),
       ).toBeEnabled();
 
-      // Open consolidated block -> renders native <video> + multi-format Download menu
+      // Open consolidated block -> renders the player + multi-format Download menu
       fireEvent.click(
         within(consolidatedCard).getByTestId(
           `play-continuous-${consolidatedBlock.id}`,
         ),
       );
-      const mp4Video = await screen.findByTestId("continuous-mp4-video");
-      expect(mp4Video.tagName).toBe("VIDEO");
-      expect(mp4Video).toHaveAttribute("src", consolidatedBlock.video_url);
-      expect(screen.queryByTestId("mock-hls-vod-player")).toBeNull();
+      // The same player as for hours that are not one file, with the same buttons
+      expect(await screen.findByTestId("mock-hls-vod-player")).toHaveAttribute(
+        "data-video-url",
+        consolidatedBlock.video_url,
+      );
       expect(screen.queryByTestId("continuous-download-mp4-button")).toBeNull();
 
       // Open Download format menu and verify all 4 recording formats are offered

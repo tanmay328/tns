@@ -101,6 +101,7 @@ def test_go2rtc_sync_streams_live_only_puts_new_and_deletes_removed() -> None:
     ok_resp = MagicMock(status_code=HTTPStatus.OK)
     with (
         patch.object(go2rtc, "_create_config") as mock_create_cfg,
+        patch.object(go2rtc, "_refresh_streams_cache") as mock_refresh,
         patch("tns.components.go2rtc.requests.put", return_value=ok_resp) as mock_put,
         patch(
             "tns.components.go2rtc.requests.delete", return_value=ok_resp
@@ -117,6 +118,7 @@ def test_go2rtc_sync_streams_live_only_puts_new_and_deletes_removed() -> None:
 
     assert result is True
     mock_create_cfg.assert_called_once()
+    mock_refresh.assert_called_once()
     mock_put.assert_called_once()
     assert ("name", "cam_new") in mock_put.call_args.kwargs["params"]
     assert ("src", "rtsp://new") in mock_put.call_args.kwargs["params"]

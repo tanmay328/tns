@@ -4,15 +4,20 @@ Merges completed hours of 5-second continuous segments into a single directly
 playable ``YYYY-MM-DD_HH-00.mp4`` file per hour using zero-CPU FFmpeg stream
 copy (``-c:v copy -c:a copy -movflags +faststart``), updating PostgreSQL and
 removing the superseded 5-second files cleanly.
+
+An hour becomes several files when the recorder was restarted, when there is a gap, and
+when the format changed, for example because the sub stream was recorded for a while.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 import datetime
+import itertools
 import logging
 import os
 import re
+import statistics
 import subprocess as sp
 import threading
 from typing import TYPE_CHECKING, Any
@@ -28,24 +33,58 @@ from tns.components.storage.const import (
 from tns.components.storage.models import FILE_KEY_SEQUENCE, Files, FilesMeta
 from tns.const import CAMERA_SEGMENT_DURATION, TEMP_DIR
 from tns.domains.camera.const import CHUNKS_DIR_NAME
-from tns.domains.camera.fragmenter import Fragment, generate_playlist
+from tns.domains.camera.joining import (
+    concat_list,
+    join_in_one_size,
+    join_pieces,
+    split_by_format,
+    split_into_runs,
+)
+from tns.domains.camera.mp4_fmp4 import (
+    has_only_sound,
+    read_joined_video,
+    read_piece_clock,
+)
 from tns.helpers import utcnow
+from tns.helpers.ffmpeg_progress import report_progress, run_ffmpeg
 from tns.helpers.platform import (
     find_ffmpeg_binary,
     find_ffprobe_binary,
     hide_path,
 )
+from tns.helpers.recording_files import (
+    INIT_FILENAME,
+    INIT_FILENAMES,
+    hourly_filename,
+    init_filename,
+    is_hourly_file,
+    is_init_file,
+    is_sub_stream_file,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
     from sqlalchemy.orm import Session
 
 LOGGER = logging.getLogger(__name__)
 
-HOURLY_FILENAME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}_\d{2}-00\.mp4$")
-INIT_SEGMENT_FILENAME = "init.mp4"
 FFMPEG_COMPACT_TIMEOUT = 600
+# The last pieces of an hour are saved a moment after it has ended.
+JOIN_AFTER = datetime.timedelta(minutes=2)
+# A joined file plays on after a gap, so all that follows is shown too early.
+MAX_GAP_SECONDS = 10
+# The fragmenter only corrects half a second or more, less comes from the encoder. If it
+# is a lot more, the times mean something else.
+_MIN_LATE_SECONDS = 0.5
+_MAX_LATE_SECONDS = 30
+# A recorder has to run this long before the times of its pieces are certain.
+_SETTLED_SECONDS = 30
+_MIN_SETTLED_PIECES = 3
+# Every try reads the whole hour, and most likely fails for the same reason.
+RETRY_AFTER = datetime.timedelta(hours=6)
+# Folder, date, and hour of what could not be joined, and when that was tried
+_FAILED_HOURS: dict[tuple[str, str, int], datetime.datetime] = {}
 # Serialize hourly FFmpeg merges with continuous-segment deletes so Windows
 # does not hit WinError 32 on .chunks files held open by concat/HLS demuxers.
 SEGMENT_FILE_LOCK = threading.Lock()
@@ -67,14 +106,19 @@ def _ensure_utc(dt: datetime.datetime) -> datetime.datetime:
     return dt.astimezone(datetime.timezone.utc)
 
 
+def _norm_path(path: str) -> str:
+    """Return a path in a form that can be compared."""
+    return os.path.normcase(os.path.normpath(path))
+
+
 def _ffmpeg_path(path: str) -> str:
     """Convert path separators for FFmpeg playlist and concat list inputs."""
     return path.replace("\\", "/")
 
 
 def _safe_unlink(path: str) -> bool:
-    """Remove a file from disk safely, never removing init.mp4."""
-    if not path or os.path.basename(path) == INIT_SEGMENT_FILENAME:
+    """Remove a file from disk safely, never removing a header of the segments."""
+    if not path or is_init_file(path):
         return False
     try:
         os.remove(path)
@@ -94,90 +138,20 @@ def _is_valid_output(path: str) -> bool:
         return False
 
 
-def _find_init_file(target_dir: str, segments_folder: str) -> str | None:
-    """Locate init.mp4 in target_dir, segments_folder, or their .chunks subdir."""
+def _find_init_file(
+    target_dir: str, segments_folder: str, filename: str = INIT_FILENAME
+) -> str | None:
+    """Locate the init file in target_dir, segments_folder, or their .chunks subdir."""
     for directory in (target_dir, segments_folder):
         if not directory:
             continue
         for candidate in (
-            os.path.join(directory, CHUNKS_DIR_NAME, INIT_SEGMENT_FILENAME),
-            os.path.join(directory, INIT_SEGMENT_FILENAME),
+            os.path.join(directory, CHUNKS_DIR_NAME, filename),
+            os.path.join(directory, filename),
         ):
             if os.path.isfile(candidate):
                 return candidate
     return None
-
-
-def _merge_via_hls(
-    ffmpeg_bin: str,
-    rows: list[Files],
-    init_path: str,
-    tmp_path: str,
-) -> bool:
-    """Merge segments using an in-memory HLS playlist and FFmpeg stream copy."""
-    fragments = [
-        Fragment(
-            filename=row.filename,
-            path=_ffmpeg_path(row.path),
-            duration=(
-                float(row.duration)
-                if row.duration is not None and row.duration > 0
-                else float(CAMERA_SEGMENT_DURATION)
-            ),
-            creation_time=_ensure_utc(row.orig_ctime),
-        )
-        for row in rows
-    ]
-    playlist = generate_playlist(
-        fragments,
-        _ffmpeg_path(init_path),
-        end=True,
-        file_directive=True,
-    )
-    ffmpeg_cmd = [
-        ffmpeg_bin,
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-f",
-        "hls",
-        "-protocol_whitelist",
-        "file,pipe,fd",
-        "-i",
-        "-",
-        "-c:v",
-        "copy",
-        "-c:a",
-        "copy",
-        "-movflags",
-        "+faststart",
-        "-f",
-        "mp4",
-        "-y",
-        tmp_path,
-    ]
-    try:
-        proc = sp.run(
-            ffmpeg_cmd,
-            input=playlist.encode("utf-8"),
-            capture_output=True,
-            timeout=FFMPEG_COMPACT_TIMEOUT,
-            check=False,
-        )
-    except (OSError, sp.SubprocessError) as err:
-        LOGGER.debug("HLS compaction failed for %s: %s", tmp_path, err)
-        _safe_unlink(tmp_path)
-        return False
-
-    if proc.returncode == 0 and _is_valid_output(tmp_path):
-        return True
-
-    stderr_text = proc.stderr.decode("utf-8", errors="replace").strip()
-    LOGGER.debug(
-        "HLS compaction exited %s for %s: %s", proc.returncode, tmp_path, stderr_text
-    )
-    _safe_unlink(tmp_path)
-    return False
 
 
 def _merge_via_concat(
@@ -191,9 +165,7 @@ def _merge_via_concat(
     concat_list_path = os.path.join(target_dir, f".{target_filename}.concat.tmp")
     try:
         with open(concat_list_path, "w", encoding="utf-8") as list_file:
-            for row in rows:
-                escaped = _ffmpeg_path(row.path).replace("'", "'\\''")
-                list_file.write(f"file '{escaped}'\n")
+            list_file.write(concat_list((row.path, row.duration) for row in rows))
 
         ffmpeg_cmd = [
             ffmpeg_bin,
@@ -251,13 +223,135 @@ def _merge_bucket_to_tmp(
     target_filename: str,
     tmp_path: str,
 ) -> bool:
-    """Merge an hour bucket into tmp_path via HLS first, then concat fallback."""
+    """Merge a part of an hour into tmp_path, and check that nothing is missing."""
     _safe_unlink(tmp_path)
-    ffmpeg_bin = find_ffmpeg_binary() or "ffmpeg"
-    init_path = _find_init_file(target_dir, segments_folder)
-    if init_path and _merge_via_hls(ffmpeg_bin, rows, init_path, tmp_path):
+    init_path = _find_init_file(
+        target_dir, segments_folder, init_filename(rows[0].filename)
+    )
+    if join_pieces(
+        [(row.path, row.duration) for row in rows],
+        tmp_path,
+        temp_dir=TEMP_DIR,
+        init_path=init_path,
+    ) and _holds_everything(tmp_path, rows, init_path):
         return True
-    return _merge_via_concat(ffmpeg_bin, rows, target_dir, target_filename, tmp_path)
+    return _merge_via_concat(
+        find_ffmpeg_binary() or "ffmpeg", rows, target_dir, target_filename, tmp_path
+    ) and _holds_everything(tmp_path, rows, init_path)
+
+
+def _count_frames(row: Files, init_path: str | None) -> int | None:
+    """Return the number of frames in a piece, None if nobody knows.
+
+    ``init_path`` is the header for a piece that does not have its own.
+    """
+    video = read_piece_clock(row.path) or read_joined_video(row.path)
+    if video is None and init_path:
+        video = read_piece_clock(row.path, init_path)
+    return video.frames if video else None
+
+
+def _holds_everything(path: str, rows: list[Files], init_path: str | None) -> bool:
+    """Return if a joined file can take the place of its pieces, or delete it."""
+    joined = read_joined_video(path)
+    frames = [_count_frames(row, init_path) for row in rows]
+    if joined and None not in frames:
+        expected = sum(count for count in frames if count)
+        if joined.frames >= expected and joined.shown_seconds >= joined.seconds * 0.99:
+            return True
+    LOGGER.warning("Not using %s: %s instead of the frames %s", path, joined, frames)
+    _safe_unlink(path)
+    return False
+
+
+def _split_at_gaps(rows: list[Files]) -> list[list[Files]]:
+    """Split pieces where others are missing."""
+    parts = [[rows[0]]]
+    for previous, row in itertools.pairwise(rows):
+        passed = _ensure_utc(row.orig_ctime) - _ensure_utc(previous.orig_ctime)
+        gap = passed.total_seconds() - (previous.duration or CAMERA_SEGMENT_DURATION)
+        if abs(gap) > MAX_GAP_SECONDS:
+            parts.append([row])
+        else:
+            parts[-1].append(row)
+    return parts
+
+
+def _kind_of_file(row: Files) -> tuple[bool, bool, bool]:
+    """Return if a file is joined, if it holds the sub stream, and if a picture."""
+    joined = is_hourly_file(row.filename)
+    return (
+        joined,
+        is_sub_stream_file(row.filename),
+        joined or not has_only_sound(row.path),
+    )
+
+
+def _split_hour(rows: list[Files]) -> list[tuple[list[Files], list[Files]]]:
+    """Split the recording of an hour into parts that fit into one file each.
+
+    A part ends where the stream or its format changes, where the recorder was started
+    again, and where there is a gap. Files that are joined already stay as they are, so
+    pieces that arrive late become a part of their own. So do pieces with only sound.
+
+    Returns the files of every part, and all rows of the database that belong to it.
+    """
+    parts: list[list[Files]] = []
+    for (joined, *_), group in itertools.groupby(
+        _dedupe_existing_rows(rows), key=_kind_of_file
+    ):
+        if joined:
+            parts += [[row] for row in group]
+        else:
+            for run in split_into_runs(group):
+                parts += _split_at_gaps(run)
+    if not parts:
+        return []
+
+    part_of = {row.filename: index for index, part in enumerate(parts) for row in part}
+    rows_of: list[list[Files]] = [[] for _ in parts]
+    index = 0
+    for row in rows:
+        # Rows without a usable file belong to whatever was recorded before
+        index = part_of.get(row.filename, index)
+        rows_of[index].append(row)
+    return list(zip(parts, rows_of, strict=True))
+
+
+def _iter_unjoined_parts(
+    hours: dict[tuple[str, int], list[Files]], segments_folder: str
+) -> Iterator[tuple[tuple[str, int], list[Files], list[Files], bool]]:
+    """Yield the parts of completed hours that still consist of pieces.
+
+    Yields the hour, the files and the rows of the part, and if it is the whole hour.
+    """
+    for hour, rows in sorted(hours.items()):
+        if (segments_folder, *hour) in _FAILED_HOURS or all(
+            is_hourly_file(row.filename) for row in rows
+        ):
+            continue
+        parts = _split_hour(rows)
+        for files, part_rows in parts:
+            joined, _sub_stream, has_picture = _kind_of_file(files[0])
+            # Sound alone can not be joined, and stays as it is
+            if not joined and has_picture:
+                yield hour, files, part_rows, len(parts) == 1
+
+
+def _find_free_filename(
+    start: datetime.datetime,
+    *,
+    sub_stream: bool,
+    whole_hour: bool,
+    directory: str,
+    taken: set[str],
+) -> str | None:
+    """Return a name for joined pieces that no other joined file has."""
+    for simple in (True, False) if whole_hour else (False,):
+        name = hourly_filename(start, sub_stream=sub_stream, whole_hour=simple)
+        if _norm_path(os.path.join(directory, name)) not in taken:
+            return name
+    return None
 
 
 def _bucket_start_and_duration(
@@ -277,6 +371,52 @@ def _bucket_start_and_duration(
     elapsed = (latest - earliest).total_seconds()
     fallback_dur = float(len(rows) * CAMERA_SEGMENT_DURATION)
     return earliest, elapsed if elapsed > 0 else fallback_dur
+
+
+def _seconds_late(rows: list[Files]) -> float:
+    """Return how much too late the start of the first joined piece was noted.
+
+    Every piece tells when its recorder was started, and most of them are right. Over a
+    slow network the first ones can be off by seconds, and later the clock of the
+    recorder can run ahead for a while. After a gap, FFmpeg puts the first frame of a
+    piece at the end of the piece before.
+    """
+    started: list[float] = []
+    settled: list[float] = []
+    for row in rows:
+        clock = read_piece_clock(row.path)
+        if clock is None:
+            return 0.0
+        started.append(_ensure_utc(row.orig_ctime).timestamp() - clock.first)
+        if clock.first >= _SETTLED_SECONDS:
+            settled.append(started[-1])
+    late = started[0] - statistics.median_low(
+        settled if len(settled) >= _MIN_SETTLED_PIECES else started
+    )
+    return late if _MIN_LATE_SECONDS <= abs(late) <= _MAX_LATE_SECONDS else 0.0
+
+
+def _start_and_duration(
+    path: str, rows: list[Files], utc_offset: datetime.timedelta
+) -> tuple[datetime.datetime, float | None]:
+    """Return when a file with joined pieces begins, and its length.
+
+    The start of a piece is that of its picture. A joined file begins with its sound,
+    which a recorder gets a little earlier.
+    """
+    start, duration = _bucket_start_and_duration(rows)
+    joined = read_joined_video(path)
+    if joined is None:
+        return start, duration
+    late = _seconds_late(rows)
+    local = start + utc_offset
+    into_hour = local - local.replace(minute=0, second=0, microsecond=0)
+    # Recordings are listed under the hour in which they begin
+    earlier = min(late + joined.begins_at, into_hour.total_seconds())
+    return (
+        start - datetime.timedelta(seconds=earlier),
+        earlier - late + joined.seconds,
+    )
 
 
 def _dedupe_existing_rows(bucket_rows: list[Files]) -> list[Files]:
@@ -306,12 +446,8 @@ def _commit_compacted_row(
     total_duration: float | None,
 ) -> None:
     """Replace old segment DB rows with one consolidated hourly Files row."""
-    norm_target = os.path.normcase(os.path.normpath(target_path))
-    old_ids = [
-        row.id
-        for row in bucket_rows
-        if os.path.normcase(os.path.normpath(row.path)) != norm_target
-    ]
+    norm_target = _norm_path(target_path)
+    old_ids = [row.id for row in bucket_rows if _norm_path(row.path) != norm_target]
     with get_session() as session:
         session.execute(
             select(func.pg_advisory_xact_lock(func.hashtext(target_path)))
@@ -367,9 +503,8 @@ def migrate_legacy_chunks_to_hidden_dir(
             for entry in entries:
                 if not entry.is_file():
                     continue
-                if entry.name == INIT_SEGMENT_FILENAME or (
-                    entry.name.endswith((".mp4", ".m4s"))
-                    and not HOURLY_FILENAME_RE.match(entry.name)
+                if entry.name.endswith((".mp4", ".m4s")) and not is_hourly_file(
+                    entry.name
                 ):
                     legacy_entries.append((entry.name, entry.path))
     except OSError:
@@ -386,7 +521,7 @@ def migrate_legacy_chunks_to_hidden_dir(
     for name, src_path in legacy_entries:
         dst_path = os.path.join(chunks_dir, name)
         try:
-            if name == INIT_SEGMENT_FILENAME and os.path.exists(dst_path):
+            if is_init_file(name) and os.path.exists(dst_path):
                 _safe_unlink(src_path)
                 continue
             if os.path.exists(dst_path):
@@ -427,7 +562,9 @@ def compact_completed_hours(
     *,
     temporary_files_meta: dict[str, FilesMeta] | None = None,
 ) -> dict[str, int]:
-    """Merge completed hours of segments into one playable MP4 file per hour.
+    """Merge completed hours of segments into playable MP4 files.
+
+    That is one file per hour, or one for each part of it, see ``_split_hour``.
 
     Args:
         get_session: Callable returning a SQLAlchemy database session.
@@ -445,15 +582,18 @@ def compact_completed_hours(
     """
     resolved_offset = _resolve_utc_offset(utc_offset)
     now_utc = _ensure_utc(now) if now is not None else utcnow()
-    now_local = now_utc + resolved_offset
+    now_local = now_utc + resolved_offset - JOIN_AFTER
     current_bucket = (now_local.date().isoformat(), now_local.hour)
+    for failed_hour, tried_at in list(_FAILED_HOURS.items()):
+        if now_utc - tried_at >= RETRY_AFTER:
+            del _FAILED_HOURS[failed_hour]
 
     stmt = (
         select(Files)
         .where(Files.camera_identifier == camera_identifier)
         .where(Files.category == TIER_CATEGORY_RECORDER)
         .where(Files.subcategory == TIER_SUBCATEGORY_SEGMENTS)
-        .where(Files.filename != INIT_SEGMENT_FILENAME)
+        .where(Files.filename.notin_(INIT_FILENAMES))
         .order_by(Files.orig_ctime.asc(), Files.tier_id.asc())
     )
     with get_session() as session:
@@ -461,40 +601,42 @@ def compact_completed_hours(
 
     buckets: dict[tuple[str, int], list[Files]] = {}
     for row in rows:
-        if (
-            row.filename == INIT_SEGMENT_FILENAME
-            or os.path.basename(row.path) == INIT_SEGMENT_FILENAME
-        ):
+        if is_init_file(row.filename) or is_init_file(row.path):
             continue
         local_dt = _ensure_utc(row.orig_ctime) + resolved_offset
         bucket_key = (local_dt.date().isoformat(), local_dt.hour)
-        buckets.setdefault(bucket_key, []).append(row)
+        if bucket_key < current_bucket:
+            buckets.setdefault(bucket_key, []).append(row)
 
+    joined_paths = {
+        _norm_path(row.path) for row in rows if is_hourly_file(row.filename)
+    }
     hours_compacted = 0
     segments_merged = 0
     files_removed = 0
 
-    for date_str, hour in sorted(buckets.keys()):
-        if (date_str, hour) >= current_bucket:
-            continue
-
-        bucket_rows = buckets[(date_str, hour)]
-        if (
-            len(bucket_rows) == 1
-            and HOURLY_FILENAME_RE.match(bucket_rows[0].filename)
-            and os.path.isfile(bucket_rows[0].path)
-        ):
-            continue
-
-        existing_rows = _dedupe_existing_rows(bucket_rows)
-        if not existing_rows:
-            continue
-
+    for part in _iter_unjoined_parts(buckets, segments_folder):
+        (date_str, hour), existing_rows, bucket_rows, whole_hour = part
         first_row = existing_rows[0]
         target_dir = first_row.directory or segments_folder
         if os.path.basename(target_dir) == CHUNKS_DIR_NAME:
             target_dir = os.path.dirname(target_dir) or segments_folder
-        target_filename = f"{date_str}_{hour:02d}-00.mp4"
+        target_filename = _find_free_filename(
+            _ensure_utc(first_row.orig_ctime) + resolved_offset,
+            sub_stream=is_sub_stream_file(first_row.filename),
+            whole_hour=whole_hour,
+            directory=target_dir,
+            taken=joined_paths,
+        )
+        if target_filename is None:
+            LOGGER.warning(
+                "Skipping hourly compaction for %s %s %02d:00; all names are taken",
+                camera_identifier,
+                date_str,
+                hour,
+            )
+            _FAILED_HOURS[(segments_folder, date_str, hour)] = now_utc
+            continue
         target_path = os.path.join(target_dir, target_filename)
         tmp_path = os.path.join(target_dir, f".{target_filename}.tmp")
 
@@ -509,10 +651,11 @@ def compact_completed_hours(
                     date_str,
                     hour,
                 )
+                _FAILED_HOURS[(segments_folder, date_str, hour)] = now_utc
                 continue
 
-            earliest_orig_ctime, total_duration = _bucket_start_and_duration(
-                existing_rows
+            earliest_orig_ctime, total_duration = _start_and_duration(
+                tmp_path, existing_rows, resolved_offset
             )
             if temporary_files_meta is not None:
                 temporary_files_meta[target_path] = FilesMeta(
@@ -547,10 +690,11 @@ def compact_completed_hours(
                 total_duration=total_duration,
             )
 
-            norm_target = os.path.normcase(os.path.normpath(target_path))
+            norm_target = _norm_path(target_path)
+            joined_paths.add(norm_target)
             removed_paths: set[str] = set()
             for row in bucket_rows:
-                norm_path = os.path.normcase(os.path.normpath(row.path))
+                norm_path = _norm_path(row.path)
                 if norm_path == norm_target or norm_path in removed_paths:
                     continue
                 removed_paths.add(norm_path)
@@ -597,6 +741,10 @@ _ENCODER_CODEC_FAMILY: dict[str, str] = {
 }
 
 
+class DownloadCancelled(Exception):
+    """Nobody waits for the download any more."""
+
+
 @dataclass(frozen=True)
 class ContinuousDownloadArtifact:
     """Resolved file path and download metadata for a continuous recording export."""
@@ -605,6 +753,8 @@ class ContinuousDownloadArtifact:
     download_filename: str
     delete_after_send: bool
     content_type: str = "video/mp4"
+    # The pictures are encoded again, not only put into another kind of file
+    converted: bool = False
 
 
 def _container_preset(container: str) -> dict[str, Any]:
@@ -744,7 +894,7 @@ def _build_download_filename(
     if (
         not is_subrange
         and len(rows) == 1
-        and HOURLY_FILENAME_RE.match(rows[0].filename)
+        and is_hourly_file(rows[0].filename)
     ):
         stem = os.path.splitext(rows[0].filename)[0]
     elif is_subrange and req_start is not None:
@@ -768,13 +918,17 @@ def _run_ffmpeg_export(
 ) -> bool:
     """Execute FFmpeg export command and verify non-empty output file."""
     try:
-        proc = sp.run(
-            ffmpeg_cmd,
-            input=stdin_bytes,
-            capture_output=True,
-            timeout=FFMPEG_COMPACT_TIMEOUT,
-            check=False,
+        proc = run_ffmpeg(
+            ffmpeg_cmd, output_path, stdin=stdin_bytes, timeout=FFMPEG_COMPACT_TIMEOUT
         )
+        if proc is None:
+            proc = sp.run(
+                ffmpeg_cmd,
+                input=stdin_bytes,
+                capture_output=True,
+                timeout=FFMPEG_COMPACT_TIMEOUT,
+                check=False,
+            )
     except (OSError, sp.SubprocessError) as err:
         LOGGER.warning("FFmpeg continuous download export failed: %s", err)
         _safe_unlink(output_path)
@@ -833,11 +987,51 @@ def _transcode_single_file(
     return False
 
 
+def _join_formats(
+    ffmpeg_bin: str,
+    runs: list[list[Files]],
+    segments_folder: str,
+    video_args: list[str],
+    temp_dir: str,
+    output_path: str,
+    *,
+    req_start: datetime.datetime,
+    req_end: datetime.datetime,
+    container: str,
+) -> bool:
+    """Export a recording that changed its format, for example its picture size."""
+    parts: list[str] = []
+    try:
+        for rows in runs:
+            part = os.path.join(temp_dir, f"tns_dl_part_{uuid.uuid4().hex}.mp4")
+            parts.append(part)
+            if not _merge_and_encode_multiple(
+                ffmpeg_bin,
+                rows,
+                segments_folder,
+                ["-c:v", "copy"],
+                temp_dir,
+                part,
+                req_start=req_start,
+                req_end=req_end,
+            ):
+                return False
+        return join_in_one_size(
+            parts,
+            output_path,
+            video_args=video_args,
+            output_args=_container_output_args(container),
+        )
+    finally:
+        for part in parts:
+            _safe_unlink(part)
+
+
 def _is_compacted_or_multi_segment(row: Files) -> bool:
     """Return True if a Files row spans multiple segments or is an hourly MP4."""
     dur = float(row.duration or 0.0)
     return bool(
-        HOURLY_FILENAME_RE.match(row.filename) or dur > CAMERA_SEGMENT_DURATION * 4
+        is_hourly_file(row.filename) or dur > CAMERA_SEGMENT_DURATION * 4
     )
 
 
@@ -854,58 +1048,35 @@ def _merge_and_encode_multiple(
     container: str = "mp4",
 ) -> bool:
     """Merge multiple continuous segments into output_path with video_args."""
-    has_compacted = any(_is_compacted_or_multi_segment(row) for row in rows)
-    first_dir = rows[0].directory or segments_folder
-    init_path = _find_init_file(first_dir, segments_folder)
-    if init_path and not has_compacted:
-        fragments = [
-            Fragment(
-                filename=row.filename,
-                path=_ffmpeg_path(row.path),
-                duration=(
-                    float(row.duration)
-                    if row.duration is not None and row.duration > 0
-                    else float(CAMERA_SEGMENT_DURATION)
-                ),
-                creation_time=_ensure_utc(row.orig_ctime),
-            )
-            for row in rows
-        ]
-        playlist = generate_playlist(
-            fragments,
-            _ffmpeg_path(init_path),
-            end=True,
-            file_directive=True,
-        ).encode("utf-8")
-        for audio_codec in ("copy", "aac"):
-            hls_cmd = [
-                ffmpeg_bin,
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-f",
-                "hls",
-                "-protocol_whitelist",
-                "file,pipe,fd",
-                "-i",
-                "-",
-                *video_args,
-                "-c:a",
-                audio_codec,
-                *_container_output_args(container),
-                "-y",
-                output_path,
-            ]
-            if _run_ffmpeg_export(hls_cmd, output_path, stdin_bytes=playlist):
-                return True
+    init_path = _find_init_file(
+        rows[0].directory or segments_folder,
+        segments_folder,
+        init_filename(rows[0].filename),
+    )
+    runs: list[list[Files]] = []
+    for compacted, group in itertools.groupby(rows, key=_is_compacted_or_multi_segment):
+        files = list(group)
+        runs += [[row] for row in files] if compacted else split_into_runs(files)
+    one_run = len(runs) == 1 and not _is_compacted_or_multi_segment(rows[0])
+    if one_run and join_pieces(
+        [(row.path, row.duration) for row in rows],
+        output_path,
+        temp_dir=temp_dir,
+        init_path=init_path,
+        video_args=video_args,
+        audio_codecs=("copy", "aac"),
+        output_args=_container_output_args(container),
+    ):
+        return True
 
     concat_list_path = os.path.join(
         temp_dir, f"tns_download_{uuid.uuid4().hex}.concat.txt"
     )
     temp_parts: list[str] = []
     try:
-        input_paths: list[str] = []
-        for row in rows:
+        inputs: list[tuple[str, float | None]] = []
+        for run in runs:
+            row = run[0]
             if (
                 req_start is not None
                 and req_end is not None
@@ -942,14 +1113,20 @@ def _merge_and_encode_multiple(
                         clip_duration=clip_duration,
                     ):
                         return False
-                    input_paths.append(tmp_part)
+                    inputs.append((tmp_part, None))
                     continue
-            input_paths.append(row.path)
+            pieces = [(piece.path, piece.duration) for piece in run]
+            if len(run) > 1 and not one_run:
+                tmp_part = os.path.join(temp_dir, f"tns_dl_part_{uuid.uuid4().hex}.mp4")
+                temp_parts.append(tmp_part)
+                if join_pieces(
+                    pieces, tmp_part, temp_dir=temp_dir, init_path=init_path
+                ):
+                    pieces = [(tmp_part, None)]
+            inputs += pieces
 
         with open(concat_list_path, "w", encoding="utf-8") as list_file:
-            for input_path in input_paths:
-                escaped = _ffmpeg_path(input_path).replace("'", "'\\''")
-                list_file.write(f"file '{escaped}'\n")
+            list_file.write(concat_list(inputs))
         for audio_codec in ("copy", "aac"):
             concat_cmd = [
                 ffmpeg_bin,
@@ -990,6 +1167,7 @@ def prepare_continuous_download(
     segments_folder: str = "",
     temp_dir: str = TEMP_DIR,
     container: str = "mp4",
+    on_progress: Callable[[float], None] | None = None,
 ) -> ContinuousDownloadArtifact | None:
     """Resolve or transcode a continuous recording block for download.
 
@@ -1010,6 +1188,8 @@ def prepare_continuous_download(
         segments_folder: Optional camera segments directory for locating init.mp4.
         temp_dir: Scratch directory for temporary transcoded downloads.
         container: One of ``VALID_DOWNLOAD_CONTAINERS`` (file type to produce).
+        on_progress: Called with the percentage while FFmpeg writes the file. It can
+            raise ``DownloadCancelled`` to stop.
 
     Returns:
         ``ContinuousDownloadArtifact`` when matching footage exists, or ``None``
@@ -1034,7 +1214,7 @@ def prepare_continuous_download(
         .where(Files.camera_identifier == camera_identifier)
         .where(Files.category == TIER_CATEGORY_RECORDER)
         .where(Files.subcategory == TIER_SUBCATEGORY_SEGMENTS)
-        .where(Files.filename != INIT_SEGMENT_FILENAME)
+        .where(Files.filename.notin_(INIT_FILENAMES))
         .where(Files.orig_ctime >= lookback_start_dt)
         .where(Files.orig_ctime <= end_dt)
         .order_by(Files.orig_ctime.asc(), Files.tier_id.asc())
@@ -1057,8 +1237,16 @@ def prepare_continuous_download(
             rows.append(row)
 
     existing_rows = _dedupe_existing_rows(rows)
+    runs = [existing_rows]
+    if len(existing_rows) > 1:
+        runs = split_by_format(existing_rows)
+        existing_rows = [row for run in runs for row in run]
     if not existing_rows:
         return None
+
+    if len(runs) > 1 and requested_format == "copy":
+        # Two formats can not be copied into one file
+        requested_format = "mp4"
 
     is_subrange = False
     seek_offset: float | None = None
@@ -1137,28 +1325,51 @@ def prepare_continuous_download(
     ffmpeg_bin = find_ffmpeg_binary() or "ffmpeg"
     video_args = _video_codec_args(requested_format, container)
 
-    if len(existing_rows) == 1:
-        ok = _transcode_single_file(
-            ffmpeg_bin,
-            existing_rows[0].path,
-            video_args,
-            output_path,
-            seek_offset=seek_offset,
-            clip_duration=clip_duration,
-            container=container,
-        )
-    else:
-        ok = _merge_and_encode_multiple(
-            ffmpeg_bin,
-            existing_rows,
-            segments_folder,
-            video_args,
-            temp_dir,
-            output_path,
-            req_start=req_start,
-            req_end=req_end,
-            container=container,
-        )
+    first_start = _ensure_utc(existing_rows[0].orig_ctime)
+    last = existing_rows[-1]
+    last_end = _ensure_utc(last.orig_ctime) + datetime.timedelta(
+        seconds=float(last.duration or CAMERA_SEGMENT_DURATION)
+    )
+    seconds = (min(req_end, last_end) - max(req_start, first_start)).total_seconds()
+    try:
+        with report_progress(output_path, seconds, on_progress):
+            if len(runs) > 1:
+                ok = _join_formats(
+                    ffmpeg_bin,
+                    runs,
+                    segments_folder,
+                    video_args,
+                    temp_dir,
+                    output_path,
+                    req_start=req_start,
+                    req_end=req_end,
+                    container=container,
+                )
+            elif len(existing_rows) == 1:
+                ok = _transcode_single_file(
+                    ffmpeg_bin,
+                    existing_rows[0].path,
+                    video_args,
+                    output_path,
+                    seek_offset=seek_offset,
+                    clip_duration=clip_duration,
+                    container=container,
+                )
+            else:
+                ok = _merge_and_encode_multiple(
+                    ffmpeg_bin,
+                    existing_rows,
+                    segments_folder,
+                    video_args,
+                    temp_dir,
+                    output_path,
+                    req_start=req_start,
+                    req_end=req_end,
+                    container=container,
+                )
+    except DownloadCancelled:
+        _safe_unlink(output_path)
+        raise
 
     if not ok:
         _safe_unlink(output_path)
@@ -1171,4 +1382,5 @@ def prepare_continuous_download(
         download_filename=download_filename,
         delete_after_send=True,
         content_type=content_type,
+        converted=target_codec is not None,
     )

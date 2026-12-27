@@ -9,7 +9,7 @@ import os
 import uuid
 from datetime import timedelta
 from http import HTTPStatus
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import cv2
 import requests
@@ -28,7 +28,9 @@ from tns.helpers.logs import (
 )
 from tns.helpers.notifications import (
     notifications_paused,
+    register_alert_channel,
     register_notification_cameras,
+    unregister_alert_channel,
     unregister_notification_cameras,
 )
 from tns.watchdog.thread_watchdog import RestartableThread
@@ -49,6 +51,7 @@ def setup(vis: TNS, config: GotifyRoot) -> bool:
     """Set up the Gotify component."""
     vis.data[COMPONENT] = GotifyEventNotifier(vis, config.gotify)
     register_notification_cameras(vis, COMPONENT, config.gotify.cameras)
+    register_alert_channel(vis, COMPONENT, vis.data[COMPONENT].send_alert)
 
     return True
 
@@ -60,6 +63,7 @@ def unload(vis: TNS) -> None:
         notifier.stop()
         del vis.data[COMPONENT]
     unregister_notification_cameras(vis, COMPONENT)
+    unregister_alert_channel(vis, COMPONENT)
 
 
 class GotifyEventNotifier:
@@ -203,6 +207,10 @@ class GotifyEventNotifier:
             asyncio.run_coroutine_threadsafe(
                 self._send_text_notification(title, message), self._loop
             )
+
+    def send_alert(self, title: str, message: str, _alert: dict[str, Any]) -> None:
+        """Send an alert about the system."""
+        self._send_gotify_message(title, message)
 
     async def _send_text_notification(self, title, message) -> None:
         """Send a text-only notification to Gotify."""

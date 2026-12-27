@@ -13,10 +13,10 @@ import {
   useStreamAutoRetry,
 } from "components/player/LiveUnavailableOverlay";
 import { ZoomPanOverlay } from "components/player/ZoomPanOverlay";
-import { useAdaptiveObjectFit } from "components/player/hooks/useAdaptiveObjectFit";
 import { useZoomPan } from "components/player/hooks/useZoomPan";
 import { useMjpegPlayerControls } from "components/player/mjpegplayer/useMjpegPlayerControls";
 import { useMjpegStreamMultipart } from "components/player/mjpegplayer/useMjpegStreamMultipart";
+import { LIVE_PICTURE_FIT } from "components/player/liveplayer/video-rtc.js";
 import { TripwireSnapshotOverlay } from "components/player/liveplayer/TripwireSnapshotOverlay";
 import { useCanHover } from "lib/hooks/useCanHover";
 import * as types from "lib/types";
@@ -63,7 +63,6 @@ export function MjpegPlayer({
   const theme = useTheme();
   const canHover = useCanHover();
   const imgRef = useRef<HTMLImageElement>(null);
-  const imageFit = useAdaptiveObjectFit(imgRef);
   const containerRef = useRef<HTMLDivElement>(null);
 
   const {
@@ -273,7 +272,7 @@ export function MjpegPlayer({
           style={{
             width: "100%",
             height: "100%",
-            objectFit: imageFit,
+            objectFit: LIVE_PICTURE_FIT,
             backgroundColor: "#000000",
             userSelect: "none",
             pointerEvents: "none",

@@ -2,6 +2,14 @@
 
 from __future__ import annotations
 
+# First of all, see there. Everything below imports TNS.
+# isort: off
+from tests.isolation import APP_DATABASE, isolate
+
+APP_DATABASE_PORT = isolate()
+# isort: on
+
+# ruff: noqa: E402
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, Mock, patch
@@ -31,6 +39,22 @@ if TYPE_CHECKING:
     from tns.tns_types import SupportedDomains
 
 test_db = factories.postgresql_proc(port=None, dbname="test_db")
+app_database_server = factories.postgresql_proc(
+    port=APP_DATABASE_PORT, dbname=APP_DATABASE
+)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def app_database(app_database_server: PostgreSQLExecutor) -> Iterator[None]:
+    """Run the database for tests that start a whole TNS."""
+    with DatabaseJanitor(
+        user=app_database_server.user,
+        host=app_database_server.host,
+        port=app_database_server.port,
+        version=app_database_server.version,
+        dbname=APP_DATABASE,
+    ):
+        yield
 
 
 class MockTNS(TNS):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+from itertools import pairwise
 import json
 import os
 import subprocess as sp
@@ -20,6 +21,8 @@ from tns.components.storage.const import (
 from tns.components.storage.models import Files
 from tns.domains.camera.const import CONFIG_LOOKBACK, CONFIG_RECORDER
 from tns.domains.camera.mp4_fmp4 import (
+    cut_out_pauses,
+    read_piece_clock,
     clear_hourly_fmp4_cache,
     get_hourly_fmp4_index,
     render_virtual_segment,
@@ -196,6 +199,127 @@ def test_virtual_fmp4_slice_and_ffmpeg_decode(
         check=True,
     )
     assert decode_proc.stderr.strip() == ""
+
+
+@pytest.mark.parametrize(
+    ("sound_first", "is_hidden", "video_args", "expected"),
+    [
+        (0.0, False, ["-preset", "ultrafast"], 0.0),
+        (0.6, True, ["-preset", "ultrafast"], 0.0),
+        (0.6, False, ["-preset", "ultrafast"], 0.6),
+        (0.0, False, ["-bf", "2"], 0.0),
+    ],
+)
+def test_times_count_from_the_first_picture(
+    tmp_path: Path,
+    sound_first: float,
+    is_hidden: bool,
+    video_args: list[str],
+    expected: float,
+) -> None:
+    """FFmpeg can hide sound before the first picture, or let the file begin with it."""
+    whole, path = str(tmp_path / "whole.mp4"), str(tmp_path / "2026-12-14_11-00.mp4")
+    _build_progressive_mp4(
+        whole,
+        video_args=["-c:v", "libx264", "-pix_fmt", "yuv420p", *video_args],
+        with_audio=True,
+    )
+    sound_at, video_at = (-sound_first, 0.0) if is_hidden else (0.0, sound_first)
+    sp.run(
+        [find_ffmpeg_binary() or "ffmpeg", "-v", "error", "-copyts"]
+        + ["-itsoffset", str(video_at), "-i", whole]
+        + ["-itsoffset", str(sound_at), "-i", whole]
+        + ["-map", "0:v", "-map", "1:a", "-c", "copy", path],
+        check=True,
+    )
+    index = get_hourly_fmp4_index(path)
+    assert index is not None
+    starts = [segment.start_offset_seconds for segment in index.segments]
+    assert starts[0] == pytest.approx(expected, abs=0.07)
+    lengths = [segment.duration_seconds for segment in index.segments]
+    assert [later - earlier for earlier, later in pairwise(starts)] == pytest.approx(
+        lengths[:-1]
+    )
+
+
+def _record_a_sleep(output: list[str], pause: int, folder: Path) -> None:
+    """Record 12 seconds while the PC sleeps after 3, and not at a keyframe."""
+    later = f"gte(T,3)*{pause}/TB"
+    sp.run(
+        [find_ffmpeg_binary() or "ffmpeg", "-v", "error"]
+        + ["-f", "lavfi", "-i", "testsrc=duration=12:size=160x120:rate=10"]
+        + ["-f", "lavfi", "-i", "sine=duration=12:sample_rate=16000"]
+        + ["-vf", f"setpts='PTS+{later}'", "-af", f"asetpts='PTS+{later}'"]
+        + ["-fps_mode", "passthrough", "-g", "20", "-c:v", "libx264"]
+        + ["-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", *output],
+        check=True,
+        cwd=folder,
+    )
+
+
+def test_playlist_leaves_out_a_pause(tmp_path: Path) -> None:
+    """A frame that lasts ten minutes stops players for good."""
+    path = str(tmp_path / "2026-12-14_11-00.mp4")
+    _record_a_sleep([path], 600, tmp_path)
+    index = get_hourly_fmp4_index(path)
+    assert index is not None
+    lengths = [segment.duration_seconds for segment in index.segments]
+    assert max(lengths) < 8
+    assert sum(lengths) == pytest.approx(12, abs=0.3)
+    starts = [segment.start_offset_seconds for segment in index.segments]
+    # The keyframe after the pause is where it was recorded
+    assert starts[:2] == pytest.approx([0, 604], abs=0.2)
+    for segment in index.segments:
+        data = render_virtual_segment(index, segment.seq)
+        assert data is not None
+        name = tmp_path / f"{segment.seq}.mp4"
+        name.write_bytes(index.init_segment + data)
+        duration = sp.run(
+            ["ffprobe", "-v", "error", "-show_entries", "packet=duration_time"]
+            + ["-of", "csv=p=0", str(name)],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.split()
+        assert max(float(value) for value in duration) < 1
+
+
+@pytest.mark.parametrize(("pause", "cut"), [(600, 600), (4, 0)])
+def test_pause_is_cut_out_of_a_piece(tmp_path: Path, pause: int, cut: int) -> None:
+    """All frames stay, and the next piece still starts at its own time."""
+    _record_a_sleep(
+        ["-f", "hls", "-hls_time", "6", "-hls_segment_type", "fmp4"]
+        + ["-hls_list_size", "0", "-hls_fmp4_init_filename", "init.mp4"]
+        + ["-hls_segment_filename", "%d.m4s", "x.m3u8"],
+        pause,
+        tmp_path,
+    )
+    header = tmp_path / "init.mp4"
+    pieces = sorted(tmp_path.glob("*.m4s"), key=lambda path: int(path.stem))
+    before = [read_piece_clock(str(piece), str(header)) for piece in pieces]
+    sizes = [piece.stat().st_size for piece in pieces]
+    removed = [cut_out_pauses(str(piece), str(header)) for piece in pieces]
+    assert sum(removed) == pytest.approx(cut, abs=0.2)
+    assert [piece.stat().st_size for piece in pieces] == sizes
+    after = [read_piece_clock(str(piece), str(header)) for piece in pieces]
+    for old, new, seconds in zip(before, after, removed, strict=True):
+        assert old is not None
+        assert new is not None
+        assert (new.first, new.frames) == (old.first, old.frames)
+        assert new.last == pytest.approx(old.last - seconds, abs=0.01)
+    assert [cut_out_pauses(str(piece), str(header)) for piece in pieces] == [0.0] * len(
+        pieces
+    )
+    with open(tmp_path / "whole.mp4", "wb") as whole:
+        whole.write(header.read_bytes() + pieces[0].read_bytes())
+    errors = sp.run(
+        [find_ffmpeg_binary() or "ffmpeg", "-v", "error"]
+        + ["-i", str(tmp_path / "whole.mp4"), "-f", "null", "-"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stderr
+    assert not errors
 
 
 def test_get_hourly_fmp4_index_returns_none_for_fragmented_mp4(tmp_path: Path) -> None:

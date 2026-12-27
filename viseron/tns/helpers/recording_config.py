@@ -90,6 +90,9 @@ DEFAULT_TNS_MOTION_ENGINE = "mog2"
 # own, so global, per-camera and mode-preset writes cannot disagree with it.
 DETECTION_SOURCES = ("camera_first", "camera_only", "tns")
 DEFAULT_DETECTION_SOURCE = "camera_first"
+# "sub_stream" records the sub stream until the network has recovered.
+SLOW_NETWORK_ACTIONS = ("warn", "sub_stream")
+DEFAULT_SLOW_NETWORK_ACTION = "warn"
 DEFAULT_YOLO_MODEL_PATH = "yolov8n.pt"
 DEFAULT_RETENTION_DAYS = 7
 ALLOWED_PLAYBACK_TABS = ("events", "timeline")
@@ -116,7 +119,8 @@ RECORDING_FORMAT_PRESETS: dict[str, dict[str, Any]] = {
         "label": "MP4 (H.264)",
         "description": (
             "Re-encode the main stream to H.264 MP4 for browser compatibility. "
-            "Same resolution as the main stream; higher CPU than Stream Copy."
+            "Cameras that already send H.264 are copied as they are. Every other "
+            "camera is encoded on the CPU, so use it for a few cameras only."
         ),
         "codec": "libx264",
         "output_args": ["-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p"],
@@ -126,7 +130,8 @@ RECORDING_FORMAT_PRESETS: dict[str, dict[str, Any]] = {
         "label": "H.265 (HEVC)",
         "description": (
             "Re-encode the main stream to H.265/HEVC for smaller files. "
-            "Same resolution as the main stream; higher CPU than Stream Copy."
+            "Cameras that already send H.265 are copied as they are. Every other "
+            "camera is encoded on the CPU; with many cameras, recordings lose video."
         ),
         "codec": "libx265",
         "output_args": ["-preset", "veryfast", "-crf", "26", "-tag:v", "hvc1"],
@@ -136,7 +141,9 @@ RECORDING_FORMAT_PRESETS: dict[str, dict[str, Any]] = {
         "label": "H.265+ (High Compression)",
         "description": (
             "Long-GOP H.265 re-encode of the main stream for maximum storage savings. "
-            "Same resolution as the main stream; highest CPU cost."
+            "Cameras that already send H.265 are copied as they are. Every other "
+            "camera has the highest CPU cost; with many cameras, recordings lose "
+            "video. Turning on H.265 in the camera itself costs nothing."
         ),
         "codec": "libx265",
         "output_args": [
@@ -628,6 +635,99 @@ def _save_recording_store(vis: TNS | None, data: dict[str, Any]) -> None:
     """Persist the .tns/recording_settings store safely."""
     store = Storage(vis, RECORDING_SETTINGS_STORAGE_KEY)  # type: ignore[arg-type]
     store.save(data)
+
+
+DISK_ACTIONS: tuple[str, ...] = ("warn", "delete_oldest")
+DEFAULT_DISK_ACTION = "warn"
+MAX_DISK_RESERVE_GB = 100_000
+# 0 is as soon as TNS notices it
+OFFLINE_SECONDS = (0, 3600)
+DEFAULT_OFFLINE_SECONDS = 60
+
+
+def get_slow_network_settings(vis: TNS | None) -> dict[str, Any]:
+    """Return what to do when the network is too slow for the main streams.
+
+    ``full_quality`` lists the cameras that always record their main stream.
+    """
+    stored = _as_dict(_load_recording_store(vis).get("slow_network"))
+    action = stored.get("action")
+    full_quality = stored.get("full_quality")
+    return {
+        "action": (
+            action if action in SLOW_NETWORK_ACTIONS else DEFAULT_SLOW_NETWORK_ACTION
+        ),
+        "full_quality": (
+            [str(identifier) for identifier in full_quality]
+            if isinstance(full_quality, list)
+            else []
+        ),
+    }
+
+
+def save_slow_network_settings(
+    vis: TNS | None, payload: dict[str, Any]
+) -> dict[str, Any]:
+    """Save what to do when the network is too slow for the main streams."""
+    updated = {**get_slow_network_settings(vis), **payload}
+    if updated["action"] not in SLOW_NETWORK_ACTIONS:
+        raise ValueError(f"action must be one of {SLOW_NETWORK_ACTIONS}")
+    updated["full_quality"] = sorted(set(updated["full_quality"]))
+    _save_recording_store(vis, {**_load_recording_store(vis), "slow_network": updated})
+    return updated
+
+
+# 0 keeps the entries of the activity log forever
+AUDIT_KEEP_DAYS: tuple[int, ...] = (90, 365, 0)
+DEFAULT_AUDIT_KEEP_DAYS = 365
+
+
+def get_audit_settings(vis: TNS | None) -> dict[str, int]:
+    """Return how many days the activity log is kept."""
+    days = _as_dict(_load_recording_store(vis).get("audit")).get("keep_days")
+    return {"keep_days": days if days in AUDIT_KEEP_DAYS else DEFAULT_AUDIT_KEEP_DAYS}
+
+
+def save_audit_settings(vis: TNS | None, payload: dict[str, Any]) -> dict[str, int]:
+    """Save how many days the activity log is kept."""
+    updated = {**get_audit_settings(vis), **payload}
+    _save_recording_store(vis, {**_load_recording_store(vis), "audit": updated})
+    return get_audit_settings(vis)
+
+
+def get_alert_settings(vis: TNS | None) -> dict[str, Any]:
+    """Return when and where alerts are sent, and what happens on a full drive.
+
+    ``disk_reserve_gb`` is None when TNS chooses how much space should stay free.
+    """
+    stored = _as_dict(_load_recording_store(vis).get("alerts"))
+    offline = stored.get("offline_after_seconds")
+    channels = stored.get("channels")
+    action = stored.get("disk_action")
+    reserve = stored.get("disk_reserve_gb")
+    return {
+        "offline_after_seconds": (
+            min(max(int(offline), OFFLINE_SECONDS[0]), OFFLINE_SECONDS[1])
+            if _is_number(offline)
+            else DEFAULT_OFFLINE_SECONDS
+        ),
+        "channels": (
+            sorted({str(channel) for channel in channels})
+            if isinstance(channels, list)
+            else []
+        ),
+        "disk_action": action if action in DISK_ACTIONS else DEFAULT_DISK_ACTION,
+        "disk_reserve_gb": (
+            min(max(reserve, 1), MAX_DISK_RESERVE_GB) if _is_number(reserve) else None
+        ),
+    }
+
+
+def save_alert_settings(vis: TNS | None, payload: dict[str, Any]) -> dict[str, Any]:
+    """Save when and where alerts are sent."""
+    updated = {**get_alert_settings(vis), **payload}
+    _save_recording_store(vis, {**_load_recording_store(vis), "alerts": updated})
+    return get_alert_settings(vis)
 
 
 def _normalize_playback_payload(

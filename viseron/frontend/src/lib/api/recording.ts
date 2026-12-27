@@ -486,6 +486,19 @@ export interface RecordingSettingsResponse {
   yolo_status?: YoloWarmupStatus;
 }
 
+export type SlowNetworkAction = "warn" | "sub_stream";
+
+export interface SlowNetworkSettings {
+  action: SlowNetworkAction;
+  /** Cameras that keep recording their main stream whatever happens. */
+  full_quality: string[];
+}
+
+export interface SlowNetworkResponse extends SlowNetworkSettings {
+  /** Cameras that have nothing else to record than their main stream. */
+  without_sub_stream: string[];
+}
+
 export interface UpdateStoragePayload {
   recorder_path?: string;
   snapshots_path?: string;
@@ -791,6 +804,45 @@ export const useUpdateCameraRecording = (cameraIdentifier: string) => {
           error,
           `Failed to update recording settings for ${cameraIdentifier}`,
         ),
+      );
+    },
+  });
+};
+
+const slowNetworkQueryKey = ["recording", "slow_network"];
+
+export const useSlowNetworkSettings = () =>
+  useQuery<SlowNetworkResponse, types.APIErrorResponse>({
+    queryKey: slowNetworkQueryKey,
+    queryFn: async () => {
+      const response = await viseronAPI.get<SlowNetworkResponse>(
+        "/recording/slow_network",
+      );
+      return response.data;
+    },
+  });
+
+export const useUpdateSlowNetworkSettings = () => {
+  const toast = useToast();
+  return useMutation<
+    SlowNetworkResponse,
+    types.APIErrorResponse,
+    Partial<SlowNetworkSettings>
+  >({
+    mutationFn: async (body) => {
+      const response = await viseronAPI.put<SlowNetworkResponse>(
+        "/recording/slow_network",
+        body,
+      );
+      return response.data;
+    },
+    onSuccess: (data) => {
+      queryClient.setQueryData(slowNetworkQueryKey, data);
+      toast.success("Slow network setting saved");
+    },
+    onError: (error) => {
+      toast.error(
+        getApiErrorMessage(error, "Failed to save the slow network setting"),
       );
     },
   });

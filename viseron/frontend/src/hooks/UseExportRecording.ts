@@ -11,6 +11,7 @@ export const useExportRecording = () => {
   const exportRecordingCallback = async (
     camera_identifier: string,
     recording_id: number,
+    proof = false,
   ) => {
     if (!viseron.connection) {
       return;
@@ -21,6 +22,7 @@ export const useExportRecording = () => {
       camera_identifier,
       recording_id,
       toast,
+      proof,
     );
   };
 

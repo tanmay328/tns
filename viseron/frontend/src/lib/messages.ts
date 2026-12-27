@@ -30,6 +30,7 @@ export type ExportRecordingMessage = {
   type: "export_recording";
   camera_identifier: string;
   recording_id: number;
+  proof: boolean;
 };
 export type ExportSnapshotMessage = {
   type: "export_snapshot";
@@ -42,6 +43,7 @@ export type ExportTimespanMessage = {
   camera_identifier: string;
   start: number;
   end: number;
+  proof: boolean;
 };
 
 export type RenderTimelapseMessage = {
@@ -180,11 +182,13 @@ export function unsubscribeTimespans(subscription: number) {
 export function exportRecording(
   camera_identifier: string,
   recording_id: number,
+  proof: boolean,
 ) {
   return {
     type: "export_recording",
     camera_identifier,
     recording_id,
+    proof,
   } as ExportRecordingMessage;
 }
 
@@ -205,12 +209,14 @@ export function exportTimespan(
   camera_identifier: string,
   start: number,
   end: number,
+  proof: boolean,
 ) {
   return {
     type: "export_timespan",
     camera_identifier,
     start,
     end,
+    proof,
   } as ExportTimespanMessage;
 }
 

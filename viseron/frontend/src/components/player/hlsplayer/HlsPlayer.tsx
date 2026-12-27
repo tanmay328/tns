@@ -14,6 +14,7 @@ import { useShallow } from "zustand/react/shallow";
 
 import {
   findFragmentByTimestamp,
+  getFragments,
   getSeekTarget,
   useHlsStore,
   useReferencePlayerStore,
@@ -299,13 +300,8 @@ const useSeekToTimestamp = (
 
     const requestedTimestampMillis = requestedTimestamp * 1000;
     // Set seek target timestamp
-    const currentLevel = hlsRef.current.levels[hlsRef.current.currentLevel];
-    if (!currentLevel || !currentLevel.details) {
-      return;
-    }
-
-    const fragments = currentLevel.details.fragments;
-    if (!fragments || fragments.length === 0) {
+    const fragments = getFragments(hlsRef.current);
+    if (fragments.length === 0) {
       return;
     }
     const fragment = findFragmentByTimestamp(

@@ -440,6 +440,20 @@ def test_failed_refresh_keeps_last_list(tmp_path: Path) -> None:
     assert go2rtc.configured_cameras() == ["cam_1"]
 
 
+def test_config_layout_can_be_edited_by_go2rtc(tmp_path: Path) -> None:
+    """List items are indented; go2rtc refuses live updates otherwise."""
+    go2rtc = _cached_go2rtc(tmp_path)
+    go2rtc._config[COMPONENT] = {"streams": {"cam_1": ["rtsp://a"]}}
+    config_path = tmp_path / "go2rtc.yaml"
+    with patch("tns.components.go2rtc.GO2RTC_CONFIG", str(config_path)):
+        go2rtc._create_config()
+    assert config_path.read_text(encoding="utf-8").splitlines() == [
+        "streams:",
+        "  cam_1:",
+        "    - rtsp://a",
+    ]
+
+
 def test_live_stream_sync_refreshes_list_for_hot_add(tmp_path: Path) -> None:
     """A hot-added camera is live right away, not after the cache ages out."""
     go2rtc = _cached_go2rtc(tmp_path)

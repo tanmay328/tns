@@ -297,12 +297,20 @@ class AuthAPIHandler(BaseAPIHandler):
                 self.json_body["password"],
             )
         except AuthenticationFailedError:
+            # People type passwords there by mistake, so only known names are kept
+            typed = self.json_body["username"].strip().casefold()
+            known = self.auth.get_user_by_username(typed)
+            self.audit_as(
+                target=f"user {known.username}" if known else "unknown user name",
+                description="Failed to sign in",
+            )
             self.response_error(
                 HTTPStatus.UNAUTHORIZED, reason="Invalid username or password"
             )
             return
 
         self.reset_rate_limit("login")
+        self.audit_as(user=user)
 
         refresh_token = await self.run_in_executor(
             self.auth.generate_refresh_token,

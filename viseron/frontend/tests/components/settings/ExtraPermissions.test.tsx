@@ -29,7 +29,8 @@ describe("ExtraPermissions", () => {
       />,
     );
     expect(screen.getByLabelText("Export / download")).toBeDisabled();
-    expect(screen.getByText("needs Playback")).toBeInTheDocument();
+    expect(screen.getByLabelText("Lock recordings")).toBeDisabled();
+    expect(screen.getAllByText("needs Playback")).toHaveLength(2);
     expect(screen.getByLabelText("PTZ control")).toBeChecked();
     expect(screen.getByLabelText("Live snapshot")).not.toBeChecked();
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 from queue import Empty, Queue
@@ -19,6 +20,10 @@ from tns.domains import RequireDomain, setup_domain
 from tns.domains.motion_detector.const import CONFIG_CAMERAS
 from tns.events import EventEmptyData
 from tns.exceptions import ComponentNotReady
+from tns.helpers.notifications import (
+    register_alert_channel,
+    unregister_alert_channel,
+)
 from tns.helpers.validators import CoerceNoneToDict, Maybe
 from tns.watchdog.thread_watchdog import RestartableThread
 
@@ -187,6 +192,7 @@ def setup(vis: TNS, config: dict[str, Any]) -> bool:
     mqtt_client = MQTT(vis, config)
     vis.data[COMPONENT] = mqtt_client
     mqtt_client.connect()
+    register_alert_channel(vis, COMPONENT, mqtt_client.send_alert)
 
     if config.get(CONFIG_HOME_ASSISTANT, None):
         vis.data[COMPONENT].hass_interface = HassMQTTInterface(vis, config)
@@ -220,6 +226,7 @@ def unload(vis: TNS) -> None:
         if mqtt_client.hass_interface:
             mqtt_client.hass_interface.unload()
         del vis.data[COMPONENT]
+    unregister_alert_channel(vis, COMPONENT)
 
 
 class MQTT:
@@ -448,6 +455,11 @@ class MQTT:
     def publish(self, payload: PublishPayload) -> None:
         """Put payload in publish queue."""
         self._publish_queue.put(payload)
+
+    def send_alert(self, title: str, message: str, alert: dict[str, Any]) -> None:
+        """Publish an alert about the system."""
+        payload = {**alert, "title": title, "message": message}
+        self.publish(PublishPayload(f"{self.base_topic}/alerts", json.dumps(payload)))
 
     def publisher(self) -> None:
         """Publish thread."""

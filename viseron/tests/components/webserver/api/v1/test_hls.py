@@ -17,13 +17,15 @@ from tns.components.storage.models import Files, Recordings
 from tns.components.webserver.api.v1.hls import (
     HlsAPIHandler,
     _get_init_file,
+    _resolve_init_uris,
+    count_discontinuities,
     count_files_removed,
     update_hls_client,
 )
 from tns.domains.camera import AbstractCamera
 from tns.domains.camera.const import CONFIG_LOOKBACK, CONFIG_RECORDER
-from tns.domains.camera.fragmenter import Fragment
-from tns.helpers import utcnow
+from tns.domains.camera.fragmenter import Fragment, generate_playlist
+from tns.helpers import client_current_datetime, get_utc_offset, utcnow
 
 from tests.common import BaseTestWithRecordings, MockCamera
 from tests.components.webserver.common import TestAppBaseNoAuth
@@ -354,7 +356,7 @@ class TestHlsApiHandler(TestAppBaseNoAuth, BaseTestWithRecordings):
 
     def test_get_hls_playlist_time_period_date_today(self):
         """Test getting HLS playlist for a specific time period with date today."""
-        self._get_hls_playlist_time_period(0, None, self._now.date().isoformat(), 15, 0)
+        self._get_hls_playlist_time_period(0, None, client_current_datetime(get_utc_offset()).date().isoformat(), 15, 0)
 
     def test_get_hls_playlist_time_period_date_not_today(self):
         """Test getting HLS playlist for a specific time period with date not today."""
@@ -405,7 +407,7 @@ class TestHlsApiHandler(TestAppBaseNoAuth, BaseTestWithRecordings):
     def test_get_hls_playlist_time_period_delta_update(self):
         """Test that a known client gets a Playlist Delta Update."""
         url = self._time_period_url(
-            f"date={self._now.date().isoformat()}&_HLS_skip=YES"
+            f"date={client_current_datetime(get_utc_offset()).date().isoformat()}&_HLS_skip=YES"
         )
         hls_client_id = str(uuid.uuid4())
 
@@ -429,7 +431,7 @@ class TestHlsApiHandler(TestAppBaseNoAuth, BaseTestWithRecordings):
     def test_get_hls_playlist_time_period_skip_after_failed_request(self):
         """Test that a client is only tracked once it has received a playlist."""
         url = self._time_period_url(
-            f"date={self._now.date().isoformat()}&_HLS_skip=YES"
+            f"date={client_current_datetime(get_utc_offset()).date().isoformat()}&_HLS_skip=YES"
         )
         hls_client_id = str(uuid.uuid4())
 
@@ -525,7 +527,7 @@ class TestHlsApiHandler(TestAppBaseNoAuth, BaseTestWithRecordings):
     def test_get_hls_playlist_time_period_skip_without_client_id(self):
         """Test that skipping is ignored when the client is not tracked."""
         url = self._time_period_url(
-            f"date={self._now.date().isoformat()}&_HLS_skip=YES"
+            f"date={client_current_datetime(get_utc_offset()).date().isoformat()}&_HLS_skip=YES"
         )
 
         response = self._fetch_playlist(url, self._simulated_now)
@@ -899,3 +901,58 @@ def test_get_init_file_first_tier_missing(
     assert _get_init_file(get_db_session, camera) == os.path.join(
         tmp_path, "b_tier1", "init.mp4"
     )
+
+
+class TestSubStreamInitFile:
+    """Pieces of the sub stream do not play with the init file of the main stream."""
+
+    @staticmethod
+    def _camera(folder: Path, *init_files: str) -> MockCamera:
+        for name in init_files:
+            (folder / name).touch()
+        return MockCamera(
+            identifier="test", spec=AbstractCamera, segments_folder=str(folder)
+        )
+
+    def test_both_streams_in_one_playlist(self, tmp_path: Path) -> None:
+        """The init file changes with every switch, also without a pause."""
+        camera = self._camera(tmp_path, "init.mp4", "init_sd.mp4")
+        fragments = _timed_fragments([0, 5, 10, 15, 20])
+        for fragment in fragments[1:3]:
+            fragment.filename = fragment.filename.replace(".", "_sd.")
+
+        init_uri = _resolve_init_uris(MagicMock(), camera, "", fragments)
+
+        assert init_uri is not None
+        assert init_uri.endswith("/init.mp4")
+        playlist = generate_playlist(fragments, init_uri).splitlines()
+        maps = [line for line in playlist if line.startswith("#EXT-X-MAP")]
+        assert [line.rsplit("/", 1)[1] for line in maps] == [
+            'init.mp4"',
+            'init_sd.mp4"',
+            'init.mp4"',
+        ]
+        assert playlist.count("#EXT-X-DISCONTINUITY") == 2
+        assert count_discontinuities(fragments) == 2
+
+    def test_only_the_sub_stream_was_recorded(self, tmp_path: Path) -> None:
+        """A playlist without any piece of the main stream still has an init file."""
+        camera = self._camera(tmp_path, "init_sd.mp4")
+        fragments = [Fragment("1_sd.mp4", "/file/test/1", 5, utcnow())]
+        get_session = MagicMock()
+        get_session.return_value.__enter__.return_value.execute.return_value = (
+            MagicMock(scalars=lambda: MagicMock(all=list))
+        )
+        init_uri = _resolve_init_uris(get_session, camera, "", fragments)
+        assert init_uri is not None
+        assert init_uri.endswith("/init_sd.mp4")
+        assert init_uri == fragments[0].init_uri
+
+    def test_joined_files_keep_their_own_init_file(self, tmp_path: Path) -> None:
+        """The init file of a joined hour is made from the file itself."""
+        camera = self._camera(tmp_path, "init.mp4", "init_sd.mp4")
+        fragments = [
+            Fragment("2026-06-15_09-00_sd.mp4", "/a", 5, utcnow(), init_uri="/own")
+        ]
+        _resolve_init_uris(MagicMock(), camera, "", fragments)
+        assert fragments[0].init_uri == "/own"

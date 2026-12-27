@@ -1,0 +1,102 @@
+"""Tests for the operating system helpers."""
+
+from __future__ import annotations
+
+import ctypes
+import os
+import shutil
+import sys
+import threading
+
+import pytest
+
+from tns import TNS
+from tns.domains.camera.fragmenter_process import _get_mp4_files_to_fragment
+from tns.helpers.platform import (
+    list_names,
+    move_file,
+    prefer_python_threads,
+    set_file_time,
+)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Only Windows lets threads wait")
+def test_python_threads_are_preferred() -> None:
+    """New threads get one step more, others keep what they were given."""
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.GetCurrentThread.restype = ctypes.c_void_p
+    ready = threading.Barrier(4)
+    done = threading.Event()
+    found = {}
+
+    def _run(step: int) -> None:
+        thread = ctypes.c_void_p(kernel32.GetCurrentThread())
+        kernel32.SetThreadPriority(thread, step)
+        ready.wait(10)
+        done.wait(10)
+        found[step] = kernel32.GetThreadPriority(thread)
+
+    threads = [threading.Thread(target=_run, args=(step,)) for step in (-1, 0, 2)]
+    for thread in threads:
+        thread.start()
+    ready.wait(10)
+    prefer_python_threads()
+    done.set()
+    for thread in threads:
+        thread.join()
+    assert found == {-1: -1, 0: 1, 2: 2}
+
+
+def test_other_systems_are_left_alone(monkeypatch) -> None:
+    """Only administrators may raise the priority there."""
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(ctypes, "WinDLL", None, raising=False)
+    prefer_python_threads()
+
+
+def test_threads_that_start_later_are_preferred_too() -> None:
+    """Threads come and go while TNS runs."""
+    vis = TNS(start_background_scheduler=False)
+    vis.setup()
+    assert prefer_python_threads in [
+        job.func for job in vis.background_scheduler.get_jobs()
+    ]
+
+
+def test_set_file_time(tmp_path) -> None:
+    """Files and folders get the time, whatever happens to be reading them."""
+    path = tmp_path / "bild ü.jpg"
+    path.write_text("x")
+    with open(path, encoding="utf-8"):
+        set_file_time(str(path), 1_700_000_000.25)
+    assert path.stat().st_mtime == pytest.approx(1_700_000_000.25, abs=0.001)
+    set_file_time(str(tmp_path), 1_600_000_000)
+    assert tmp_path.stat().st_mtime == pytest.approx(1_600_000_000)
+    with pytest.raises(FileNotFoundError):
+        set_file_time(str(tmp_path / "missing"), 1)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Python only blocks on Windows")
+@pytest.mark.parametrize("other_drive", [False, True])
+def test_all_of_tns_goes_on_while_a_drive_is_slow(
+    tmp_path, monkeypatch, other_drive: bool
+) -> None:
+    """Python keeps its lock during these calls, so nothing else could run."""
+
+    def _blocks(*_args, **_kwargs) -> None:
+        raise AssertionError("Stops all threads")
+
+    monkeypatch.setattr(os, "utime", _blocks)
+    monkeypatch.setattr(os, "listdir", _blocks)
+    if other_drive:
+        monkeypatch.setattr(os, "rename", lambda *_args: (_ for _ in ()).throw(OSError))
+    source, target = tmp_path / "a.mp4", tmp_path / "b.mp4"
+    source.write_bytes(b"video")
+    set_file_time(str(source), 1_700_000_000)
+    move_file(str(source), str(target))
+    assert target.read_bytes() == b"video"
+    assert list_names(str(tmp_path)) == ["b.mp4"]
+    set_file_time(str(target), 1_700_000_000)
+    assert _get_mp4_files_to_fragment(str(tmp_path)) == ["b.mp4"]
+    with pytest.raises(AssertionError):
+        shutil.copystat(target, target)

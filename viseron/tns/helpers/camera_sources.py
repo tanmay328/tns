@@ -27,6 +27,62 @@ _NVR_IDENTIFIER_RE = re.compile(r"_ch\d+$", re.IGNORECASE)
 _NVR_NAME_RE = re.compile(r"\bch\s+\d+\b", re.IGNORECASE)
 _SHARED_HOST_MIN_CAMERAS = 2
 
+VALID_CONNECTIONS: tuple[str, ...] = ("onvif", "rtsp")
+_DEVICE_KEYS: tuple[str, ...] = (
+    "manufacturer",
+    "model",
+    "serial",
+    "mac",
+    "onvif_uuid",
+    "firmware",
+)
+_MIGRATED_FROM_KEYS: tuple[str, ...] = (
+    "nvr_name",
+    "host",
+    "port",
+    "path",
+    "substream_path",
+)
+_MAX_METADATA_LENGTH = 512
+
+
+def _clean_text_map(raw: Any, allowed: tuple[str, ...]) -> dict[str, str]:
+    """Keep only known, non-empty scalar values as bounded strings."""
+    if not isinstance(raw, dict):
+        return {}
+    cleaned: dict[str, str] = {}
+    for key in allowed:
+        value = raw.get(key)
+        if isinstance(value, bool) or not isinstance(value, (str, int)):
+            continue
+        text = str(value).strip()[:_MAX_METADATA_LENGTH]
+        if text:
+            cleaned[key] = text
+    return cleaned
+
+
+def _clean_entry(entry: Mapping[str, Any]) -> dict[str, Any]:
+    """Return a sanitized registry entry; optional keys appear only when set."""
+    source_type = entry.get("source_type")
+    raw_nvr_name = entry.get("nvr_name")
+    cleaned: dict[str, Any] = {
+        "source_type": source_type,
+        "nvr_name": (
+            raw_nvr_name.strip()
+            if source_type == "nvr"
+            and isinstance(raw_nvr_name, str)
+            and raw_nvr_name.strip()
+            else None
+        ),
+    }
+    if device := _clean_text_map(entry.get("device"), _DEVICE_KEYS):
+        cleaned["device"] = device
+    if entry.get("connection") in VALID_CONNECTIONS:
+        cleaned["connection"] = entry["connection"]
+    if migrated := _clean_text_map(entry.get("migrated_from"), _MIGRATED_FROM_KEYS):
+        cleaned["migrated_from"] = migrated
+    return cleaned
+
 
 def load_camera_sources(vis: TNS | None = None) -> dict[str, dict[str, Any]]:
     """Load persisted camera source metadata from .tns/camera_sources."""
@@ -46,18 +102,7 @@ def load_camera_sources(vis: TNS | None = None) -> dict[str, dict[str, Any]]:
         source_type = entry.get("source_type")
         if source_type not in VALID_SOURCE_TYPES:
             continue
-        raw_nvr_name = entry.get("nvr_name")
-        nvr_name = (
-            str(raw_nvr_name).strip()
-            if source_type == "nvr"
-            and isinstance(raw_nvr_name, str)
-            and raw_nvr_name.strip()
-            else None
-        )
-        cleaned[str(cam_id)] = {
-            "source_type": source_type,
-            "nvr_name": nvr_name,
-        }
+        cleaned[str(cam_id)] = _clean_entry(entry)
     return cleaned
 
 
@@ -81,18 +126,7 @@ def record_camera_sources(
                 f"Invalid source_type '{source_type}'; expected one of "
                 f"{VALID_SOURCE_TYPES}"
             )
-        raw_nvr_name = entry.get("nvr_name")
-        nvr_name = (
-            str(raw_nvr_name).strip()
-            if source_type == "nvr"
-            and isinstance(raw_nvr_name, str)
-            and raw_nvr_name.strip()
-            else None
-        )
-        updated[clean_id] = {
-            "source_type": source_type,
-            "nvr_name": nvr_name,
-        }
+        updated[clean_id] = _clean_entry(entry)
 
     store = Storage(vis, CAMERA_SOURCES_STORAGE_KEY)  # type: ignore[arg-type]
     store.save(updated)
@@ -332,6 +366,11 @@ def build_device_tree(
                     "failed": 0,
                 },
             }
+            if not is_nvr and isinstance(stored, dict):
+                info = _clean_entry(stored)
+                device["info"] = info.get("device", {})
+                device["connection"] = info.get("connection")
+                device["migrated_from"] = info.get("migrated_from")
             devices[device_id] = device
         status = _channel_status(cam, is_failed)
         device["channels"].append(

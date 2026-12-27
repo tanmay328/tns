@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import namedtuple
 import json
 import os
+import socket
 import tempfile
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
@@ -12,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 import pytest
 
 from tns import TNS
+from tns.components.storage.const import get_pg_port
 from tns.components.ffmpeg.hwaccel_probe import (
     reset_global_hwaccel_state,
     trigger_global_hwaccel_fallback,
@@ -22,11 +25,20 @@ from tns.components.storage.const import (
     COMPONENT as STORAGE_COMPONENT,
     ENV_POSTGRES_DATABASE_URL,
 )
+from tns.components.webserver.api.v1 import system
 from tns.components.webserver.auth import Role, User
 from tns.const import LOADED
 from tns.domain_registry import DomainState
 from tns.domains.camera.const import DOMAIN as CAMERA_DOMAIN
+from tns.domains.camera.stream_health import DATA_STREAM_HEALTH, StreamHealthMonitor
 from tns.domains.motion_detector.const import DOMAIN as MOTION_DETECTOR_DOMAIN
+from tns.helpers.stream_health import (
+    CameraQualityTracker,
+    Cause,
+    Diagnosis,
+    Quality,
+    QualitySnapshot,
+)
 
 from tests.common import MockCamera
 from tests.components.webserver.common import TestAppBaseAuth
@@ -35,9 +47,27 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
 
+@pytest.mark.parametrize("wait", [False, True])
+def test_go2rtc_is_asked_without_loading_certificates(wait: bool) -> None:
+    """That takes up to a second, and the web server does nothing else meanwhile."""
+    with (
+        patch("ssl.create_default_context", side_effect=AssertionError),
+        socket.socket() as closed,
+    ):
+        closed.bind(("127.0.0.1", 0))
+        port = closed.getsockname()[1]
+        streams, error = (
+            system._fetch_go2rtc_streams_sync(port, 0.5)
+            if wait
+            else asyncio.run(system._fetch_go2rtc_streams(port, 0.5))
+        )
+    assert streams is None
+    assert error is not None
+
+
 @pytest.fixture(autouse=True)
 def mock_storage_for_webserver() -> Iterator[None]:
-    """Avoid PostgreSQL and tier path dependencies during system API tests."""
+    """Avoid PostgreSQL, tier paths and AI libraries during system API tests."""
 
     def _fake_storage_setup(vis: TNS, _config: object) -> bool:
         storage = MagicMock(spec=Storage)
@@ -52,6 +82,16 @@ def mock_storage_for_webserver() -> Iterator[None]:
         patch("tns.components.storage.config._check_path_exists"),
         patch("tns.components.storage.setup", side_effect=_fake_storage_setup),
         patch.object(TNS, "start_event_writer"),
+        # Loading the libraries for the first time can outlast a request
+        patch.object(
+            system,
+            "get_yolo_accelerator_info",
+            return_value={
+                "ai_accelerator": "cpu",
+                "cuda_available": False,
+                "openvino_available": False,
+            },
+        ),
     ):
         yield
 
@@ -59,7 +99,9 @@ def mock_storage_for_webserver() -> Iterator[None]:
 class TestSystemApiHandler(TestAppBaseAuth):
     """Test the SystemAPIHandler."""
 
-    def _fetch_as_role(self, path: str, role: Role):
+    def _fetch_as_role(
+        self, path: str, role: Role, assigned_cameras: list[str] | None = None
+    ):
         """Perform an authenticated request impersonating a specific Role."""
         with (
             patch(
@@ -70,6 +112,7 @@ class TestSystemApiHandler(TestAppBaseAuth):
                     username=f"test_{role.value}",
                     password="test",
                     role=role,
+                    assigned_cameras=assigned_cameras,
                 ),
             ),
             patch(
@@ -175,7 +218,7 @@ class TestSystemApiHandler(TestAppBaseAuth):
 
         probed_ports = {call.args[0] for call in mock_tcp.call_args_list}
         assert 8899 in probed_ports
-        assert 55432 in probed_ports
+        assert get_pg_port() in probed_ports
 
     def test_get_system_health_storage_tier_external_pg_and_offline_probe(self):
         """Verify tier path, external POSTGRES_DATABASE_URL, and offline probe."""
@@ -227,6 +270,58 @@ class TestSystemApiHandler(TestAppBaseAuth):
             assert pg["external"] is True
             assert pg["status"] == "offline"
             assert pg["online"] is False
+
+    def test_recording_quality_for_every_user(self):
+        """Users see lost video of their own cameras, and never an address."""
+        path = "/api/v1/system/recording_quality"
+        assert self.fetch(path, raise_error=False).code == 401
+
+        response = self._fetch_as_role(path, Role.READ)
+        assert response.code == 200
+        assert json.loads(response.body) == {
+            "judged": 0,
+            "poor": [],
+            "not_saved": [],
+            "on_sub_stream": [],
+            "cause": None,
+        }
+
+        monitor = StreamHealthMonitor(self.vis)
+        self.vis.data[DATA_STREAM_HEALTH] = monitor
+        for identifier in ("cam_a", "cam_b"):
+            tracker = CameraQualityTracker(0)
+            tracker._snapshot = QualitySnapshot(Quality.POOR)
+            monitor._trackers[identifier] = tracker
+        monitor._diagnosis = Diagnosis(
+            Cause.NETWORK,
+            ("cam_a", "cam_b"),
+            ("10.0.0.10", "10.0.0.11"),
+            ("cam_a",),
+        )
+
+        response = self._fetch_as_role(path, Role.READ, assigned_cameras=["cam_b"])
+        assert json.loads(response.body) == {
+            "judged": 1,
+            "poor": ["cam_b"],
+            "not_saved": [],
+            "on_sub_stream": [],
+            "cause": "network",
+        }
+        assert b"10.0.0" not in self._fetch_as_role(path, Role.READ).body
+
+        health = system._assemble_system_health(
+            self.vis,
+            {
+                "host": {},
+                "storage": {"status": "healthy"},
+                "services": {},
+                "hardware": {"x": 1},
+                "now": 1.0,
+            },
+            {"cam_a": None},
+        )
+        assert health["recording_quality"]["hosts"] == ["10.0.0.10", "10.0.0.11"]
+        assert health["cameras"][0]["recording_quality"] == "poor"
 
     def test_get_health_alias_and_camera_go2rtc_telemetry(self):
         """Verify /api/v1/health alias and camera + go2rtc producer telemetry."""

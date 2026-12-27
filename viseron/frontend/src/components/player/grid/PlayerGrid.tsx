@@ -1,153 +1,118 @@
 import Box from "@mui/material/Box";
-import Grid from "@mui/material/Grid";
 import { useTheme } from "@mui/material/styles";
 import useMediaQuery from "@mui/material/useMediaQuery";
-import { type JSX, forwardRef, useImperativeHandle, useRef } from "react";
+import { type JSX, useCallback, useMemo, useRef, useState } from "react";
 
 import { type CustomGridPlayerSlotMeta } from "components/player/grid/CustomGridLayout";
 import {
-  GridLayout,
-  setPlayerSize,
-  useGridLayout,
+  calculateAutoGrid,
+  typicalAspectRatio,
 } from "components/player/grid/utils";
+import { useResizeObserver } from "hooks/UseResizeObserver";
 import * as types from "lib/types";
 
-type PlayerItemProps = {
+type RenderPlayer = (
+  camera: types.Camera | types.FailedCamera,
+  playerRef: React.RefObject<any>,
+  slotMeta?: CustomGridPlayerSlotMeta,
+) => JSX.Element;
+
+function PlayerItem({
+  camera,
+  slotIndex,
+  sx,
+  renderPlayer,
+}: {
   camera: types.Camera | types.FailedCamera;
   slotIndex: number;
-  containerRef: React.RefObject<HTMLDivElement | null>;
-  gridLayout: GridLayout;
-  renderPlayer: (
-    camera: types.Camera | types.FailedCamera,
-    playerRef: React.RefObject<any>,
-    slotMeta?: CustomGridPlayerSlotMeta,
-  ) => JSX.Element;
-  forceBreakpoint?: boolean;
-};
-const PlayerItem = forwardRef<PlayerItemRef, PlayerItemProps>(
-  (
-    {
-      camera,
-      slotIndex,
-      containerRef,
-      gridLayout,
-      renderPlayer,
-      forceBreakpoint,
-    },
-    ref,
-  ) => {
-    const theme = useTheme();
-    const _smBreakpoint = useMediaQuery(theme.breakpoints.up("sm"));
-    const smBreakpoint =
-      forceBreakpoint !== undefined ? forceBreakpoint : _smBreakpoint;
-    const boxRef = useRef<HTMLDivElement>(null);
-    const playerRef = useRef<any>(null);
-
-    useImperativeHandle(ref, () => ({
-      // PlayerGrid will call this function to set the size of the player.
-      // Done this way since the player size depends on the size of the parent
-      // which is not known until the parent has been rendered
-      setSize: () => {
-        setPlayerSize(containerRef, boxRef, camera, gridLayout, smBreakpoint);
-      },
-    }));
-
-    return (
-      <Grid
-        key={camera.identifier}
-        sx={{
-          flexBasis: "min-content",
-        }}
-        size={12 / gridLayout.columns}
-      >
-        <Box
-          ref={boxRef}
-          sx={{
-            position: "relative",
-            maxWidth: "100%",
-            maxHeight: "100%",
-            overflow: "hidden",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-          }}
-        >
-          {renderPlayer(camera, playerRef, { slotIndex })}
-        </Box>
-      </Grid>
-    );
-  },
-);
-
-export interface PlayerItemRef {
-  setSize: () => void;
+  sx: object;
+  renderPlayer: RenderPlayer;
+}) {
+  const playerRef = useRef<any>(null);
+  return (
+    <Box
+      data-testid={`auto-slot-${slotIndex}`}
+      sx={{
+        ...sx,
+        flexShrink: 0,
+        position: "relative",
+        overflow: "hidden",
+        backgroundColor: "#000000",
+      }}
+    >
+      {renderPlayer(camera, playerRef, { slotIndex })}
+    </Box>
+  );
 }
 
-type PlayerGridProps = {
-  cameras: types.CamerasOrFailedCameras;
-  containerRef: React.RefObject<HTMLDivElement | null>;
-  renderPlayer: (
-    camera: types.Camera | types.FailedCamera,
-    playerRef: React.RefObject<any>,
-    slotMeta?: CustomGridPlayerSlotMeta,
-  ) => JSX.Element;
-  forceBreakpoint?: boolean;
-  useDoubleColumnMobile?: boolean;
-};
+/** Auto layout: boxes of one size that share the whole area. */
 export function PlayerGrid({
   cameras,
-  containerRef,
   renderPlayer,
-  forceBreakpoint,
-  useDoubleColumnMobile,
-}: PlayerGridProps) {
-  const playerItemRefs = useRef<(PlayerItemRef | null)[]>([]);
-  const setPlayerItemRef = (index: number, ref: PlayerItemRef | null) => {
-    playerItemRefs.current[index] = ref;
-  };
+}: {
+  cameras: types.CamerasOrFailedCameras;
+  renderPlayer: RenderPlayer;
+}) {
+  const theme = useTheme();
+  const isPhone = useMediaQuery(theme.breakpoints.down("sm"));
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState({ width: 0, height: 0 });
 
-  const setPlayerItemsSize = () => {
-    playerItemRefs.current.forEach((playerItemRef) => {
-      if (playerItemRef) {
-        playerItemRef.setSize();
-      }
-    });
-  };
+  const measure = useCallback(() => {
+    const width = containerRef.current?.clientWidth ?? 0;
+    const height = containerRef.current?.clientHeight ?? 0;
+    setSize((previous) =>
+      previous.width === width && previous.height === height
+        ? previous
+        : { width, height },
+    );
+  }, []);
+  useResizeObserver(containerRef, measure);
 
-  const gridLayout = useGridLayout(
-    containerRef,
-    cameras,
-    setPlayerItemsSize,
-    undefined,
-    useDoubleColumnMobile,
+  const cameraList = Object.values(cameras);
+  const aspectRatio = typicalAspectRatio(cameraList);
+  const { columns, rows, box } = useMemo(
+    () =>
+      calculateAutoGrid(
+        size.width,
+        size.height,
+        cameraList.length,
+        aspectRatio,
+      ),
+    [size, cameraList.length, aspectRatio],
   );
 
+  let itemSize: object = box ?? {
+    width: `${100 / columns}%`,
+    height: `${100 / rows}%`,
+  };
+  if (isPhone) {
+    itemSize = { width: "100%", aspectRatio };
+  }
+
   return (
-    <Grid
-      container
-      spacing={0}
+    <Box
+      ref={containerRef}
       sx={{
+        width: "100%",
         height: "100%",
-        maxHeight: "100%",
-        overflow: "hidden",
+        display: "flex",
+        flexWrap: "wrap",
+        justifyContent: "center",
+        alignContent: isPhone ? "flex-start" : "center",
+        overflowX: "hidden",
+        overflowY: isPhone ? "auto" : "hidden",
       }}
-      alignContent="center"
-      justifyContent="center"
     >
-      {Object.values(cameras).map((camera, index) => (
+      {cameraList.map((camera, index) => (
         <PlayerItem
-          ref={(node) => {
-            setPlayerItemRef(index, node);
-          }}
           key={camera.identifier}
           camera={camera}
           slotIndex={index}
-          containerRef={containerRef}
-          gridLayout={gridLayout}
+          sx={itemSize}
           renderPlayer={renderPlayer}
-          forceBreakpoint={forceBreakpoint}
         />
       ))}
-    </Grid>
+    </Box>
   );
 }

@@ -156,9 +156,16 @@ export const exportRecording = async (
   camera_identifier: string,
   recording_id: number,
   toast: ReturnType<typeof useToast>,
+  proof = false,
 ) => {
   await handleExport(camera_identifier, toast, (success, error) =>
-    connection.exportRecording(camera_identifier, recording_id, success, error),
+    connection.exportRecording(
+      camera_identifier,
+      recording_id,
+      success,
+      error,
+      proof,
+    ),
   );
 };
 
@@ -186,11 +193,19 @@ export const exportTimespan = async (
   start: number,
   end: number,
   toast: ReturnType<typeof useToast>,
+  proof = false,
 ) => {
   for (const camera_identifier of camera_identifiers) {
     // eslint-disable-next-line no-await-in-loop
     await handleExport(camera_identifier, toast, (success, error) =>
-      connection.exportTimespan(camera_identifier, start, end, success, error),
+      connection.exportTimespan(
+        camera_identifier,
+        start,
+        end,
+        success,
+        error,
+        proof,
+      ),
     );
   }
 };

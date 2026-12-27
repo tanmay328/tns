@@ -12,6 +12,8 @@ type CamerasVariables = {
     "queryKey" | "queryFn"
   >;
 };
+const CAMERA_STATUS_REFRESH_MS = 15_000;
+
 async function cameras() {
   const response = await viseronAPI.get<types.Cameras>("cameras");
   return response.data;
@@ -23,11 +25,19 @@ export const useCameras = ({ configOptions }: CamerasVariables) => {
       event: "domain/registered/camera",
       queryKey: ["cameras"],
     },
+    {
+      event: "*/camera/status",
+      queryKey: ["cameras"],
+    },
   ]);
 
   return useQuery({
     queryKey: ["cameras"],
     queryFn: async () => cameras(),
+    // Events get lost while the PC sleeps or the page is in the background
+    refetchInterval: CAMERA_STATUS_REFRESH_MS,
+    refetchOnWindowFocus: true,
+    staleTime: CAMERA_STATUS_REFRESH_MS,
     ...configOptions,
   });
 };
@@ -340,6 +350,9 @@ export const useRetryCamera = (options?: { silent?: boolean }) => {
     mutationFn: async (identifier) => {
       const response = await viseronAPI.post<RetryCameraResponse>(
         `/cameras/${identifier}/retry`,
+        undefined,
+        // Nobody asked for it, so a camera that runs is not interrupted
+        silent ? { params: { automatic: true } } : undefined,
       );
       return response.data;
     },
@@ -389,6 +402,10 @@ export interface CameraDevice {
   status: DeviceStatus;
   channels: CameraDeviceChannel[];
   counts: Record<"total" | DeviceChannelStatus, number>;
+  /** Stored identity of a camera connected without a recorder. */
+  info?: Record<string, string>;
+  connection?: "onvif" | "rtsp" | null;
+  migrated_from?: Record<string, string> | null;
 }
 
 export const useCameraDevices = (enabled = true) => {

@@ -130,8 +130,11 @@ def test_sets_decode_error_after_max_empty_frames() -> None:
     decode_error.set.assert_called_once()
 
 
-def test_decode_error_restarts_the_same_pipe() -> None:
-    """The frame reader remains the sole owner of decode-error retries."""
+def test_decode_error_restarts_only_the_decoder() -> None:
+    """The frame reader remains the sole owner of decode-error retries.
+
+    A decoder that has trouble must not interrupt the recording.
+    """
     capture_frames = MagicMock()
     capture_frames.is_set.side_effect = [True, False]
     decode_error = MagicMock()
@@ -144,8 +147,9 @@ def test_decode_error_restarts_the_same_pipe() -> None:
         ffmpeg_pipe.return_value.read.return_value = b"1234"
         run_frame_reader(_config(), frame_queue, capture_frames, decode_error)
 
-    assert ffmpeg_pipe.return_value.start.call_count == 2
-    assert ffmpeg_pipe.return_value.close.call_count == 2
+    ffmpeg_pipe.return_value.start.assert_called_once()
+    ffmpeg_pipe.return_value.restart_decoder.assert_called_once_with()
+    ffmpeg_pipe.return_value.close.assert_called_once()
     assert frame_queue.get_nowait() == b"1234"
 
 

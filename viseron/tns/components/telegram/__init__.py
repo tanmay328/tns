@@ -27,7 +27,9 @@ from tns.helpers import escape_string
 from tns.helpers.logs import SensitiveInformationFilterTracker
 from tns.helpers.notifications import (
     notifications_paused,
+    register_alert_channel,
     register_notification_cameras,
+    unregister_alert_channel,
     unregister_notification_cameras,
 )
 from tns.tns_types import Domain
@@ -124,6 +126,7 @@ def setup(vis: TNS, config: TelegramRoot) -> bool:
         telegram_ptz.start()
     telegram_notifier.start()
     register_notification_cameras(vis, COMPONENT, component_config.cameras)
+    register_alert_channel(vis, COMPONENT, telegram_notifier.send_alert)
 
     return True
 
@@ -141,6 +144,7 @@ def unload(vis: TNS) -> None:
 
     vis.data.pop(COMPONENT, None)
     unregister_notification_cameras(vis, COMPONENT)
+    unregister_alert_channel(vis, COMPONENT)
 
 
 def rescale_image_cv2(image_path, max_size):
@@ -263,6 +267,19 @@ class TelegramEventNotifier:
             return self._config.detection_labels
 
         return DEFAULT_DETECTION_LABELS
+
+    def send_alert(self, title: str, message: str, _alert: dict[str, Any]) -> None:
+        """Send an alert about the system."""
+        asyncio.run_coroutine_threadsafe(
+            self._send_alert(f"{title}\n{message}"), self._loop
+        )
+
+    async def _send_alert(self, text: str) -> None:
+        for chat_id in self._chat_ids:
+            try:
+                await self._bot.send_message(chat_id=chat_id, text=text)
+            except self._tg["TelegramError"] as error:
+                LOGGER.error("Could not send an alert with Telegram: %s", error)
 
     async def _send_notifications(self, event_data: Event[EventRecorderData]) -> None:
         LOGGER.debug(

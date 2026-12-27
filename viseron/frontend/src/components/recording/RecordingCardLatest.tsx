@@ -397,6 +397,8 @@ export default function RecordingCardLatest({
                 <Tooltip title="Delete Recordings">
                   <span>
                     <MutationIconButton
+                      size="small"
+                      sx={{ p: 0.5 }}
                       mutation={deleteRecording}
                       disabled={!hasAnyRecording}
                       color="error"

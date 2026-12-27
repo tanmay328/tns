@@ -766,6 +766,7 @@ export class Connection {
     recording_id: number,
     callback: (message: any) => void,
     errorCallback: (message: types.WebSocketSubscriptionErrorResponse) => void,
+    proof = false,
   ) {
     if (this.queuedMessages) {
       await new Promise((resolve, reject) => {
@@ -778,7 +779,7 @@ export class Connection {
 
     await this.serverControlledSubscribe(
       callback,
-      messages.exportRecording(camera_identifier, recording_id),
+      messages.exportRecording(camera_identifier, recording_id, proof),
       errorCallback,
     );
   }
@@ -812,6 +813,7 @@ export class Connection {
     end: number,
     callback: (message: any) => void,
     errorCallback: (message: types.WebSocketSubscriptionErrorResponse) => void,
+    proof = false,
   ) {
     if (this.queuedMessages) {
       await new Promise((resolve, reject) => {
@@ -824,7 +826,7 @@ export class Connection {
 
     await this.serverControlledSubscribe(
       callback,
-      messages.exportTimespan(camera_identifier, start, end),
+      messages.exportTimespan(camera_identifier, start, end, proof),
       errorCallback,
     );
   }

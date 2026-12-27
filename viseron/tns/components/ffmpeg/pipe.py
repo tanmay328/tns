@@ -8,7 +8,7 @@ import re
 import subprocess as sp
 import threading
 import time
-from typing import Any, BinaryIO
+from typing import TYPE_CHECKING, Any, BinaryIO
 
 from tns.helpers.logs import LogPipe
 from tns.helpers.platform import is_windows
@@ -16,9 +16,14 @@ from tns.watchdog.subprocess_watchdog import RestartablePopen
 
 from .const import ORIN_RAWVIDEO_OUTPUT
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
 # A decoder joining a live stream mid-picture reports slice errors until the
 # first keyframe arrives; that is expected on every (re)connect, not a fault.
 STARTUP_DECODE_GRACE_SECONDS = 15.0
+# FFmpeg ends by itself after this key press, and closes the file it is writing first.
+_QUIT_KEY = b"q"
 _DECODER_MESSAGE_RE = re.compile(r"^\[(?:h264|hevc|h265) @ ")
 
 
@@ -47,7 +52,7 @@ class FFmpegPipe:
         logger: logging.Logger,
         loglevel: int,
         decoder_command: list[str] | None = None,
-        segment_command: list[str] | None = None,
+        segment_command: list[str] | Callable[[], list[str]] | None = None,
         dedicated_rawvideo_fd: bool = False,
     ) -> None:
         self._camera_identifier = camera_identifier
@@ -58,9 +63,11 @@ class FFmpegPipe:
         self._dedicated_rawvideo_fd = dedicated_rawvideo_fd
 
         self._pipe: RestartablePopen | None = None
+        self._decoder_started_at = 0.0
         self._log_pipe: LogPipe | None = None
         self._rawvideo_pipe: BinaryIO | None = None
         self.segment_process: RestartablePopen | None = None
+        self._segment_lock = threading.Lock()
         self._close_lock = threading.Lock()
 
     def _close_log_pipe(self) -> None:
@@ -131,6 +138,44 @@ class FFmpegPipe:
         )
         return {"creationflags": flags} if flags else {}
 
+    def _current_segment_command(self) -> list[str] | None:
+        command = self._segment_command
+        if callable(command):
+            command = command()
+        if command:
+            self._logger.debug(f"FFmpeg segments command: {' '.join(command)}")
+        return command
+
+    def restart_segment_process(self) -> None:
+        """Start the recorder again with the command that applies by now.
+
+        The decoder keeps running.
+        """
+        with self._segment_lock:
+            if self.segment_process and (command := self._current_segment_command()):
+                self.segment_process.restart_with(command, _QUIT_KEY)
+
+    def restart_decoder(self, command: list[str] | None = None) -> None:
+        """Start the decoder again, with another command if there is one.
+
+        The recorder has its own connection and goes on.
+        """
+        with self._close_lock:
+            if self._log_pipe is None:
+                # Closed by another thread
+                return
+            if command is not None:
+                self._decoder_command = command
+            decoder = self._pipe
+            self._pipe = None
+            if decoder:
+                self._terminate(decoder, "pipe")
+            self._close_rawvideo_pipe()
+            self._start_decoder()
+
+    def _log_level(self, line: str) -> tuple[int | None, str]:
+        return startup_decode_level_func(self._loglevel, self._decoder_started_at)(line)
+
     def start(self) -> None:
         """Start the FFmpeg subprocesses.
 
@@ -140,52 +185,50 @@ class FFmpegPipe:
         """
         self._close_rawvideo_pipe()
         self._close_log_pipe()
-        win_kwargs = self._windows_popen_kwargs()
+        self._decoder_started_at = time.monotonic()
         try:
             self._log_pipe = LogPipe(
-                self._logger,
-                self._loglevel,
-                output_level_func=startup_decode_level_func(
-                    self._loglevel, time.monotonic()
-                ),
+                self._logger, self._loglevel, output_level_func=self._log_level
             )
 
-            if self._segment_command:
-                self._logger.debug(
-                    f"FFmpeg segments command: {' '.join(self._segment_command)}"
-                )
-                self.segment_process = RestartablePopen(
-                    self._segment_command,
-                    name=f"tns.camera.{self._camera_identifier}.segments",
-                    stdin=sp.DEVNULL,
-                    stdout=sp.PIPE,
-                    stderr=self._log_pipe,
-                    start_new_session=False,
-                    **win_kwargs,
-                )
-
-            if self._decoder_command:
-                if self._dedicated_rawvideo_fd:
-                    self._start_decoder_with_rawvideo_fd()
-                else:
-                    self._logger.debug(
-                        f"FFmpeg decoder command: {' '.join(self._decoder_command)}"
-                    )
-                    self._pipe = RestartablePopen(
-                        self._decoder_command,
-                        name=f"tns.camera.{self._camera_identifier}.pipe",
-                        register=False,
-                        stdin=sp.DEVNULL,
+            with self._segment_lock:
+                if segment_command := self._current_segment_command():
+                    self.segment_process = RestartablePopen(
+                        segment_command,
+                        name=f"tns.camera.{self._camera_identifier}.segments",
+                        stdin=sp.PIPE,
                         stdout=sp.PIPE,
                         stderr=self._log_pipe,
                         start_new_session=False,
-                        **win_kwargs,
+                        quick_restart=True,
+                        **self._windows_popen_kwargs(),
                     )
+
+            self._start_decoder()
         except Exception:
             # A segment may already be running when decoder startup fails.
             if self._dedicated_rawvideo_fd:
                 self.close()
             raise
+
+    def _start_decoder(self) -> None:
+        if not self._decoder_command:
+            return
+        self._decoder_started_at = time.monotonic()
+        if self._dedicated_rawvideo_fd:
+            self._start_decoder_with_rawvideo_fd()
+            return
+        self._logger.debug(f"FFmpeg decoder command: {' '.join(self._decoder_command)}")
+        self._pipe = RestartablePopen(
+            self._decoder_command,
+            name=f"tns.camera.{self._camera_identifier}.pipe",
+            register=False,
+            stdin=sp.DEVNULL,
+            stdout=sp.PIPE,
+            stderr=self._log_pipe,
+            start_new_session=False,
+            **self._windows_popen_kwargs(),
+        )
 
     def poll(self) -> int | None:
         """Poll the decoder subprocess."""
@@ -239,8 +282,9 @@ class FFmpegPipe:
         """Close the FFmpeg subprocesses safely."""
         with self._close_lock:
             self._logger.debug("Closing pipe")
-            segment_process = self.segment_process
-            self.segment_process = None
+            with self._segment_lock:
+                segment_process = self.segment_process
+                self.segment_process = None
             decoder_pipe = self._pipe
             self._pipe = None
             if segment_process:

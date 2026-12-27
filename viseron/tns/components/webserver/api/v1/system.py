@@ -6,6 +6,7 @@ import asyncio
 import logging
 import os
 import socket
+import ssl
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
@@ -32,11 +33,13 @@ from tns.components.storage.const import (
 )
 from tns.components.webserver.api.handlers import BaseAPIHandler
 from tns.components.webserver.auth import Role
+from tns.components.webserver.permissions import LIVE_VIEW
 from tns.components.webserver.const import COMPONENT as WEBSERVER_COMPONENT
 from tns.components.yolo.object_detector import get_yolo_accelerator_info
 from tns.const import CONFIG_DIR, DEFAULT_PORT, FAILED, LOADED, LOADING
 from tns.domain_registry import DomainState
 from tns.domains.camera.const import DOMAIN as CAMERA_DOMAIN
+from tns.domains.camera.stream_health import DATA_STREAM_HEALTH, StreamHealthMonitor
 from tns.domains.motion_detector.const import DOMAIN as MOTION_DETECTOR_DOMAIN
 from tns.exceptions import DomainNotRegisteredError
 from tns.helpers.go2rtc_streams import make_substream_id, strip_substream_suffix
@@ -50,6 +53,9 @@ LOGGER = logging.getLogger(__name__)
 _BYTES_PER_GB = 1024**3
 _SOCKET_TIMEOUT_SECONDS = 0.2
 _GO2RTC_TIMEOUT_SECONDS = 1.0
+# go2rtc runs on this PC and is asked without encryption. httpx would still load all
+# certificates each time, which takes up to a second and holds up the web server.
+_NO_CERTIFICATES = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
 _STORAGE_WARNING_THRESHOLD = 85.0
 _STORAGE_CRITICAL_THRESHOLD = 95.0
 _RESOLUTION_PAIR_LEN = 2
@@ -361,7 +367,9 @@ async def _fetch_go2rtc_streams(
     api_port = int(port if port is not None else GO2RTC_API_PORT)
     url = f"http://127.0.0.1:{api_port}/api/streams"
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with httpx.AsyncClient(
+            timeout=timeout, verify=_NO_CERTIFICATES, trust_env=False
+        ) as client:
             response = await client.get(url)
             return _parse_go2rtc_streams_response(response)
     except (httpx.HTTPError, ValueError) as err:
@@ -377,7 +385,9 @@ def _fetch_go2rtc_streams_sync(
     api_port = int(port if port is not None else GO2RTC_API_PORT)
     url = f"http://127.0.0.1:{api_port}/api/streams"
     try:
-        response = httpx.get(url, timeout=timeout)
+        response = httpx.get(
+            url, timeout=timeout, verify=_NO_CERTIFICATES, trust_env=False
+        )
         return _parse_go2rtc_streams_response(response)
     except (httpx.HTTPError, ValueError) as err:
         LOGGER.debug("Failed to fetch go2rtc stream stats from %s: %s", url, err)
@@ -879,6 +889,14 @@ def _merge_substream_go2rtc_stats(
     }
 
 
+def _stream_health_monitor(vis: TNS | None) -> StreamHealthMonitor:
+    """Return the monitor of this instance, or an empty one while there is none."""
+    monitor = getattr(vis, "data", {}).get(DATA_STREAM_HEALTH)
+    if isinstance(monitor, StreamHealthMonitor):
+        return monitor
+    return StreamHealthMonitor(vis)
+
+
 def _collect_camera_health(
     vis: TNS | None,
     go2rtc_streams: dict[str, Any] | None,
@@ -903,6 +921,7 @@ def _collect_camera_health(
     if allowed_camera_ids is not None:
         ordered_ids = [cid for cid in ordered_ids if cid in allowed_camera_ids]
 
+    quality = _stream_health_monitor(vis)
     cameras: list[dict[str, Any]] = []
     for identifier in ordered_ids:
         tns_cam = tns_cameras.get(identifier)
@@ -974,6 +993,7 @@ def _collect_camera_health(
                 "height": tns_cam["height"] if tns_cam else None,
                 "fps": tns_cam["fps"] if tns_cam else None,
                 "error": error,
+                **quality.camera_details(identifier),
             }
         )
 
@@ -1138,6 +1158,9 @@ def _assemble_system_health(
         "cameras": cameras,
         "camera_summary": camera_summary,
         "camera_lifecycle": _collect_camera_lifecycle(vis),
+        "recording_quality": _stream_health_monitor(vis).summary(
+            allowed_camera_ids, with_hosts=True
+        ),
         "timestamp": round(now, 3),
     }
 
@@ -1191,6 +1214,12 @@ class SystemAPIHandler(BaseAPIHandler):
             "supported_methods": ["GET"],
             "method": "get_system_health",
         },
+        {
+            "requires_permission": [LIVE_VIEW],
+            "path_pattern": r"/system/recording_quality",
+            "supported_methods": ["GET"],
+            "method": "get_recording_quality",
+        },
     ]
 
     def _get_allowed_camera_ids(self) -> set[str] | None:
@@ -1207,6 +1236,17 @@ class SystemAPIHandler(BaseAPIHandler):
         """Return dispatched events."""
         await self.response_success(
             response={"events": sorted(self._vis.dispatched_events)},
+        )
+
+    async def get_recording_quality(self) -> None:
+        """Return which cameras of the user lose video, and why.
+
+        Addresses are left out, they are on the health page for administrators.
+        """
+        await self.response_success(
+            response=_stream_health_monitor(self._vis).summary(
+                self._get_allowed_camera_ids()
+            )
         )
 
     async def get_system_health(self) -> None:

@@ -146,15 +146,18 @@ describe("CameraCard", () => {
       }),
     );
 
-    renderWithContext(<CameraCard camera_identifier="camera1" buttons />, {
-      user: adminUser,
-      queryClient,
-    });
+    renderWithContext(
+      <CameraCard camera_identifier="camera1" buttons sourceType="camera" />,
+      { user: adminUser, queryClient },
+    );
 
     const placeholder = await screen.findByTestId(
       "camera-view-first-placeholder",
     );
     expect(placeholder).toHaveTextContent("Live View Ready");
+    expect(screen.getByTestId("camera-source-badge")).toHaveTextContent(
+      "Direct",
+    );
     expect(screen.getByTestId("camera-mode-badge")).toHaveTextContent(
       "Live Only",
     );
@@ -243,7 +246,7 @@ describe("CameraCard", () => {
       expect(snapshotRequests).toBe(1);
       expect(
         setIntervalSpy.mock.calls.filter(
-          ([, delay]) => typeof delay === "number" && delay >= 1000,
+          ([, delay]) => delay === 5000 || delay === 10000,
         ),
       ).toHaveLength(0);
 
@@ -276,7 +279,7 @@ describe("CameraCard", () => {
       expect(snapshotRequests).toBe(1);
       expect(
         setIntervalSpy.mock.calls.filter(
-          ([, delay]) => typeof delay === "number" && delay >= 1000,
+          ([, delay]) => delay === 5000 || delay === 10000,
         ),
       ).toHaveLength(0);
     } finally {

@@ -97,6 +97,16 @@ def test_is_manual_recording(
 
 
 @pytest.mark.parametrize(
+    "ability", ["can_record_sub_stream", "records_sub_stream", "saves_video_unchanged"]
+)
+def test_other_components_need_no_change(ability: str) -> None:
+    """A camera that knows nothing of the two streams is never switched."""
+    assert getattr(AbstractCamera, ability).fget(MagicMock()) is False
+    with pytest.raises(NotImplementedError):
+        AbstractCamera.record_sub_stream(MagicMock(), True)
+
+
+@pytest.mark.parametrize(
     ("method", "expected_order"),
     [
         pytest.param(
@@ -119,7 +129,7 @@ def test_fragmenter_follows_camera_lifecycle(
     It starts before the stream so segments are picked up right away, and stops
     after the stream so no new segments are written without a fragmenter.
     """
-    stub = MagicMock(_recording_writers_paused=False)
+    stub = MagicMock(_recording_writers_paused=False, unloading=False)
 
     method(stub)
 

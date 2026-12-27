@@ -5,6 +5,322 @@ created: 2026-12-09T13:07:36+05:30
 updated: 2026-12-09T13:14:00+05:30
 ---
 
+# Debug Session: RECORDING-WITHOUT-A-PICTURE (2026-12-26)
+
+## Symptom
+- After the network was away for a moment (PC asleep 11:58, other Wi-Fi 12:00), one of 16 real cameras saved only sound from 12:00:19 on. Health showed 100 %, no alert. go2rtc delivered its picture all the time.
+
+## Cause
+- FFmpeg takes the streams it finds when it opens the input, and nothing asked for a picture. That it opened while only the sound was known is the likely start; it was not reproduced.
+- `_count_frames` returned `None` ("could not be counted") for a file without a video track, and that counts as fine.
+
+## Resolution
+- `Stream.recorder_map_args`, `has_only_sound`, `StreamHealthMonitor._note_no_picture`, `_kind_of_file` in `hourly_compactor.py`. FFmpeg with these arguments ends with an error on a stream with only sound, without them it goes on.
+
+## In the same hours: "losing video" that was not true
+- "Car Parking 3" stayed "losing video" for hours on a good network. It sends 20 frames per second evenly, with time stamps 40, 40, 40, 80 ms: TNS took the median step (25 per second) for its rate. `_rhythm_rate` recognises a fixed rhythm; randomly lost frames are still found (`tests/helpers/test_stream_health.py`).
+
+---
+
+# Debug Session: LIVE-TILES-WITH-BARS (2026-12-26)
+
+## Symptom
+- Black bars beside every picture in SD, for the third time: `contain` (bars) → `cover`, 21 December (cut off) → `contain` unless nearly equal, 23 December (bars).
+
+## Cause
+- The shape of the stream was taken for the shape of the picture. Cameras squeeze 16:9 into 704x576 for the sub stream. And some layouts had tiles of a shape no camera has (4x2 on a wide screen: 0.9:1).
+
+## Resolution
+- Tiles get the shape of a camera picture, and the picture always fills them (`fill`). Do not go back to `contain` or `cover`: change the grid instead. `videoFit.test.ts` checks every layout. LIVE-GRID-PRESETS-CROP below is replaced by this.
+
+---
+
+# Debug Session: DOWNLOADS-NAMED-AFTER-SERVER-PATH (2026-12-26)
+
+## Symptom
+- On Windows, a file from the timeline or an event was saved as `C__Users_..._downloads_gate-2026-12-26-07-10-00.mp4`: the whole folder path of the server.
+
+## Cause and resolution
+- `lib/api/download.ts` cut the path at `/` only. It now cuts at both kinds of slash (`tests/lib/download.test.ts`).
+
+---
+
+# Debug Session: TESTS-DELETED-REAL-RECORDINGS (2026-12-24, found 2026-12-26)
+
+## Symptom
+- `files`, `recordings`, `motion`, `objects` and `tripwire_events` of the installed TNS were empty, and the folder with the recordings held 23 MB. The folders changed at 22:04:06–22:04:08 on 24 December. TNS was not running.
+
+## Cause
+- `TestRoleMatrix.test_matrix` (`tests/components/webserver/test_permissions.py`) really sends `DELETE /api/v1/recordings` as an administrator. `TestAppBase` starts a whole TNS, whose storage opened the default database on port 55432: the one of the installed TNS. `delete_all_recordings` then removed the rows and the files they named.
+- Found with a made-up file in a separate database, looking after every test whether it was still there.
+
+## Resolution
+- `tests/isolation.py` runs before anything of TNS is imported: own database, own config, data and temp folders, and a guard that refuses to open port 55432. `tests/test_isolation.py` checks it. The web tests also became about four times faster.
+
+## Lessons
+- A test that starts the application needs its own database before its first run. Check what `DATABASE_URL` and the folders point to, not only what the test patches.
+
+---
+
+# Debug Session: ENCODER-IGNORES-SAVED-ONVIF-LOGIN (2026-12-26)
+
+## Symptoms
+- The encoder screen (bitrate etc.) used the RTSP login and a guessed port even when a camera had its own saved ONVIF port/login; that fails on direct cameras with separate ONVIF users or non-default ports.
+
+## Cause
+- `onvif_encoder.py` lookups read `onvif.camera`; TNS writes and the ONVIF component reads `onvif.cameras`. Saved entries carry no host, but the resolver matched by host. The test fixture used the same wrong key.
+
+## Resolution
+- Merged per-camera view, `login="device"|"onvif"` (default keeps old behaviour for vendor APIs; ONVIF encoder endpoints use `onvif`). 103 tests pass; real config read-only check shows port 80 found.
+
+---
+
+# Debug Session: PLAYER-STOPS-IN-A-PAUSE (2026-12-25)
+
+## Symptom
+- "This recording gets stuck when I skip a bit forward or backward": Direct B, 5:09–6:00 PM. The video stayed at `readyState` 1, `seeking`, with 1000 s "buffered".
+
+## Cause
+- The PC slept from 17:47:41 to 17:57:46 while the recorder of this camera stayed connected. With arrival times as timestamps, the last frame before that lasted 605 s, so one HLS fragment had `#EXTINF:605`. Any position inside it has no picture.
+
+## Resolution
+- `cut_out_pauses` for new pieces, `_shorten_pauses` for joined files while they are played. Checked in the browser with 18 skips around the pause, all played on.
+
+## Still open
+- Downloads of an hour that was joined before this fix still contain the pause as a still picture. A piece of the current hour with a pause of 2–10 s is only corrected once the hour is joined.
+
+---
+
+# Debug Session: OLD-CAMERA-STATUS-RESTARTS-CAMERAS (2026-12-25)
+
+## Symptom
+- Live showed "Camera Disconnected" for NVR 1 and "4 / 5 Online" at 18:06:39, although TNS had it as connected since 18:06:31. The recording of that camera has a gap of 5 s at 18:06:22. The alert "5 cameras offline" stayed open long after all were back.
+
+## Cause
+1. `useCameras` loaded `["cameras"]` once and listened only to `domain/registered/camera`. After the restart of a camera the list was loaded while it was still connecting, and then not again.
+2. A tile that shows a camera as disconnected calls `POST /cameras/<id>/retry` after 5, 15, 30 and 60 s. `retry_camera_domains` stopped and started a camera that was fine.
+3. The first interruption came from the PC: the lid was closed, modern standby from 17:47:41 to 17:57:46.
+4. Direct A had failed twice within 10 minutes, so the alert it shared with four others needed 10 quiet minutes.
+
+## Resolution
+- The list follows `*/camera/status`, is loaded again every 15 s and on focus. Automatic retries leave cameras alone that are set up and switched on. Separate `AlertBook`s for the bell and for messages.
+- Checked on the copy: the analysis process of NVR 1 killed with a Live page open. The page asked for a retry, the pieces of the recording have no gap, and the tile was back after 10 s.
+
+## Lessons
+- `psutil.cpu_times()` goes on counting during modern standby, so it does not tell that the PC slept. The Kernel-Power events do.
+- `HangWatchdog.start` used to publish its thread before it had started; a `stop` at that moment failed with "cannot join thread before it is started".
+
+---
+
+# Debug Session: MEMORY-CLEAN-UPS-STOP-ALL-THREADS (2026-12-25)
+
+## Symptom
+- Five pauses of the whole process in about 80 minutes on the test copy, 1.0–1.5 s, after the fixes of WEB-SERVER-PAUSES. Three of them with one busy thread and 25,000–40,000 page faults, two (00:58:57, 01:42:51) with no CPU time and 7–8 page faults.
+
+## Cause
+- Python's garbage collector holds the lock for a whole collection. A full one looks at about 330,000 objects once PyTorch is loaded: 0.16–0.27 s when they are in RAM. TNS had 1.5 GB in use and 0.27 GB in its working set, so most of them had to be brought back first. The thread that happens to trigger it looks guilty, for example one that makes playlists or imports PyTorch; none of the playlist and slicing steps holds the lock for more than 0.04 s.
+- The recorder reported "cleaned up its memory for 0.0s" in 6 of 6 tries. The thread that waited gets the lock before the `gc.callbacks` "stop" call runs.
+
+## Resolution
+- `keep_clean_ups_short()` after the start (`gc.freeze`), again after a slow full collection, and `gc.unfreeze` when a camera is unloaded. `CleanUpTimer.seconds` includes a collection whose end is not reported yet.
+
+## Still open
+- Rare pauses of 0.5–1.4 s without CPU time are not explained (00:58:57, 01:42:51, and 0.7 s at 02:38:52 with the PC 7 % busy). They look like a wait for the drive with the lock held. In the next 14 minutes, with all test suites running next to TNS and `py-spy record --gil` looking for the thread that holds the lock, there was no pause of 0.3 s or more, so there is no proof. If they matter on site, repeat that recording there.
+
+## Lessons
+- `faulthandler.dump_traceback_later` with a limit below the poll time of the hang recorder writes the stacks while all threads run, and crashed TNS (exit code 139). Keep it well above.
+
+---
+
+# Debug Session: WEB-SERVER-PAUSES (2026-12-24)
+
+## Symptom
+- All live pictures stood still together, for 1–2 s many times a day, and for 14–16 s on 2026-12-23 and on the morning of 2026-12-24.
+
+## Causes
+1. **A slow drive stopped all of TNS (Windows).** Python keeps its lock during the last step of `os.listdir` (`FindClose`) and during `os.utime` (`SetFileTime`, `CloseHandle`). File access on this PC hangs for up to 2 s now and then, for all programs at once, at any priority. Every recorder lists its folder all the time, so it was only a matter of time until one of them hung at the wrong moment.
+2. Files were fingerprinted and opened on the event loop. A virus scanner checks a new file when it is opened for the first time.
+3. `requests` loaded the certificate store again for each call to the local go2rtc, about 1 s of CPU time, every 2 s while Settings → Health was open.
+4. Windows can leave the thread that holds Python's lock without a processor: under bursts of load up to 1.3 s at normal priority, 0.09 s with one step more.
+
+## How cause 1 was found
+- Small programs that only wait, only compute, or only use files ran side by side at three priorities. Only the last kind hung, all at the same second.
+- One process per file call, with a second thread that only ticks: of about 25 calls that were hit by a hang, the tick stopped only for `os.utime` and `shutil.copystat`. `os.listdir` passed that test, because the hangs hit its first step.
+- `py-spy record --gil --format chrometrace` on the running TNS: during a standstill of 1.1 s the lock was held by a recorder thread in `os.listdir`. Python 3.12's `posixmodule.c` shows that `FindClose` is not wrapped in `Py_BEGIN_ALLOW_THREADS` there, but is in `os.scandir`.
+
+## Resolution
+- `list_names`, `set_file_time`, `move_file` in `helpers/platform.py`, `os.walk` in `_get_mp4_files_to_fragment`; a test fails if the recorder uses the old calls again. Afterwards the drive hung 39 times for 1–2 s in ten minutes of tests without a single standstill; before, there were six under a similar load.
+- `send_file` and `NonBlockingFileHandler` read files on their own threads; calls to the local go2rtc do not load certificates; `prefer_python_threads` (Windows).
+
+## Still open
+- The 14–16 s freezes were not seen again. Cause 1 fits them (one of the five recordings shows a recorder at that very line), but the lists of threads were cut off, so it cannot be proven afterwards. If it happens again, look in `<config>/hang_dumps`: "All of TNS stood still" with a busy thread names the culprit; with little CPU time, look for a file call.
+- Why file access hangs on this PC is not known: the drive is 91 % full, a virus scanner runs, and it happened most while databases were writing. Recordings lost nothing meanwhile (8100 of 8100 frames per camera in five minutes with several hangs), because FFmpeg writes them itself.
+- On this PC Intel's `esrv_svc` ("Energy Server Service queencreek", from the Intel Computing Improvement Program) runs at high priority (base 13) and permanently uses about two of the fast cores. TNS does not need it.
+- `realpath` on the event loop took 0.2–0.47 s in rare cases.
+
+## Lessons
+- `faulthandler` lists only the 100 newest threads. The event loop and the main thread are the oldest, so they are missing on a real system.
+- A test that needs a quiet process must start its own: other tests leave threads behind.
+
+---
+
+# Debug Session: JOINING-AND-EXPORTS-LOSE-VIDEO (2026-12-24)
+
+## Symptom
+- Joined hours, downloads and clips were shorter than the recording, showed frozen pictures, or had wrong times.
+
+## Causes (all reproduced with real FFmpeg)
+- A piece saved after its hour was joined replaced the finished file: 20 s became 5 s, and the originals were deleted.
+- The format changed within an hour: only the part that fits the first header was kept, 80 s became 40 s.
+- FFmpeg removes pauses over 10 s (`-dts_delta_threshold`) and shifts sound and picture against each other.
+- With every start the clock of a recorder begins at zero. FFmpeg marks frames that go back in time as "discard", and players hide them.
+- The concat demuxer took the clock of a piece for its length: 100 s became 625 s with a picture that stands still.
+- FFmpeg drops everything after a damaged piece.
+- Exports of older events and time spans contained the whole joined hour.
+- A recorder empties `init.mp4` when it starts. A piece that the recorder before had left behind was then saved without a header, was unreadable, and its part of the hour was never joined.
+
+## Resolution
+- `domains/camera/joining.py`: every run of the recorder is joined by itself with its own header; two formats are only mixed by encoding; damaged pieces are left out. `_holds_everything` counts the frames before any piece is deleted. `FragmenterWork._header_of` takes the saved header if the current one is newer than the piece, and joining uses the header beside the pieces for those without one.
+
+## Still open
+- Parts that earlier versions lost cannot be restored. On this PC, the files of 2026-12-24 10:00 hold 61–101 % of the length in the database.
+- Pieces of the running hour from before a change of format may not play until the hour is joined.
+
+---
+
+# Debug Session: RECORDING-TIMES-OFF (2026-12-24)
+
+## Symptom
+- The time shown was up to 3 s too early, on a slow network up to 48 s.
+
+## Causes
+- FFmpeg notes when it opens its first file and adds up lengths from there. The first picture can be seconds older or newer.
+- With sound, a piece is finished only when the sound is there too, which can be seconds later on a slow network.
+- After a gap FFmpeg writes the first frame of a piece directly behind the piece before. So the clock of that one frame is wrong by the length of the gap; all other frames are right.
+- When joining, FFmpeg sometimes hides sound that begins before the first picture (edit list), and sometimes does not.
+
+## Resolution
+- `FragmenterWork._start_time` / `_correct_start_error` (three pieces over 15 s must agree), `hourly_compactor._seconds_late` (the start that most of the settled pieces show; neither the last nor the earliest one is safe, because the recorder's clock can run ahead for a while after a slow phase), `mp4_fmp4._partition_segments` (counts from the first picture). Checked against a clock inside the picture: 0.2–0.5 s.
+
+## Still open
+- In the first 15–25 s after a recorder start on a slow network, the times in the running hour can be off by a few seconds until enough pieces agree. The joined hour is right.
+
+---
+
+# Debug Session: PLAYBACK-STOPS-AT-DAMAGED-PICTURES (2026-12-24)
+
+## Symptom
+- A recording stopped for good at some point; clicking further along helped.
+
+## Cause
+- `MEDIA_ERR_DECODE` (`video.error.code === 3`) ends playback in Chrome and Edge. hls.js emits nothing.
+
+## Resolution
+- `setupDamageRecovery` attaches the video again at the next fragment. Found while testing: (1) browsers round positions, so "the next fragment" must begin at least 0.1 s later, or the player loops at the same place for ever; (2) `hls.currentLevel` is −1 while a player waits, so the timeline uses `latestLevelDetails`.
+
+## Still open
+- A piece of the running hour that was cut off by a crash makes the browser stop while it loads ahead, so up to about 25 s are skipped.
+
+---
+
+# Debug Session: RECORDER-STARTS-AND-DECODER-LOSE-VIDEO (2026-12-24)
+
+## Causes
+- `-fflags nobuffer` threw away what FFmpeg received while it analysed the stream: 2–4 s with every recorder start.
+- A problem of the decoder also stopped the recorder, although that was fine.
+- After a slow phase the expected frame rate was too high, so a complete recording could be reported as losing video.
+
+## Resolution
+- Recorders of copied video start without `nobuffer`; `Pipe.restart_decoder` leaves the recorder alone; a higher frame rate must last 10 minutes to become the usual one.
+
+## Still open
+- Converted recordings still lose the first seconds.
+- `TNS_TEMP_DIR` with forward slashes breaks recording on Windows.
+- `%TEMP%\tns\segments` can keep unfinished pieces of recorders that were killed; nothing cleans them up.
+- Turning the sound of a camera on or off stops playback at that moment.
+
+---
+
+# Debug Session: PAGES-CANNOT-BE-REFRESHED (2026-12-24)
+
+## Symptom
+- Refreshing a page below the first level shows a blank page, and `/live` answers 400.
+
+## Causes (found by reading and trying, not fixed yet)
+- `frontend/vite.config.ts` uses `base: "./"`, so the scripts are looked for below the current path.
+- `(r"/live$", LiveStreamProxyHandler)` in `components/webserver/__init__.py` also catches normal page requests.
+
+## Until then
+- Open the start page and press Ctrl+F5 there.
+
+---
+
+# Debug Session: RECORDINGS-FREEZE-AND-LOSE-VIDEO (2026-12-24)
+
+## Symptom
+- Downloaded recordings and live view froze often; CPU at 100 %, about 600 MB RAM free.
+
+## Causes
+- Copied recordings: wall-clock timestamps plus bursty delivery gave bunched frames and long pauses.
+- From 10:24, `h265_plus` on 17 cameras: 16 libx265 encoders used about 38 % of the PC and could not keep up. At one moment only 5 of 17 main streams had a recorder attached.
+- `relay_frame is dead, restarting` during a config reload: the watchdog called `start_camera` on a camera that was being unloaded, so Pantry had three recorders.
+
+## Resolution
+- `setts` smoothing, copy when source codec equals the chosen format, watchdog unregister before stop, `unloading` guard.
+
+## Still open
+- ~~Recorded frame rate was about half of the camera's between 10:14 and 10:24 with stream copy.~~ Explained: that Wi-Fi carries about 18 Mbps, 16 main streams need about 27, and its connections drop 20 times as often as on the other network. TNS now reports this (Phase 5.21).
+- Startup took over 150 s at 10:01 (startup-stall dump in `tns.log`).
+- Nothing protects the recording disk when it is almost full; age limits alone do not.
+
+---
+
+# Debug Session: MOVE-TO-DIRECT-HIDES-CAMERA-ADDRESSES (2026-12-23)
+
+## Symptom
+- Move to direct left the address empty for 10 of 16 channels that were playing through the recorder.
+
+## Cause
+- `find_reachable_hosts` tried each port once for 0.35 s, and the dialog discarded the recorder's address of any camera that missed it. The slow answers are inferred from the log (a camera on the same LAN took over 2 s to answer ONVIF); the individual connection times were not measured.
+
+## Resolution
+- Second check with 2 s; addresses in this PC's network are always filled in, others are shown as text.
+
+---
+
+# Debug Session: PASSWORDS-IN-LOG-ON-INVALID-REQUEST (2026-12-23)
+
+## Cause
+- When a JSON body failed its schema, `BaseAPIHandler` logged the raw body and returned it in the error text. For any route that takes a login, the password ended up in `tns.log`.
+
+## Resolution
+- `_redact_secrets` masks every field whose name contains password, secret, token or setup_code; unreadable JSON is not echoed at all. Test: `test_invalid_body_does_not_echo_password`.
+
+---
+
+# Debug Session: GO2RTC-RESTARTS-ON-EVERY-CAMERA-CHANGE (2026-12-23)
+
+## Symptoms
+- Adding or changing one camera logged `Live go2rtc stream sync failed (400 Client Error)` and restarted go2rtc, so live view dropped on every camera for a moment.
+
+## Cause
+- `sync_streams_live` writes `go2rtc.yaml` and then PUTs the stream. go2rtc 1.9.15 patches that file itself; when the stream is already in it and its list items are not indented (ruamel's default layout), the patch gives invalid YAML and it answers `400 yaml: did not find expected key`. Reproduced: existing stream + unindented = 400; existing + indented = 200; new stream = 200 either way.
+
+## Resolution
+- `Go2RTC._create_config` writes with `yaml.indent(mapping=2, sequence=4, offset=2)`. Regression test `test_config_layout_can_be_edited_by_go2rtc`. On an isolated copy, add / move / remove keep the same go2rtc process and log no fallback.
+
+---
+
+# Debug Session: CAMERA-WRONG-PASSWORD-SENT-TWICE (2026-12-23)
+
+## Cause
+- ONVIF probe routes answer 401 with `onvif_auth_failed` when the *camera* refuses the login. The browser's 401 recovery (`AuthContext`) took it for an expired TNS session, refreshed the token and repeated the request, so the camera saw every wrong password twice.
+
+## Resolution
+- `AuthContext` does not refresh or retry a 401 whose error is `onvif_auth_failed`.
+
+---
+
 # Debug Session: SNAPSHOT-CACHE-401-WITH-AUTH (2026-12-23)
 
 ## Symptoms

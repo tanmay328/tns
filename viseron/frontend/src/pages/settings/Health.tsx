@@ -32,6 +32,7 @@ import Typography from "@mui/material/Typography";
 import { alpha, useTheme } from "@mui/material/styles";
 import { useState } from "react";
 
+import { VideoLossAlert } from "components/camera/VideoLossBanner";
 import { useAuthContext } from "context/AuthContext";
 import { useTitle } from "hooks/UseTitle";
 import {
@@ -298,6 +299,27 @@ function CameraStatusChip({ camera }: { camera: CameraHealth }) {
       }
       sx={{ fontWeight: 600, fontSize: "0.7rem" }}
     />
+  );
+}
+
+function SavedVideo({ camera }: { camera: CameraHealth }) {
+  if (typeof camera.saved_fps !== "number") {
+    return <Typography variant="body2">—</Typography>;
+  }
+  const poor = camera.recording_quality === "poor";
+  return (
+    <Tooltip title="Frames per second that reach the recording, and how many the camera sends">
+      <Typography
+        variant="body2"
+        noWrap
+        sx={poor ? { color: "warning.main", fontWeight: 700 } : undefined}
+      >
+        {typeof camera.expected_fps === "number"
+          ? `${camera.saved_fps} of ${camera.expected_fps} fps`
+          : `${camera.saved_fps} fps`}
+        {camera.records_sub_stream ? " (sub stream)" : null}
+      </Typography>
+    </Tooltip>
   );
 }
 
@@ -697,6 +719,17 @@ export default function Health() {
                   </Stack>
                 </Stack>
 
+                {data.recording_quality && (
+                  <VideoLossAlert
+                    quality={data.recording_quality}
+                    link={{
+                      to: "/settings/recording",
+                      label: "Slow network setting",
+                    }}
+                    sx={{ mb: 2 }}
+                  />
+                )}
+
                 {data.cameras.length === 0 ? (
                   <Typography
                     variant="body2"
@@ -723,6 +756,12 @@ export default function Health() {
                           </TableCell>
                           <TableCell sx={{ fontWeight: 700 }} align="center">
                             FPS
+                          </TableCell>
+                          <TableCell sx={{ fontWeight: 700 }} align="center">
+                            Saved
+                          </TableCell>
+                          <TableCell sx={{ fontWeight: 700 }} align="center">
+                            Received
                           </TableCell>
                           <TableCell sx={{ fontWeight: 700 }}>Source</TableCell>
                           <TableCell sx={{ fontWeight: 700 }}>Codec</TableCell>
@@ -847,6 +886,16 @@ export default function Health() {
                                 <Typography variant="body2">
                                   {cam.fps !== null && cam.fps !== undefined
                                     ? cam.fps
+                                    : "—"}
+                                </Typography>
+                              </TableCell>
+                              <TableCell align="center">
+                                <SavedVideo camera={cam} />
+                              </TableCell>
+                              <TableCell align="center">
+                                <Typography variant="body2" noWrap>
+                                  {typeof cam.receive_mbps === "number"
+                                    ? `${cam.receive_mbps} Mbps`
                                     : "—"}
                                 </Typography>
                               </TableCell>

@@ -505,6 +505,56 @@ class TestOnvifAPI(TestAppBaseAuth):
         assert kwargs["http_port"] == 80
         assert kwargs["include_bitrate"] is False
 
+    def test_encoder_endpoints_pick_onvif_or_device_login(self) -> None:
+        """ONVIF calls use the saved ONVIF login and port; vendor APIs the camera's."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            cfg_path = os.path.join(tmp_dir, "config.yaml")
+            with open(cfg_path, "w", encoding="utf-8") as handle:
+                handle.write(
+                    "ffmpeg:\n"
+                    "  camera:\n"
+                    "    lobby:\n"
+                    "      host: 192.0.2.20\n"
+                    "      username: webadmin\n"
+                    "      password: web-secret\n"
+                    "onvif:\n"
+                    "  cameras:\n"
+                    "    lobby:\n"
+                    "      port: 8899\n"
+                    "      username: onvifuser\n"
+                    "      password: onvif-secret\n"
+                )
+            with (
+                patch("tns.components.webserver.api.v1.onvif.CONFIG_PATH", cfg_path),
+                patch(
+                    "tns.components.webserver.api.v1.onvif.get_onvif_encoder_configs",
+                    return_value={"encoders": []},
+                ) as mock_get,
+                patch(
+                    "tns.components.webserver.api.v1.onvif.apply_short_gop_native",
+                    return_value={"supported": True, "results": []},
+                ) as mock_native,
+            ):
+                get_resp = self.fetch_with_auth(
+                    "/api/v1/onvif/encoders",
+                    method="POST",
+                    body=json.dumps({"host": "192.0.2.20"}),
+                )
+                native_resp = self.fetch_with_auth(
+                    "/api/v1/onvif/encoders/optimize-substreams-native",
+                    method="POST",
+                    body=json.dumps({"host": "192.0.2.20"}),
+                )
+        assert get_resp.code == HTTPStatus.OK
+        get_kwargs = mock_get.call_args.kwargs
+        assert get_kwargs["username"] == "onvifuser"
+        assert get_kwargs["password"] == "onvif-secret"
+        assert get_kwargs["port"] == 8899
+        assert native_resp.code == HTTPStatus.OK
+        native_kwargs = mock_native.call_args.kwargs
+        assert native_kwargs["username"] == "webadmin"
+        assert native_kwargs["password"] == "web-secret"
+
     def test_native_optimize_endpoint_never_500s_on_device_fault(self) -> None:
         """A device exception maps to a structured 502, not a server error."""
         with (

@@ -1,4 +1,10 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { useGridLayoutStore } from "stores/GridLayoutStore";
 import { server } from "tests/mocks/server";
@@ -99,6 +105,26 @@ describe("SurveillanceGridMatrix & Live Grid Layout", () => {
       expect(screen.getByTestId("player-camera2")).toBeInTheDocument();
     },
   );
+
+  test.each([
+    [4, false],
+    [8, true],
+    [16, false],
+    [32, true],
+  ])("in grid %i the first tile is the large one: %s", (slotCount, large) => {
+    const main: Record<string, boolean | undefined> = {};
+    renderWithContext(
+      <SurveillanceGridMatrix
+        slotCount={slotCount}
+        cameras={createMockCameras(3)}
+        renderPlayer={(camera, _ref, slotMeta) => {
+          main[camera.identifier] = slotMeta?.isMainSlot;
+          return <div />;
+        }}
+      />,
+    );
+    expect(main).toEqual({ camera1: large, camera2: false, camera3: false });
+  });
 
   test("paginates 6 cameras across 2 pages when slotCount is 4", () => {
     const cameras = createMockCameras(6);
@@ -260,6 +286,51 @@ describe("SurveillanceGridMatrix & Live Grid Layout", () => {
     fireEvent.click(within(presetGroup).getByRole("button", { name: "Auto" }));
     expect(useGridLayoutStore.getState().currentLayout).toBe("auto");
     expect(screen.queryByTestId("surveillance-grid-matrix")).toBeNull();
+  });
+
+  test("counts the cameras that are shown, and the large tile gets HD", async () => {
+    const cameras = createMockCameras(13);
+    server.use(http.get("/api/v1/cameras", () => HttpResponse.json(cameras)));
+    const ids = Object.keys(cameras);
+    useCameraStore.getState().setSelectedCameras(ids);
+    useCameraStore.getState().setSelectionOrder(ids);
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query.includes("min-width"),
+      media: query,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    try {
+      renderWithContext(<Live />);
+      const streamGroup = await screen.findByRole("group", {
+        name: "Live stream quality mode",
+      });
+      const tiers = () =>
+        [...document.querySelectorAll("video-stream")].map((stream) =>
+          stream.getAttribute("data-stream-tier"),
+        );
+      const show = (layout: "3plus1" | "lshape" | "8" | "16", mode: string) => {
+        act(() => useGridLayoutStore.getState().setLayout(layout));
+        fireEvent.click(
+          within(streamGroup).getByRole("button", { name: mode }),
+        );
+        return tiers();
+      };
+      const sub = (count: number) => Array(count).fill("sub");
+
+      show("16", "SD");
+      expect(show("3plus1", "HD")).toEqual(Array(4).fill("main"));
+      expect(show("3plus1", "AUTO")).toEqual(["main", ...sub(3)]);
+      expect(show("lshape", "HD")).toEqual(["main", ...sub(5)]);
+      expect(show("8", "AUTO")).toEqual(["main", ...sub(7)]);
+      expect(show("8", "HD")).toEqual(["main", ...sub(7)]);
+      expect(show("8", "SD")).toEqual(sub(8));
+      expect(show("16", "HD")).toEqual(sub(13));
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   test("defaults to AUTO stream mode: HD main in <=4 grid, SD __sub in 8-64 grid, HD on fullscreen, and manual HD/SD override", async () => {

@@ -14,6 +14,7 @@ from tornado.ioloop import IOLoop
 from tornado.queues import Queue
 from voluptuous.humanize import humanize_error
 
+from tns.components.webserver.audit_actions import WEBSOCKET_ACTIONS, record
 from tns.components.webserver.auth import SessionExpiredError
 from tns.components.webserver.const import (
     WEBSOCKET_COMMANDS,
@@ -27,6 +28,7 @@ from tns.components.webserver.const import (
 )
 from tns.components.webserver.request_handler import TNSRequestHandler
 from tns.exceptions import Unauthorized
+from tns.helpers.audit_log import RESULT_OK, RESULT_REFUSED
 from tns.helpers.json import JSONEncoder
 
 from .messages import (
@@ -258,6 +260,11 @@ class WebSocketHandler(TNSRequestHandler, tornado.websocket.WebSocketHandler):
             await self.handle_exception(command_id, message, err)
         self._last_id = command_id
 
+    def add_to_audit_log(self, command: str, result: str = RESULT_OK) -> None:
+        """Remember a command that changes something."""
+        if audited := WEBSOCKET_ACTIONS.get(command):
+            record(self, self._vis, audited, user=self.current_user, result=result)
+
     async def handle_exception(self, command_id, message, err: Exception) -> None:
         """Handle an exception."""
         log_handler = LOGGER.error
@@ -266,6 +273,7 @@ class WebSocketHandler(TNSRequestHandler, tornado.websocket.WebSocketHandler):
             code = WS_ERROR_INVALID_FORMAT
             err_msg = humanize_error(message, err)
         elif isinstance(err, Unauthorized):
+            self.add_to_audit_log(message["type"], RESULT_REFUSED)
             code = WS_ERROR_UNAUTHORIZED
             err_msg = "Unauthorized."
         else:

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import shutil
+import subprocess
 from contextlib import nullcontext
+from itertools import pairwise
 from typing import Any
 from unittest.mock import ANY, MagicMock, patch
 
@@ -24,9 +27,12 @@ from tns.components.ffmpeg.const import (
     CONFIG_PIX_FMT,
     CONFIG_PORT,
     CONFIG_PROTOCOL,
+    CONFIG_RAW_COMMAND,
     CONFIG_RECORDER,
     CONFIG_RECORDER_AUDIO_CODEC,
     CONFIG_RECORDER_CODEC,
+    CONFIG_RECORDER_OUPTUT_ARGS,
+    CONFIG_RECORDER_VIDEO_FILTERS,
     CONFIG_RTSP_TRANSPORT,
     CONFIG_STREAM_FORMAT,
     CONFIG_SUBSTREAM,
@@ -44,7 +50,7 @@ from tns.components.ffmpeg.const import (
     DEFAULT_USERNAME,
     DEFAULT_WIDTH,
 )
-from tns.components.ffmpeg.stream import FFprobe, Stream
+from tns.components.ffmpeg.stream import FFprobe, Stream, ffmpeg_supports_setts
 from tns.const import (
     CAMERA_SEGMENT_DURATION,
     ENV_CUDA_SUPPORTED,
@@ -52,7 +58,8 @@ from tns.const import (
     ENV_RASPBERRYPI3,
     ENV_RASPBERRYPI4,
 )
-from tns.exceptions import StreamInformationError
+from tns.exceptions import FFprobeError, FFprobeTimeout, StreamInformationError
+from tns.helpers.recording_config import RECORDING_FORMAT_PRESETS
 from tns.helpers.validators import UNDEFINED
 
 from tests.common import MockCamera
@@ -92,6 +99,9 @@ CONFIG_WITH_SUBSTREAM: dict[str, Any] = {
         CONFIG_PIX_FMT: "yuv420p",
     },
 }
+
+MODULE = "tns.components.ffmpeg.stream"
+H265_ARGS = RECORDING_FORMAT_PRESETS["h265_plus"]["output_args"]
 
 
 class TestStream:
@@ -278,6 +288,7 @@ class TestStream:
         with (
             patch.object(Stream, "__init__", MagicMock(spec=Stream, return_value=None)),
             patch.object(Stream, "get_decoder_codec", MagicMock(return_value=[])),
+            patch.object(Stream, "copies_video", new=True),
         ):
             stream = Stream(
                 config, MockCamera(identifier="test_camera_identifier"), "test_camera"
@@ -322,6 +333,9 @@ class TestStream:
             )
             stream._ffprobe = mock_ffprobe
             mock_logger = MagicMock()
+            stream._vis = None
+            stream._camera_identifier = "test_camera_identifier"
+            stream._config = config
             stream._logger = mock_logger
 
             result = stream.get_stream_information(config)
@@ -335,6 +349,69 @@ class TestStream:
             mock_ffprobe.stream_information.assert_called_once_with(
                 "test_stream_url", ANY
             )
+
+    @pytest.mark.parametrize(
+        ("serves", "answers", "urls"),
+        [
+            pytest.param(
+                True,
+                [(1920, 1080, 25, "h264", None)],
+                ["rtsp://127.0.0.1:1/cam"],
+                id="shared",
+            ),
+            pytest.param(
+                False,
+                [(1920, 1080, 25, "h264", None)],
+                ["rtsp://camera/1"],
+                id="old_settings",
+            ),
+            pytest.param(
+                True,
+                [FFprobeError(b""), (1920, 1080, 25, "h264", None)],
+                ["rtsp://127.0.0.1:1/cam", "rtsp://camera/1"],
+                id="shared_fails",
+            ),
+            pytest.param(
+                True,
+                [FFprobeTimeout(15), (1920, 1080, 25, "h264", None)],
+                ["rtsp://127.0.0.1:1/cam", "rtsp://camera/1"],
+                id="shared_does_not_answer",
+            ),
+            pytest.param(
+                True,
+                [(1920, 1080, 0, "h264", None), (1920, 1080, 25, "h264", None)],
+                ["rtsp://127.0.0.1:1/cam", "rtsp://camera/1"],
+                id="shared_incomplete",
+            ),
+        ],
+    )
+    def test_probe_shares_the_go2rtc_connection(self, serves, answers, urls):
+        """The camera is only contacted directly when go2rtc can not answer."""
+        config = {
+            **CONFIG,
+            CONFIG_CODEC: DEFAULT_CODEC,
+            CONFIG_AUDIO_CODEC: DEFAULT_AUDIO_CODEC,
+        }
+        go2rtc = MagicMock(is_running=True)
+        go2rtc.serves_source.return_value = serves
+        go2rtc.get_restream_rtsp_url.return_value = "rtsp://127.0.0.1:1/cam"
+        with (
+            patch.object(Stream, "__init__", MagicMock(spec=Stream, return_value=None)),
+            patch.object(Stream, "get_stream_url", return_value="rtsp://camera/1"),
+        ):
+            stream = Stream(config, MockCamera(identifier="cam"), "cam")
+            stream._vis = MagicMock(data={"go2rtc": go2rtc})
+            stream._camera_identifier = "cam"
+            stream._config = config
+            stream._logger = MagicMock()
+            stream._ffprobe = MagicMock(spec=FFprobe)
+            stream._ffprobe.stream_information.side_effect = answers
+            result = stream.get_stream_information(config)
+        calls = stream._ffprobe.stream_information.call_args_list
+        assert [call.args[0] for call in calls] == urls
+        assert result.fps == 25
+        # Everything else keeps using the address of the camera
+        assert result.url == "rtsp://camera/1"
 
     def test_get_stream_information_missing_parameters(self):
         """Test that StreamInformationError is raised when parameters are missing."""
@@ -360,6 +437,9 @@ class TestStream:
             )
             stream._ffprobe = mock_ffprobe
             mock_logger = MagicMock()
+            stream._vis = None
+            stream._camera_identifier = "test_camera_identifier"
+            stream._config = config
             stream._logger = mock_logger
 
             with pytest.raises(StreamInformationError) as excinfo:
@@ -508,3 +588,153 @@ class TestStream:
                 },
             }
             assert stream.encoder_codec_args() == expected_cmd
+
+    @pytest.mark.parametrize(
+        "source, codec, filters, output_args, expected_codec, expected_args",
+        [
+            # The camera already sends the chosen format: nothing to encode.
+            ("hevc", "libx265", [], H265_ARGS, "copy", []),
+            ("h264", "libx264", [], ["-preset", "veryfast"], "copy", []),
+            # Another source codec, or the user's own processing, is encoded.
+            ("h264", "libx265", [], H265_ARGS, "libx265", H265_ARGS),
+            ("hevc", "libx265", ["hflip"], [], "libx265", []),
+            ("hevc", "libx265", [], ["-b:v", "1M"], "libx265", ["-b:v", "1M"]),
+        ],
+    )
+    def test_no_encoding_when_camera_sends_recording_format(
+        self, source, codec, filters, output_args, expected_codec, expected_args
+    ) -> None:
+        """H.265 cameras are not encoded to H.265 again."""
+        stream = _recording_stream(source, codec, filters, output_args)
+        assert stream.encoder_codec_args() == ["-c:v", expected_codec]
+        assert stream.recorder_output_args() == expected_args
+        assert stream.copies_video is (expected_codec == "copy")
+
+    @pytest.mark.parametrize(
+        ("source", "codec", "raw_command", "copies"),
+        [
+            ("h264", UNDEFINED, None, True),
+            ("mpeg4", UNDEFINED, None, False),
+            ("mpeg4", "copy", None, True),
+            # Nobody knows what somebody's own command does
+            ("h264", "copy", "ffmpeg -i rtsp://cam -c copy out.mp4", False),
+        ],
+    )
+    def test_copies_video(self, source, codec, raw_command, copies) -> None:
+        """Asking whether the recording is a copy does not fill the log."""
+        stream = _recording_stream(source, codec)
+        stream._config[CONFIG_RAW_COMMAND] = raw_command
+        assert stream.copies_video is copies
+        stream._logger.warning.assert_not_called()  # type: ignore[attr-defined]
+
+    @pytest.mark.parametrize(
+        ("has_sub_stream", "raw_command", "sub_raw_command", "possible"),
+        [
+            (True, None, None, True),
+            (False, None, None, False),
+            (True, "ffmpeg -i rtsp://cam -c copy out.mp4", None, False),
+            (True, None, "ffmpeg -i rtsp://cam/sub -f rawvideo -", False),
+        ],
+    )
+    def test_can_record_sub_stream(
+        self, has_sub_stream, raw_command, sub_raw_command, possible
+    ) -> None:
+        """Somebody's own command can not be pointed to another stream."""
+        stream = _recording_stream("h264", UNDEFINED)
+        stream._substream = MagicMock() if has_sub_stream else None
+        stream._config[CONFIG_RAW_COMMAND] = raw_command
+        stream._config[CONFIG_SUBSTREAM] = {CONFIG_RAW_COMMAND: sub_raw_command}
+        assert stream.can_record_sub_stream is possible
+
+    def test_recorded_stream_decides_how_it_is_saved(self) -> None:
+        """The two streams of a camera often differ in codec and frame rate."""
+        stream = _recording_stream("hevc", "libx265", output_args=H265_ARGS)
+        stream._substream = MagicMock(
+            codec="h264", fps=7, config={CONFIG_STREAM_FORMAT: "rtsp"}
+        )
+        assert stream.recorded_stream is stream._mainstream
+        assert stream.encoder_codec == "copy"
+        stream.records_sub_stream = True
+        assert stream.recorded_stream is stream._substream
+        assert stream.encoder_codec == "libx265"
+        assert not stream.copies_video
+
+        stream._config[CONFIG_RECORDER][CONFIG_RECORDER_CODEC] = "copy"
+        with patch(f"{MODULE}.ffmpeg_supports_setts", return_value=True):
+            assert "(1/(7*TB))" in stream.timestamp_smoothing_args()[1]
+        assert not stream.is_mjpeg_stream
+        stream._substream.config[CONFIG_STREAM_FORMAT] = "mjpeg"
+        assert stream.is_mjpeg_stream
+
+    def test_timestamp_smoothing_only_for_copied_rtsp(self) -> None:
+        """The filter is used for copied streams with a known frame rate."""
+        with patch(f"{MODULE}.ffmpeg_supports_setts", return_value=True):
+            args = _recording_stream("h264", UNDEFINED).timestamp_smoothing_args()
+            assert args[0] == "-bsf:v"
+            assert args[1].startswith("setts=ts=")
+            for stream in (
+                _recording_stream("h264", "libx265"),
+                _recording_stream("h264", UNDEFINED, fps=0),
+                _recording_stream("h264", UNDEFINED, input_args=["-re"]),
+            ):
+                assert stream.timestamp_smoothing_args() == []
+        with patch(f"{MODULE}.ffmpeg_supports_setts", return_value=False):
+            stream = _recording_stream("h264", UNDEFINED)
+            assert stream.timestamp_smoothing_args() == []
+
+    def test_missing_ffmpeg_has_no_smoothing(self) -> None:
+        """An unusable FFmpeg disables the filter instead of failing."""
+        assert ffmpeg_supports_setts("/does/not/exist/ffmpeg") is False
+
+    def test_smoothing_spreads_bunched_frames(self, tmp_path) -> None:
+        """Frames that arrive in bunches are recorded evenly, real gaps are kept."""
+        ffmpeg, ffprobe = shutil.which("ffmpeg"), shutil.which("ffprobe")
+        if not ffmpeg or not ffprobe or not ffmpeg_supports_setts(ffmpeg):
+            pytest.skip("FFmpeg with setts is not installed")
+        source, output = str(tmp_path / "in.mkv"), str(tmp_path / "out.mkv")
+        # 25 fps delivered in bunches of 25 frames, then a 20 second outage.
+        arrival = "(floor(N/25)+if(gte(N,250),20,0))/TB+mod(N,25)"
+        make = [ffmpeg, "-v", "error", "-f", "lavfi", "-i"]
+        make += ["testsrc=s=64x64:r=25:d=20", "-c:v", "mpeg4"]
+        make += ["-enc_time_base", "1/1000", "-bsf:v"]
+        make += ["setts=ts=" + arrival.replace(",", "\\,"), source]
+        subprocess.run(make, check=True)
+        smooth = _recording_stream("h264", UNDEFINED).timestamp_smoothing_args()
+        copy = [ffmpeg, "-v", "error", "-i", source, "-c", "copy"]
+        subprocess.run([*copy, *smooth, output], check=True)
+
+        def gaps(path: str) -> list[float]:
+            probe = [ffprobe, "-v", "error", "-show_entries", "packet=pts_time"]
+            out = subprocess.run(
+                [*probe, "-of", "csv=p=0", path],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout
+            times = [float(line.strip(",")) for line in out.split()]
+            assert len(times) == 500
+            return sorted(b - a for a, b in pairwise(times))
+
+        assert gaps(source)[-2] > 0.9
+        smoothed = gaps(output)
+        assert smoothed[-2] < 0.15
+        assert 18 < smoothed[-1] < 22
+
+
+def _recording_stream(
+    source, codec, filters=(), output_args=(), *, fps=25, input_args=None
+) -> Stream:
+    stream = Stream.__new__(Stream)
+    stream._logger = MagicMock()
+    stream._mainstream = MagicMock(codec=source, fps=fps)
+    stream._config = {
+        CONFIG_STREAM_FORMAT: "rtsp",
+        CONFIG_INPUT_ARGS: input_args,
+        CONFIG_RAW_COMMAND: None,
+        CONFIG_RECORDER: {
+            CONFIG_RECORDER_CODEC: codec,
+            CONFIG_RECORDER_VIDEO_FILTERS: list(filters),
+            CONFIG_RECORDER_OUPTUT_ARGS: list(output_args),
+        },
+    }
+    return stream

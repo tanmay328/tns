@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import mimetypes
 import os
 import secrets
 import shutil
@@ -25,6 +26,7 @@ from tns.helpers.hang_watchdog import (
     HangWatchdog,
     hang_watchdog_seconds,
 )
+from tns.helpers.platform import list_names
 from tns.helpers.storage import Storage
 
 from .api import APIRouter
@@ -397,7 +399,7 @@ class Webserver(threading.Thread):
 
             # Scan all files in the public images directory
             if os.path.exists(PUBLIC_IMAGES_PATH):
-                for filename in os.listdir(PUBLIC_IMAGES_PATH):
+                for filename in list_names(PUBLIC_IMAGES_PATH):
                     file_path = os.path.join(PUBLIC_IMAGES_PATH, filename)
 
                     # Only process files (not directories)
@@ -513,6 +515,8 @@ class Webserver(threading.Thread):
 
     def run(self) -> None:
         """Start ioloop."""
+        # Reads the registry on Windows. The first request would wait for it
+        mimetypes.init()
         # Start periodic cleanup task
         self._cleanup_task = self._asyncio_ioloop.create_task(self._periodic_cleanup())
 

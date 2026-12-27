@@ -6,7 +6,7 @@ import json
 import logging
 import threading
 from http import HTTPStatus
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import voluptuous as vol
 from voluptuous.humanize import humanize_error
@@ -22,6 +22,7 @@ from tns.helpers.onvif_discovery import (
     collect_configured_camera_hosts,
     discover_onvif_devices,
     enable_onvif_for_existing_cameras,
+    find_rtsp_only_hosts,
     parse_discovery_subnets,
     parse_onvif_port,
     probe_onvif_profiles,
@@ -75,6 +76,8 @@ DISCOVER_ONVIF_SCHEMA = vol.Schema(
         vol.Optional("interface"): vol.Maybe(str),
         vol.Optional("subnets"): vol.Maybe(vol.Any([str], str)),
         vol.Optional("hint_hosts"): vol.Maybe(vol.Any([str], str)),
+        # Also list hosts with an open RTSP port that did not answer ONVIF.
+        vol.Optional("include_rtsp_hosts", default=False): bool,
     }
 )
 
@@ -336,16 +339,26 @@ class OnvifAPIHandler(BaseAPIHandler):
             extra_kwargs["subnets"] = raw_subnets
         if merged_hints:
             extra_kwargs["hint_hosts"] = merged_hints
+        include_rtsp_hosts = bool(body.get("include_rtsp_hosts"))
+        scanned: list[str] = []
+        if include_rtsp_hosts:
+            extra_kwargs["scanned_subnets_out"] = scanned
+
+        def _discover() -> list[dict[str, Any]]:
+            found = discover_onvif_devices(
+                timeout=timeout,
+                interface=interface,
+                search=search,
+                **extra_kwargs,
+            )
+            if include_rtsp_hosts and scanned:
+                found = found + find_rtsp_only_hosts(
+                    scanned, {str(dev["host"]) for dev in found}
+                )
+            return found
 
         try:
-            devices = await self.run_in_executor(
-                lambda: discover_onvif_devices(
-                    timeout=timeout,
-                    interface=interface,
-                    search=search,
-                    **extra_kwargs,
-                )
-            )
+            devices = await self.run_in_executor(_discover)
         except ValueError as error:
             self.response_error(HTTPStatus.BAD_REQUEST, reason=str(error))
             return
@@ -471,7 +484,7 @@ class OnvifAPIHandler(BaseAPIHandler):
         )
 
     def _resolve_encoder_connection_args(
-        self, body: dict[str, Any]
+        self, body: dict[str, Any], login: Literal["device", "onvif"] = "onvif"
     ) -> tuple[str, int | str, str, str, bool]:
         """Resolve host/port/credentials from request body or config.yaml."""
         host = str(body["host"]).strip()
@@ -484,7 +497,7 @@ class OnvifAPIHandler(BaseAPIHandler):
 
         cfg_user, cfg_pass, cfg_port, cfg_https = (
             resolve_device_credentials_from_config(
-                CONFIG_PATH, host, target_port=parsed_port
+                CONFIG_PATH, host, target_port=parsed_port, login=login
             )
         )
         if not username and not password:
@@ -673,8 +686,9 @@ class OnvifAPIHandler(BaseAPIHandler):
         """
         body = self.json_body
         try:
+            # Vendor HTTP APIs need the device's own login, not an ONVIF user.
             host, _port, username, password, use_https = await self.run_in_executor(
-                self._resolve_encoder_connection_args, body
+                self._resolve_encoder_connection_args, body, "device"
             )
         except (ValueError, TypeError) as error:
             self.response_error(HTTPStatus.BAD_REQUEST, reason=str(error))

@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import datetime
 import json
 import os
 import shutil
 import subprocess as sp
 import tempfile
+import threading
+import time
 from collections.abc import Callable, Iterator
 from http import HTTPStatus
 from typing import Any
@@ -16,6 +19,7 @@ from unittest.mock import MagicMock, PropertyMock, patch
 import pytest
 from sqlalchemy import insert, select
 from sqlalchemy.orm import Session, sessionmaker
+from tornado.simple_httpclient import HTTPTimeoutError
 
 from tns import TNS
 from tns.components.storage import Storage
@@ -29,6 +33,7 @@ from tns.components.storage.const import (
     TIER_SUBCATEGORY_THUMBNAILS,
 )
 from tns.components.storage.models import Files, Recordings
+from tns.components.webserver.api.v1 import recordings
 from tns.components.webserver.auth import Role, User
 from tns.domains.camera.const import CONFIG_RECORDER
 from tns.domains.camera.hourly_compactor import prepare_continuous_download
@@ -285,6 +290,56 @@ class TestContinuousRecordingHelpers:
         )
         assert list(only_day1.keys()) == ["2025-05-10"]
         assert len(only_day1["2025-05-10"]) == 2
+
+    @pytest.mark.parametrize(
+        ("filenames", "consolidated", "in_progress", "has_sub_stream"),
+        [
+            (["2025-05-10_10-00.mp4"], True, False, False),
+            (["2025-05-10_10-00_sd.mp4"], True, False, True),
+            # Several joined files are one finished hour, but not a single file
+            (
+                ["2025-05-10_10-00-00.mp4", "2025-05-10_10-20-00_sd.mp4"],
+                False,
+                False,
+                True,
+            ),
+            (["2025-05-10_10-00-00.mp4", "20250510102000.mp4"], False, True, False),
+            (["20250510100000.mp4", "20250510102000_sd.mp4"], False, True, True),
+        ],
+    )
+    def test_hour_that_consists_of_several_files(
+        self,
+        get_db_session: Callable[[], Session],
+        filenames: list[str],
+        consolidated: bool,
+        in_progress: bool,
+        has_sub_stream: bool,
+    ) -> None:
+        """It stays one entry in the list, and tells if a part has less detail."""
+        start = datetime.datetime(2025, 5, 10, 10, tzinfo=datetime.timezone.utc)
+        with get_db_session() as session:
+            for index, filename in enumerate(filenames):
+                _insert_segment(
+                    session,
+                    camera_identifier="cam1",
+                    path=f"/store/segments/cam1/{filename}",
+                    filename=filename,
+                    orig_ctime=start + datetime.timedelta(minutes=20 * index),
+                    duration=1200.0,
+                )
+            session.commit()
+
+        with patch("tns.domains.camera.recorder.utcnow") as now:
+            now.return_value = start + datetime.timedelta(minutes=41)
+            grouped = get_continuous_recordings(
+                get_db_session, "cam1", utc_offset=datetime.timedelta(0)
+            )
+
+        (block,) = grouped["2025-05-10"]
+        assert block["segment_count"] == len(filenames)
+        assert block["consolidated"] is consolidated
+        assert block["in_progress"] is in_progress
+        assert block["has_sub_stream"] is has_sub_stream
 
     def test_delete_continuous_segments_block_date_camera_and_init_preservation(
         self, get_db_session: Callable[[], Session]
@@ -888,6 +943,7 @@ class TestContinuousAndDeleteAllAPI(TestAppBaseNoAuth):
         assert json.loads(block_resp.body) == {
             "deleted_segments": 1,
             "deleted_files_on_disk": 1,
+            "locked_cameras": [],
         }
         assert not os.path.exists(data["p_s1"])
         assert os.path.exists(data["p_s2"])
@@ -903,6 +959,7 @@ class TestContinuousAndDeleteAllAPI(TestAppBaseNoAuth):
         assert json.loads(day_resp.body) == {
             "deleted_segments": 1,
             "deleted_files_on_disk": 1,
+            "locked_cameras": [],
         }
         assert not os.path.exists(data["p_s2"])
         assert os.path.exists(data["p_s3"])
@@ -917,6 +974,7 @@ class TestContinuousAndDeleteAllAPI(TestAppBaseNoAuth):
         assert json.loads(cam_resp.body) == {
             "deleted_segments": 1,
             "deleted_files_on_disk": 1,
+            "locked_cameras": [],
         }
         assert not os.path.exists(data["p_s3"])
         assert os.path.exists(data["p_init"])
@@ -938,6 +996,7 @@ class TestContinuousAndDeleteAllAPI(TestAppBaseNoAuth):
             "deleted_recordings": 0,
             "deleted_segments": 2,
             "deleted_files_on_disk": 2,
+            "locked_cameras": [],
         }
         assert not os.path.exists(data["p_s1"])
         assert not os.path.exists(data["p_s2"])
@@ -1026,6 +1085,54 @@ class TestContinuousAndDeleteAllAPI(TestAppBaseNoAuth):
         by_consolidated = {blk["consolidated"]: blk for blk in all_blocks}
         assert by_consolidated[False]["in_progress"] is True
         assert by_consolidated[True]["in_progress"] is False
+
+    def test_download_progress_can_be_asked_for(self) -> None:
+        """The page that started a download can ask how much is converted."""
+        download_id = "0f8fad5b-d9cb-469f-a165-70867728950e"
+        path = "/api/v1/recordings/continuous/cam1/download"
+        asked = []
+
+        def prepare(*_args, on_progress, **_kwargs) -> None:
+            on_progress(42.5)
+            asked.append(dict(recordings._DOWNLOAD_PROGRESS))
+
+        with patch.object(recordings, "prepare_continuous_download", prepare):
+            response = self.fetch(
+                f"{path}?start_timestamp=1&end_timestamp=2&download_id={download_id}"
+            )
+        assert response.code == HTTPStatus.NOT_FOUND
+        assert asked == [{("cam1", download_id): 42.5}]
+        assert not recordings._DOWNLOAD_PROGRESS
+
+        progress = f"{path}/progress?download_id={download_id}"
+        assert json.loads(self.fetch(progress).body) == {"percent": None}
+        with patch.dict(recordings._DOWNLOAD_PROGRESS, {("cam1", download_id): 42.5}):
+            assert json.loads(self.fetch(progress).body) == {"percent": 42.5}
+        response = self.fetch(f"{path}/progress?download_id=../x")
+        assert response.code == HTTPStatus.BAD_REQUEST
+
+    def test_download_ends_when_nobody_waits(self) -> None:
+        """Closing the page stops the conversion, which would use the CPU for nothing."""
+        ended = threading.Event()
+
+        def prepare(*_args, on_progress, **_kwargs) -> None:
+            try:
+                for _ in range(200):
+                    on_progress(1.0)
+                    time.sleep(0.05)
+            except recordings.DownloadCancelled:
+                ended.set()
+                raise
+
+        with patch.object(recordings, "prepare_continuous_download", prepare):
+            with pytest.raises(HTTPTimeoutError):
+                self.fetch(
+                    "/api/v1/recordings/continuous/cam1/download"
+                    "?start_timestamp=1&end_timestamp=2",
+                    request_timeout=0.5,
+                )
+            self.io_loop.run_sync(lambda: asyncio.to_thread(ended.wait, 5))
+        assert ended.is_set()
 
     def test_download_continuous_recording_fast_path_and_transcode(self) -> None:
         """Continuous download supports copy, matching format, and transcoding."""

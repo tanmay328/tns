@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import re
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, unquote, urlsplit
 
 SUBSTREAM_SUFFIX = "__sub"
 _PLAIN_SCHEMES = ("rtsp://", "rtsps://", "rtmp://", "http://", "https://")
@@ -140,6 +140,37 @@ def build_stream_url(
         enc_pass = quote(password, safe="")
         auth = f"{enc_user}:{enc_pass}@" if password else f"{enc_user}@"
     return f"{scheme}://{auth}{host}:{port}{norm_path}"
+
+
+def _source_key(url: Any) -> tuple[Any, ...] | None:
+    """Return what identifies the source behind a stream URL, however it is encoded."""
+    try:
+        parts = urlsplit(str(url or "").strip().split("#", maxsplit=1)[0])
+        port = parts.port
+    except ValueError:
+        return None
+    if not parts.hostname:
+        return None
+    return (
+        parts.scheme.lower(),
+        parts.hostname.lower(),
+        port,
+        unquote(parts.path) or "/",
+        unquote(parts.query),
+        unquote(parts.username or ""),
+        unquote(parts.password or ""),
+    )
+
+
+def is_same_source(sources: Any, url: str) -> bool:
+    """Return if every configured go2rtc source is the stream behind ``url``."""
+    wanted = _source_key(url)
+    entries = sources if isinstance(sources, list) else [sources]
+    return (
+        wanted is not None
+        and bool(entries)
+        and all(_source_key(entry) == wanted for entry in entries)
+    )
 
 
 def _camera_url(camera: dict[str, Any]) -> str | None:

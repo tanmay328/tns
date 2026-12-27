@@ -5,8 +5,15 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from http import HTTPStatus
 from typing import TYPE_CHECKING
 
+from tns.components.storage.const import TIER_CATEGORY_RECORDER
+from tns.components.webserver.audit_actions import (
+    WATCHED_FILE,
+    camera_names,
+    record,
+)
 from tns.components.webserver.const import MAX_FILE_SEARCH_TRIES
 from tns.components.webserver.static_file_handler import (
     AccessTokenStaticFileHandler,
@@ -56,6 +63,25 @@ class TieredFileHandler(AccessTokenStaticFileHandler):
                 self._subcategory,
                 _path,
             )
+
+    def on_finish(self) -> None:
+        """Remember who watched a clip that is played as a plain file."""
+        super().on_finish()
+        path = self.path_args[0] if self.path_args else None
+        if (
+            self._category != TIER_CATEGORY_RECORDER
+            or self.get_status() not in (HTTPStatus.OK, HTTPStatus.PARTIAL_CONTENT)
+            or not str(path or "").lower().endswith(".mp4")
+        ):
+            return
+        record(
+            self,
+            self._vis,
+            WATCHED_FILE,
+            user=self.session_user(),
+            target=os.path.basename(str(path)),
+            cameras=camera_names(self._vis, [self._camera_identifier]),
+        )
 
     def compute_etag(self) -> str | None:
         """Compute the etag."""

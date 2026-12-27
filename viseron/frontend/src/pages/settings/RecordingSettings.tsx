@@ -65,6 +65,8 @@ import AnalyticsConfigCard from "components/recording/AnalyticsConfigCard";
 import ComputeAcceleratorsPanel from "components/recording/ComputeAcceleratorsPanel";
 import { DirectoryPickerDialog } from "components/recording/DirectoryPickerDialog";
 import { RecordingScheduleSection } from "components/recording/RecordingScheduleSection";
+import { AlertSettingsCard } from "components/recording/AlertSettingsCard";
+import { SlowNetworkCard } from "components/recording/SlowNetworkCard";
 import { ViseronContext } from "context/ViseronContext";
 import { useTitle } from "hooks/UseTitle";
 import { toastIds, useToast } from "hooks/UseToast";
@@ -223,21 +225,21 @@ const FALLBACK_RECORDING_FORMATS: RecordingFormatOption[] = [
     id: "mp4",
     label: "MP4 (H.264)",
     description:
-      "Re-encode the main stream to H.264 MP4 for browser compatibility. Same resolution as the main stream; higher CPU than Stream Copy.",
+      "Re-encode the main stream to H.264 MP4 for browser compatibility. Cameras that already send H.264 are copied as they are. Every other camera is encoded on the CPU, so use it for a few cameras only.",
     codec: "libx264",
   },
   {
     id: "h265",
     label: "H.265 (HEVC)",
     description:
-      "Re-encode the main stream to H.265/HEVC for smaller files. Same resolution as the main stream; higher CPU than Stream Copy.",
+      "Re-encode the main stream to H.265/HEVC for smaller files. Cameras that already send H.265 are copied as they are. Every other camera is encoded on the CPU; with many cameras, recordings lose video.",
     codec: "libx265",
   },
   {
     id: "h265_plus",
     label: "H.265+ (High Compression)",
     description:
-      "Long-GOP H.265 re-encode of the main stream for maximum storage savings. Same resolution as the main stream; highest CPU cost.",
+      "Long-GOP H.265 re-encode of the main stream for maximum storage savings. Cameras that already send H.265 are copied as they are. Every other camera has the highest CPU cost; with many cameras, recordings lose video. Turning on H.265 in the camera itself costs nothing.",
     codec: "libx265",
   },
 ];
@@ -2237,6 +2239,9 @@ export default function RecordingSettings() {
                 </Stack>
               </Stack>
             </Paper>
+
+            <SlowNetworkCard cameras={settings.cameras} />
+            <AlertSettingsCard />
           </Stack>
         </Box>
       )}

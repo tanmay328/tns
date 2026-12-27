@@ -6,25 +6,52 @@ core internals.
 
 from __future__ import annotations
 
+from collections import deque
 import datetime
 import errno
 import logging
 import os
 import re
 import shutil
+import struct
 import subprocess as sp
 import time
 from typing import TYPE_CHECKING, Any, Protocol
 
-from path import Path
-
 from tns.domains.camera.const import CHUNKS_DIR_NAME, MP4BOX_PATH
+from tns.domains.camera.mp4_fmp4 import (
+    SPLIT_PAUSE_SECONDS,
+    count_fragment_frames,
+    has_only_sound,
+    cut_out_pauses,
+    read_piece_clock,
+    read_video_track_id,
+)
 from tns.helpers import get_utc_offset
 from tns.helpers.logs import LogPipe
-from tns.helpers.platform import find_ffmpeg_binary, find_mp4box_binary, hide_path
+from tns.helpers.platform import (
+    find_ffmpeg_binary,
+    find_mp4box_binary,
+    hide_path,
+    move_file,
+)
+from tns.helpers.recording_files import (
+    INIT_FILENAME,
+    PLAYLIST_FILENAME,
+    SUB_STREAM_PLAYLIST_FILENAME,
+    SUB_STREAM_SUFFIX,
+    init_filename,
+    is_hourly_file,
+    is_init_file,
+    is_sub_stream_file,
+    playlist_filename,
+)
 
 if TYPE_CHECKING:
     import threading
+    from collections.abc import Callable
+
+    from tns.domains.camera.mp4_fmp4 import PieceClock
 
 
 def _read_text_with_retry(path: str, retries: int = 6, base_delay: float = 0.02) -> str:
@@ -40,9 +67,6 @@ def _read_text_with_retry(path: str, retries: int = 6, base_delay: float = 0.02)
     return ""
 
 
-_HOURLY_FILENAME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}_\d{2}-00\.mp4$")
-
-
 class OutputQueue(Protocol):
     """Minimal queue interface required by FragmenterWork."""
 
@@ -56,6 +80,17 @@ _STRFTIME_SEGMENT_STEM_LENGTH = 14
 
 # A writer that has not touched its newest file for this long has closed it.
 SEGMENT_QUIET_SECONDS = 30.0
+# Pieces of the same recorder follow each other this closely in its playlist.
+_SAME_RECORDER = datetime.timedelta(seconds=0.1)
+# A piece is handled soon after it was finished. If its time says something else, the
+# folder is on a drive whose clock differs from ours.
+_MAX_HANDLING_SECONDS = 60.0
+# A single piece can seem to be off. Over a slow network it waits for the sound before
+# it is finished, and when held up frames arrive in a burst, their clock runs ahead.
+_AGREEING_PIECES = 3
+_AGREEING_TIME = datetime.timedelta(seconds=15)
+# Correcting less than this would only make the times uneven.
+_WORTH_CORRECTING = datetime.timedelta(seconds=0.5)
 
 
 def _finished_by_quiet_period(
@@ -92,31 +127,41 @@ def _get_mp4_files_to_fragment(path: str) -> list[str]:
     kernel lock of a file object FFmpeg inherited from TNS (tns.log), which
     froze every logging thread and with it the whole server.
     """
+    # Not os.listdir, see list_names. This runs all the time for every camera
     mp4_files = [
-        file for file in Path(path).walkfiles() if file.endswith((".mp4", ".m4s"))
+        name
+        for _folder, _subfolders, names in os.walk(path)
+        for name in names
+        if name.endswith((".mp4", ".m4s"))
     ]
     if not mp4_files:
         return []
-    m3u8_path = os.path.join(path, "index.m3u8")
-    if os.path.isfile(m3u8_path):
-        # FFmpeg writes a segment filename into index.m3u8 only after closing it.
-        try:
-            with open(m3u8_path, encoding="utf-8") as playlist_file:
-                playlist_content = playlist_file.read()
-        except OSError:
-            playlist_content = ""
+    playlist_paths = [
+        playlist_path
+        for name in (PLAYLIST_FILENAME, SUB_STREAM_PLAYLIST_FILENAME)
+        if os.path.isfile(playlist_path := os.path.join(path, name))
+    ]
+    if playlist_paths:
+        # FFmpeg writes a segment filename into its playlist only after closing it.
+        playlist_content = ""
+        for playlist_path in playlist_paths:
+            try:
+                with open(playlist_path, encoding="utf-8") as playlist_file:
+                    playlist_content += playlist_file.read()
+            except OSError:
+                continue
         if playlist_content:
             return [
-                str(f.name)
-                for f in mp4_files
-                if str(f.name) != "init.mp4"
-                and str(f.name).endswith(".m4s")
-                and str(f.name) in playlist_content
+                name
+                for name in mp4_files
+                if not is_init_file(name)
+                and name.endswith(".m4s")
+                and name in playlist_content
             ]
-        if any(str(f.name).endswith(".m4s") for f in mp4_files):
+        if any(name.endswith(".m4s") for name in mp4_files):
             return []
 
-    candidates = [str(f.name) for f in mp4_files if str(f.name) != "init.mp4"]
+    candidates = [name for name in mp4_files if not is_init_file(name)]
     return _finished_by_quiet_period(path, candidates)
 
 
@@ -163,13 +208,20 @@ def _extract_program_date_time(
     return None
 
 
+def _is_last_piece(playlist_content: str, file: str) -> bool:
+    """Return if the recorder stopped after this piece."""
+    return "#EXT-X-ENDLIST" in playlist_content and (
+        playlist_content.rfind(file) > playlist_content.rfind("#EXTINF")
+    )
+
+
 def _get_orig_ctime(
     file: str, program_date_time: datetime.datetime | None
 ) -> datetime.datetime:
     """Return the creation time of a segment from metadata or filename stem."""
     if program_date_time:
         return program_date_time
-    stem = file.split(".", maxsplit=1)[0]
+    stem = file.split(".", maxsplit=1)[0].removesuffix(SUB_STREAM_SUFFIX)
     if len(stem) == _STRFTIME_SEGMENT_STEM_LENGTH and stem.isdigit():
         return datetime.datetime.strptime(stem, "%Y%m%d%H%M%S").replace(
             tzinfo=datetime.timezone.utc
@@ -199,7 +251,7 @@ def _write_standalone_mp4(
     segments_folder: str,
     mp4_filename: str,
 ) -> str:
-    """Concatenate init.mp4 and segment bytes atomically into a playable .mp4."""
+    """Concatenate init and segment bytes atomically into a playable .mp4."""
     dst_path = os.path.join(segments_folder, mp4_filename)
     tmp_path = os.path.join(segments_folder, f".{mp4_filename}.tmp")
     try:
@@ -244,6 +296,7 @@ class FragmenterWork:
         timelapse_folder: str | None,
         temp_timelapse_folder: str | None,
         worker_event: threading.Event | None = None,
+        copies_video: Callable[[], bool] = lambda: False,
     ) -> None:
         self._camera_identifier = camera_identifier
         self.temp_segments_folder = temp_segments_folder
@@ -251,6 +304,16 @@ class FragmenterWork:
         self._timelapse_folder = timelapse_folder
         self._temp_timelapse_folder = temp_timelapse_folder
         self._worker_event = worker_event
+        self._copies_video = copies_video
+        self._noted_end: datetime.datetime | None = None
+        # When the clock of the recorder was at zero, by the times that FFmpeg notes
+        self._clock_start: datetime.datetime | None = None
+        self._start_error = datetime.timedelta()
+        # When the last pieces were finished, and the start error each one shows
+        self._recent_errors: deque[tuple[datetime.datetime, datetime.timedelta]] = (
+            deque()
+        )
+        self._previous_length = datetime.timedelta()
         self._logger = logging.getLogger(fragmenter_logger_names(camera_identifier)[0])
         self._log_pipe: LogPipe
         self.output_queue: OutputQueue | None = None
@@ -280,10 +343,7 @@ class FragmenterWork:
                 for entry in entries:
                     if not entry.is_file():
                         continue
-                    if entry.name == "init.mp4" or (
-                        entry.name.endswith(".mp4")
-                        and not _HOURLY_FILENAME_RE.match(entry.name)
-                    ):
+                    if entry.name.endswith(".mp4") and not is_hourly_file(entry.name):
                         hide_path(entry.path)
         except OSError:
             pass
@@ -385,7 +445,7 @@ class FragmenterWork:
         frame_filename = os.path.splitext(os.path.basename(file))[0] + ".jpg"
         tmp_frame_path = os.path.join(self._temp_timelapse_folder, frame_filename)
         frame_path = os.path.join(self._timelapse_folder, frame_filename)
-        init_path = os.path.join(self.temp_segments_folder, "init.mp4")
+        init_path = self._header_of(file)
         segment_path = os.path.join(self.temp_segments_folder, file)
 
         self._extract_timelapse_frame(
@@ -430,7 +490,7 @@ class FragmenterWork:
             if result.returncode == 0:
                 self._logger.debug(f"Timelapse: Extracted frame {tmp_frame_path}")
                 self._send_files_metadata(frame_path, orig_ctime, None)
-                shutil.move(tmp_frame_path, frame_path)
+                move_file(tmp_frame_path, frame_path)
             else:
                 stderr_text = (
                     result.stderr.decode(errors="replace")
@@ -468,25 +528,30 @@ class FragmenterWork:
 
     def _move_to_segments_folder_mp4box(
         self, file: str, orig_ctime: datetime.datetime
-    ) -> None:
-        """Write standalone playable .mp4 created by mp4box to segments folder."""
-        if os.path.basename(file) == "init.mp4":
-            return
+    ) -> bool:
+        """Write standalone playable .mp4 created by mp4box to segments folder.
+
+        Returns whether the piece was saved.
+        """
+        if is_init_file(file):
+            return False
         self._segment_hook_mp4box(file, orig_ctime)
         outdir_name = file.split(".", maxsplit=1)[0]
         mp4_file = _segment_mp4_filename(file)
         init_src = os.path.join(self.temp_segments_folder, outdir_name, "clip_init.mp4")
         seg_src = os.path.join(self.temp_segments_folder, outdir_name, "clip_1.m4s")
+        saved = False
         try:
             chunks_dir = self._chunks_folder()
             _write_standalone_mp4(init_src, seg_src, chunks_dir, mp4_file)
+            saved = True
             try:
                 os.remove(seg_src)
             except FileNotFoundError:
                 pass
             shutil.copy(
                 init_src,
-                os.path.join(chunks_dir, "init.mp4"),
+                os.path.join(chunks_dir, INIT_FILENAME),
             )
         except FileNotFoundError:
             self._logger.debug(f"{file} not found")
@@ -497,28 +562,33 @@ class FragmenterWork:
                     exc_info=err,
                 )
                 self._emit_output({"error": "no_space_left"})
+        return saved
 
     def _move_to_segments_folder(
         self, file: str, orig_ctime: datetime.datetime
-    ) -> None:
-        """Write standalone playable .mp4 created by encoder to segments folder."""
-        if os.path.basename(file) == "init.mp4":
-            return
+    ) -> bool:
+        """Write standalone playable .mp4 created by encoder to segments folder.
+
+        Returns whether the piece was saved.
+        """
+        if is_init_file(file):
+            return False
         self._segment_hook(file, orig_ctime)
         mp4_file = _segment_mp4_filename(file)
-        init_src = os.path.join(self.temp_segments_folder, "init.mp4")
+        init_src = self._header_of(file)
         seg_src = os.path.join(self.temp_segments_folder, file)
+        saved = False
         try:
             chunks_dir = self._chunks_folder()
             _write_standalone_mp4(init_src, seg_src, chunks_dir, mp4_file)
+            saved = True
             try:
                 os.remove(seg_src)
             except FileNotFoundError:
                 pass
-            shutil.copy(
-                init_src,
-                os.path.join(chunks_dir, "init.mp4"),
-            )
+            saved_header = os.path.join(chunks_dir, init_filename(file))
+            if init_src != saved_header:
+                shutil.copy(init_src, saved_header)
         except FileNotFoundError:
             self._logger.debug(f"{file} not found", exc_info=True)
         except OSError as err:
@@ -528,6 +598,7 @@ class FragmenterWork:
                     exc_info=err,
                 )
                 self._emit_output({"error": "no_space_left"})
+        return saved
 
     def _send_files_metadata(
         self, path: str, orig_ctime: datetime.datetime, duration: float | None
@@ -541,6 +612,69 @@ class FragmenterWork:
             }
         )
 
+    def _report_saved_piece(
+        self,
+        file: str,
+        orig_ctime: datetime.datetime,
+        duration: float,
+        frames: int | None,
+    ) -> None:
+        """Tell the parent about a piece that has arrived in the segments folder."""
+        self._emit_output(
+            {
+                "saved_piece": {
+                    "orig_ctime": orig_ctime,
+                    "duration": duration,
+                    "frames": frames,
+                    "sub_stream": is_sub_stream_file(file),
+                }
+            }
+        )
+
+    def _header_of(self, file: str) -> str:
+        """Return the file with the header that a piece was recorded with.
+
+        A recorder empties the header when it starts, and fills it with its first piece.
+        What the recorder before has left behind needs the one that was saved then.
+        """
+        header = os.path.join(self.temp_segments_folder, init_filename(file))
+        saved_header = os.path.join(self._chunks_path(), init_filename(file))
+        try:
+            written = os.path.getmtime(os.path.join(self.temp_segments_folder, file))
+            if (
+                os.path.getmtime(header) > written
+                and read_video_track_id(saved_header) is not None
+            ):
+                return saved_header
+        except (OSError, ValueError, struct.error):
+            pass
+        return header
+
+    def _cut_out_pauses(self, file: str, seconds: float) -> float:
+        """Shorten a piece in which the PC slept, and return by how many seconds."""
+        if seconds < SPLIT_PAUSE_SECONDS:
+            return 0.0
+        path = os.path.join(self.temp_segments_folder, file)
+        try:
+            return cut_out_pauses(path, self._header_of(file))
+        except (OSError, ValueError, IndexError, struct.error) as err:
+            self._logger.debug(f"Could not look for pauses in {file}: {err}")
+            return 0.0
+
+    def _count_frames(self, file: str) -> int | None:
+        """Count the video frames of a segment, or None when that is not possible."""
+        try:
+            header = self._header_of(file)
+            track_id = read_video_track_id(header)
+            if track_id is None:
+                return 0 if has_only_sound(header) else None
+            return count_fragment_frames(
+                os.path.join(self.temp_segments_folder, file), track_id
+            )
+        except (OSError, ValueError, struct.error) as err:
+            self._logger.debug(f"Could not count the frames of {file}: {err}")
+            return None
+
     def _read_m3u8_mp4box(self, file: str) -> str:
         """Read m3u8 file created by MP4Box."""
         return _read_text_with_retry(
@@ -551,14 +685,112 @@ class FragmenterWork:
             )
         )
 
-    def _read_m3u8(self) -> str:
-        """Read m3u8 file created by encoder."""
+    def _read_m3u8(self, file: str) -> str:
+        """Read the m3u8 file the encoder lists a segment in."""
         return _read_text_with_retry(
             os.path.join(
                 self.temp_segments_folder,
-                "index.m3u8",
+                playlist_filename(file),
             )
         )
+
+    def _read_clock(self, file: str) -> PieceClock | None:
+        """Return the times of the video in a piece, None if they can not be read."""
+        return read_piece_clock(
+            os.path.join(self.temp_segments_folder, file), self._header_of(file)
+        )
+
+    def _is_first_piece(self, noted: datetime.datetime) -> bool:
+        """Return if a piece comes from another recorder than the one before."""
+        return self._noted_end is None or abs(noted - self._noted_end) > _SAME_RECORDER
+
+    def _length_of_last_piece(
+        self, file: str, start: datetime.datetime | None, noted: float
+    ) -> float:
+        """Return how long the piece is that a recorder was stopped in.
+
+        FFmpeg measures a piece when the next one begins. For the last one it adds up
+        its frames, and that leaves out the time of all frames that got lost.
+        """
+        clock = self._read_clock(file)
+        if clock is None:
+            return noted
+        first = clock.first
+        if start and self._clock_start and not self._is_first_piece(start):
+            # After a gap, the first frame is written where the piece before ended
+            first = max(first, (start - self._clock_start).total_seconds())
+        return max(noted, clock.last - first + noted / clock.frames)
+
+    def _start_time(
+        self,
+        file: str,
+        noted: datetime.datetime | None,
+        duration: float,
+        is_last: bool,
+    ) -> datetime.datetime:
+        """Return when the first frame of a piece arrived.
+
+        FFmpeg notes when it opens its first file, and adds up the lengths from there.
+        The first frame can be seconds newer, because FFmpeg waits for a keyframe, or
+        older, because the stream was analysed before. The first piece of a recorder
+        shows how far off that is, and the pieces after it correct that.
+        """
+        if noted is None:
+            return _get_orig_ctime(file, None)
+        length = datetime.timedelta(seconds=duration)
+        finished = None if is_last else self._finished_at(file)
+        is_first = self._is_first_piece(noted)
+        if is_first:
+            clock = self._read_clock(file)
+            self._clock_start = (
+                noted - datetime.timedelta(seconds=clock.first) if clock else None
+            )
+            self._recent_errors.clear()
+            self._start_error = datetime.timedelta()
+        if finished is not None:
+            self._recent_errors.append((finished, finished - length - noted))
+            if is_first:
+                self._start_error = self._recent_errors[0][1]
+            else:
+                self._correct_start_error()
+        self._previous_length = length
+        self._noted_end = None if is_last else noted + length
+        return noted + self._start_error
+
+    def _correct_start_error(self) -> None:
+        """Correct the start error if the last pieces agree that it is wrong."""
+        recent = self._recent_errors
+        now = recent[-1][0]
+        while len(recent) > _AGREEING_PIECES and now - recent[1][0] >= _AGREEING_TIME:
+            recent.popleft()
+        if len(recent) < _AGREEING_PIECES or now - recent[0][0] < _AGREEING_TIME:
+            return
+        errors = [error for _finished, error in recent]
+        lowest, highest = min(errors), max(errors)
+        if lowest - self._start_error > _WORTH_CORRECTING:
+            self._start_error = lowest
+        elif self._start_error - highest > _WORTH_CORRECTING:
+            # A piece must stay behind the one before it
+            self._start_error = max(
+                highest, self._start_error - self._previous_length / 2
+            )
+
+    def _finished_at(self, file: str) -> datetime.datetime | None:
+        """Return when the keyframe after a piece arrived, None if nobody knows.
+
+        FFmpeg closes a piece at that moment, or a little later if it still waits for
+        the sound. But an encoder holds frames back before that, and the last piece is
+        only closed when the recorder stops.
+        """
+        if not self._copies_video():
+            return None
+        try:
+            closed_at = os.path.getmtime(os.path.join(self.temp_segments_folder, file))
+        except OSError:
+            return None
+        if not -1 <= time.time() - closed_at <= _MAX_HANDLING_SECONDS:
+            return None
+        return datetime.datetime.fromtimestamp(closed_at, tz=datetime.timezone.utc)
 
     def _handle_mp4(self, file: str) -> None:
         """Handle mp4 files."""
@@ -575,7 +807,8 @@ class FragmenterWork:
                         orig_ctime,
                         extinf,
                     )
-                    self._move_to_segments_folder_mp4box(file, orig_ctime)
+                    if self._move_to_segments_folder_mp4box(file, orig_ctime):
+                        self._report_saved_piece(file, orig_ctime, extinf, None)
                 else:
                     self._logger.error(f"Failed to get extinf for {file}")
         except Exception as err:  # pylint: disable=broad-except
@@ -592,7 +825,7 @@ class FragmenterWork:
     def _handle_m4s(self, file: str) -> None:
         """Handle m4s (fragmented mp4) files."""
         try:
-            m3u8 = self._read_m3u8()
+            m3u8 = self._read_m3u8(file)
         except (PermissionError, FileNotFoundError) as err:
             self._logger.debug(
                 f"Deferring m4s file {file}; playlist busy or unavailable: {err}"
@@ -603,18 +836,24 @@ class FragmenterWork:
             extinf = _extract_extinf_number(m3u8, file)
             program_date_time = _extract_program_date_time(m3u8, file)
             if extinf:
-                orig_ctime = _get_orig_ctime(file, program_date_time)
+                is_last = _is_last_piece(m3u8, file)
+                if is_last:
+                    extinf = self._length_of_last_piece(file, program_date_time, extinf)
+                orig_ctime = self._start_time(file, program_date_time, extinf, is_last)
                 mp4_file = _segment_mp4_filename(file)
+                frames = self._count_frames(file)
+                extinf -= self._cut_out_pauses(file, extinf)
                 self._send_files_metadata(
                     os.path.join(self._chunks_path(), mp4_file), orig_ctime, extinf
                 )
-                self._move_to_segments_folder(file, orig_ctime)
+                if self._move_to_segments_folder(file, orig_ctime):
+                    self._report_saved_piece(file, orig_ctime, extinf, frames)
             else:
                 if file in m3u8:
                     self._logger.error(f"Failed to get extinf for {file}")
                 else:
                     self._logger.debug(
-                        f"Skipping stale segment {file} not present in index.m3u8"
+                        f"Skipping stale segment {file} not present in the playlist"
                     )
                 try:
                     os.remove(os.path.join(self.temp_segments_folder, file))

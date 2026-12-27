@@ -22,11 +22,14 @@ from __future__ import annotations
 
 from tns.helpers.camera_control.base import (
     CameraControlAdapter,
+    ChannelSource,
     ControlResult,
     HttpResponse,
     HttpTransport,
+    NetworkSettings,
     SubstreamEncoding,
     default_http_transport,
+    usable_ipv4,
 )
 from tns.helpers.camera_control.registry import (
     ADAPTERS,
@@ -42,14 +45,17 @@ from tns.helpers.camera_control.topology import (
 __all__ = [
     "ADAPTERS",
     "CameraControlAdapter",
+    "ChannelSource",
     "ControlResult",
     "DeviceRole",
     "HttpResponse",
     "HttpTransport",
+    "NetworkSettings",
     "SubstreamEncoding",
     "apply_short_gop_native",
     "classify_device_role",
     "default_http_transport",
     "detect_topology",
     "resolve_adapter",
+    "usable_ipv4",
 ]

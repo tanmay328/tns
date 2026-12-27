@@ -12,7 +12,12 @@ import json
 import logging
 from typing import Any
 
-from .base import CameraControlAdapter, SubstreamEncoding
+from .base import (
+    CameraControlAdapter,
+    ChannelSource,
+    SubstreamEncoding,
+    usable_ipv4,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -56,11 +61,32 @@ def _find_substream(data: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
+def _find_address(node: Any) -> tuple[str, int | None] | None:
+    """Find the first camera IPv4 (and its port) in a channel record.
+
+    Firmware versions nest and name the address field differently, so any key
+    mentioning an address is accepted as long as the value is a real IPv4.
+    """
+    if not isinstance(node, dict):
+        return None
+    for key, value in node.items():
+        lowered = str(key).lower()
+        if "address" in lowered or lowered.endswith("ip"):
+            if address := usable_ipv4(value):
+                return address, _positive(node.get("Port"))
+    for value in node.values():
+        if isinstance(value, dict) and (found := _find_address(value)):
+            return found
+    return None
+
+
 class UniviewControlAdapter(CameraControlAdapter):
     """Substream encoder control over Uniview LAPI (JSON over HTTP Digest)."""
 
     brand_tokens = ("uniview", "unv")
     adapter_id = "uniview"
+    # Published by Uniview; its newest cameras ship without a password instead.
+    factory_login = ("admin", "123456")
 
     def _get_data(self, path: str) -> dict[str, Any] | None:
         try:
@@ -89,6 +115,23 @@ class UniviewControlAdapter(CameraControlAdapter):
         if streams is not None and _find_substream(streams) is not None:
             return [_STANDALONE_CHANNEL]
         return []
+
+    def list_channel_sources(self) -> dict[int, ChannelSource]:
+        """Read each channel's camera address from ChannelDetailInfos."""
+        data = self._get_data(_CHANNELS_PATH) or {}
+        sources: dict[int, ChannelSource] = {}
+        for info in data.get("DetailInfos") or []:
+            channel = _positive(info.get("ID")) if isinstance(info, dict) else None
+            found = _find_address(info)
+            if channel is None or found is None:
+                continue
+            sources[channel] = ChannelSource(
+                ip=found[0],
+                port=found[1],
+                model=str(info.get("DeviceModel") or "") or None,
+                serial=str(info.get("SerialNumber") or "") or None,
+            )
+        return sources
 
     def get_substream_encoding(self, channel: int) -> SubstreamEncoding | None:
         """Read the StreamType-1 (substream) encoder of a channel."""

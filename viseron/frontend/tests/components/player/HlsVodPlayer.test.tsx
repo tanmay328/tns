@@ -7,9 +7,18 @@ import * as types from "lib/types";
 
 // Collects every mocked Hls instance created during a test so assertions can
 // reach into the instance the component is driving.
-const { hlsInstances } = vi.hoisted(() => ({
+const { hlsInstances, screenfullMock } = vi.hoisted(() => ({
   hlsInstances: [] as any[],
+  screenfullMock: {
+    isEnabled: true,
+    isFullscreen: false,
+    on: vi.fn(),
+    off: vi.fn(),
+    toggle: vi.fn(),
+  },
 }));
+
+vi.mock("screenfull", () => ({ default: screenfullMock }));
 
 vi.mock("hls.js", () => {
   const Events = {
@@ -261,6 +270,10 @@ describe("HlsVodPlayer", () => {
     expect(playSpy).toHaveBeenCalledTimes(1);
     expect(hls.loadSource).not.toHaveBeenCalled();
 
+    video.currentTime = 22.4;
+    video.load = () => {
+      video.currentTime = 0;
+    };
     act(() => {
       fireEvent.error(video);
     });
@@ -268,5 +281,51 @@ describe("HlsVodPlayer", () => {
     expect(hls.attachMedia).toHaveBeenCalledWith(video);
     expect(hls.loadSource).toHaveBeenCalledWith(mp4Recording.hls_url);
     expect(playSpy).toHaveBeenCalledTimes(2);
+
+    // Goes on where the file could not be played any further
+    expect(video.currentTime).toBe(22.4);
+    act(() => {
+      hls.emit("hlsManifestParsed");
+    });
+    expect(hls.startLoad).toHaveBeenCalledWith(22.4);
+  });
+
+  it("offers speed, picture in picture and fullscreen with its own buttons", async () => {
+    const exit = vi.fn().mockResolvedValue(undefined);
+    const request = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperties(document, {
+      pictureInPictureEnabled: { value: true, configurable: true },
+      pictureInPictureElement: { value: null, configurable: true },
+      exitPictureInPicture: { value: exit, configurable: true },
+    });
+    screenfullMock.toggle.mockClear();
+    renderWithContext(
+      <HlsVodPlayer camera={mockCamera} recording={mockRecording} autoPlay />,
+    );
+    const player = screen.getByTestId("hls-vod-player");
+    const video = player.querySelector("video") as HTMLVideoElement;
+    video.requestPictureInPicture = request;
+
+    fireEvent.click(screen.getByLabelText("Playback speed"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "2x" }));
+    expect(video.playbackRate).toBe(2);
+    expect(video.defaultPlaybackRate).toBe(2);
+
+    await act(async () => {
+      fireEvent.click(screen.getByLabelText("Picture in Picture"));
+    });
+    expect(request).toHaveBeenCalledTimes(1);
+    Object.defineProperty(document, "pictureInPictureElement", {
+      value: video,
+      configurable: true,
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByLabelText("Picture in Picture"));
+    });
+    expect(exit).toHaveBeenCalledTimes(1);
+
+    // The video alone would lose the buttons
+    fireEvent.click(screen.getByLabelText("Fullscreen"));
+    expect(screenfullMock.toggle).toHaveBeenCalledWith(player);
   });
 });

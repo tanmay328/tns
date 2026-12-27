@@ -14,6 +14,12 @@ import voluptuous as vol
 from voluptuous.humanize import humanize_error
 
 from tns.components.webserver.api.const import API_BASE
+from tns.components.webserver.audit_actions import (
+    describe_request,
+    find_action,
+    record,
+    result_of,
+)
 from tns.components.webserver.auth import Role
 from tns.components.webserver.permissions import (
     effective_permissions,
@@ -30,7 +36,7 @@ if TYPE_CHECKING:
     from voluptuous.schema_builder import Schema
 
     from tns import TNS
-    from tns.components.webserver.auth import Auth
+    from tns.components.webserver.auth import Auth, User
 
 LOGGER = logging.getLogger(__name__)
 
@@ -56,6 +62,23 @@ class Route(TypedDict):
     json_body_schema: NotRequired[Schema]
     request_arguments_schema: NotRequired[Schema]
     rate_limit: NotRequired[str]
+
+
+_SECRET_KEY_PARTS = ("password", "secret", "token", "setup_code")
+
+
+def _redact_secrets(value: Any) -> Any:
+    """Copy a request body without the values that must not reach the log."""
+    if isinstance(value, dict):
+        return {
+            key: "*****"
+            if any(part in str(key).lower() for part in _SECRET_KEY_PARTS)
+            else _redact_secrets(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact_secrets(item) for item in value]
+    return value
 
 
 def require_auth(
@@ -102,6 +125,12 @@ class BaseAPIHandler(TNSRequestHandler):
         self.request_arguments: dict[str, Any] = {}
         self.json_body = {}
         self.browser_request = False
+        # Only then current_user is who it says, see prepare()
+        self._is_authenticated = False
+        self._audit_target: tuple[str, dict[str, str]] | None = None
+        self._audit_description: str | None = None
+        self._audit_user: User | None = None
+        self._audit_skip = False
 
     @property
     def json_body(self) -> dict[str, Any]:
@@ -220,20 +249,16 @@ class BaseAPIHandler(TNSRequestHandler):
             try:
                 json_body = json.loads(self.request.body)
             except json.JSONDecodeError:
-                return False, f"Invalid JSON in body: {self.request.body.decode()}"
+                return False, "Invalid JSON in body"
 
             try:
                 self.json_body = schema(json_body)
             except vol.Invalid as err:
-                LOGGER.exception(
-                    f"Invalid body: {self.request.body.decode()}",
-                )
+                body = json.dumps(_redact_secrets(json_body))
+                LOGGER.exception(f"Invalid body: {body}")
                 return (
                     False,
-                    (
-                        f"Invalid body: {self.request.body.decode()}. "
-                        f"{humanize_error(json_body, err)}"
-                    ),
+                    (f"Invalid body: {body}. {humanize_error(json_body, err)}"),
                 )
         return True, None
 
@@ -344,6 +369,7 @@ class BaseAPIHandler(TNSRequestHandler):
                             HTTPStatus.UNAUTHORIZED, reason="User not set"
                         )
                         return None
+                    self._is_authenticated = True
 
                     requires_permission = route.get("requires_permission", None)
                     if requires_permission and not has_all_permissions(
@@ -458,6 +484,8 @@ class BaseAPIHandler(TNSRequestHandler):
                     )
                     return None
 
+                # Before anything happens, because a deleted camera has no name
+                self._describe_for_audit(path_kwargs)
                 LOGGER.debug(
                     "Routing to %s.%s(*args=%s, **kwargs=%s, request_arguments=%s)",
                     self.__class__.__name__,
@@ -488,6 +516,82 @@ class BaseAPIHandler(TNSRequestHandler):
             self.handle_endpoint_not_found()
 
         return None
+
+    def _describe_for_audit(self, path_kwargs: dict[str, Any]) -> None:
+        """Find out what the request is about, for the activity log."""
+        audited = find_action(self, self.route.get("method"))
+        if audited is None or self._audit_target is not None:
+            return
+        try:
+            self._audit_target = describe_request(
+                self._vis,
+                audited,
+                path=path_kwargs,
+                arguments=self.request_arguments,
+                body=self.json_body,
+                auth=self._webserver.auth,
+            )
+        except Exception:  # pylint: disable=broad-except
+            LOGGER.exception("Could not describe a request for the activity log")
+            self._audit_target = "", {}
+
+    def audit_as(
+        self,
+        *,
+        user: User | None = None,
+        target: str | None = None,
+        cameras: dict[str, str] | None = None,
+        description: str | None = None,
+        skip: bool = False,
+    ) -> None:
+        """Say more about this request in the activity log than its route tells."""
+        known_target, known_cameras = self._audit_target or ("", {})
+        self._audit_target = (
+            known_target if target is None else target,
+            known_cameras if cameras is None else cameras,
+        )
+        self._audit_user = user or self._audit_user
+        self._audit_description = description or self._audit_description
+        self._audit_skip = skip or self._audit_skip
+
+    def on_finish(self) -> None:
+        """Add what happened to the activity log."""
+        super().on_finish()
+        audited = find_action(self, self.route.get("method"))
+        status = self.get_status()
+        if audited is None or self._audit_skip:
+            return
+        if status == HTTPStatus.TOO_MANY_REQUESTS or (
+            # Sessions run out all the time. Only a wrong password is worth a line
+            status == HTTPStatus.UNAUTHORIZED and self.route.get("requires_auth", True)
+        ):
+            return
+        if self._audit_target is None:
+            # Refused before it was looked at closely
+            params = self._get_params(self.route) or {}
+            self.request_arguments = {
+                name: self.get_argument(name) for name in self.request.arguments
+            }
+            self._describe_for_audit(
+                {
+                    key: value.decode() if isinstance(value, bytes) else value
+                    for key, value in params.get("path_kwargs", {}).items()
+                }
+            )
+        target, cameras = self._audit_target or ("", {})
+        user = self._audit_user
+        if user is None and self._is_authenticated:
+            user = self.current_user
+        record(
+            self,
+            self._vis,
+            audited,
+            user=user,
+            target=target,
+            cameras=cameras,
+            result=result_of(status),
+            description=self._audit_description,
+        )
 
     async def delete(self) -> None:
         """Route DELETE requests."""

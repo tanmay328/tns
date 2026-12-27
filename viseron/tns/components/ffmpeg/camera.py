@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 import queue
 import threading
@@ -33,9 +34,11 @@ from tns.domains.camera.const import (
 from tns.domains.camera.shared_frames import SharedFrame
 from tns.domains.object_detector.const import DEFAULT_SCAN_ON_MOTION_ONLY
 from tns.exceptions import DomainNotReady, FFprobeError, FFprobeTimeout
+from tns.domains.camera.stream_health import get_stream_health_monitor
 from tns.helpers import escape_string, utcnow
 from tns.helpers.logs import SensitiveInformationFilter
 from tns.helpers.platform import is_windows
+from tns.helpers.stream_health import SILENT_AFTER_SECONDS
 from tns.helpers.validators import (
     UNDEFINED,
     CameraIdentifier,
@@ -149,6 +152,7 @@ from .const import (
     HWACCEL_PROFILES,
     HWACCEL_VAAPI,
     STREAM_FORMAT_MAP,
+    MAX_RESTART_DELAY,
 )
 from .frame_reader import (
     FrameReaderConfig,
@@ -167,6 +171,9 @@ if TYPE_CHECKING:
 
 
 LOGGER = logging.getLogger(__name__)
+
+# Longer than the decoder waits before it tries again
+_DECODER_RETRIES_SECONDS = MAX_RESTART_DELAY + 30
 
 _EXTERNAL_MOTION_COMPONENTS: tuple[str, ...] = ("onvif", "mqtt")
 
@@ -289,9 +296,7 @@ def _camera_has_frame_scanner_domain(vis: TNS | None, identifier: str) -> bool:
         ):
             return True
     else:
-        md_cfg_entries = _find_config_domain_entries(
-            vis, "motion_detector", identifier
-        )
+        md_cfg_entries = _find_config_domain_entries(vis, "motion_detector", identifier)
         if md_cfg_entries:
             if any(
                 comp_name not in _EXTERNAL_MOTION_COMPONENTS
@@ -335,9 +340,7 @@ def _camera_has_frame_scanner_domain(vis: TNS | None, identifier: str) -> bool:
                 vis, "object_detector", identifier
             ):
                 if (
-                    cam_od_cfg.get(
-                        "scan_on_motion_only", DEFAULT_SCAN_ON_MOTION_ONLY
-                    )
+                    cam_od_cfg.get("scan_on_motion_only", DEFAULT_SCAN_ON_MOTION_ONLY)
                     is False
                 ):
                     return True
@@ -669,6 +672,8 @@ class Camera(AbstractCamera):
         self._frame_reader_stop_event = threading.Event()
         self.resolution = self.stream.width, self.stream.height
         self.decode_error = threading.Event()
+        self._pictures_arrive = False
+        self._decoder_failed_at = -math.inf
 
         if cv2.ocl.haveOpenCL():
             cv2.ocl.setUseOpenCL(True)
@@ -759,8 +764,7 @@ class Camera(AbstractCamera):
             hw_res = self.stream.resolve_analysis_hwaccel()
             hwaccel_backend = hw_res.backend
             auto_hwaccel = hw_res.auto_probed or (
-                is_global_hwaccel_disabled()
-                and not self.stream.has_explicit_hwaccel()
+                is_global_hwaccel_disabled() and not self.stream.has_explicit_hwaccel()
             )
             nokey_enabled = self.stream.uses_skip_non_keyframes()
             fallback_decoder_command = self.stream.build_command(force_software=True)
@@ -776,7 +780,7 @@ class Camera(AbstractCamera):
             decoder_command=decoder_command,
             dedicated_rawvideo_fd=self.stream.use_rawvideo_fd,
             segment_command=(
-                self.stream.build_segment_command()
+                self.stream.build_segment_command
                 if self._config.get(CONFIG_SUBSTREAM, None)
                 else None
             ),
@@ -832,16 +836,23 @@ class Camera(AbstractCamera):
         self._set_decode_mode("recording_only")
 
         def check_segment_process() -> None:
+            started_at = time.monotonic()
+            health = get_stream_health_monitor(self._vis)
             while self._capture_frames.is_set():
                 time.sleep(1)
-                if (
+                is_running = bool(
                     self.stream.segment_process
                     and self.stream.segment_process.subprocess
                     and self.stream.segment_process.subprocess.poll() is None
-                ):
-                    self.connected = True
-                    continue
-                self.connected = False
+                )
+                # FFmpeg also runs while it waits for a camera that is gone
+                arrival = health.arrival(self.identifier)
+                saved_at = max(arrival.saved_at or started_at, started_at)
+                self.connected = (
+                    is_running
+                    and arrival.silent_since is None
+                    and time.monotonic() - saved_at < SILENT_AFTER_SECONDS
+                )
             self.connected = False
 
         self._check_segment_process_thread = RestartableThread(
@@ -873,6 +884,37 @@ class Camera(AbstractCamera):
         return not camera_requires_frame_reader(vis, self._identifier, self._config)
 
     @property
+    def saves_video_unchanged(self) -> bool:
+        """Return if recordings hold exactly the frames the camera sends."""
+        return self.stream.copies_video
+
+    @property
+    def can_record_sub_stream(self) -> bool:
+        """Return if the sub stream can be recorded in place of the main stream."""
+        return self.stream.can_record_sub_stream
+
+    @property
+    def records_sub_stream(self) -> bool:
+        """Return if the sub stream is recorded in place of the main stream."""
+        return self.stream.records_sub_stream
+
+    def record_sub_stream(self, enabled: bool) -> None:
+        """Record the sub stream in place of the main stream, or the main one again.
+
+        Only the recorder is started again, so object detection notices nothing.
+        """
+        if enabled == self.stream.records_sub_stream:
+            return
+        self.stream.records_sub_stream = enabled
+        self.restart_recorder()
+
+    def restart_recorder(self) -> None:
+        """Start only the recorder again, object detection goes on."""
+        for pipe in (self._active_frame_pipe, self.stream.recorder_pipe):
+            if pipe is not None:
+                pipe.restart_segment_process()
+
+    @property
     def has_active_frame_reader_lease(self) -> bool:
         """Return True when one or more on-demand frame_reader leases are held."""
         return bool(self._frame_reader_leases)
@@ -890,6 +932,7 @@ class Camera(AbstractCamera):
 
     def _stop_frame_reader_threads(self) -> None:
         """Stop frame_reader and relay threads without altering record-only."""
+        self._forget_frame_reader_threads()
         self._capture_frames.clear()
         self._frame_reader_stop_event.set()
         active_pipe = getattr(self, "_active_frame_pipe", None)
@@ -907,6 +950,16 @@ class Camera(AbstractCamera):
             self._frame_reader.join(timeout=5)
             self._frame_reader = None
             self._active_frame_pipe = None
+
+    def _forget_frame_reader_threads(self) -> None:
+        """Take the threads out of the watchdog before they end on purpose.
+
+        Otherwise the watchdog can see them end first and start the camera again
+        while it is being stopped, which leaves a second copy running.
+        """
+        for thread in (self._frame_relay, self._frame_reader):
+            if thread is not None:
+                ThreadWatchDog.unregister(thread)
 
     def _stop_recording_only_threads(self) -> None:
         """Stop record-only monitor thread and its FFmpegPipe."""
@@ -1071,20 +1124,26 @@ class Camera(AbstractCamera):
         """Read from the frame queue and create a SharedFrame."""
         self._logger.debug("Starting frame relay")
         self._poll_timer = utcnow().timestamp()
+        health = get_stream_health_monitor(self._vis)
         while (
-            self._capture_frames.is_set()
-            and not self._frame_reader_stop_event.is_set()
+            self._capture_frames.is_set() and not self._frame_reader_stop_event.is_set()
         ):
             if self.decode_error.is_set():
-                self.connected = False
+                self._decoder_failed_at = time.monotonic()
+                self._pictures_arrive = False
+                self.connected = self._is_recorded()
                 self.still_image_available = self.still_image_configured
 
             try:
                 frame_bytes = self._frame_queue.get(timeout=0.5)
             except Empty:
+                if health.arrival(self.identifier).silent_since is not None:
+                    self._pictures_arrive = self.connected = False
+                elif not self._pictures_arrive:
+                    self.connected = self._is_recorded()
                 continue
 
-            self.connected = True
+            self._pictures_arrive = self.connected = True
             self.still_image_available = True
 
             if len(frame_bytes) == self.stream.frame_bytes_size:
@@ -1111,9 +1170,25 @@ class Camera(AbstractCamera):
             )
 
         if not self._capture_frames.is_set():
-            self.connected = False
+            self._pictures_arrive = self.connected = False
             self.still_image_available = self.still_image_configured
         self._logger.debug("Frame relay stopped")
+
+    def _is_recorded(self) -> bool:
+        """Return if the video of the camera arrives and is saved right now."""
+        arrival = get_stream_health_monitor(self._vis).arrival(self.identifier)
+        return (
+            arrival.silent_since is None
+            and arrival.saved_at is not None
+            and time.monotonic() - arrival.saved_at < SILENT_AFTER_SECONDS
+        )
+
+    @property
+    def receives_pictures(self) -> bool | None:
+        """Return if detection gets pictures, None if it does not need any."""
+        if self._frame_relay is None or not self._frame_relay.is_alive():
+            return None
+        return self._pictures_arrive
 
     def poll_target(self) -> None:
         """Close pipe when RestartableThread.poll_timeout has been reached."""
@@ -1124,11 +1199,19 @@ class Camera(AbstractCamera):
         """Return true on frame timeout for RestartableThread to trigger a restart."""
         now = utcnow().timestamp()
 
+        # The decoder is started again by its own thread. Starting the whole camera
+        # again would only interrupt the recording.
+        if (
+            time.monotonic() - self._decoder_failed_at < _DECODER_RETRIES_SECONDS
+            and self._is_recorded()
+        ):
+            return False
+
         # Make sure we timeout at some point if we never get the first frame.
         if now - self._poll_timer > (DEFAULT_FRAME_TIMEOUT * 2):
             return True
 
-        if not self.connected:
+        if not self._pictures_arrive:
             return False
 
         return now - self._poll_timer > self._config[CONFIG_FRAME_TIMEOUT]
@@ -1152,6 +1235,8 @@ class Camera(AbstractCamera):
             self.resolution = self.stream.width, self.stream.height
         if self._config.get(CONFIG_RAW_COMMAND):
             self.output_fps = self.stream.fps
+        if self.unloading:
+            return
         self._capture_frames.set()
         self._frame_reader_stop_event.clear()
         if self.is_recording_only:
@@ -1161,6 +1246,7 @@ class Camera(AbstractCamera):
         self._logger.debug("Starting capture thread")
         if not self._frame_reader or not self._frame_reader.is_alive():
             self._logger.debug("Creating new frame reader")
+            self._forget_frame_reader_threads()
             self._frame_reader, self._frame_relay = self._create_frame_reader()
             self._frame_reader.start()
             self._frame_relay.start()

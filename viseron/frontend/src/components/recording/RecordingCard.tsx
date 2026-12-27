@@ -10,6 +10,8 @@ import CardActions from "@mui/material/CardActions";
 import CardContent from "@mui/material/CardContent";
 import CardMedia from "@mui/material/CardMedia";
 import IconButton from "@mui/material/IconButton";
+import Menu from "@mui/material/Menu";
+import MenuItem from "@mui/material/MenuItem";
 import Stack from "@mui/material/Stack";
 import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
@@ -22,14 +24,16 @@ import ConfirmDeleteDialog from "components/dialog/ConfirmDeleteDialog";
 import LicensePlateRecognitionIcon from "components/icons/LicensePlateRecognition";
 import { getVideoElement } from "components/player/utils";
 import VideoPlayerPlaceholder from "components/player/videoplayer/VideoPlayerPlaceholder";
-import { usePermissions } from "hooks/usePermissions";
-import { PERMISSIONS } from "lib/permissions";
+import { LockButton, useRecordingLock } from "components/recording/LockButton";
 import { useExportRecording } from "hooks/UseExportRecording";
+import { usePermissions } from "hooks/usePermissions";
 import { useDeleteRecording } from "lib/api/recordings";
 import {
+  getDayjs,
   getDayjsFromDateTimeString,
   getTimeStringFromDayjs,
 } from "lib/helpers/dates";
+import { PERMISSIONS } from "lib/permissions";
 import * as types from "lib/types";
 
 interface RecordingCardInterface {
@@ -47,6 +51,17 @@ export default function RecordingCard({
   const deleteRecording = useDeleteRecording();
   const exportRecording = useExportRecording();
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [downloadAnchor, setDownloadAnchor] = useState<HTMLElement | null>(
+    null,
+  );
+  const isRunning = !recording.end_timestamp;
+  const lockEnd = recording.end_timestamp || getDayjs().unix();
+  const lock = useRecordingLock(
+    camera.identifier,
+    recording.start_timestamp,
+    lockEnd,
+  );
+  const canDelete = isAdmin && !lock;
 
   return (
     <Card
@@ -87,7 +102,7 @@ export default function RecordingCard({
               <LicensePlateRecognitionIcon />
             </Tooltip>
           ) : null}
-          <Typography>
+          <Typography sx={{ ml: "auto !important" }}>
             {getTimeStringFromDayjs(
               getDayjsFromDateTimeString(recording.start_time),
             )}
@@ -112,15 +127,23 @@ export default function RecordingCard({
           {canExport ? (
             <Tooltip title="Download Recording">
               <IconButton
-                onClick={() => {
-                  exportRecording(camera.identifier, recording.id);
-                }}
+                aria-label="Download Recording"
+                aria-haspopup="menu"
+                onClick={(event) => setDownloadAnchor(event.currentTarget)}
               >
                 <Download size={20} />
               </IconButton>
             </Tooltip>
           ) : null}
-          {isAdmin ? (
+          {isRunning && !lock ? null : (
+            <LockButton
+              camera={camera}
+              start={recording.start_timestamp}
+              end={lockEnd}
+              lock={lock}
+            />
+          )}
+          {canDelete ? (
             <Tooltip title="Delete Recording">
               <MutationIconButton
                 mutation={deleteRecording}
@@ -132,7 +155,27 @@ export default function RecordingCard({
             </Tooltip>
           ) : null}
         </Stack>
-        {isAdmin ? (
+        <Menu
+          anchorEl={downloadAnchor}
+          open={downloadAnchor !== null}
+          onClose={() => setDownloadAnchor(null)}
+        >
+          {[
+            { label: "Download", proof: false },
+            { label: "Download with proof", proof: true },
+          ].map(({ label, proof }) => (
+            <MenuItem
+              key={label}
+              onClick={() => {
+                setDownloadAnchor(null);
+                exportRecording(camera.identifier, recording.id, proof);
+              }}
+            >
+              {label}
+            </MenuItem>
+          ))}
+        </Menu>
+        {canDelete ? (
           <ConfirmDeleteDialog
             open={confirmOpen}
             onClose={() => setConfirmOpen(false)}

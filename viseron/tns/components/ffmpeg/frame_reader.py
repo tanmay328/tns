@@ -50,7 +50,7 @@ class FrameReaderConfig:
 
     camera_identifier: str
     decoder_command: list[str]
-    segment_command: list[str] | None
+    segment_command: list[str] | Callable[[], list[str]] | None
     frame_bytes_size: int
     ffmpeg_loglevel: str
     recoverable_errors: list[str]
@@ -170,17 +170,14 @@ def _read_frames_loop(
     else:
         _report_decode_mode(config, "cpu")
 
-    def _build_pipe(cmd: list[str]) -> FFmpegPipe:
-        return FFmpegPipe(
-            config.camera_identifier,
-            logger,
-            FFMPEG_LOGLEVELS[config.ffmpeg_loglevel],
-            decoder_command=cmd,
-            segment_command=config.segment_command,
-            dedicated_rawvideo_fd=config.dedicated_rawvideo_fd,
-        )
-
-    pipe = _build_pipe(_select_command(config, hw=using_hw, nokey=using_nokey))
+    pipe = FFmpegPipe(
+        config.camera_identifier,
+        logger,
+        FFMPEG_LOGLEVELS[config.ffmpeg_loglevel],
+        decoder_command=_select_command(config, hw=using_hw, nokey=using_nokey),
+        segment_command=config.segment_command,
+        dedicated_rawvideo_fd=config.dedicated_rawvideo_fd,
+    )
 
     decode_error.clear()
     restart_delay = DEFAULT_RESTART_DELAY
@@ -192,16 +189,12 @@ def _read_frames_loop(
     pipe_started_at = time.monotonic() if using_nokey else 0.0
 
     def _hot_swap_pipe(*, new_hw: bool, new_nokey: bool) -> None:
-        nonlocal pipe, using_hw, using_nokey, empty_frames, restart_delay
+        nonlocal using_hw, using_nokey, empty_frames, restart_delay
         nonlocal steady_frames_received, first_frame_timestamps, nokey_verified
         nonlocal pipe_started_at
         using_hw = new_hw
         using_nokey = new_nokey
-        _report_pipe_change(config, None)
-        pipe.close()
-        pipe = _build_pipe(_select_command(config, hw=using_hw, nokey=using_nokey))
-        _report_pipe_change(config, pipe)
-        pipe.start()
+        pipe.restart_decoder(_select_command(config, hw=using_hw, nokey=using_nokey))
         decode_error.clear()
         empty_frames = 0
         restart_delay = DEFAULT_RESTART_DELAY
@@ -270,8 +263,7 @@ def _read_frames_loop(
                     _hot_swap_pipe(new_hw=False, new_nokey=using_nokey)
                     continue
                 logger.error("Restarting frame pipe")
-                pipe.close()
-                pipe.start()
+                pipe.restart_decoder()
                 decode_error.clear()
                 empty_frames = 0
                 steady_frames_received = 0

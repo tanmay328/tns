@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import datetime
+import errno
 import os
 import shutil
+import subprocess as sp
 import tempfile
 import threading
 import time
+from pathlib import Path
 from unittest.mock import ANY, MagicMock, Mock, call, patch
 
 import pytest
@@ -37,6 +40,7 @@ from tns.domains.camera.fragmenter_process import (
     fragmenter_logger_names,
 )
 from tns.helpers import utcnow
+from tns.helpers.platform import is_windows
 
 PLAYLIST_CONTENT = """#EXTM3U
 #EXT-X-VERSION:7
@@ -568,19 +572,293 @@ class TestFragmenterWork:
         self.work._handle_m4s("1723111156.m4s")
 
         expected_mp4 = os.path.join(self.segments_folder, ".chunks", "1723111156.mp4")
-        self.work.output_queue.put.assert_called_once_with(
-            {
-                "path": expected_mp4,
-                "orig_ctime": datetime.datetime(
-                    2024, 8, 8, 9, 59, 16, 199000, tzinfo=datetime.timezone.utc
-                ),
-                "duration": 5.02124,
-            }
+        started_at = datetime.datetime(
+            2024, 8, 8, 9, 59, 16, 199000, tzinfo=datetime.timezone.utc
         )
+        assert [call.args[0] for call in self.work.output_queue.put.mock_calls] == [
+            {"path": expected_mp4, "orig_ctime": started_at, "duration": 5.02124},
+            # The frames of this fake piece can not be counted
+            {
+                "saved_piece": {
+                    "orig_ctime": started_at,
+                    "duration": 5.02124,
+                    "frames": None,
+                    "sub_stream": False,
+                }
+            },
+        ]
         assert os.path.isfile(expected_mp4)
         assert not os.path.exists(seg_src)
         with open(expected_mp4, "rb") as handle:
             assert handle.read() == b"INIT_HEADER_SEGMENT_DATA"
+
+    def test_sub_stream_piece_uses_its_own_header_and_playlist(self) -> None:
+        """Pieces of both streams can wait at the same time after a switch."""
+        self.work.output_queue = MagicMock()
+        self.work._worker_event = MagicMock()
+        for name, content in (
+            ("init.mp4", "MAIN_"),
+            ("init_sd.mp4", "SUB_"),
+            ("1723111156.m4s", "1"),
+            ("1723111161_sd.m4s", "2"),
+            ("index.m3u8", PLAYLIST_CONTENT),
+            (
+                "index_sd.m3u8",
+                PLAYLIST_CONTENT.replace("1723111156.m4s", "1723111161_sd.m4s"),
+            ),
+        ):
+            path = os.path.join(self.temp_segments_folder, name)
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(content)
+
+        for name in ("1723111161_sd.m4s", "1723111156.m4s"):
+            self.work._handle_m4s(name)
+
+        items = [call.args[0] for call in self.work.output_queue.put.mock_calls]
+        pieces = [item["saved_piece"] for item in items if "saved_piece" in item]
+        assert [piece["sub_stream"] for piece in pieces] == [True, False]
+        assert [piece["duration"] for piece in pieces] == [5.02124, 5.02124]
+        chunks = os.path.join(self.segments_folder, ".chunks")
+        for name, content in (
+            ("1723111161_sd.mp4", "SUB_2"),
+            ("1723111156.mp4", "MAIN_1"),
+        ):
+            with open(os.path.join(chunks, name), encoding="utf-8") as handle:
+                assert handle.read() == content
+
+    def _save_pieces(
+        self,
+        first_noted: float,
+        finished: list[float],
+        *,
+        ended: bool = False,
+        length: float = 5,
+    ) -> list[float]:
+        """Save pieces and return the start times that are reported.
+
+        ``finished`` tells when each piece was closed, in seconds from now.
+        """
+        now = time.time()
+        self.work.output_queue = MagicMock()
+        self.work._worker_event = MagicMock()
+        folder = self.temp_segments_folder
+        playlist = "#EXTM3U\n"
+        names = [f"{int(now) + index}.m4s" for index in range(len(finished))]
+        for index, name in enumerate(names):
+            noted = datetime.datetime.fromtimestamp(
+                now + first_noted + length * index, tz=datetime.timezone.utc
+            )
+            playlist += (
+                f"#EXTINF:{length:.6f},\n"
+                f"#EXT-X-PROGRAM-DATE-TIME:{noted.isoformat(timespec='milliseconds')}\n"
+                f"{name}\n"
+            )
+        if ended:
+            playlist += "#EXT-X-ENDLIST\n"
+        with open(os.path.join(folder, "index.m3u8"), "w", encoding="utf-8") as handle:
+            handle.write(playlist)
+        with open(os.path.join(folder, "init.mp4"), "w", encoding="utf-8") as handle:
+            handle.write("INIT")
+        for name, closed_at in zip(names, finished, strict=True):
+            path = os.path.join(folder, name)
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("SEGMENT")
+            os.utime(path, (now + closed_at, now + closed_at))
+            self.work._handle_m4s(name)
+        return [
+            pytest.approx(item["saved_piece"]["orig_ctime"].timestamp() - now, abs=0.01)
+            for call in self.work.output_queue.put.mock_calls
+            if "saved_piece" in (item := call.args[0])
+        ]
+
+    @pytest.mark.parametrize("error", [2.0, -3.0, 45.0])
+    def test_start_time_is_that_of_the_first_frame(self, error: float) -> None:
+        """The first frame can be newer or older than the file it is saved in."""
+        self.work._copies_video = lambda: True
+        # Pieces that are closed a moment late do not make the times uneven
+        starts = self._save_pieces(-14.0 - error, [-9.0, -4.0 + 0.4, 1.0 - 0.2])
+        assert starts == [-14.0, -9.0, -4.0]
+        # A recorder that was started again is off by something else
+        assert self._save_pieces(-9.0, [-1.0]) == [-6.0]
+
+    @pytest.mark.parametrize(
+        ("shown", "used"),
+        [
+            ([0.2] + [0.1] * 6, [0.2] * 7),
+            ([1.9] + [0.1] * 6, [1.9] * 4 + [0.1] * 3),
+            # The order of the pieces does not change
+            ([8.0] + [0.1] * 6, [8.0] * 4 + [5.0, 2.0, 0.1]),
+            # Nobody knows when the first one was finished
+            ([None] + [3.1] * 6, [0.0] * 4 + [3.1] * 3),
+        ],
+    )
+    def test_start_time_is_corrected_when_later_pieces_agree(
+        self, shown: list[float | None], used: list[float]
+    ) -> None:
+        """Over a slow network, a piece waits for the sound before it is finished."""
+        self.work._copies_video = lambda: True
+        noted = [-55.0 + 6 * index for index in range(7)]
+        finished = [
+            -500.0 if error is None else at + 6 + error
+            for at, error in zip(noted, shown, strict=True)
+        ]
+        starts = self._save_pieces(noted[0], finished, length=6)
+        assert starts == [at + error for at, error in zip(noted, used, strict=True)]
+
+    def test_frames_that_arrive_in_a_burst_do_not_change_the_times(self) -> None:
+        """Their clock runs ahead, but not for long."""
+        self.work._copies_video = lambda: True
+        finished = [-20.0, -19.8, -19.6, -19.4, -19.2]
+        starts = self._save_pieces(-21.0, finished, length=1)
+        assert starts == [-21.0, -20.0, -19.0, -18.0, -17.0]
+
+    def test_start_time_stays_when_the_right_one_is_not_known(self) -> None:
+        """Encoders hold frames back, and drives can have a clock of their own."""
+        assert self._save_pieces(-8.0, [-1.0]) == [-8.0]
+        self.work._copies_video = lambda: True
+        for finished in (-90.0, 60.0):
+            assert self._save_pieces(-9.0, [finished]) == [-9.0]
+        # The recorder stopped some time after the last frame
+        assert self._save_pieces(-12.0, [-1.0], ended=True) == [-12.0]
+        # What follows comes from another recorder, even if it seems to join up
+        assert self._save_pieces(-7.0, [-1.0]) == [-6.0]
+
+    @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is required")
+    def test_lost_frames_do_not_shorten_the_last_piece(self) -> None:
+        """FFmpeg measures all pieces but the last, where it adds up the frames."""
+        folder = Path(self.temp_segments_folder)
+        sp.run(
+            ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=r=10:d=5:s=320x180"]
+            + ["-c:v", "libx264", "-preset", "ultrafast", "-g", "20", "-f", "hls"]
+            + ["-hls_time", "4", "-hls_segment_type", "fmp4", "-hls_list_size", "0"]
+            + ["-hls_flags", "program_date_time", "-hls_fmp4_init_filename"]
+            + [str(folder / "init.mp4") if is_windows() else "init.mp4"]
+            + ["-hls_segment_filename", str(folder / "%d.m4s")]
+            + [str(folder / "index.m3u8")],
+            check=True,
+        )
+        playlist = (folder / "index.m3u8").read_text()
+        assert playlist.count("#EXTINF:1.000000") == 1
+        # What FFmpeg notes when only 4 of the 10 frames have arrived
+        playlist = playlist.replace("#EXTINF:1.000000", "#EXTINF:0.400000")
+        (folder / "index.m3u8").write_text(playlist)
+        self.work.output_queue = MagicMock()
+        for name in ("0.m4s", "1.m4s"):
+            self.work._handle_m4s(name)
+        pieces = [
+            item["saved_piece"]
+            for call in self.work.output_queue.put.mock_calls
+            if "saved_piece" in (item := call.args[0])
+        ]
+        assert [piece["frames"] for piece in pieces] == [40, 10]
+        durations = [piece["duration"] for piece in pieces]
+        assert durations == pytest.approx([4, 0.94])
+
+    @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is required")
+    @pytest.mark.parametrize("pieces", [1, 3])
+    def test_gap_before_the_last_piece_does_not_make_it_longer(
+        self, pieces: int
+    ) -> None:
+        """FFmpeg puts the first frame after a gap right behind the one before it."""
+        folder = Path(self.temp_segments_folder)
+        # Another recorder ran before, and its clock has nothing to do with this one
+        ended = datetime.datetime(2026, 6, 1, tzinfo=datetime.timezone.utc)
+        self.work._noted_end = ended
+        self.work._clock_start = ended - datetime.timedelta(hours=1)
+        source = folder / "source.mkv"
+        sp.run(
+            ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=r=10:d=2:s=320x180"]
+            + ["-c:v", "libx264", "-preset", "ultrafast", str(source)],
+            check=True,
+        )
+        # Three seconds are missing at the end of each piece but the last
+        (folder / "source.txt").write_text(
+            "file 'source.mkv'\nduration 5\n" * pieces, encoding="utf-8"
+        )
+        sp.run(
+            ["ffmpeg", "-v", "error", "-f", "concat", "-safe", "0"]
+            + ["-i", str(folder / "source.txt"), "-c", "copy", "-f", "hls"]
+            + ["-hls_time", "2", "-hls_segment_type", "fmp4", "-hls_list_size", "0"]
+            + ["-hls_flags", "program_date_time", "-hls_fmp4_init_filename"]
+            + [str(folder / "init.mp4") if is_windows() else "init.mp4"]
+            + ["-hls_segment_filename", str(folder / "%d.m4s")]
+            + [str(folder / "index.m3u8")],
+            check=True,
+        )
+        self.work.output_queue = MagicMock()
+        for index in range(pieces):
+            self.work._handle_m4s(f"{index}.m4s")
+        durations = [
+            item["saved_piece"]["duration"]
+            for call in self.work.output_queue.put.mock_calls
+            if "saved_piece" in (item := call.args[0])
+        ]
+        assert durations == pytest.approx([5.0] * (pieces - 1) + [2.0], abs=0.02)
+
+    @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is required")
+    def test_piece_of_the_last_recorder_keeps_its_header(self) -> None:
+        """The next recorder empties the header before all pieces are saved."""
+        folder = Path(self.temp_segments_folder)
+        sp.run(
+            ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=r=10:d=4:s=320x180"]
+            + ["-c:v", "libx264", "-preset", "ultrafast", "-g", "20", "-f", "hls"]
+            + ["-hls_time", "2", "-hls_segment_type", "fmp4", "-hls_list_size", "0"]
+            + ["-hls_flags", "program_date_time", "-hls_fmp4_init_filename"]
+            + [str(folder / "init.mp4") if is_windows() else "init.mp4"]
+            + ["-hls_segment_filename", str(folder / "%d.m4s")]
+            + [str(folder / "index.m3u8")],
+            check=True,
+        )
+        self.work.output_queue = MagicMock()
+        self.work._handle_m4s("0.m4s")
+        header = (folder / "init.mp4").read_bytes()
+        (folder / "init.mp4").write_bytes(b"")
+        later = time.time() + 1
+        os.utime(folder / "init.mp4", (later, later))
+        self.work._handle_m4s("1.m4s")
+
+        chunks = Path(self.segments_folder) / ".chunks"
+        assert (chunks / "init.mp4").read_bytes() == header
+        for name in ("0.mp4", "1.mp4"):
+            assert (chunks / name).read_bytes().startswith(header)
+        frames = [
+            item["saved_piece"]["frames"]
+            for call in self.work.output_queue.put.mock_calls
+            if "saved_piece" in (item := call.args[0])
+        ]
+        assert frames == [20, 20]
+
+    @pytest.mark.parametrize(
+        ("error", "reported"),
+        [
+            (OSError(errno.ENOSPC, "No space left on device"), "no_space_left"),
+            (PermissionError(errno.EACCES, "Permission denied"), None),
+        ],
+    )
+    def test_piece_that_could_not_be_saved_is_not_reported_as_saved(
+        self, error: OSError, reported: str | None
+    ) -> None:
+        """A full or read-only drive must not look like a complete recording."""
+        self.work.output_queue = MagicMock()
+        self.work._worker_event = MagicMock()
+        for name, content in (
+            ("init.mp4", "INIT"),
+            ("1723111156.m4s", "SEGMENT"),
+            ("index.m3u8", PLAYLIST_CONTENT),
+        ):
+            path = os.path.join(self.temp_segments_folder, name)
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(content)
+
+        with patch(
+            "tns.domains.camera.fragmenter_process._write_standalone_mp4",
+            side_effect=error,
+        ):
+            self.work._handle_m4s("1723111156.m4s")
+
+        items = [call.args[0] for call in self.work.output_queue.put.mock_calls]
+        assert not any("saved_piece" in item for item in items)
+        assert ({"error": reported} in items) is (reported is not None)
 
 
 class TestFragmenter:
@@ -633,6 +911,28 @@ def test_work_input(
 
     assert result == expected_result
     assert work._handle_m4s.call_count == expected_handled
+
+
+@pytest.mark.parametrize(("unchanged", "frames"), [(True, 125), (False, None)])
+def test_saved_piece_is_judged(unchanged: bool, frames: int | None) -> None:
+    """The frames of converted recordings say nothing, so they are not passed on."""
+    piece = {"duration": 5.0, "frames": 125, "sub_stream": unchanged}
+    worker = MagicMock()
+    worker._camera.saves_video_unchanged = unchanged
+    started_at = datetime.datetime(2024, 8, 8, 10, tzinfo=datetime.timezone.utc)
+    with patch("tns.domains.camera.fragmenter.get_stream_health_monitor") as monitor:
+        FragmenterThreadPoolWorker.work_output(
+            worker,
+            {"saved_piece": {"orig_ctime": started_at, **piece}},
+        )
+    monitor.return_value.record_piece.assert_called_once_with(
+        worker._camera.identifier,
+        started_at.timestamp(),
+        5.0,
+        frames,
+        sub_stream=unchanged,
+    )
+    worker.on_metadata.assert_not_called()
 
 
 def test_worker_does_not_stop_on_shutdown_signal() -> None:
@@ -743,12 +1043,27 @@ class TestFragmenterLifecycle:
         self.mock_worker_cls = self._worker_patcher.start()
         self.mock_worker = self.mock_worker_cls.return_value
         self.mock_job = self.vis.background_scheduler.add_job.return_value
+        # The monitor is shared by all cameras and schedules a job of its own
+        self._monitor_patcher = patch(
+            "tns.domains.camera.fragmenter.get_stream_health_monitor"
+        )
+        self.mock_monitor = self._monitor_patcher.start().return_value
         self.fragmenter = Fragmenter(self.vis, self.camera)
 
     def teardown_method(self) -> None:
         """Tear down test method."""
         self._worker_patcher.stop()
+        self._monitor_patcher.stop()
         shutil.rmtree(self.camera.temp_segments_folder)
+
+    def test_recording_is_only_watched_while_running(self) -> None:
+        """A stopped camera must not be reported as losing video."""
+        self.mock_monitor.start_camera.assert_not_called()
+        self.fragmenter.start()
+        self.fragmenter.start()
+        self.mock_monitor.start_camera.assert_called_once_with("test_camera")
+        self.fragmenter.stop()
+        self.mock_monitor.stop_camera.assert_called_with("test_camera")
 
     def test_init_does_not_start_worker(self) -> None:
         """No child process is spawned until the camera is started."""
@@ -945,7 +1260,8 @@ def test_timelapse_frame_metadata_uses_segment_orig_ctime(
             return_value=b"fake-segment-bytes",
         ),
         patch("tns.domains.camera.fragmenter_process.sp.run") as mock_run,
-        patch("tns.domains.camera.fragmenter_process.shutil", order.shutil),
+        patch("tns.domains.camera.fragmenter_process.shutil"),
+        patch("tns.domains.camera.fragmenter_process.move_file", order.move_file),
         patch("tns.domains.camera.fragmenter_process.os.remove"),
         patch.object(
             work, "_chunks_folder", return_value=os.path.join("/segments", ".chunks")
@@ -960,7 +1276,7 @@ def test_timelapse_frame_metadata_uses_segment_orig_ctime(
     )
     assert frame_meta in order.mock_calls
     # The metadata must be registered before the file appears in the tier
-    frame_move = call.shutil.move(
+    frame_move = call.move_file(
         os.path.join("/tmp/timelapse/test_camera", "1723111156.jpg"), frame_path
     )
     assert order.mock_calls.index(frame_meta) < order.mock_calls.index(frame_move)

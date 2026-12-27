@@ -5,6 +5,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import Cameras from "pages/Cameras";
 
 import { server } from "../mocks/server";
+import { openAddDialog } from "../utils/openAddDialog";
 import { renderWithContext } from "../utils/renderWithContext";
 
 beforeAll(() => {
@@ -50,10 +51,7 @@ describe("Cameras Add Camera button and dialog", () => {
       },
     });
 
-    const addButton = await screen.findByRole("button", {
-      name: /add camera/i,
-    });
-    fireEvent.click(addButton);
+    await openAddDialog("single");
 
     const dialog = await screen.findByRole("dialog");
     expect(dialog).toBeInTheDocument();
@@ -279,7 +277,7 @@ describe("Cameras Add Camera button and dialog", () => {
       },
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: /add camera/i }));
+    await openAddDialog("single");
     const dialog = await screen.findByRole("dialog");
     expect(dialog).toBeInTheDocument();
     expect(
@@ -491,7 +489,7 @@ describe("Cameras Add Camera button and dialog", () => {
       },
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: /add camera/i }));
+    await openAddDialog("single");
     const dialog = await screen.findByRole("dialog");
     expect(dialog).toBeInTheDocument();
     expect(
@@ -532,7 +530,7 @@ describe("Cameras Add Camera button and dialog", () => {
     });
   });
 
-  it("hides Add Camera button for Live View Only (read) users", async () => {
+  it("hides Add Devices button for Live View Only (read) users", async () => {
     renderWithContext(<Cameras />, {
       auth: { enabled: true, onboarding_complete: true },
       user: {
@@ -549,10 +547,7 @@ describe("Cameras Add Camera button and dialog", () => {
       expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
     });
     expect(
-      screen.queryByRole("button", { name: /add camera/i }),
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: /add nvr \/ dvr/i }),
+      screen.queryByRole("button", { name: /add devices/i }),
     ).not.toBeInTheDocument();
     expect(
       screen.queryByTestId("onvif-encoder-dialog-button"),
@@ -595,7 +590,7 @@ describe("Cameras Add Camera button and dialog", () => {
     });
 
     // 1. Even with 404 from /recording/settings, Everything starts Off by default.
-    fireEvent.click(await screen.findByRole("button", { name: /add camera/i }));
+    await openAddDialog("single");
     let dialog = await screen.findByRole("dialog");
     expect(
       within(dialog).queryByLabelText(/enable live view \(go2rtc\)/i),
@@ -638,7 +633,7 @@ describe("Cameras Add Camera button and dialog", () => {
     });
 
     // 2. Reopen, expand Advanced Recording & AI, and enable explicit user overrides.
-    fireEvent.click(await screen.findByRole("button", { name: /add camera/i }));
+    await openAddDialog("single");
     dialog = await screen.findByRole("dialog");
     fireEvent.click(
       within(dialog).getByRole("button", { name: /^manual rtsp$/i }),
@@ -739,8 +734,6 @@ describe("Cameras Add Camera button and dialog", () => {
     const emptyState = screen.getByTestId("no-cameras-configured");
     expect(getComputedStyle(emptyState).position).not.toBe("absolute");
 
-    const addNvrBtn = screen.getByRole("button", { name: /add nvr \/ dvr/i });
-    fireEvent.click(addNvrBtn);
-    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    expect(await openAddDialog("nvr")).toHaveTextContent(/add nvr \/ dvr/i);
   });
 });

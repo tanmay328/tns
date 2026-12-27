@@ -23,6 +23,7 @@ import tns
 from tns.const import CONFIG_DIR, TNS_SIGNAL_LAST_WRITE
 from tns.exceptions import ComponentNotReady, DataStreamNotLoaded
 from tns.helpers.config_model import ComponentRoot
+from tns.helpers.go2rtc_streams import is_same_source
 from tns.helpers.platform import is_windows
 from tns.watchdog.subprocess_watchdog import RestartablePopen
 
@@ -262,6 +263,10 @@ class Go2RTC:
         if config_dir:
             os.makedirs(config_dir, exist_ok=True)
         yaml = YAML()
+        # go2rtc edits this file itself on every stream update, and refuses when
+        # list items are not indented; TNS then has to restart it, which drops
+        # live view on every camera.
+        yaml.indent(mapping=2, sequence=4, offset=2)
         with open(GO2RTC_CONFIG, "w", encoding="utf-8") as config_file:
             yaml.dump(self._config[COMPONENT], config_file)
 
@@ -490,6 +495,14 @@ class Go2RTC:
             return None
 
         return f"rtsp://127.0.0.1:{port}/{stream_name}"
+
+    def serves_source(self, stream_name: str, url: str) -> bool:
+        """Return if a stream has exactly this source, and not one from old settings."""
+        go2rtc_cfg = self._config.get(COMPONENT)
+        streams = go2rtc_cfg.get("streams") if isinstance(go2rtc_cfg, dict) else None
+        return isinstance(streams, dict) and is_same_source(
+            streams.get(stream_name), url
+        )
 
     def sync_streams_live(self, new_go2rtc_config: dict[str, Any]) -> bool:
         """Hot-sync go2rtc streams via HTTP API without restarting the process."""

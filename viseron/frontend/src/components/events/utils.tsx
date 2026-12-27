@@ -611,6 +611,11 @@ export const findFragmentByTimestamp = (
   return null; // Return null if no matching fragment is found
 };
 
+// hls.js does not know its current level while a player waits at a position from which
+// it has not played yet, for example after a damaged part
+export const getFragments = (player: Hls): Fragment[] =>
+  player.latestLevelDetails?.fragments ?? [];
+
 // Find the closest fragment that is newer than the timestamp
 export const findClosestFragment = (
   fragments: Fragment[],

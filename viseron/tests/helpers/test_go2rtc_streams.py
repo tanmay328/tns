@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import pytest
+
 from tns.helpers.go2rtc_streams import (
+    is_same_source,
     infer_substream_path,
     make_substream_id,
     strip_substream_suffix,
@@ -111,9 +114,7 @@ def test_infer_substream_path_multi_vendor_conventions() -> None:
         infer_substream_path("/cam/realmonitor?channel=16&subtype=0")
         == "/cam/realmonitor?channel=16&subtype=1"
     )
-    assert (
-        infer_substream_path("/Streaming/Channels/101") == "/Streaming/Channels/102"
-    )
+    assert infer_substream_path("/Streaming/Channels/101") == "/Streaming/Channels/102"
     assert (
         infer_substream_path("/Streaming/Channels/1601") == "/Streaming/Channels/1602"
     )
@@ -132,3 +133,23 @@ def test_infer_substream_path_multi_vendor_conventions() -> None:
     assert infer_substream_path("/s") == ""
     assert strip_substream_suffix("nvr_ch1__sub") == ("nvr_ch1", True)
     assert strip_substream_suffix("nvr_ch1") == ("nvr_ch1", False)
+
+
+@pytest.mark.parametrize(
+    ("sources", "expected"),
+    [
+        ("rtsp://user:p%40ss@cam:554/live?channel=1&subtype=0", True),
+        (["rtsp://user:p%40ss@CAM:554/live?channel=1&subtype=0#timeout=9"], True),
+        ("rtsp://user:p%40ss@cam:554/live?channel=2&subtype=0", False),
+        ("rtsp://user:old@cam:554/live?channel=1&subtype=0", False),
+        ("rtsp://user:p%40ss@other:554/live?channel=1&subtype=0", False),
+        (["ffmpeg:cam#video=h264"], False),
+        (["rtsp://user:p%40ss@cam:554/live?channel=1&subtype=0", "exec:x"], False),
+        ([], False),
+        (None, False),
+    ],
+)
+def test_is_same_source(sources, expected) -> None:
+    """A stream that go2rtc still pulls with old settings is not the same."""
+    url = "rtsp://user:p%40ss@cam:554/live?channel=1&subtype=0"
+    assert is_same_source(sources, url) is expected

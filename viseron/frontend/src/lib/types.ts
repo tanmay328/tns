@@ -232,6 +232,8 @@ export interface ContinuousRecordingBlock {
   thumbnail_path: string;
   consolidated?: boolean;
   in_progress?: boolean;
+  /** At least a part shows the sub stream, because the network was too slow. */
+  has_sub_stream?: boolean;
   video_url?: string | null;
   recording_format?: RecordingFormatId;
 }
@@ -249,6 +251,7 @@ export type ContinuousRecordingsAll = Record<
 export interface DeleteContinuousRecordingResponse {
   deleted_segments: number;
   deleted_files_on_disk: number;
+  locked_cameras?: string[];
 }
 
 export interface DeleteAllRecordingsResponse {
@@ -260,6 +263,8 @@ export interface DeleteAllRecordingsResponse {
   deleted_objects?: number;
   deleted_post_processor_results?: number;
   wiped_leftover_files?: number;
+  /** Cameras of which something stays, because it is locked. */
+  locked_cameras?: string[];
 }
 
 export type CameraSourceType = "camera" | "nvr";

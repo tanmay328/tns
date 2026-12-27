@@ -506,6 +506,8 @@ def test_all_4_recording_formats_stream_and_download_e2e(
     assert detect_recording_format(raw_cam.get("recorder")) == recording_format
 
     validated_cam = validate_config(FFMPEG_CAMERA_SCHEMA, raw_cam)
+    # A camera that already sends the chosen codec is copied, not encoded.
+    source_codec = "hevc" if recording_format == "mp4" else "h264"
     mock_cam = MockCamera(
         identifier="onvif_nvr_ch1",
         temp_segments_folder=str(tmp_path / "temp_segments"),
@@ -518,7 +520,7 @@ def test_all_4_recording_formats_stream_and_download_e2e(
         ),
         patch(
             "tns.components.ffmpeg.stream.FFprobe.stream_information",
-            return_value=(1920, 1080, 25, "h264", "aac"),
+            return_value=(1920, 1080, 25, source_codec, "aac"),
         ),
     ):
         stream = Stream(validated_cam, mock_cam, "onvif_nvr_ch1", vis=vis)

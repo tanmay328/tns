@@ -22,6 +22,7 @@ from tns.helpers.go2rtc_streams import (
     make_substream_id,
 )
 from tns.helpers.nvr_presets import (
+    MAX_BULK_CAMERAS,
     NVR_BRAND_PRESETS,
     NVR_PRESETS_BY_ID,
     make_channel_identifier,
@@ -45,7 +46,7 @@ if TYPE_CHECKING:
 LOGGER = logging.getLogger(__name__)
 
 _CAMERA_ID_RE = re.compile(r"^[a-z0-9_]+$")
-_MAX_NVR_CHANNELS = 64
+_MAX_NVR_CHANNELS = MAX_BULK_CAMERAS
 
 PROBE_NVR_SCHEMA = vol.Schema(
     {

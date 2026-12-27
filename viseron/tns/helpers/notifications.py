@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable
+import threading
+from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
 
 import voluptuous as vol
 
@@ -20,6 +21,10 @@ if TYPE_CHECKING:
 LOGGER = logging.getLogger(__name__)
 
 DATA_NOTIFICATION_CAMERAS: Final = "notification_cameras"
+DATA_ALERT_CHANNELS: Final = "alert_channels"
+
+# Sends the title and the text of an alert, and gets the rest of what is known
+AlertSender = Callable[[str, str, dict[str, Any]], None]
 
 
 def register_notification_cameras(
@@ -34,6 +39,44 @@ def register_notification_cameras(
 def unregister_notification_cameras(vis: TNS, component: str) -> None:
     """Unregister the cameras of a notification component."""
     vis.data.get(DATA_NOTIFICATION_CAMERAS, {}).pop(component, None)
+
+
+def register_alert_channel(vis: TNS, component: str, sender: AlertSender) -> None:
+    """Offer a component as a place to send alerts to."""
+    vis.data.setdefault(DATA_ALERT_CHANNELS, {})[component] = sender
+
+
+def unregister_alert_channel(vis: TNS, component: str) -> None:
+    """Withdraw a component that is unloaded."""
+    vis.data.get(DATA_ALERT_CHANNELS, {}).pop(component, None)
+
+
+def alert_channels(vis: TNS) -> list[str]:
+    """Return the components that are set up and can send alerts."""
+    return sorted(vis.data.get(DATA_ALERT_CHANNELS, {}))
+
+
+def send_alert(
+    vis: TNS, channels: Iterable[str], alert: dict[str, Any], title: str, message: str
+) -> list[str]:
+    """Send an alert to the chosen channels and return the ones that are set up.
+
+    A service that does not answer must not delay the others, so all get a thread.
+    """
+    senders = vis.data.get(DATA_ALERT_CHANNELS, {})
+    chosen = [channel for channel in channels if channel in senders]
+
+    def send(channel: str) -> None:
+        try:
+            senders[channel](title, message, alert)
+        except Exception:  # pylint: disable=broad-except
+            LOGGER.exception("Could not send an alert with %s", channel)
+
+    for channel in chosen:
+        threading.Thread(
+            target=send, args=(channel,), name=f"tns.alert.{channel}", daemon=True
+        ).start()
+    return chosen
 
 
 def notifications_configured(vis: TNS, camera_identifier: str) -> bool:

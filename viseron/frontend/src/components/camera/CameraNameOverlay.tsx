@@ -1,5 +1,6 @@
 import { CircleFill, VideoOff } from "@carbon/icons-react";
 import Box from "@mui/material/Box";
+import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
 import { SxProps, Theme } from "@mui/material/styles";
 
@@ -9,11 +10,17 @@ import {
 } from "components/camera/NotificationsPause";
 import { useAuthContext } from "context/AuthContext";
 import { useCamera } from "lib/api/camera";
+import {
+  type RecordingProblem,
+  useRecordingProblem,
+} from "lib/api/recordingQuality";
 import * as types from "lib/types";
 
 type CameraNameOverlayProps = {
   camera_identifier: string;
   extraStatusText?: string;
+  /** Shown when pointing at that text, which gets a dotted line then. */
+  extraStatusHint?: string | null;
   notificationsPause?: boolean;
   /** When true, omit Recording label and red rec dot (Live grid). */
   hideRecordingStatus?: boolean;
@@ -25,6 +32,9 @@ const overlayStyles: SxProps<Theme> = {
   right: "0px",
   top: "0px",
   margin: "5px",
+  padding: "2px 6px",
+  borderRadius: 1,
+  backgroundColor: "rgba(0, 0, 0, 0.55)",
   fontSize: "0.7rem",
   pointerEvents: "none",
   userSelect: "none",
@@ -33,6 +43,12 @@ const overlayStyles: SxProps<Theme> = {
 const cameraNameStyles: SxProps<Theme> = {
   textShadow: "rgba(0, 0, 0, 0.88) 0px 0px 4px",
   color: "white",
+};
+
+const PROBLEM_LABELS: Record<NonNullable<RecordingProblem>, string> = {
+  losing: "Losing video",
+  not_saved: "Not recorded",
+  sub_stream: "Recording sub stream",
 };
 
 function StatusIcon({
@@ -65,11 +81,13 @@ function StatusIcon({
 export function CameraNameOverlay({
   camera_identifier,
   extraStatusText,
+  extraStatusHint,
   notificationsPause = false,
   hideRecordingStatus = false,
 }: CameraNameOverlayProps) {
   const { auth, user } = useAuthContext();
   const cameraQuery = useCamera(camera_identifier);
+  const problem = useRecordingProblem(camera_identifier);
   if (!cameraQuery.data) {
     return null;
   }
@@ -89,7 +107,13 @@ export function CameraNameOverlay({
   }
 
   return (
-    <Box sx={overlayStyles}>
+    <Box
+      sx={{
+        ...overlayStyles,
+        // Above the controls, or nobody can point at the text
+        ...(extraStatusHint ? { zIndex: 901 } : null),
+      }}
+    >
       <Box
         sx={{
           display: "flex",
@@ -113,6 +137,19 @@ export function CameraNameOverlay({
           sx={{ ...cameraNameStyles, fontSize: "0.7rem", textAlign: "right" }}
         >
           {statusText}
+        </Typography>
+      )}
+      {problem && !camera.failed && camera.is_on && camera.connected && (
+        <Typography
+          variant="body2"
+          sx={{
+            ...cameraNameStyles,
+            color: problem === "sub_stream" ? "info.light" : "warning.light",
+            fontSize: "0.7rem",
+            textAlign: "right",
+          }}
+        >
+          {PROBLEM_LABELS[problem]}
         </Typography>
       )}
       {!camera.failed &&
@@ -141,7 +178,22 @@ export function CameraNameOverlay({
           variant="body2"
           sx={{ ...cameraNameStyles, fontSize: "0.7rem", textAlign: "right" }}
         >
-          {extraStatusText}
+          {extraStatusHint ? (
+            <Tooltip title={extraStatusHint} describeChild>
+              <Box
+                component="span"
+                sx={{
+                  pointerEvents: "auto",
+                  cursor: "help",
+                  borderBottom: "1px dotted",
+                }}
+              >
+                {extraStatusText}
+              </Box>
+            </Tooltip>
+          ) : (
+            extraStatusText
+          )}
         </Typography>
       )}
     </Box>

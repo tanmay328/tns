@@ -69,6 +69,8 @@ class DataItem:
     continuous_schedule: list[dict[str, str]] | None = None
     continuous_schedule_timezone: str | None = None
     continuous_lookback_seconds: int = 0
+    # Something of this tier is deleted instead of moved to another tier
+    may_delete: bool = True
     callback_id: str | None = None
     data: np.ndarray | None = None
     error: str | None = None

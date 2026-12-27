@@ -48,6 +48,7 @@ from tns.components.storage.const import (
     TIER_SUBCATEGORY_THUMBNAILS,
     CleanupJobNames,
 )
+from tns.components.storage.locks import file_is_locked, recording_is_locked
 from tns.components.storage.models import (
     FILE_KEY_SEQUENCE,
     Files,
@@ -850,6 +851,7 @@ class RetentionTierHandler(TierHandler):
             max_age=self._max_age,
             min_bytes=self._min_bytes,
             drain=self._tier.drain,
+            may_delete=self._next_tier is None,
         )
 
 
@@ -953,6 +955,24 @@ class SegmentsTierHandler(TierHandler):
         schedule = self._camera.config[CONFIG_RECORDER][CONFIG_SCHEDULE]
         return resolve_timezone(schedule)
 
+    def _may_delete(self) -> bool:
+        """Return if no later tier keeps the events, or the continuous recordings."""
+        try:
+            return any(
+                find_next_tier_segments(
+                    self._storage, self._tier_id, self._camera, file_type
+                )
+                is None
+                for file_type, enabled in (
+                    ("events", self._events_enabled),
+                    ("continuous", self._continuous_configured),
+                )
+                if enabled
+            )
+        except (KeyError, IndexError):
+            # The later tiers are not there yet
+            return True
+
     def _create_dataitem(self) -> DataItem:
         """Create a DataItem for the check tier command."""
         return DataItem(
@@ -983,6 +1003,7 @@ class SegmentsTierHandler(TierHandler):
             continuous_schedule=self._continuous_schedule_entries(),
             continuous_schedule_timezone=self._continuous_schedule_timezone(),
             continuous_lookback_seconds=self._camera.recorder.lookback,
+            may_delete=self._may_delete(),
         )
 
     @property
@@ -1185,7 +1206,11 @@ class SegmentsTierHandler(TierHandler):
         if recording_ids and events_next_tier is None:
             self._logger.debug("Deleting recordings: %s", recording_ids)
             with get_session() as _session:
-                stmt = delete(Recordings).where(Recordings.id.in_(recording_ids))
+                stmt = (
+                    delete(Recordings)
+                    .where(Recordings.id.in_(recording_ids))
+                    .where(~recording_is_locked())
+                )
                 _session.execute(stmt)
                 _session.commit()
 
@@ -1575,7 +1600,7 @@ def handle_file(
             stuck_row,
         )
         with get_session() as session:
-            stmt = delete(Files).where(Files.path == path)
+            stmt = delete(Files).where(Files.path == path, ~file_is_locked())
             session.execute(stmt)
             session.commit()
 

@@ -12,6 +12,7 @@ export const useExportTimespan = () => {
     camera_identifiers: string[],
     start: number,
     end: number,
+    proof = false,
   ) => {
     if (!viseron.connection) {
       return;
@@ -23,6 +24,7 @@ export const useExportTimespan = () => {
       start,
       end,
       toast,
+      proof,
     );
   };
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+from functools import partial
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, unquote, urlsplit
@@ -451,10 +452,14 @@ def _ensure_map(parent: CommentedMap, key: str) -> CommentedMap:
     return existing
 
 
-def _add_camera_to_config(
-    config_path: str, payload: dict[str, Any], vis: TNS | None = None
+def _insert_camera_entry(
+    data: CommentedMap, payload: dict[str, Any], vis: TNS | None = None
 ) -> dict[str, Any]:
-    """Insert a new camera into config.yaml preserving comments and !secret tags."""
+    """Insert a new camera into loaded config ``data`` (no file access).
+
+    Raises before touching ``data`` when the camera is invalid or a duplicate,
+    so a bulk caller can skip it and carry on with the rest.
+    """
     identifier = payload["identifier"].strip().lower()
     if not _CAMERA_ID_RE.match(identifier):
         raise ValueError(
@@ -468,16 +473,6 @@ def _add_camera_to_config(
         parse_onvif_port(raw_onvif_port)
     except TypeError as err:
         raise ValueError(str(err)) from err
-
-    yaml_rt = YAML(typ="rt")
-    yaml_rt.preserve_quotes = True
-
-    if os.path.isfile(config_path):
-        with open(config_path, encoding="utf-8") as cfg_file:
-            raw = yaml_rt.load(cfg_file)
-        data = raw if isinstance(raw, CommentedMap) else CommentedMap(raw or {})
-    else:
-        data = CommentedMap()
 
     ffmpeg_cfg = _ensure_map(data, "ffmpeg")
     cameras_cfg = _ensure_map(ffmpeg_cfg, "camera")
@@ -614,6 +609,22 @@ def _add_camera_to_config(
             overwrite=True,
         )
 
+    return {
+        "identifier": identifier,
+        "name": cam_entry["name"],
+        "go2rtc_config": go2rtc_streams_updated,
+        "onvif_enabled": enable_onvif,
+        "onvif_port": resolved_onvif_port,
+    }
+
+
+def _add_camera_to_config(
+    config_path: str, payload: dict[str, Any], vis: TNS | None = None
+) -> dict[str, Any]:
+    """Insert a new camera into config.yaml preserving comments and !secret tags."""
+    yaml_rt, data = _load_config(config_path)
+    result = _insert_camera_entry(data, payload, vis)
+
     config_dir = os.path.dirname(config_path)
     if config_dir:
         os.makedirs(config_dir, exist_ok=True)
@@ -622,16 +633,40 @@ def _add_camera_to_config(
 
     record_camera_sources_safe(
         vis,
-        {identifier: {"source_type": "camera", "nvr_name": None}},
+        {result["identifier"]: {"source_type": "camera", "nvr_name": None}},
     )
+    return result
 
-    return {
-        "identifier": identifier,
-        "name": cam_entry["name"],
-        "go2rtc_config": go2rtc_streams_updated,
-        "onvif_enabled": enable_onvif,
-        "onvif_port": resolved_onvif_port,
-    }
+
+def refresh_saved_streams(vis: TNS, results: list[dict[str, Any]]) -> None:
+    """Hot-replace only these cameras' go2rtc streams; no go2rtc restart."""
+    infos = [res["go2rtc"] for res in results if res.get("go2rtc") is not None]
+    if not infos:
+        return
+    go2rtc = vis.data.get(GO2RTC_COMPONENT)
+    if go2rtc is not None and hasattr(go2rtc, "_config"):
+        go2rtc._config[GO2RTC_COMPONENT] = infos[-1]["config"]
+        go2rtc._create_config()
+    for info in infos:
+        try:
+            _push_go2rtc_stream(info)
+        except requests.RequestException as error:
+            LOGGER.warning("go2rtc update failed for %s: %s", info["identifier"], error)
+
+
+async def apply_saved_connections(
+    handler: BaseAPIHandler, vis: TNS, results: list[dict[str, Any]]
+) -> None:
+    """Hot-replace go2rtc streams for saved cameras, then reload config once."""
+    try:
+        await handler.run_in_executor(refresh_saved_streams, vis, results)
+    except Exception as error:  # pylint: disable=broad-except
+        LOGGER.warning("Credentials saved, but go2rtc update failed: %s", error)
+
+    try:
+        await handler.run_in_executor(reload_config, vis)
+    except Exception as error:  # pylint: disable=broad-except
+        LOGGER.warning("Credentials saved, but config reload failed: %s", error)
 
 
 class CamerasAPIHandler(BaseAPIHandler):
@@ -694,6 +729,9 @@ class CamerasAPIHandler(BaseAPIHandler):
             "supported_methods": ["POST"],
             "method": "post_retry_camera_endpoint",
             "requires_role": [Role.ADMIN],
+            "request_arguments_schema": vol.Schema(
+                {vol.Optional("automatic", default=False): vol.Boolean()}
+            ),
         },
         {
             "requires_permission": [LIVE_VIEW],
@@ -842,33 +880,7 @@ class CamerasAPIHandler(BaseAPIHandler):
 
     async def _apply_saved_credentials(self, results: list[dict[str, Any]]) -> None:
         """Hot-replace go2rtc streams for saved cameras, then reload config once."""
-        infos = [res["go2rtc"] for res in results if res.get("go2rtc") is not None]
-        if infos:
-            go2rtc = self._vis.data.get(GO2RTC_COMPONENT)
-            final_config = infos[-1]["config"]
-
-            def _refresh_go2rtc() -> None:
-                # Hot-replace only these streams (and substreams); no go2rtc restart.
-                if go2rtc is not None and hasattr(go2rtc, "_config"):
-                    go2rtc._config[GO2RTC_COMPONENT] = final_config
-                    go2rtc._create_config()
-                for info in infos:
-                    try:
-                        _push_go2rtc_stream(info)
-                    except requests.RequestException as error:
-                        LOGGER.warning(
-                            "go2rtc update failed for %s: %s", info["identifier"], error
-                        )
-
-            try:
-                await self.run_in_executor(_refresh_go2rtc)
-            except Exception as error:  # pylint: disable=broad-except
-                LOGGER.warning("Credentials saved, but go2rtc update failed: %s", error)
-
-        try:
-            await self.run_in_executor(reload_config, self._vis)
-        except Exception as error:  # pylint: disable=broad-except
-            LOGGER.warning("Credentials saved, but config reload failed: %s", error)
+        await apply_saved_connections(self, self._vis, results)
 
     async def get_devices_endpoint(self) -> None:
         """Return cameras grouped into physical devices (NVR/DVR -> channels)."""
@@ -956,9 +968,15 @@ class CamerasAPIHandler(BaseAPIHandler):
 
     async def post_retry_camera_endpoint(self, camera_identifier: str) -> None:
         """Retry connection for a single camera."""
+        self.audit_as(skip=bool(self.request_arguments["automatic"]))
         try:
             result = await self.run_in_executor(
-                retry_camera_domains, self._vis, [camera_identifier]
+                partial(
+                    retry_camera_domains,
+                    self._vis,
+                    [camera_identifier],
+                    automatic=bool(self.request_arguments["automatic"]),
+                )
             )
         except Exception as error:  # pylint: disable=broad-except
             LOGGER.error(

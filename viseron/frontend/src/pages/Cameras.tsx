@@ -19,10 +19,18 @@ import {
   useSourceFilterStore,
 } from "stores/SourceFilterStore";
 
+import { ActivatedCameras } from "components/camera/ActivateCamerasDialog";
 import { AddCameraDialog } from "components/camera/AddCameraDialog";
+import {
+  AddDevicesDialog,
+  AddDevicesMode,
+} from "components/camera/AddDevicesDialog";
+import { AddDirectCamerasDialog } from "components/camera/AddDirectCamerasDialog";
 import { AddNvrDialog } from "components/camera/AddNvrDialog";
 import { CameraCard } from "components/camera/CameraCard";
+import { DeviceToolsMenu } from "components/camera/DeviceToolsMenu";
 import { FailedCameraCard } from "components/camera/FailedCameraCard";
+import { MigrateToDirectDialog } from "components/camera/MigrateToDirectDialog";
 import { NoCamerasConfigured } from "components/camera/NoCamerasConfigured";
 import { AllCamerasNotificationsButton } from "components/camera/NotificationsPause";
 import {
@@ -50,8 +58,11 @@ function Cameras() {
   const failedCameras = useCamerasFailed({});
   const hasCamerasConfigured = useHasCamerasConfigured();
   const { auth, user } = useAuthContext();
-  const [addDialogOpen, setAddDialogOpen] = useState(false);
-  const [addNvrDialogOpen, setAddNvrDialogOpen] = useState(false);
+  const [addDialog, setAddDialog] = useState<"choose" | AddDevicesMode | null>(
+    null,
+  );
+  const [activated, setActivated] = useState<ActivatedCameras | null>(null);
+  const [migrateDevice, setMigrateDevice] = useState<CameraDevice | null>(null);
   const [removeAllDialogOpen, setRemoveAllDialogOpen] = useState(false);
   const retryAllCameras = useRetryAllCameras();
   const removeCameras = useRemoveCameras();
@@ -115,6 +126,11 @@ function Cameras() {
   const hasVisibleCameras = sectionCameraIds.length > 0;
   const isNvrSection = sourceFilter === "nvr";
 
+  const addActivated = (ready: ActivatedCameras) => {
+    setActivated(ready);
+    setAddDialog("direct");
+  };
+
   const handleConfirmRemoveAllSection = () => {
     if (sectionCameraIds.length === 0) {
       setRemoveAllDialogOpen(false);
@@ -141,21 +157,14 @@ function Cameras() {
               marginBottom: 1,
             }}
           >
-            <Button
-              variant="outlined"
-              size="small"
-              startIcon={<DataBase size={16} />}
-              onClick={() => setAddNvrDialogOpen(true)}
-            >
-              Add NVR / DVR
-            </Button>
+            <DeviceToolsMenu onAddActivated={addActivated} />
             <Button
               variant="contained"
               size="small"
               startIcon={<Add size={16} />}
-              onClick={() => setAddDialogOpen(true)}
+              onClick={() => setAddDialog("choose")}
             >
-              Add Camera
+              Add Devices
             </Button>
           </Box>
         ) : null}
@@ -199,21 +208,14 @@ function Cameras() {
                 >
                   {retryAllCameras.isPending ? "Retrying..." : "Retry All"}
                 </Button>
-                <Button
-                  variant="outlined"
-                  size="small"
-                  startIcon={<DataBase size={16} />}
-                  onClick={() => setAddNvrDialogOpen(true)}
-                >
-                  Add NVR / DVR
-                </Button>
+                <DeviceToolsMenu onAddActivated={addActivated} />
                 <Button
                   variant="contained"
                   size="small"
                   startIcon={<Add size={16} />}
-                  onClick={() => setAddDialogOpen(true)}
+                  onClick={() => setAddDialog("choose")}
                 >
-                  Add Camera
+                  Add Devices
                 </Button>
               </>
             ) : null}
@@ -232,12 +234,16 @@ function Cameras() {
                     failedCamera={filteredFailedCameras[identifier]}
                   />
                 ) : (
-                  <CameraCard camera_identifier={identifier} />
+                  <CameraCard
+                    camera_identifier={identifier}
+                    sourceType={filteredCameras[identifier]?.source_type}
+                  />
                 )
               }
               onRemoveDevice={(device, channelIds) =>
                 setRemoveDeviceTarget({ device, channelIds })
               }
+              onMoveToDirect={setMigrateDevice}
             />
           ) : (
             <Grid container direction="row" spacing={1}>
@@ -271,7 +277,12 @@ function Cameras() {
                       xl: 4,
                     }}
                   >
-                    <CameraCard camera_identifier={camera_identifier} />
+                    <CameraCard
+                      camera_identifier={camera_identifier}
+                      sourceType={
+                        filteredCameras[camera_identifier]?.source_type
+                      }
+                    />
                   </Grid>
                 </Grow>
               ))}
@@ -414,20 +425,10 @@ function Cameras() {
                 <Button
                   variant="contained"
                   size="small"
-                  startIcon={
-                    sourceFilter === "nvr" ? (
-                      <DataBase size={16} />
-                    ) : (
-                      <Add size={16} />
-                    )
-                  }
-                  onClick={() =>
-                    sourceFilter === "nvr"
-                      ? setAddNvrDialogOpen(true)
-                      : setAddDialogOpen(true)
-                  }
+                  startIcon={<Add size={16} />}
+                  onClick={() => setAddDialog("choose")}
                 >
-                  {sourceFilter === "nvr" ? "Add NVR / DVR" : "Add Camera"}
+                  Add Devices
                 </Button>
               ) : null}
             </Stack>
@@ -440,16 +441,42 @@ function Cameras() {
   return (
     <>
       {mainContent}
+      {addDialog === "choose" ? (
+        <AddDevicesDialog
+          onClose={() => setAddDialog(null)}
+          onContinue={setAddDialog}
+        />
+      ) : null}
       <AddCameraDialog
-        open={addDialogOpen}
-        onClose={() => setAddDialogOpen(false)}
+        open={addDialog === "single"}
+        onClose={() => setAddDialog(null)}
         existingCameraIds={existingCameraIds}
       />
       <AddNvrDialog
-        open={addNvrDialogOpen}
-        onClose={() => setAddNvrDialogOpen(false)}
+        open={addDialog === "nvr"}
+        onClose={() => setAddDialog(null)}
         existingCameraIds={existingCameraIds}
       />
+      {addDialog === "direct" ? (
+        <AddDirectCamerasDialog
+          activated={activated}
+          onClose={() => {
+            setAddDialog(null);
+            setActivated(null);
+          }}
+          onUseNvr={() => {
+            setAddDialog("nvr");
+            setActivated(null);
+          }}
+          existingCameraIds={existingCameraIds}
+        />
+      ) : null}
+      {migrateDevice ? (
+        <MigrateToDirectDialog
+          device={migrateDevice}
+          onClose={() => setMigrateDevice(null)}
+        />
+      ) : null}
     </>
   );
 }

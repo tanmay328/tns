@@ -5,7 +5,7 @@ import { useTheme } from "@mui/material/styles";
 import { Suspense, lazy, useCallback, useEffect, useRef } from "react";
 import screenfull from "screenfull";
 import {
-  getCameraSourceType,
+  matchesSourceFilter,
   useSourceFilterStore,
 } from "stores/SourceFilterStore";
 import { useShallow } from "zustand/react/shallow";
@@ -341,7 +341,7 @@ export function PlayerCard() {
     ? camerasAll.combinedData[selectedEvent.camera_identifier]
     : null;
   const camera =
-    rawCamera && getCameraSourceType(rawCamera) === sourceFilter
+    rawCamera && matchesSourceFilter(rawCamera, sourceFilter)
       ? rawCamera
       : null;
   const src = camera && selectedEvent ? getSrc(selectedEvent) : undefined;

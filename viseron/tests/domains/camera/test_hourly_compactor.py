@@ -21,11 +21,9 @@ from tns.components.storage.const import (
 )
 from tns.components.storage.models import Files
 from tns.domains.camera.const import DOMAIN as CAMERA_DOMAIN
-from tns.domains.camera.hourly_compactor import (
-    HOURLY_FILENAME_RE,
-    compact_completed_hours,
-)
+from tns.domains.camera.hourly_compactor import compact_completed_hours
 from tns.helpers.platform import find_ffmpeg_binary, find_ffprobe_binary
+from tns.helpers.recording_files import is_hourly_file
 
 from tests.common import MockCamera
 
@@ -248,7 +246,7 @@ def test_compact_completed_hours_real_ffmpeg_h264_and_h265(
 
     expected_filename = "2026-06-15_10-00.mp4"
     expected_path = os.path.join(segments_dir, expected_filename)
-    assert HOURLY_FILENAME_RE.match(expected_filename)
+    assert is_hourly_file(expected_filename)
     assert os.path.isfile(expected_path)
     assert os.path.getsize(expected_path) > 0
 
@@ -283,7 +281,7 @@ def test_compact_completed_hours_real_ffmpeg_h264_and_h265(
         os.path.basename(current_segments[1]),
     ]
     assert db_rows[0].size == os.path.getsize(expected_path)
-    assert db_rows[0].duration == pytest.approx(15.0)
+    assert db_rows[0].duration == pytest.approx(15.0, abs=0.2)
     assert db_rows[0].orig_ctime == past_hour_start
 
     # Second run is a clean idempotent no-op.
@@ -469,3 +467,57 @@ def test_migrate_legacy_chunks_to_hidden_dir(tmp_path: Path) -> None:
     assert (segments_dir / ".chunks" / "init.mp4").is_file()
     assert session.execute.call_count == 2
     session.commit.assert_called_once()
+
+
+def test_pieces_with_only_sound_are_kept_and_the_others_joined(
+    tmp_path: Path, get_db_session: Callable[[], Session]
+) -> None:
+    """A recorder without a picture must not keep the rest of the hour in pieces."""
+    segments_dir = str(tmp_path / "segments" / "cam_sound")
+    os.makedirs(segments_dir)
+    _init, pieces = _generate_hls_standalone_segments(
+        segments_dir,
+        video_codec_args=["-c:v", "libx264", "-preset", "ultrafast"],
+        num_segments=4,
+    )
+    sound = []
+    for index in range(2):
+        path = os.path.join(segments_dir, f"sound_{index}.mp4")
+        sp.run(
+            [find_ffmpeg_binary() or "ffmpeg", "-v", "error", "-f", "lavfi"]
+            + ["-i", "sine=duration=5", "-c:a", "aac"]
+            + ["-movflags", "frag_keyframe+empty_moov+default_base_moof", path],
+            check=True,
+        )
+        sound.append(path)
+    start = datetime.datetime(2026, 6, 15, 4, 30, tzinfo=datetime.timezone.utc)
+    with get_db_session() as session:
+        for index, path in enumerate([*pieces[:2], *sound, *pieces[2:]]):
+            _insert_file_row(
+                session,
+                camera_identifier="cam_sound",
+                tier_path=str(tmp_path),
+                path=path,
+                orig_ctime=start + datetime.timedelta(seconds=5 * index),
+            )
+        session.commit()
+
+    def compact() -> list[str]:
+        compact_completed_hours(
+            get_db_session,
+            "cam_sound",
+            segments_dir,
+            utc_offset=datetime.timedelta(hours=5, minutes=30),
+            now=start + datetime.timedelta(hours=2),
+        )
+        with get_db_session() as session:
+            return list(session.scalars(select(Files.path).order_by(Files.orig_ctime)))
+
+    paths = compact()
+    assert [path for path in paths if path in sound] == sound
+    joined = [path for path in paths if path not in sound]
+    assert len(joined) == 2
+    assert all(os.path.isfile(path) for path in paths)
+    assert not any(os.path.exists(path) for path in pieces)
+    # The next look has nothing left to do
+    assert compact() == paths

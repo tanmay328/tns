@@ -6,7 +6,6 @@ import datetime
 import logging
 import math
 import os
-import shutil
 import subprocess as sp
 import threading
 import time
@@ -30,6 +29,11 @@ from tns.components.storage.const import (
     TIER_SUBCATEGORY_SEGMENTS,
     TIER_SUBCATEGORY_THUMBNAILS,
 )
+from tns.components.storage.locks import (
+    file_is_locked,
+    period_is_locked,
+    recording_is_locked,
+)
 from tns.components.storage.models import (
     Files,
     Motion,
@@ -47,7 +51,7 @@ from tns.const import (
     TNS_SIGNAL_LAST_WRITE,
 )
 from tns.domains.camera.fragmenter import Fragment, generate_playlist
-from tns.domains.camera.hourly_compactor import HOURLY_FILENAME_RE, SEGMENT_FILE_LOCK
+from tns.domains.camera.hourly_compactor import SEGMENT_FILE_LOCK
 from tns.domains.camera.schedule import resolve_timezone
 from tns.domains.events.registry import get_event_type_registry
 from tns.domains.object_detector.tripwire import (
@@ -66,8 +70,17 @@ from tns.helpers import (
 from tns.helpers.platform import (
     find_ffmpeg_binary,
     find_ffprobe_binary,
+    list_names,
+    move_file,
     sanitize_filename,
     to_files_url,
+)
+from tns.helpers.recording_files import (
+    INIT_FILENAMES,
+    init_filename,
+    is_hourly_file,
+    is_init_file,
+    is_sub_stream_file,
 )
 from tns.helpers.validators import UNDEFINED
 from tns.tns_types import SnapshotDomain
@@ -93,7 +106,7 @@ from .entity.binary_sensor import RecorderBinarySensor
 from .entity.image import ThumbnailImage
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Container, Sequence
 
     from sqlalchemy.orm import Session
 
@@ -121,7 +134,6 @@ _KIND_TO_SNAPSHOT_DOMAIN: dict[str, SnapshotDomain] = {
 _TRIPWIRE_SNAPSHOT_DOMAINS = frozenset(
     {SnapshotDomain.TRESPASS, SnapshotDomain.PEOPLE_COUNTER}
 )
-INIT_SEGMENT_FILENAME = "init.mp4"
 IN_PROGRESS_GRACE_SECONDS = 120
 ZERO_UTC_OFFSET = datetime.timedelta(0)
 # Recording thumbnails are HD (same source as the recording, capped at 1080p width).
@@ -1468,7 +1480,12 @@ class AbstractRecorder(ABC, RecorderBase):
                 getattr(recording, "id", None),
             )
             return None
-        event_clip = self._camera.fragmenter.concatenate_fragments(fragments)
+        event_clip = self._camera.fragmenter.concatenate_fragments(
+            fragments,
+            clip_start=recording.start_time
+            - datetime.timedelta(seconds=self.lookback),
+            clip_end=recording.end_time,
+        )
         if not event_clip:
             return None
 
@@ -1488,10 +1505,7 @@ class AbstractRecorder(ABC, RecorderBase):
         clip_path = os.path.join(full_path, video_name)
 
         create_directory(os.path.dirname(clip_path))
-        shutil.move(
-            event_clip,
-            clip_path,
-        )
+        move_file(event_clip, clip_path)
         self._logger.debug(f"Moved event clip to {clip_path}")
 
         with self._storage.get_session() as session:
@@ -1743,7 +1757,7 @@ def get_recordings(
 
 
 def _safe_remove_file(path: str | None) -> bool:
-    """Safely remove a file from disk, never removing init.mp4.
+    """Safely remove a file from disk, never removing a header of the segments.
 
     Args:
         path: Filesystem path to remove.
@@ -1753,7 +1767,7 @@ def _safe_remove_file(path: str | None) -> bool:
     """
     if not path:
         return False
-    if os.path.basename(path) == INIT_SEGMENT_FILENAME:
+    if is_init_file(path):
         return False
     last_err: OSError | None = None
     for attempt in range(3):
@@ -1848,7 +1862,7 @@ def get_continuous_recordings(
         .where(Files.camera_identifier == camera_identifier)
         .where(Files.category == TIER_CATEGORY_RECORDER)
         .where(Files.subcategory == TIER_SUBCATEGORY_SEGMENTS)
-        .where(Files.filename != INIT_SEGMENT_FILENAME)
+        .where(Files.filename.notin_(INIT_FILENAMES))
         .order_by(Files.orig_ctime.desc())
     )
     if date:
@@ -1862,10 +1876,7 @@ def get_continuous_recordings(
     grouped: dict[str, dict[int, list[Files]]] = {}
     seen_filenames: set[str] = set()
     for file_row in rows:
-        if (
-            file_row.filename == INIT_SEGMENT_FILENAME
-            or os.path.basename(file_row.path) == INIT_SEGMENT_FILENAME
-        ):
+        if is_init_file(file_row.filename) or is_init_file(file_row.path):
             continue
         if file_row.filename in seen_filenames:
             continue
@@ -1931,10 +1942,10 @@ def get_continuous_recordings(
                 total_duration if has_duration else float(end_ts - start_ts)
             )
 
-            consolidated = len(bucket) == 1 and bool(
-                HOURLY_FILENAME_RE.match(bucket[0].filename)
-            )
-            in_progress = (not consolidated) and (
+            # An hour with both streams has one joined file for each part
+            joined = all(is_hourly_file(seg.filename) for seg in bucket)
+            consolidated = len(bucket) == 1 and joined
+            in_progress = (not joined) and (
                 (date_str == current_local_date and hour == current_local_hour)
                 or (now_utc.timestamp() - end_ts) < IN_PROGRESS_GRACE_SECONDS
             )
@@ -1957,6 +1968,9 @@ def get_continuous_recordings(
                     "size_bytes": total_size,
                     "consolidated": consolidated,
                     "in_progress": in_progress,
+                    "has_sub_stream": any(
+                        is_sub_stream_file(seg.filename) for seg in bucket
+                    ),
                     "video_url": video_url,
                     "recording_format": recording_format,
                     "hls_url": (
@@ -2047,15 +2061,16 @@ def _segment_first_frame(
     if not path or not os.path.isfile(path):
         return None
     duration = float(file_row.duration) if file_row.duration else 0.0
-    progressive = bool(HOURLY_FILENAME_RE.match(file_row.filename or "")) or (
+    progressive = is_hourly_file(file_row.filename or "") or (
         duration > CAMERA_SEGMENT_DURATION * 4
     )
     if not progressive:
-        init_candidates = [os.path.join(os.path.dirname(path), INIT_SEGMENT_FILENAME)]
+        init_name = init_filename(file_row.filename or "")
+        init_candidates = [os.path.join(os.path.dirname(path), init_name)]
         if segments_folder:
             init_candidates += [
-                os.path.join(segments_folder, CHUNKS_DIR_NAME, INIT_SEGMENT_FILENAME),
-                os.path.join(segments_folder, INIT_SEGMENT_FILENAME),
+                os.path.join(segments_folder, CHUNKS_DIR_NAME, init_name),
+                os.path.join(segments_folder, init_name),
             ]
         init_path = next((p for p in init_candidates if os.path.isfile(p)), None)
         if init_path is not None:
@@ -2084,7 +2099,7 @@ def _segment_first_frame(
 def _prune_continuous_thumbnail_cache(cache_dir: str, oldest_timestamp: float) -> None:
     """Drop cached block thumbnails older than the oldest retained segment."""
     try:
-        names = os.listdir(cache_dir)
+        names = list_names(cache_dir)
     except OSError:
         return
     cutoff = oldest_timestamp - 3600
@@ -2129,7 +2144,7 @@ def get_continuous_thumbnail(
                 (Files.camera_identifier == camera_identifier)
                 & (Files.category == TIER_CATEGORY_RECORDER)
                 & (Files.subcategory == TIER_SUBCATEGORY_SEGMENTS)
-                & (Files.filename != INIT_SEGMENT_FILENAME)
+                & (Files.filename.notin_(INIT_FILENAMES))
             )
             start_dt = datetime.datetime.fromtimestamp(
                 int(timestamp), tz=datetime.timezone.utc
@@ -2194,6 +2209,8 @@ def delete_continuous_segments(
 ) -> dict[str, int]:
     """Delete continuous recording segments from database and disk.
 
+    Locked segments stay.
+
     Args:
         get_session: Callable that returns a database session.
         camera_identifier: Optional camera identifier or sequence of identifiers.
@@ -2207,9 +2224,10 @@ def delete_continuous_segments(
     """
     stmt = (
         select(Files.id, Files.path, Files.filename)
+        .where(~file_is_locked())
         .where(Files.category == TIER_CATEGORY_RECORDER)
         .where(Files.subcategory == TIER_SUBCATEGORY_SEGMENTS)
-        .where(Files.filename != INIT_SEGMENT_FILENAME)
+        .where(Files.filename.notin_(INIT_FILENAMES))
     )
 
     if isinstance(camera_identifier, str):
@@ -2242,10 +2260,7 @@ def delete_continuous_segments(
         matching_ids: list[int] = []
         paths_to_remove: list[str] = []
         for row in rows:
-            if (
-                row.filename == INIT_SEGMENT_FILENAME
-                or os.path.basename(row.path) == INIT_SEGMENT_FILENAME
-            ):
+            if is_init_file(row.filename) or is_init_file(row.path):
                 continue
             matching_ids.append(row.id)
             paths_to_remove.append(row.path)
@@ -2264,8 +2279,20 @@ def delete_continuous_segments(
             sleep(0.5)
         still_pending: list[tuple[int, str]] = []
         newly_deleted: list[int] = []
+        # A lock is added while holding this, so none can be added in between
         with SEGMENT_FILE_LOCK:
+            with get_session() as session:
+                allowed = set(
+                    session.scalars(
+                        select(Files.id).where(
+                            Files.id.in_([file_id for file_id, _ in pending]),
+                            ~file_is_locked(),
+                        )
+                    )
+                )
             for file_id, path in pending:
+                if file_id not in allowed:
+                    continue
                 if _safe_remove_file(path):
                     newly_deleted.append(file_id)
                     disk_count += 1
@@ -2309,10 +2336,15 @@ def _normalize_camera_list(
     return cam_list if cam_list else []
 
 
-def _wipe_files_under_directory(directory: str, before: float | None = None) -> int:
+def _wipe_files_under_directory(
+    directory: str,
+    before: float | None = None,
+    keep: Container[str] = frozenset(),
+) -> int:
     """Recursively delete files under directory; keep the folder itself.
 
-    With ``before``, only files last modified before that epoch time go.
+    With ``before``, only files last modified before that epoch time go. Files in
+    ``keep`` stay.
     """
     if not directory or not os.path.isdir(directory):
         return 0
@@ -2320,6 +2352,8 @@ def _wipe_files_under_directory(directory: str, before: float | None = None) -> 
     for root, _dirs, files in os.walk(directory, topdown=False):
         for name in files:
             path = os.path.join(root, name)
+            if path in keep:
+                continue
             if before is not None:
                 try:
                     if os.path.getmtime(path) >= before:
@@ -2345,13 +2379,14 @@ def wipe_camera_media_directories(
     *,
     before: float | None = None,
     include_live_writer_dirs: bool = True,
+    keep: Container[str] = frozenset(),
 ) -> int:
     """Wipe known on-disk media folders for a camera (DB may already be empty).
 
     ``include_live_writer_dirs=False`` leaves the running FFmpeg writer's
     working folder (init.mp4, index.m3u8, the open segment) alone so a purge
     can run without stopping the camera. ``before`` keeps files written after
-    that epoch time.
+    that epoch time, and ``keep`` those that are locked.
     """
     folders: list[str] = []
     for attr in (
@@ -2397,7 +2432,7 @@ def wipe_camera_media_directories(
         if normalized in seen or normalized in protected:
             continue
         seen.add(normalized)
-        removed += _wipe_files_under_directory(folder, before=before)
+        removed += _wipe_files_under_directory(folder, before=before, keep=keep)
         create_directory(folder)
     return removed
 
@@ -2424,6 +2459,7 @@ def delete_camera_snapshots(
         stmt = (
             delete(Files)
             .where(Files.category == TIER_CATEGORY_SNAPSHOTS)
+            .where(~file_is_locked())
             .returning(Files.path)
         )
         if cam_list is not None:
@@ -2451,10 +2487,22 @@ def _purge_detection_rows(
 ) -> dict[str, int]:
     """Delete motion/object/post-processor/tripwire rows for the target cameras."""
     with get_session() as session:
-        motion_stmt = select(Motion.id)
-        objects_stmt = delete(Objects)
-        ppr_stmt = delete(PostProcessorResults)
-        tripwire_stmt = delete(TripwireEvents)
+        # What was detected in locked video stays with it
+        motion_stmt = select(Motion.id).where(
+            ~period_is_locked(
+                Motion.camera_identifier,
+                Motion.start_time,
+                func.coalesce(Motion.end_time, Motion.start_time),
+            )
+        )
+        objects_stmt, ppr_stmt, tripwire_stmt = (
+            delete(table).where(~period_is_locked(table.camera_identifier, at, at))
+            for table, at in (
+                (Objects, Objects.created_at),
+                (PostProcessorResults, PostProcessorResults.created_at),
+                (TripwireEvents, TripwireEvents.crossed_at),
+            )
+        )
         if cam_list is not None:
             motion_stmt = motion_stmt.where(Motion.camera_identifier.in_(cam_list))
             objects_stmt = objects_stmt.where(Objects.camera_identifier.in_(cam_list))
@@ -2473,10 +2521,12 @@ def _purge_detection_rows(
             )
             deleted_contours = contour_result.rowcount or 0
 
-        motion_delete = delete(Motion)
-        if cam_list is not None:
-            motion_delete = motion_delete.where(Motion.camera_identifier.in_(cam_list))
-        deleted_motion = session.execute(motion_delete).rowcount or 0
+        deleted_motion = 0
+        if motion_ids:
+            deleted_motion = (
+                session.execute(delete(Motion).where(Motion.id.in_(motion_ids))).rowcount
+                or 0
+            )
         deleted_objects = session.execute(objects_stmt).rowcount or 0
         deleted_ppr = session.execute(ppr_stmt).rowcount or 0
         deleted_tripwire = session.execute(tripwire_stmt).rowcount or 0
@@ -2503,6 +2553,7 @@ def delete_all_recordings(
 
     Full delete-all (no date filter) clears recorder + snapshot Files rows,
     related detection rows, and continuous segments so DB and disk stay aligned.
+    Locked video stays, with its events and snapshots.
 
     Args:
         get_session: Callable that returns a database session.
@@ -2530,7 +2581,10 @@ def delete_all_recordings(
 
     paths_to_remove: set[str] = set()
     with get_session() as session:
-        rec_stmt = delete(Recordings).returning(Recordings)
+        file_is_free = ~file_is_locked()
+        rec_stmt = (
+            delete(Recordings).where(~recording_is_locked()).returning(Recordings)
+        )
         if cam_list is not None:
             rec_stmt = rec_stmt.where(Recordings.camera_identifier.in_(cam_list))
         deleted_recordings = session.execute(rec_stmt).scalars().all()
@@ -2550,6 +2604,7 @@ def delete_all_recordings(
             delete(Files)
             .where(Files.category == TIER_CATEGORY_RECORDER)
             .where(Files.subcategory.in_(recorder_subcats))
+            .where(file_is_free)
             .returning(Files.id, Files.path, Files.subcategory)
         )
         if cam_list is not None:
@@ -2561,7 +2616,7 @@ def delete_all_recordings(
                 paths_to_remove.add(row.path)
             if (
                 row.subcategory == TIER_SUBCATEGORY_SEGMENTS
-                and os.path.basename(row.path or "") != INIT_SEGMENT_FILENAME
+                and not is_init_file(row.path or "")
             ):
                 segment_rows_removed += 1
 
@@ -2570,6 +2625,7 @@ def delete_all_recordings(
             snap_stmt = (
                 delete(Files)
                 .where(Files.category == TIER_CATEGORY_SNAPSHOTS)
+                .where(file_is_free)
                 .returning(Files.path)
             )
             if cam_list is not None:
@@ -2703,11 +2759,13 @@ def delete_recordings(
 ) -> Sequence[Recordings]:
     """Delete recordings from the database.
 
-    Returns the deleted recordings so that they can be deleted from disk.
+    Returns the deleted recordings so that they can be deleted from disk. Locked ones
+    stay.
     """
     stmt = (
         delete(Recordings)
         .where(Recordings.camera_identifier == camera_identifier)
+        .where(~recording_is_locked())
         .returning(Recordings)
     )
     if date:

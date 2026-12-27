@@ -7,9 +7,8 @@ import shutil
 import sys
 from unittest.mock import patch
 
-from tornado.web import StaticFileHandler
-
 from tns.components.webserver.download_token import DownloadToken
+from tns.components.webserver.static_file_handler import send_file
 
 from tests.components.webserver.common import TestAppBaseNoAuth
 
@@ -62,7 +61,6 @@ class TestDownloadApiHandler(TestAppBaseNoAuth):
                 return real_path if path == unsafe_path else path
 
             real_exists, real_getsize = os.path.exists, os.path.getsize
-            real_get_content = StaticFileHandler.get_content
             with (
                 patch(
                     f"{DOWNLOAD_MODULE}.os.path.exists",
@@ -73,8 +71,10 @@ class TestDownloadApiHandler(TestAppBaseNoAuth):
                     lambda p: real_getsize(_real(p)),
                 ),
                 patch(
-                    f"{DOWNLOAD_MODULE}.StaticFileHandler.get_content",
-                    lambda p, start, end: real_get_content(_real(p), start, end),
+                    f"{DOWNLOAD_MODULE}.send_file",
+                    lambda handler, p, start, end: send_file(
+                        handler, _real(p), start, end
+                    ),
                 ),
             ):
                 response = self.fetch("/api/v1/download?token=token")

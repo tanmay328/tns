@@ -19,6 +19,7 @@ import { useCallback, useContext, useMemo, useRef, useState } from "react";
 import { Link as RouterLink, useNavigate } from "react-router-dom";
 import TnsLogo from "svg/tns-logo.svg?react";
 
+import { AlertsMenu } from "components/header/AlertsMenu";
 import Breadcrumbs from "components/header/Breadcrumbs";
 import Drawer from "components/header/Drawer";
 import SetupErrorBanner from "components/header/SetupErrorBanner";
@@ -30,6 +31,7 @@ import { useScrollPosition } from "hooks/UseScrollPosition";
 import { useToast } from "hooks/UseToast";
 import { useAuthLogout } from "lib/api/auth";
 import { useCamerasAll } from "lib/api/cameras";
+import { joinNames } from "lib/helpers/cameraNames";
 import * as types from "lib/types";
 
 interface HeaderProps {
@@ -122,15 +124,18 @@ export default function AppHeader() {
   const { combinedData } = useCamerasAll();
 
   const totalCameras = combinedData ? Object.keys(combinedData).length : 0;
-  const offlineCount = useMemo(() => {
-    if (!combinedData) return 0;
+  const offline = useMemo(() => {
+    if (!combinedData) return [];
     return (
       Object.values(combinedData) as (types.Camera | types.FailedCamera)[]
-    ).filter(
-      (c) => ("failed" in c && c.failed) || ("connected" in c && !c.connected),
-    ).length;
+    )
+      .filter(
+        (c) =>
+          ("failed" in c && c.failed) || ("connected" in c && !c.connected),
+      )
+      .map((c) => c.name);
   }, [combinedData]);
-  const onlineCount = Math.max(0, totalCameras - offlineCount);
+  const onlineCount = Math.max(0, totalCameras - offline.length);
   const noneOnline = totalCameras > 0 && onlineCount === 0;
   const isAdmin = !auth.enabled || user?.role === "admin";
   const statusBadgeTarget = isAdmin ? "/settings/health" : "/";
@@ -243,7 +248,7 @@ export default function AppHeader() {
             </Tooltip>
             {totalCameras > 0 && (
               <Tooltip
-                title={`${onlineCount} of ${totalCameras} cameras online — click to inspect`}
+                title={`${onlineCount} of ${totalCameras} cameras online${offline.length > 0 ? `. Offline: ${joinNames(offline, 12)}` : ""} — click to inspect`}
               >
                 <Button
                   component={RouterLink}
@@ -287,6 +292,7 @@ export default function AppHeader() {
                 </Button>
               </Tooltip>
             )}
+            <AlertsMenu isAdmin={isAdmin} />
             <Tooltip
               title={
                 theme.palette.mode === "dark"

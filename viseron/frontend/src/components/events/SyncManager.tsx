@@ -8,6 +8,7 @@ import {
   LIVE_EDGE_DELAY,
   findClosestFragment,
   findFragmentByTimestamp,
+  getFragments,
   getSeekTarget,
   translateErrorCode,
   useHlsStore,
@@ -52,26 +53,16 @@ function SyncManager({ children }: SyncManagerProps) {
     })),
   );
   const seekSafely = useCallback((player: Hls, referenceDate: Dayjs) => {
-    if (!player.levels || player.levels.length === 0 || !player.media) {
-      return false;
-    }
-
-    const currentLevel = player.levels[player.currentLevel];
-    if (!currentLevel || !currentLevel.details) {
-      return false;
-    }
-
-    const fragments = currentLevel.details.fragments;
-    if (!fragments || fragments.length === 0) {
+    if (!player.media) {
       return false;
     }
 
     const referenceTimestampMillis = referenceDate.valueOf();
     const targetFragment = findFragmentByTimestamp(
-      fragments,
+      getFragments(player),
       referenceTimestampMillis,
     );
-    if (!targetFragment) {
+    if (!targetFragment || targetFragment.gap) {
       return false;
     }
     const seekTarget = getSeekTarget(targetFragment, referenceTimestampMillis);
@@ -199,15 +190,8 @@ function SyncManager({ children }: SyncManagerProps) {
       let smallestDifference = Infinity;
 
       playersWithTime.forEach((player, index) => {
-        const fragments =
-          player.current.levels[player.current.currentLevel]?.details
-            ?.fragments;
-        if (!fragments || fragments.length === 0) {
-          return;
-        }
-
         const closestFragment = findClosestFragment(
-          fragments,
+          getFragments(player.current),
           playingDateMillis,
         );
         if (!closestFragment || !closestFragment.programDateTime) {
@@ -225,14 +209,8 @@ function SyncManager({ children }: SyncManagerProps) {
 
       if (playerToPlayIndex !== -1) {
         const playerToPlay = playersWithTime[playerToPlayIndex];
-        const fragments =
-          playerToPlay.current.levels[playerToPlay.current.currentLevel]
-            ?.details?.fragments;
-        if (!fragments || fragments.length === 0) {
-          return;
-        }
         const closestFragment = findClosestFragment(
-          fragments,
+          getFragments(playerToPlay.current),
           playingDateMillis,
         );
         if (

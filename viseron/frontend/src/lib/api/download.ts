@@ -42,7 +42,7 @@ export const downloadFile = async (
     link.href = url;
     link.setAttribute(
       "download",
-      message.filename.split("/").pop() || "download",
+      message.filename.split(/[\\/]/).pop() || "download",
     );
     document.body.appendChild(link);
     link.click();

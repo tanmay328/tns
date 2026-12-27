@@ -20,6 +20,7 @@ import {
   CameraCredentials,
   UpdateCredentialsPayload,
   useCameraCredentials,
+  useCameraDevices,
   useUpdateCameraCredentials,
 } from "lib/api/cameras";
 import { inferSubstreamPath } from "lib/streamUtils";
@@ -57,6 +58,17 @@ function EditCredentialsForm({
   const [username, setUsername] = useState(details.username);
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+  const devices = useCameraDevices(open);
+  const info = devices.data?.find((device) =>
+    device.channels.some((channel) => channel.identifier === cameraIdentifier),
+  )?.info;
+  const identity = [
+    [info?.manufacturer, info?.model].filter(Boolean).join(" "),
+    info?.serial && `Serial ${info.serial}`,
+    info?.mac && `MAC ${info.mac}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   const parsedPort = Number.parseInt(port, 10);
   const isPortValid =
@@ -95,6 +107,11 @@ function EditCredentialsForm({
         <DialogTitle>Edit Credentials — {cameraName}</DialogTitle>
         <DialogContent dividers>
           <Stack spacing={2}>
+            {identity ? (
+              <Typography variant="body2" color="text.secondary">
+                {identity}
+              </Typography>
+            ) : null}
             <Grid container spacing={2}>
               <Grid size={{ xs: 12, sm: 6 }}>
                 <TextField

@@ -18,6 +18,7 @@ import {
 
 import { NoCamerasConfigured } from "components/camera/NoCamerasConfigured";
 import { SourceFilterToggle } from "components/camera/SourceFilterToggle";
+import { VideoLossBanner } from "components/camera/VideoLossBanner";
 import ConfirmDeleteDialog from "components/dialog/ConfirmDeleteDialog";
 import { Loading } from "components/loading/Loading";
 import RecordingCardLatest from "components/recording/RecordingCardLatest";
@@ -131,6 +132,7 @@ function Recordings() {
 
   return (
     <Container sx={{ paddingX: { xs: 1, md: 2 }, paddingY: 0.5 }}>
+      <VideoLossBanner sx={{ mb: 1.5 }} />
       <Box
         sx={{
           display: "flex",
@@ -145,7 +147,7 @@ function Recordings() {
           cameraCount={sourceCounts.camera}
           nvrCount={sourceCounts.nvr}
         />
-        {canReadPlayback && hasVisibleCameras ? (
+        {isAdmin && hasVisibleCameras ? (
           <Button
             variant="outlined"
             color="error"
@@ -159,7 +161,7 @@ function Recordings() {
         ) : null}
       </Box>
 
-      {canReadPlayback ? (
+      {isAdmin ? (
         <ConfirmDeleteDialog
           open={deleteAllOpen}
           onClose={() => setDeleteAllOpen(false)}

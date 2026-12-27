@@ -25,6 +25,7 @@ from tns.helpers.filesystem_browser import (
 )
 from tns.helpers.recording_config import (
     DEFAULT_PLAYBACK_SETTINGS,
+    RECORDING_SETTINGS_STORAGE_KEY,
     VALID_RECORDING_FORMATS,
     _apply_mode_preset_to_profile,
     _default_global_profile,
@@ -33,7 +34,9 @@ from tns.helpers.recording_config import (
     get_playback_settings,
     get_playback_summary,
     get_recording_settings,
+    get_slow_network_settings,
     save_playback_settings,
+    save_slow_network_settings,
     update_camera_recording_override,
     update_recording_settings,
 )
@@ -535,6 +538,46 @@ def test_playback_settings_and_summary(tmp_path, fake_vis) -> None:
     assert summary["continuous_retention_days"] == 5
     assert summary["camera_count"] == 1
     assert "SuperSecret123" not in str(summary_resp)
+
+
+def test_slow_network_settings(fake_vis) -> None:
+    """Nothing is switched unless somebody asks for it."""
+    assert get_slow_network_settings(fake_vis) == {"action": "warn", "full_quality": []}
+
+    saved = save_slow_network_settings(fake_vis, {"action": "sub_stream"})
+    assert saved == {"action": "sub_stream", "full_quality": []}
+    saved = save_slow_network_settings(
+        fake_vis, {"full_quality": ["gate", "cash_desk", "gate"]}
+    )
+    assert saved == {"action": "sub_stream", "full_quality": ["cash_desk", "gate"]}
+    assert get_slow_network_settings(fake_vis) == saved
+
+    # Both kinds of settings are kept in the same file
+    save_playback_settings(fake_vis, {"default_tab": "timeline"})
+    assert get_slow_network_settings(fake_vis) == saved
+    save_slow_network_settings(fake_vis, {"action": "warn"})
+    assert get_playback_settings(fake_vis)["default_tab"] == "timeline"
+
+    with pytest.raises(ValueError, match="action"):
+        save_slow_network_settings(fake_vis, {"action": "delete"})
+    assert get_slow_network_settings(fake_vis)["action"] == "warn"
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        None,
+        "sub_stream",
+        {"action": "delete"},
+        {"action": None, "full_quality": "gate"},
+    ],
+)
+def test_damaged_slow_network_settings(fake_vis, stored) -> None:
+    """Whatever the file holds, recording goes on with the defaults."""
+    storage_module.Storage(fake_vis, RECORDING_SETTINGS_STORAGE_KEY).save(
+        {"slow_network": stored}
+    )
+    assert get_slow_network_settings(fake_vis) == {"action": "warn", "full_quality": []}
 
 
 def test_apply_recording_defaults_to_camera_compatibility(tmp_path, fake_vis) -> None:

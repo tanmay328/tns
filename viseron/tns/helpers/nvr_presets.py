@@ -6,11 +6,14 @@ import json
 import logging
 import re
 import shutil
+import socket
 import subprocess
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
-from tns.helpers.go2rtc_streams import build_stream_url
+from tns.helpers.go2rtc_streams import build_stream_url, infer_substream_path
+from tns.helpers.platform import find_ffprobe_binary
 from tns.helpers.rtsp_throttle import acquire_host_slot
 
 LOGGER = logging.getLogger(__name__)
@@ -19,6 +22,11 @@ _CH_PLACEHOLDER_RE = re.compile(r"\{ch(?::0(\d+)d)?\}")
 _NON_ID_RE = re.compile(r"[^a-z0-9]+")
 _CRED_MASK_RE = re.compile(r"(rtsp|rtsps|rtmp|http|https)://[^@\s/]+@")
 _PROBE_HOST_CONCURRENCY = 3
+#: Upper bound of channels / cameras handled by one bulk request.
+MAX_BULK_CAMERAS = 64
+_DETECT_DEADLINE_SECONDS = 45.0
+_CONNECT_TIMEOUT_SECONDS = 3.0
+_MIN_BRAND_TOKEN_LENGTH = 3
 _LARGE_PROBE_CHANNEL_THRESHOLD = 8
 _LARGE_PROBE_TIMEOUT_CAP = 3.0
 
@@ -69,6 +77,8 @@ NVR_BRAND_PRESETS: list[dict[str, Any]] = [
         "vendor_group": "Uniview / Honeywell",
         "main_path_template": "/unicast/c{ch}/s0/live",
         "sub_path_template": "/unicast/c{ch}/s1/live",
+        "camera_main_path": "/media/video1",
+        "camera_sub_path": "/media/video2",
         "default_port": 554,
         "default_stream_format": "rtsp",
         "notes": "UNV NVR301/NVR302/NVR304 and Honeywell 35-series NVRs.",
@@ -131,6 +141,8 @@ NVR_BRAND_PRESETS: list[dict[str, Any]] = [
         "vendor_group": "TP-Link VIGI",
         "main_path_template": "/stream1?channel={ch}",
         "sub_path_template": "/stream2?channel={ch}",
+        "camera_main_path": "/stream1",
+        "camera_sub_path": "/stream2",
         "default_port": 554,
         "default_stream_format": "rtsp",
         "notes": "TP-Link VIGI NVR1004H / NVR1008H / NVR1016H.",
@@ -141,6 +153,8 @@ NVR_BRAND_PRESETS: list[dict[str, Any]] = [
         "vendor_group": "Axis",
         "main_path_template": "/axis-media/media.amp?camera={ch}",
         "sub_path_template": "/axis-media/media.amp?camera={ch}&resolution=640x360",
+        "camera_main_path": "/axis-media/media.amp",
+        "camera_sub_path": "/axis-media/media.amp?resolution=640x360",
         "default_port": 554,
         "default_stream_format": "rtsp",
         "notes": "Axis multi-sensor cameras and video encoders.",
@@ -425,3 +439,145 @@ def probe_nvr_channels(
         "total_probed": len(results),
         "auth_failed": auth_failed,
     }
+
+
+def camera_path_candidates(brand_hint: str | None = None) -> list[dict[str, str]]:
+    """Return distinct single-camera RTSP paths, best brand match first.
+
+    A preset's standalone ``camera_main_path`` is tried before its recorder
+    template rendered for channel 1, since many cameras answer either form.
+    """
+    hint_words = {
+        word
+        for word in _NON_ID_RE.split((brand_hint or "").lower())
+        if len(word) >= _MIN_BRAND_TOKEN_LENGTH
+    }
+
+    def _matches(preset: dict[str, Any]) -> bool:
+        words = set(_NON_ID_RE.split(f"{preset['id']} {preset['label']}".lower()))
+        return bool(hint_words & words)
+
+    candidates: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for preset in sorted(NVR_BRAND_PRESETS, key=lambda item: not _matches(item)):
+        pairs = [
+            (preset.get("camera_main_path"), preset.get("camera_sub_path")),
+            (
+                render_channel_path(preset["main_path_template"], 1),
+                render_channel_path(preset["sub_path_template"], 1),
+            ),
+        ]
+        for main_path, sub_path in pairs:
+            if not main_path or main_path in seen:
+                continue
+            seen.add(main_path)
+            candidates.append(
+                {
+                    "preset_id": str(preset["id"]),
+                    "label": str(preset["label"]),
+                    "main_path": str(main_path),
+                    "substream_path": str(sub_path or ""),
+                }
+            )
+    return candidates
+
+
+def probe_camera_stream(
+    host: str,
+    port: int,
+    path: str,
+    username: str = "",
+    password: str = "",
+    timeout_seconds: float = 6.0,
+) -> dict[str, Any]:
+    """Probe one RTSP path of a camera (status, codec, size, error)."""
+    return _probe_single_channel(
+        1,
+        "rtsp",
+        host,
+        port,
+        path,
+        username,
+        password,
+        timeout_seconds,
+        find_ffprobe_binary() or "ffprobe",
+    )
+
+
+def detect_camera_rtsp(
+    host: str,
+    port: int = 554,
+    username: str = "",
+    password: str = "",
+    brand_hint: str | None = None,
+    path: str = "",
+    substream_path: str = "",
+    timeout_seconds: float = 6.0,
+) -> dict[str, Any]:
+    """Find a working RTSP path on a camera that has no usable ONVIF.
+
+    An explicit ``path`` is the only one tried. Otherwise the brand presets are
+    tried in turn until one plays, the camera rejects the login, or the overall
+    deadline passes. ``status`` is ``online``, ``auth_error``, ``offline`` or
+    ``unreachable`` (nothing listens on the RTSP port).
+    """
+    try:
+        with socket.create_connection((host, port), timeout=_CONNECT_TIMEOUT_SECONDS):
+            pass
+    except OSError:
+        return {
+            "status": "unreachable",
+            "error": f"No answer from {host} on port {port}",
+        }
+
+    if path.strip():
+        candidates = [
+            {
+                "preset_id": "custom",
+                "label": "Custom path",
+                "main_path": path.strip(),
+                "substream_path": substream_path.strip() or infer_substream_path(path),
+            }
+        ]
+    else:
+        candidates = camera_path_candidates(brand_hint)
+
+    deadline = time.monotonic() + _DETECT_DEADLINE_SECONDS
+    last_error = "No known stream path worked"
+    for candidate in candidates:
+        if time.monotonic() > deadline:
+            last_error = "The camera took too long to answer"
+            break
+        main = probe_camera_stream(
+            host, port, candidate["main_path"], username, password, timeout_seconds
+        )
+        if main["status"] == "auth_error":
+            return {"status": "auth_error", "error": main["error"]}
+        if main["status"] != "online":
+            if path.strip():
+                last_error = main["error"] or last_error
+            continue
+        sub = None
+        if candidate["substream_path"]:
+            probed = probe_camera_stream(
+                host,
+                port,
+                candidate["substream_path"],
+                username,
+                password,
+                timeout_seconds,
+            )
+            sub = probed if probed["status"] == "online" else None
+        return {
+            "status": "online",
+            "error": None,
+            "preset_id": candidate["preset_id"],
+            "label": candidate["label"],
+            "main_path": main["path"],
+            "substream_path": sub["path"] if sub else "",
+            "main": {key: main[key] for key in ("codec", "width", "height")},
+            "sub": (
+                {key: sub[key] for key in ("codec", "width", "height")} if sub else None
+            ),
+        }
+    return {"status": "offline", "error": last_error}

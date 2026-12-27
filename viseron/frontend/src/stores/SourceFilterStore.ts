@@ -3,9 +3,11 @@ import { persist } from "zustand/middleware";
 
 import type { CameraSourceType } from "lib/types";
 
+export type SourceFilter = CameraSourceType | "all";
+
 interface SourceFilterStore {
-  sourceFilter: CameraSourceType;
-  setSourceFilter: (sourceFilter: CameraSourceType) => void;
+  sourceFilter: SourceFilter;
+  setSourceFilter: (sourceFilter: SourceFilter) => void;
   resetSourceFilter: () => void;
 }
 
@@ -29,18 +31,25 @@ export function getCameraSourceType(
   return camera?.source_type === "nvr" ? "nvr" : "camera";
 }
 
+export function matchesSourceFilter(
+  camera: { source_type?: CameraSourceType } | null | undefined,
+  sourceFilter: SourceFilter,
+): boolean {
+  return sourceFilter === "all" || getCameraSourceType(camera) === sourceFilter;
+}
+
 export function filterCamerasBySource<
   T extends Record<string, { source_type?: CameraSourceType }>,
 >(
   cameras: T | undefined | null,
-  sourceFilter: CameraSourceType,
+  sourceFilter: SourceFilter,
 ): Record<string, T[string]> {
   if (!cameras) {
     return {};
   }
   const filtered: Record<string, T[string]> = {};
   Object.entries(cameras).forEach(([identifier, camera]) => {
-    if (getCameraSourceType(camera) === sourceFilter) {
+    if (matchesSourceFilter(camera, sourceFilter)) {
       filtered[identifier] = camera as T[string];
     }
   });

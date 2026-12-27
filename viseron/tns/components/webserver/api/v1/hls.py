@@ -32,7 +32,6 @@ from tns.domains.camera.fragmenter import (
     generate_playlist,
     get_available_timespans,
 )
-from tns.domains.camera.hourly_compactor import HOURLY_FILENAME_RE
 from tns.domains.camera.mp4_fmp4 import (
     get_hourly_fmp4_index,
     render_virtual_segment,
@@ -40,6 +39,12 @@ from tns.domains.camera.mp4_fmp4 import (
 from tns.helpers import client_current_datetime, daterange_to_utc, utcnow
 from tns.helpers.fixed_size_dict import FixedSizeDict
 from tns.helpers.platform import to_files_url
+from tns.helpers.recording_files import (
+    INIT_FILENAME,
+    SUB_STREAM_INIT_FILENAME,
+    is_hourly_file,
+    is_sub_stream_file,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -363,14 +368,16 @@ class HlsAPIHandler(BaseAPIHandler):
 
 
 def _get_init_file(
-    get_session: Callable[[], Session], camera: AbstractCamera | FailedCamera
+    get_session: Callable[[], Session],
+    camera: AbstractCamera | FailedCamera,
+    filename: str = INIT_FILENAME,
 ) -> str | None:
     """Get the init file for a camera."""
     # Normally in the first tier, so avoid querying every tier on each playlist poll
     if isinstance(camera, AbstractCamera):
         for init_file in (
-            os.path.join(camera.segments_folder, CHUNKS_DIR_NAME, "init.mp4"),
-            os.path.join(camera.segments_folder, "init.mp4"),
+            os.path.join(camera.segments_folder, CHUNKS_DIR_NAME, filename),
+            os.path.join(camera.segments_folder, filename),
         ):
             if os.path.exists(init_file):
                 return init_file
@@ -387,10 +394,40 @@ def _get_init_file(
         directories = session.execute(stmt).scalars().all()
 
     for directory in directories:
-        init_file = os.path.join(directory, "init.mp4")
+        init_file = os.path.join(directory, filename)
         if os.path.exists(init_file):
             return init_file
-    LOGGER.error(f"Could not find init.mp4 file for camera {camera.identifier}")
+    LOGGER.error(f"Could not find {filename} file for camera {camera.identifier}")
+    return None
+
+
+def _resolve_init_uris(
+    get_session: Callable[[], Session],
+    camera: AbstractCamera | FailedCamera,
+    subpath: str,
+    fragments: list[Fragment],
+) -> str | None:
+    """Return the init URI of the playlist.
+
+    Pieces of the sub stream have another picture size than the rest and get an init
+    file of their own.
+    """
+    sub_stream_pieces = [
+        fragment
+        for fragment in fragments
+        if fragment.init_uri is None and is_sub_stream_file(fragment.filename)
+    ]
+    if sub_stream_pieces and (
+        init_file := _get_init_file(get_session, camera, SUB_STREAM_INIT_FILENAME)
+    ):
+        init_uri = to_files_url(subpath, init_file)
+        for fragment in sub_stream_pieces:
+            fragment.init_uri = init_uri
+
+    if init_file := _get_init_file(get_session, camera):
+        return to_files_url(subpath, init_file)
+    if fragments and all(fragment.init_uri for fragment in fragments):
+        return fragments[0].init_uri
     return None
 
 
@@ -508,13 +545,13 @@ def files_to_fragments(
 
     Segment URIs must not change between updates of a playlist, and the file key
     stays the same when a segment moves to another tier. Compacted progressive
-    hourly MP4s (``YYYY-MM-DD_HH-00.mp4``) are expanded into ~5-second virtual
+    hourly MP4s (``is_hourly_file``) are expanded into ~5-second virtual
     fMP4 segments backed by their own ``init.mp4`` endpoint so HLS.js can seek
     instantly without probing non-fragmented MP4 bytes as audio.
     """
     fragments: list[Fragment] = []
     for file in files:
-        if HOURLY_FILENAME_RE.match(file.filename):
+        if is_hourly_file(file.filename):
             resolved_path: str | None = (
                 file.path
                 if getattr(file, "path", None) and os.path.exists(file.path)
@@ -653,16 +690,7 @@ def _generate_playlist(
         LOGGER.debug("Recording has ended but the last file is not finished yet")
         end = False
 
-    init_file = _get_init_file(get_session, camera)
-    default_init_uri = (
-        to_files_url(subpath, init_file)
-        if init_file
-        else (
-            fragments[0].init_uri
-            if fragments and all(frag.init_uri for frag in fragments)
-            else None
-        )
-    )
+    default_init_uri = _resolve_init_uris(get_session, camera, subpath, fragments)
     if not default_init_uri or not fragments:
         return None
 
@@ -709,16 +737,7 @@ def _generate_playlist_time_period(
         window_end=float(end_timestamp) if end_timestamp is not None else None,
     )
 
-    init_file = _get_init_file(get_session, camera)
-    default_init_uri = (
-        to_files_url(subpath, init_file)
-        if init_file
-        else (
-            fragments[0].init_uri
-            if fragments and all(frag.init_uri for frag in fragments)
-            else None
-        )
-    )
+    default_init_uri = _resolve_init_uris(get_session, camera, subpath, fragments)
     if not default_init_uri:
         return None
 

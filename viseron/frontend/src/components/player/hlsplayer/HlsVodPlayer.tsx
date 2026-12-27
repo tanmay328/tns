@@ -50,6 +50,7 @@ const useLoadSourceOnPlay = (
     let usingDirectMp4 = Boolean(directMp4);
     let fellBackToHls = false;
     let hlsSourceLoaded = false;
+    let position = 0;
 
     const ensureHlsAttachedAndLoaded = () => {
       if (!hlsRef.current || !hlsUrl) {
@@ -62,6 +63,9 @@ const useLoadSourceOnPlay = (
         hlsSourceLoaded = true;
         hlsClientIdRef.current = uuidv4();
         hlsRef.current.loadSource(hlsUrl);
+        if (position > 0) {
+          video.currentTime = position;
+        }
       }
     };
 
@@ -77,6 +81,7 @@ const useLoadSourceOnPlay = (
       }
       fellBackToHls = true;
       usingDirectMp4 = false;
+      position = video.currentTime;
       video.removeAttribute("src");
       video.load?.();
       ensureHlsAttachedAndLoaded();
@@ -178,7 +183,7 @@ const initializePlayer = (
   // fetched until startLoad is called. Register before loadSource so an early
   // MANIFEST_PARSED is not missed.
   hlsRef.current.on(Hls.Events.MANIFEST_PARSED, () => {
-    hlsRef.current?.startLoad(0);
+    hlsRef.current?.startLoad(videoRef.current?.currentTime ?? 0);
   });
 
   if (attachOnInit && videoRef.current) {
@@ -287,6 +292,7 @@ export function HlsVodPlayer({
   const videoRef = useRef<HTMLVideoElement>(null);
   const hlsClientIdRef = useRef<string>(uuidv4());
   const wantPlayRef = useRef<boolean>(autoPlay);
+  const containerRef = useRef<HTMLDivElement>(null);
 
   const { hlsRefError } = useHlsStore(
     useShallow((state) => ({
@@ -300,6 +306,10 @@ export function HlsVodPlayer({
     handleJumpForward,
     handleVolumeChange,
     handleMuteToggle,
+    handlePlaybackSpeedChange,
+    playbackSpeed,
+    handlePictureInPictureToggle,
+    isPictureInPictureSupported,
     handleMouseEnter,
     handleMouseMove,
     handleMouseLeave,
@@ -319,7 +329,7 @@ export function HlsVodPlayer({
   }, [handlePlayPause]);
 
   const { isFullscreen, isFullscreenSupported, toggleFullscreen } =
-    useFullscreen(videoRef);
+    useFullscreen(videoRef, containerRef);
 
   useInitializePlayer(hlsRef, hlsClientIdRef, videoRef);
   const { playPressed } = useLoadSourceOnPlay(
@@ -335,6 +345,7 @@ export function HlsVodPlayer({
 
   return (
     <div
+      ref={containerRef}
       data-testid="hls-vod-player"
       style={{
         position: "relative",
@@ -376,6 +387,10 @@ export function HlsVodPlayer({
         onVolumeChange={handleVolumeChange}
         isMuted={isMuted}
         onMuteToggle={handleMuteToggle}
+        onPlaybackSpeedChange={handlePlaybackSpeedChange}
+        playbackSpeed={playbackSpeed}
+        onPictureInPictureToggle={handlePictureInPictureToggle}
+        isPictureInPictureSupported={isPictureInPictureSupported}
         videoRef={videoRef}
         showProgressBar={!!recording}
         isFullscreen={isFullscreen}

@@ -10,16 +10,20 @@ import logging
 import os
 import re
 import time
+import uuid
 from http import HTTPStatus
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from sqlalchemy import select
-from tornado import iostream
-from tornado.web import StaticFileHandler
 import voluptuous as vol
 
 from tns.components.storage.const import LATEST_SNAPSHOT_FILENAME
-from tns.components.storage.models import Recordings, TriggerTypes
+from tns.components.storage.locks import (
+    LockedFiles,
+    active_locks,
+    describe_lock,
+)
+from tns.components.storage.models import RecordingLocks, Recordings, TriggerTypes
 from tns.components.webserver.api.handlers import BaseAPIHandler
 from tns.components.webserver.auth import Role
 from tns.components.webserver.permissions import (
@@ -27,9 +31,12 @@ from tns.components.webserver.permissions import (
     PLAYBACK_EXPORT,
     PLAYBACK_VIEW,
 )
+from tns.components.webserver.static_file_handler import send_file
 from tns.domains.camera.const import CONFIG_RECORDER, EVENT_RECORDINGS_PURGED
 from tns.domains.events.registry import get_event_type_registry
 from tns.domains.camera.hourly_compactor import (
+    ContinuousDownloadArtifact,
+    DownloadCancelled,
     _safe_unlink,
     prepare_continuous_download,
 )
@@ -47,8 +54,11 @@ from tns.domains.camera.recorder import (
     wipe_camera_media_directories,
 )
 from tns.events import EventEmptyData
-from tns.exceptions import DomainNotRegisteredError
-from tns.helpers.platform import to_files_url
+from tns.exceptions import DomainNotRegisteredError, TNSError
+from tns.const import TEMP_DIR
+from tns.helpers import utc_from_timestamp
+from tns.helpers.export_proof import ZIP_TYPE, Export, write_with_proof
+from tns.helpers.platform import list_names, to_files_url
 from tns.helpers.recording_config import (
     DEFAULT_DOWNLOAD_CONTAINER,
     DEFAULT_RECORDING_FORMAT,
@@ -59,6 +69,9 @@ from tns.helpers.recording_config import (
 )
 from tns.helpers.validators import request_argument_bool, request_argument_no_value
 from tns.tns_types import Domain
+
+if TYPE_CHECKING:
+    from tns.domains.camera import AbstractCamera, FailedCamera
 
 LOGGER = logging.getLogger(__name__)
 
@@ -73,6 +86,9 @@ _PURGE_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tns_purg
 _CONTINUOUS_THUMBNAIL_EXECUTOR = ThreadPoolExecutor(
     max_workers=2, thread_name_prefix="tns_continuous_thumb"
 )
+# How much of a running download is converted, by camera and the id its page made up
+_DOWNLOAD_PROGRESS: dict[tuple[str, str | None], float] = {}
+DOWNLOAD_ID_PATTERN = r"^[A-Za-z0-9-]{8,64}$"
 # Tracks fire-and-forget purge coroutines created by delete_all_recordings so
 # callers (notably tests) can await their completion without reaching into
 # handler internals.
@@ -318,7 +334,23 @@ class RecordingsAPIHandler(BaseAPIHandler):
                         "container", default=DEFAULT_DOWNLOAD_CONTAINER
                     ): vol.In(VALID_DOWNLOAD_CONTAINERS),
                     vol.Optional("failed", default=False): request_argument_bool,
+                    vol.Optional("download_id", default=None): vol.Maybe(
+                        vol.Match(DOWNLOAD_ID_PATTERN)
+                    ),
+                    vol.Optional("proof", default=False): request_argument_bool,
                 },
+            ),
+        },
+        {
+            "requires_permission": [PLAYBACK_EXPORT],
+            "path_pattern": (
+                r"/recordings/continuous/(?P<camera_identifier>[A-Za-z0-9_]+)"
+                r"/download/progress"
+            ),
+            "supported_methods": ["GET"],
+            "method": "get_continuous_download_progress",
+            "request_arguments_schema": vol.Schema(
+                {vol.Required("download_id"): vol.Match(DOWNLOAD_ID_PATTERN)},
             ),
         },
         {
@@ -566,6 +598,13 @@ class RecordingsAPIHandler(BaseAPIHandler):
         },
     ]
 
+    _left = False
+
+    def on_connection_close(self) -> None:
+        """Remember that nobody waits for the answer any more."""
+        self._left = True
+        super().on_connection_close()
+
     async def get_recordings(self) -> None:
         """Get recordings for all cameras."""
         cameras = self._get_cameras()
@@ -685,7 +724,7 @@ class RecordingsAPIHandler(BaseAPIHandler):
                 if not os.path.isdir(scan_folder):
                     continue
                 try:
-                    names = os.listdir(scan_folder)
+                    names = list_names(scan_folder)
                 except OSError:
                     continue
                 for name in names:
@@ -1001,6 +1040,13 @@ class RecordingsAPIHandler(BaseAPIHandler):
         container = cast("str", self.request_arguments["container"])
         stored_format = _camera_recording_format(camera)
         segments_folder = str(getattr(camera, "segments_folder", "") or "")
+        download_id = cast("str | None", self.request_arguments.get("download_id"))
+
+        def on_progress(percent: float) -> None:
+            if self._left:
+                raise DownloadCancelled
+            if download_id:
+                _DOWNLOAD_PROGRESS[camera.identifier, download_id] = percent
 
         try:
             artifact = await self.run_in_executor(
@@ -1015,8 +1061,12 @@ class RecordingsAPIHandler(BaseAPIHandler):
                     utc_offset=self.utc_offset,
                     segments_folder=segments_folder,
                     container=container,
+                    on_progress=on_progress,
                 )
             )
+        except DownloadCancelled:
+            LOGGER.debug("Nobody waits for the download of %s", camera_identifier)
+            return
         except ValueError as err:
             self.response_error(HTTPStatus.BAD_REQUEST, reason=str(err))
             return
@@ -1031,6 +1081,8 @@ class RecordingsAPIHandler(BaseAPIHandler):
                 reason=str(err),
             )
             return
+        finally:
+            _DOWNLOAD_PROGRESS.pop((camera.identifier, download_id), None)
 
         if artifact is None or not os.path.isfile(artifact.file_path):
             self.response_error(
@@ -1038,6 +1090,20 @@ class RecordingsAPIHandler(BaseAPIHandler):
                 reason="No continuous recording found for the requested time range",
             )
             return
+
+        if self.request_arguments["proof"]:
+            self.audit_as(description="Downloaded a recording with proof")
+            try:
+                artifact = await self.run_in_executor(
+                    self._add_proof, camera, artifact, start_timestamp, end_timestamp
+                )
+            except (OSError, TNSError) as err:
+                LOGGER.error("Could not add a proof to a download: %s", err)
+                self.response_error(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    reason="The proof could not be made",
+                )
+                return
 
         try:
             file_size = os.path.getsize(artifact.file_path)
@@ -1049,15 +1115,8 @@ class RecordingsAPIHandler(BaseAPIHandler):
             )
             self.set_header("Access-Control-Expose-Headers", "Content-Disposition")
 
-            content = StaticFileHandler.get_content(artifact.file_path, None, None)
-            for chunk in content:
-                try:
-                    self.write(chunk)
-                    await self.flush()
-                    await asyncio.sleep(0)
-                except iostream.StreamClosedError:
-                    return
-            self.finish()
+            if await send_file(self, artifact.file_path, 0, file_size):
+                self.finish()
         except Exception as err:  # pylint: disable=broad-except
             LOGGER.error(
                 "Streaming continuous recording download failed for %s: %s",
@@ -1071,8 +1130,50 @@ class RecordingsAPIHandler(BaseAPIHandler):
                 )
         finally:
             if artifact.delete_after_send:
-                _safe_unlink(artifact.file_path)
+                await self.run_in_executor(_safe_unlink, artifact.file_path)
         return
+
+    def _add_proof(
+        self,
+        camera: AbstractCamera | FailedCamera,
+        artifact: ContinuousDownloadArtifact,
+        start: float,
+        end: float,
+    ) -> ContinuousDownloadArtifact:
+        """Return a ZIP file with the video and its proof instead of the video."""
+        user = self.current_user
+        os.makedirs(TEMP_DIR, exist_ok=True)
+        zip_path = os.path.join(TEMP_DIR, f"tns_download_{uuid.uuid4().hex}.zip")
+        try:
+            write_with_proof(
+                self._vis,
+                self._get_session,
+                artifact.file_path,
+                artifact.download_filename,
+                zip_path,
+                Export(
+                    camera_identifier=camera.identifier,
+                    camera_name=camera.name,
+                    start=start,
+                    end=end,
+                    exported_by=user.username if user else None,
+                    converted=artifact.converted,
+                ),
+            )
+        finally:
+            if artifact.delete_after_send:
+                _safe_unlink(artifact.file_path)
+        return ContinuousDownloadArtifact(
+            file_path=zip_path,
+            download_filename=os.path.splitext(artifact.download_filename)[0] + ".zip",
+            delete_after_send=True,
+            content_type=ZIP_TYPE,
+        )
+
+    async def get_continuous_download_progress(self, camera_identifier: str) -> None:
+        """Return how much of a download is converted, None if nothing is known."""
+        key = (camera_identifier, cast("str", self.request_arguments["download_id"]))
+        await self.response_success(response={"percent": _DOWNLOAD_PROGRESS.get(key)})
 
     def _resolve_purge_camera_ids(
         self, camera_identifiers: list[str] | None
@@ -1159,6 +1260,8 @@ class RecordingsAPIHandler(BaseAPIHandler):
         during the purge survive with their rows.
         """
         removed = 0
+        with self._get_session() as session:
+            locked = LockedFiles.read(session)
         for camera_id in camera_identifiers:
             camera = self._get_camera(camera_id) or self._get_camera(
                 camera_id, failed=True
@@ -1167,7 +1270,10 @@ class RecordingsAPIHandler(BaseAPIHandler):
                 continue
             try:
                 removed += wipe_camera_media_directories(
-                    camera, before=before, include_live_writer_dirs=False
+                    camera,
+                    before=before,
+                    include_live_writer_dirs=False,
+                    keep=locked,
                 )
             except Exception:  # pylint: disable=broad-except
                 LOGGER.exception(
@@ -1241,6 +1347,55 @@ class RecordingsAPIHandler(BaseAPIHandler):
                 _PURGE_EXECUTOR, self._end_recording_purge, paused_nvrs
             )
 
+    async def _refuse_if_locked(
+        self,
+        camera_identifier: str,
+        *,
+        start: float | None = None,
+        end: float | None = None,
+        recording_id: str | None = None,
+    ) -> bool:
+        """Answer the request if what should be deleted is locked."""
+
+        def find() -> RecordingLocks | None:
+            start_time = None if start is None else utc_from_timestamp(start)
+            end_time = None if end is None else utc_from_timestamp(end)
+            with self._get_session() as session:
+                if recording_id is not None:
+                    recording = session.scalar(
+                        select(Recordings)
+                        .where(Recordings.id == int(recording_id))
+                        .where(Recordings.camera_identifier == camera_identifier)
+                    )
+                    if recording is None:
+                        return None
+                    start_time = recording.start_time
+                    end_time = recording.end_time
+                found = active_locks(
+                    session, [camera_identifier], start=start_time, end=end_time
+                )
+                return found[0] if found else None
+
+        lock = await self.run_in_executor(find)
+        if lock is None:
+            return False
+        self.audit_as(description="Tried to delete locked recordings")
+        self.response_error(
+            HTTPStatus.CONFLICT,
+            reason=f"This recording of {lock.camera_name} is {describe_lock(lock)}",
+        )
+        return True
+
+    async def _with_locks(self, result: dict, cameras: list[str] | None) -> dict:
+        """Add the names of cameras of which something stays, because it is locked."""
+
+        def read() -> list[str]:
+            with self._get_session() as session:
+                locks = active_locks(session, cameras)
+                return sorted({lock.camera_name for lock in locks}, key=str.casefold)
+
+        return {**result, "locked_cameras": await self.run_in_executor(read)}
+
     async def delete_continuous_recordings_camera(
         self, camera_identifier: str, date: str | None = None
     ) -> None:
@@ -1276,6 +1431,13 @@ class RecordingsAPIHandler(BaseAPIHandler):
             )
             return
 
+        # One recording, unlike a day of which the rest can go
+        if start_timestamp is not None and end_timestamp is not None:
+            if await self._refuse_if_locked(
+                camera.identifier, start=start_timestamp + 1, end=end_timestamp - 1
+            ):
+                return
+
         result = await self._run_recording_purge(
             [camera.identifier],
             partial(
@@ -1289,6 +1451,7 @@ class RecordingsAPIHandler(BaseAPIHandler):
             ),
             include_snapshots=False,
         )
+        result = await self._with_locks(result, [camera.identifier])
         await self.response_success(response=result)
         return
 
@@ -1356,11 +1519,14 @@ class RecordingsAPIHandler(BaseAPIHandler):
 
         run_background(_run_background_purge(), _PENDING_BACKGROUND_PURGES)
         await self.response_success(
-            response={
-                "accepted": True,
-                "camera_identifiers": target_cams,
-                "include_continuous": include_continuous,
-            }
+            response=await self._with_locks(
+                {
+                    "accepted": True,
+                    "camera_identifiers": target_cams,
+                    "include_continuous": include_continuous,
+                },
+                target_cams,
+            )
         )
         return
 
@@ -1409,6 +1575,7 @@ class RecordingsAPIHandler(BaseAPIHandler):
                     include_snapshots=True,
                     wipe_leftover_dirs=True,
                 )
+                result = await self._with_locks(result, [camera.identifier])
                 await self.response_success(response=result)
                 return
 
@@ -1424,7 +1591,13 @@ class RecordingsAPIHandler(BaseAPIHandler):
                 include_snapshots=False,
                 wipe_leftover_dirs=False,
             )
+            result = await self._with_locks(result, [camera.identifier])
             await self.response_success(response=result)
+            return
+
+        if recording_id is not None and await self._refuse_if_locked(
+            camera.identifier, recording_id=recording_id
+        ):
             return
 
         # Single recording delete does not need a full writer pause.

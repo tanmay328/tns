@@ -7,6 +7,7 @@ export const useHlsPlayerControls = (
 ) => {
   const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(true);
+  const [playbackSpeed, setPlaybackSpeed] = useState(1);
 
   const {
     controlsVisible,
@@ -74,6 +75,32 @@ export const useHlsPlayerControls = (
     showControlsTemporarily();
   }, [videoRef, isMuted, showControlsTemporarily]);
 
+  const handlePlaybackSpeedChange = useCallback(
+    (speed: number) => {
+      const video = videoRef.current;
+      if (video) {
+        // A new source starts at the default speed
+        video.defaultPlaybackRate = speed;
+        video.playbackRate = speed;
+      }
+      setPlaybackSpeed(speed);
+      showControlsTemporarily();
+    },
+    [videoRef, showControlsTemporarily],
+  );
+
+  const handlePictureInPictureToggle = useCallback(async () => {
+    try {
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture();
+      } else {
+        await videoRef.current?.requestPictureInPicture();
+      }
+    } catch (error) {
+      console.error("Error toggling Picture in Picture:", error);
+    }
+  }, [videoRef]);
+
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return () => {};
@@ -115,6 +142,10 @@ export const useHlsPlayerControls = (
     handleJumpForward,
     handleVolumeChange,
     handleMuteToggle,
+    handlePlaybackSpeedChange,
+    playbackSpeed,
+    handlePictureInPictureToggle,
+    isPictureInPictureSupported: Boolean(document.pictureInPictureEnabled),
     handleMouseEnter,
     handleMouseMove,
     handleMouseLeave,

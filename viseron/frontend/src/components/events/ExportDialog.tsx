@@ -11,6 +11,7 @@ import { Dayjs } from "dayjs";
 import { useState } from "react";
 
 import { useFilteredCameras } from "components/camera/useCameraStore";
+import { IncludeProof } from "components/recording/IncludeProof";
 import { useExportTimespan } from "hooks/UseExportTimespan";
 import { getDisplayDateTimeFormat, is12HourFormat } from "lib/helpers/dates";
 
@@ -22,6 +23,8 @@ type ExportDialogProps = {
 export function ExportDialog({ open, setOpen }: ExportDialogProps) {
   const [startDate, setStartDate] = useState<Dayjs | null>(null);
   const [endDate, setEndDate] = useState<Dayjs | null>(null);
+
+  const [includeProof, setIncludeProof] = useState(false);
 
   const filteredCameras = useFilteredCameras();
   const exportTimespan = useExportTimespan();
@@ -44,6 +47,7 @@ export function ExportDialog({ open, setOpen }: ExportDialogProps) {
       Object.keys(filteredCameras),
       startDate.unix(),
       endDate.unix(),
+      includeProof,
     );
     handleClose();
   };
@@ -93,6 +97,7 @@ export function ExportDialog({ open, setOpen }: ExportDialogProps) {
             minDateTime={startDate || undefined}
             format={getDisplayDateTimeFormat()}
           />
+          <IncludeProof checked={includeProof} onChange={setIncludeProof} />
         </Stack>
       </DialogContent>
       <DialogActions>

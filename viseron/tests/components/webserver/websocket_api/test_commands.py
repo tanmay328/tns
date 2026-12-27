@@ -26,6 +26,7 @@ from tns.components.webserver.websocket_api.commands import (
     _camera_identifier_from_event,
     _event_allowed,
     _state_changed_allowed,
+    export_recording,
     export_timespan,
     get_entities,
     render_timelapse,
@@ -350,7 +351,7 @@ def test_export_timespan_filename() -> None:
             "tns.components.webserver.websocket_api.commands.get_time_period_fragments",
             return_value=[MagicMock()],
         ),
-        patch("tns.components.webserver.websocket_api.commands.shutil.move"),
+        patch("tns.components.webserver.websocket_api.commands.move_file"),
         patch("tns.components.webserver.websocket_api.commands.create_directory"),
     ):
         asyncio.run(
@@ -362,6 +363,7 @@ def test_export_timespan_filename() -> None:
                     "camera_identifier": "cam_a",
                     "start": start,
                     "end": start + 60,
+                "proof": False,
                 },
             )
         )
@@ -369,6 +371,104 @@ def test_export_timespan_filename() -> None:
     (token,) = connection.webserver.download_tokens.values()
     time_string = datetime.datetime.fromtimestamp(start).strftime("%Y-%m-%d-%H-%M-%S")
     assert os.path.basename(token.filename) == f"cam_a-{time_string}.mp4"
+    # A joined hour is part of the export, but only the wanted minute of it
+    concatenate = connection.get_camera.return_value.fragmenter.concatenate_fragments
+    limits = concatenate.call_args.kwargs
+    assert limits["clip_start"].timestamp() == start
+    assert limits["clip_end"].timestamp() == start + 60
+
+
+@pytest.mark.parametrize("ended", [True, False])
+def test_export_recording_only_holds_the_recording(ended: bool) -> None:
+    """An event is not exported with the whole hour it is joined into."""
+    start = datetime.datetime(2026, 6, 15, 10, 30, tzinfo=datetime.timezone.utc)
+    end = start + datetime.timedelta(seconds=20) if ended else None
+    connection = _connection(_user(Role.WRITE))
+    camera = connection.get_camera.return_value
+    camera.identifier = "cam_a"
+    camera.recorder.lookback = 5
+    camera.fragmenter.concatenate_fragments.return_value = "/tmp/abc.mp4"
+    session = connection.get_session.return_value.__enter__.return_value
+    session.execute.return_value.scalar_one.return_value = MagicMock(
+        start_time=start, end_time=end
+    )
+
+    async def _run_in_executor(func: Any, *args: Any) -> Any:
+        return func(*args)
+
+    connection.run_in_executor = _run_in_executor
+    connection.webserver.download_tokens = {}
+    with (
+        patch(f"{COMMANDS}.get_recording_fragments", return_value=[MagicMock()]),
+        patch(f"{COMMANDS}.move_file"),
+        patch(f"{COMMANDS}.create_directory"),
+    ):
+        asyncio.run(
+            export_recording(
+                connection,
+                {
+                    "type": "export_recording",
+                    "command_id": 1,
+                    "camera_identifier": "cam_a",
+                    "recording_id": 7,
+                    "proof": False,
+                },
+            )
+        )
+
+    assert connection.webserver.download_tokens
+    assert camera.fragmenter.concatenate_fragments.call_args.kwargs == {
+        "clip_start": start - datetime.timedelta(seconds=5),
+        "clip_end": end,
+    }
+
+
+def test_export_with_proof(tmp_path: Any) -> None:
+    """The ZIP file replaces the video, also when it can not be written."""
+    connection = _connection(_user(Role.WRITE))
+    camera = connection.get_camera.return_value
+    camera.identifier = "cam_a"
+    camera.name = "Gate"
+    video = tmp_path / "abc.mp4"
+    camera.fragmenter.concatenate_fragments.return_value = str(video)
+
+    async def _run_in_executor(func: Any, *args: Any) -> Any:
+        return func(*args)
+
+    connection.run_in_executor = _run_in_executor
+    message = {
+        "type": "export_timespan",
+        "command_id": 1,
+        "camera_identifier": "cam_a",
+        "start": 1723111156,
+        "end": 1723111216,
+        "proof": True,
+    }
+    for error in (None, OSError("full")):
+        video.write_bytes(b"video")
+        connection.webserver.download_tokens = {}
+        with (
+            patch(
+                f"{COMMANDS}.get_time_period_fragments", return_value=[MagicMock()]
+            ),
+            patch(f"{COMMANDS}.create_directory"),
+            patch(f"{COMMANDS}.write_with_proof", side_effect=error) as write,
+        ):
+            asyncio.run(export_timespan(connection, message))
+        assert not video.exists()
+        tokens = list(connection.webserver.download_tokens.values())
+        if error:
+            assert tokens == []
+            continue
+        assert tokens[0].filename.endswith(".zip")
+        assert tokens[0].description == "Downloaded a recording with proof"
+        export = write.call_args.args[-1]
+        assert (export.camera_name, export.start, export.end, export.converted) == (
+            "Gate",
+            1723111156,
+            1723111216,
+            False,
+        )
 
 
 async def _wait_for_render_tasks() -> None:
@@ -430,7 +530,7 @@ class TestRenderTimelapse:
             await _wait_for_render_tasks()
 
         with (
-            patch(f"{COMMANDS}.shutil.move") as move,
+            patch(f"{COMMANDS}.move_file") as move,
             patch(f"{COMMANDS}.create_directory"),
         ):
             asyncio.run(_test())
@@ -597,7 +697,7 @@ class TestRenderTimelapse:
             await _wait_for_render_tasks()
 
         with (
-            patch(f"{COMMANDS}.shutil.move", side_effect=_move) as move,
+            patch(f"{COMMANDS}.move_file", side_effect=_move) as move,
             patch(f"{COMMANDS}.create_directory"),
             patch(f"{COMMANDS}.os.remove") as remove,
         ):
@@ -617,7 +717,7 @@ class TestRenderTimelapse:
             await _wait_for_render_tasks()
 
         with (
-            patch(f"{COMMANDS}.shutil.move", side_effect=OSError("disk full")) as move,
+            patch(f"{COMMANDS}.move_file", side_effect=OSError("disk full")) as move,
             patch(f"{COMMANDS}.create_directory"),
             patch(f"{COMMANDS}.os.remove") as remove,
         ):

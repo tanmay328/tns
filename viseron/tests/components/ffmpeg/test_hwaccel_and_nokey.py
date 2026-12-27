@@ -300,6 +300,13 @@ def test_single_camera_hwaccel_failure_trips_all_3_concurrent_cameras() -> None:
                 swapped_commands[self.cam].append(self.cmd)
             self._exited = False
 
+        def restart_decoder(self, command: list[str] | None = None) -> None:
+            if command is not None:
+                self.cmd = command
+                with lock:
+                    swapped_commands[self.cam].append(command)
+            self._exited = False
+
         def start(self) -> None:
             self._exited = False
 
@@ -509,6 +516,9 @@ def test_long_gop_nokey_hotswap_on_4s_frame_gaps() -> None:
         ) -> None:
             self.cmd = list(decoder_command or [])
             seen_commands.append(self.cmd)
+
+        def restart_decoder(self, command: list[str]) -> None:
+            seen_commands.append(command)
 
         def start(self) -> None:
             return None

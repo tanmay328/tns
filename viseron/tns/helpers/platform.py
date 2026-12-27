@@ -10,6 +10,7 @@ import shutil
 import signal
 import sys
 import tempfile
+import threading
 
 import psutil
 
@@ -277,6 +278,81 @@ def attach_windows_job_object() -> bool:
     except Exception:  # pylint: disable=broad-except
         LOGGER.debug("Failed to attach Windows Job Object", exc_info=True)
         return False
+
+
+def prefer_python_threads() -> None:
+    """Let the Python threads of this process go before other calculations.
+
+    Only one of them can run at a time, and it keeps that right while it waits for a
+    processor. Windows lets it wait for a second or more when many programs want to
+    compute, and all of TNS stands still. Threads of native libraries stay as they are,
+    so detection does not hold up the recorders and other programs.
+
+    Linux shares the time more evenly, and only administrators may change that.
+    """
+    if sys.platform != "win32":
+        return
+    query_and_set_information = 0x0040 | 0x0020
+    normal, above_normal = 0, 1
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.OpenThread.restype = ctypes.c_void_p
+    for thread in threading.enumerate():
+        handle = thread.native_id and kernel32.OpenThread(
+            query_and_set_information, False, thread.native_id
+        )
+        if not handle:
+            continue
+        if kernel32.GetThreadPriority(ctypes.c_void_p(handle)) == normal:
+            kernel32.SetThreadPriority(ctypes.c_void_p(handle), above_normal)
+        kernel32.CloseHandle(ctypes.c_void_p(handle))
+
+
+def list_names(folder: str) -> list[str]:
+    """Return the names in a folder, like ``os.listdir``, but let other threads go on.
+
+    A drive can be held up for seconds, by a virus scanner for example. On Windows,
+    Python keeps its lock during the last step of ``os.listdir``, so all of TNS would
+    stand still for that time. ``os.scandir`` and ``os.walk`` let go of it.
+    """
+    with os.scandir(folder) as entries:
+        return [entry.name for entry in entries]
+
+
+def set_file_time(path: str, timestamp: float) -> None:
+    """Set when a file was changed, like ``os.utime``, but let other threads go on.
+
+    Python for Windows keeps its lock during ``os.utime`` too, see ``list_names``.
+    """
+    if sys.platform != "win32":
+        os.utime(path, (timestamp, timestamp))
+        return
+    write_attributes, share_all, open_existing = 0x0100, 0x7, 3
+    also_folders = 0x02000000
+    seconds_from_1601_to_1970 = 11_644_473_600
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.restype = ctypes.c_void_p
+    handle = ctypes.c_void_p(
+        kernel32.CreateFileW(
+            path, write_attributes, share_all, None, open_existing, also_folders, None
+        )
+    )
+    if handle.value == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    time_ = ctypes.byref(
+        # In steps of 100 nanoseconds
+        ctypes.c_ulonglong(int((timestamp + seconds_from_1601_to_1970) * 10_000_000))
+    )
+    error = None
+    if not kernel32.SetFileTime(handle, None, time_, time_):
+        error = ctypes.WinError(ctypes.get_last_error())
+    kernel32.CloseHandle(handle)
+    if error:
+        raise error
+
+
+def move_file(source: str, target: str) -> None:
+    """Move a file, also to another drive, without the problem of ``os.utime``."""
+    shutil.move(source, target, copy_function=shutil.copyfile)
 
 
 def hide_path(path: str) -> None:

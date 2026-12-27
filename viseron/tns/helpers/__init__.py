@@ -30,6 +30,7 @@ import tornado.queues as tq
 import tzlocal
 
 import tns.const
+from tns.helpers.platform import list_names
 
 resource: ModuleType | None
 try:
@@ -1058,7 +1059,7 @@ def get_image_files_in_folder(folder) -> list[str]:
     """Return all files with JPG, JPEG or PNG extension."""
     return [
         os.path.join(folder, f)
-        for f in os.listdir(folder)
+        for f in list_names(folder)
         if re.match(r".*\.(jpg|jpeg|png)$", f, flags=re.I)
     ]
 

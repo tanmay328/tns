@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
+import subprocess as sp
+from dataclasses import replace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -65,15 +68,19 @@ from tns.components.ffmpeg.const import (
     ORIN_RAWVIDEO_OUTPUT,
 )
 from tns.components.ffmpeg.pipe import FFmpegPipe
-from tns.components.ffmpeg.stream import FFprobe, Stream
+from tns.components.ffmpeg.stream import _SILENCE, FFprobe, Stream
 from tns.const import (
     ENV_CUDA_SUPPORTED,
     ENV_FFMPEG_BACKEND,
     ENV_VAAPI_SUPPORTED,
 )
+from tns.helpers.platform import find_ffmpeg_binary, find_ffprobe_binary
 from tns.helpers.validators import UNDEFINED
 
 from tests.common import MockCamera
+
+FFMPEG = find_ffmpeg_binary() or "ffmpeg"
+FFPROBE = find_ffprobe_binary() or "ffprobe"
 
 
 def _build_stream_config(substream: bool = False) -> dict[str, Any]:
@@ -227,19 +234,27 @@ def test_ffprobe_run_ffprobe_uses_find_ffprobe_binary(
 
 
 @pytest.mark.parametrize(
-    ("windows", "expected_pattern"),
+    ("windows", "sub_stream", "expected_pattern", "init_name", "playlist"),
     [
-        (True, "%Y%m%d%H%M%S.m4s"),
-        (False, "%s.m4s"),
+        (True, False, "%Y%m%d%H%M%S.m4s", "init.mp4", "index.m3u8"),
+        (False, False, "%s.m4s", "init.mp4", "index.m3u8"),
+        (True, True, "%Y%m%d%H%M%S_sd.m4s", "init_sd.mp4", "index_sd.m3u8"),
+        (False, True, "%s_sd.m4s", "init_sd.mp4", "index_sd.m3u8"),
     ],
 )
 def test_segment_args_strftime_pattern_by_platform(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
     windows: bool,
+    sub_stream: bool,
     expected_pattern: str,
+    init_name: str,
+    playlist: str,
 ) -> None:
-    """Windows uses %Y%m%d%H%M%S.m4s instead of MSVCRT-unsupported %s.m4s."""
+    """Windows uses %Y%m%d%H%M%S.m4s instead of MSVCRT-unsupported %s.m4s.
+
+    Nothing of the substream overwrites a file that belongs to the mainstream.
+    """
     monkeypatch.setattr("tns.components.ffmpeg.stream.is_windows", lambda: windows)
     monkeypatch.setattr("tns.components.ffmpeg.stream.is_container", lambda: False)
     monkeypatch.delenv(ENV_FFMPEG_BACKEND, raising=False)
@@ -251,6 +266,8 @@ def test_segment_args_strftime_pattern_by_platform(
         config={CONFIG_RECORDER: {CONFIG_RECORDER_OUPTUT_ARGS: []}},
     )
     stream = Stream(config, camera, "front_cam")
+    stream._substream = replace(stream._mainstream, url="rtsp://front_cam/sub")
+    stream.records_sub_stream = sub_stream
     args = stream.segment_args()
 
     strftime_idx = args.index("-strftime")
@@ -260,8 +277,145 @@ def test_segment_args_strftime_pattern_by_platform(
         str(tmp_path), expected_pattern
     )
     init_idx = args.index("-hls_fmp4_init_filename")
-    expected_init = os.path.join(str(tmp_path), "init.mp4") if windows else "init.mp4"
+    expected_init = os.path.join(str(tmp_path), init_name) if windows else init_name
     assert args[init_idx + 1] == expected_init
+    assert args[-1] == os.path.join(str(tmp_path), playlist)
+
+
+@pytest.mark.parametrize(
+    ("main_sound", "sub_sound", "recorder_codec", "sub_stream", "expected"),
+    [
+        ("aac", "aac", DEFAULT_RECORDER_AUDIO_CODEC, True, ["-c:a", "copy"]),
+        ("aac", None, DEFAULT_RECORDER_AUDIO_CODEC, True, "silence"),
+        ("pcm_alaw", None, DEFAULT_RECORDER_AUDIO_CODEC, True, "silence"),
+        ("aac", None, "copy", True, "silence"),
+        (None, "aac", DEFAULT_RECORDER_AUDIO_CODEC, True, ["-an"]),
+        (None, None, DEFAULT_RECORDER_AUDIO_CODEC, True, ["-an"]),
+        # The user does not want any sound
+        ("aac", None, None, True, ["-an"]),
+        ("aac", "aac", None, True, ["-an"]),
+        ("aac", None, DEFAULT_RECORDER_AUDIO_CODEC, False, ["-c:a", "copy"]),
+        (None, "aac", DEFAULT_RECORDER_AUDIO_CODEC, False, ["-an"]),
+    ],
+)
+def test_sub_stream_is_saved_with_the_tracks_of_the_main_stream(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+    main_sound: str | None,
+    sub_sound: str | None,
+    recorder_codec: str | None,
+    sub_stream: bool,
+    expected: list[str] | str,
+) -> None:
+    """A browser stops playing where the sound of a recording begins or ends."""
+    monkeypatch.setattr("tns.components.ffmpeg.stream.is_container", lambda: False)
+    config = _build_stream_config()
+    config[CONFIG_RECORDER][CONFIG_RECORDER_AUDIO_CODEC] = recorder_codec
+    camera = MockCamera(identifier="front_cam", temp_segments_folder=str(tmp_path))
+    stream = Stream(config, camera, "front_cam")
+    stream._substream = replace(
+        stream._mainstream, url="rtsp://front_cam/sub", audio_codec=sub_sound
+    )
+    stream._mainstream = replace(stream._mainstream, audio_codec=main_sound)
+    stream.records_sub_stream = sub_stream
+
+    command = stream.build_segment_command()
+
+    has_silence = any(arg.startswith("anullsrc") for arg in command)
+    assert has_silence is (expected == "silence")
+    sound = "0:a:0?"
+    if expected == "silence":
+        expected = ["-c:a", "aac", "-shortest"]
+        sound = "1:a:0"
+        assert command.count("-i") == 2
+        # Inputs have to come before the options of the output
+        assert command.index("lavfi") < command.index("hls")
+    # Without a picture FFmpeg has to stop, instead of recording the sound alone
+    assert [
+        command[index + 1] for index, arg in enumerate(command) if arg == "-map"
+    ] == ["0:v:0", sound]
+    assert stream.recorder_audio_args() == expected
+    start = command.index(expected[0], command.index("hls"))
+    assert command[start : start + len(expected)] == expected
+
+
+def test_own_choice_of_streams_is_kept(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """Nothing is recorded twice when the user picks the streams."""
+    monkeypatch.setattr("tns.components.ffmpeg.stream.is_container", lambda: False)
+    config = _build_stream_config()
+    config[CONFIG_RECORDER][CONFIG_RECORDER_OUPTUT_ARGS] = ["-map", "0:v:1"]
+    camera = MockCamera(identifier="front_cam", temp_segments_folder=str(tmp_path))
+    assert Stream(config, camera, "front_cam").segment_args().count("-map") == 1
+
+
+def test_whatever_records_keeps_the_first_seconds(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """Only motion detection wants to be up to date from the first frame on.
+
+    The right start time is only known for video that is copied.
+    """
+    monkeypatch.setattr("tns.components.ffmpeg.stream.is_container", lambda: False)
+    camera = MockCamera(identifier="front_cam", temp_segments_folder=str(tmp_path))
+    with_sub_stream = Stream(_build_stream_config(substream=True), camera, "front_cam")
+    assert "nobuffer" in " ".join(with_sub_stream.build_command())
+    assert "nobuffer" not in " ".join(with_sub_stream.build_segment_command())
+    # Here the same process records and detects
+    only_main_stream = Stream(_build_stream_config(), camera, "front_cam")
+    assert "nobuffer" not in " ".join(only_main_stream.build_command())
+
+    config = _build_stream_config(substream=True)
+    config[CONFIG_RECORDER][CONFIG_RECORDER_CODEC] = "libx265"
+    converted = Stream(config, camera, "front_cam")
+    assert "nobuffer" in " ".join(converted.build_segment_command())
+
+
+@pytest.mark.skipif(shutil.which(FFMPEG) is None, reason="ffmpeg is required")
+def test_recorder_with_silent_track_stops_when_the_camera_does(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """Silence has no end. Without a limit it would go on and fill the disk."""
+    monkeypatch.setattr("tns.components.ffmpeg.stream.is_container", lambda: False)
+    camera = MockCamera(identifier="front_cam", temp_segments_folder=str(tmp_path))
+    stream = Stream(_build_stream_config(), camera, "front_cam")
+    stream._substream = replace(stream._mainstream, audio_codec=None)
+    stream.records_sub_stream = True
+    video, recording = str(tmp_path / "video.mp4"), str(tmp_path / "recording.mp4")
+    quiet = [FFMPEG, "-v", "error", "-y"]
+    sp.run(
+        [*quiet, "-f", "lavfi", "-i", "testsrc2=s=176x144:r=10:d=3", video],
+        check=True,
+        timeout=30,
+    )
+
+    sp.run(
+        [
+            *(*quiet, "-i", video, *_SILENCE, "-c:v", "copy"),
+            *(*stream.recorder_audio_args(), recording),
+        ],
+        check=True,
+        timeout=30,
+    )
+
+    probed = sp.run(
+        [
+            *(FFPROBE, "-v", "error", "-show_entries", "stream=codec_name,duration"),
+            *("-of", "csv=p=0", recording),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    ).stdout.split()
+    lengths = {
+        codec: float(length) for codec, length in (line.split(",") for line in probed)
+    }
+    assert lengths == {
+        "h264": pytest.approx(3.0, abs=0.1),
+        "aac": pytest.approx(3.0, abs=0.2),
+    }
 
 
 @pytest.mark.parametrize(

@@ -6,10 +6,13 @@ import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
 import { useTheme } from "@mui/material/styles";
 import { memo, useMemo, useRef, useState } from "react";
+import {
+  NUMERIC_GRID_TIERS,
+  type NumericGridTier,
+} from "types/GridLayoutTypes";
 
 import { type CustomGridPlayerSlotMeta } from "components/player/grid/CustomGridLayout";
 import * as types from "lib/types";
-import { NUMERIC_GRID_TIERS } from "types/GridLayoutTypes";
 
 export interface SurveillanceGridMatrixProps {
   slotCount: number; // any tier in NUMERIC_GRID_TIERS (4 … 1024)
@@ -23,15 +26,14 @@ export interface SurveillanceGridMatrixProps {
   onAddCamera?: () => void;
 }
 
-export const MATRIX_LAYOUT_SPECS: Record<
-  number,
-  { cols: number; rows: number; minHeight: number }
-> = Object.fromEntries(
-  NUMERIC_GRID_TIERS.map((tier) => [
-    tier.count,
-    { cols: tier.cols, rows: tier.rows, minHeight: tier.minHeight },
-  ]),
-);
+export const MATRIX_LAYOUT_SPECS: Record<number, NumericGridTier> =
+  Object.fromEntries(NUMERIC_GRID_TIERS.map((tier) => [tier.count, tier]));
+
+/** Below this width there are one or two columns, and the grid scrolls. */
+const SMALL_WINDOW_TILE = {
+  height: { xs: "auto", md: "100%" },
+  aspectRatio: { xs: "16 / 9", md: "auto" },
+};
 
 /**
  * Above this per-page tile count the grid scrolls vertically with a per-tile
@@ -42,12 +44,15 @@ const DENSE_SCROLL_SLOT_COUNT = 64;
 const MatrixSlotItem = memo(
   ({
     slotIndex,
+    span,
     camera,
     renderPlayer,
     onEmptySlotClick,
     onAddCamera,
   }: {
     slotIndex: number;
+    /** Cells this tile covers in both directions. */
+    span: number;
     camera?: types.Camera | types.FailedCamera;
     renderPlayer: (
       camera: types.Camera | types.FailedCamera,
@@ -60,6 +65,13 @@ const MatrixSlotItem = memo(
     const theme = useTheme();
     const playerRef = useRef<any>(null);
     const isDark = theme.palette.mode === "dark";
+    const gridArea =
+      span > 1
+        ? {
+            gridColumn: { md: `span ${span}` },
+            gridRow: { md: `span ${span}` },
+          }
+        : {};
 
     if (camera) {
       return (
@@ -67,9 +79,10 @@ const MatrixSlotItem = memo(
           data-testid={`matrix-slot-${slotIndex}`}
           data-slot-empty="false"
           sx={{
+            ...gridArea,
+            ...SMALL_WINDOW_TILE,
             position: "relative",
             width: "100%",
-            height: "100%",
             minHeight: 0,
             minWidth: 0,
             overflow: "hidden",
@@ -84,7 +97,10 @@ const MatrixSlotItem = memo(
             },
           }}
         >
-          {renderPlayer(camera, playerRef, { slotIndex })}
+          {renderPlayer(camera, playerRef, {
+            slotIndex,
+            isMainSlot: span > 1,
+          })}
         </Box>
       );
     }
@@ -100,10 +116,13 @@ const MatrixSlotItem = memo(
         data-slot-empty="true"
         onClick={handleEmptyClick}
         sx={{
+          ...gridArea,
+          ...SMALL_WINDOW_TILE,
           position: "relative",
           width: "100%",
-          height: "100%",
-          minHeight: 80,
+          minHeight: { xs: 80, md: 0 },
+          minWidth: 0,
+          overflow: "hidden",
           backgroundColor: isDark
             ? "rgba(15, 23, 42, 0.45)"
             : "rgba(241, 245, 249, 0.6)",
@@ -239,31 +258,31 @@ export const SurveillanceGridMatrix = memo(
             minHeight: 0,
             display: "grid",
             gridTemplateColumns: {
-              xs: "repeat(1, 1fr)",
-              sm:
-                slotCount > 4
-                  ? `repeat(${Math.min(2, spec.cols)}, 1fr)`
-                  : `repeat(${spec.cols}, 1fr)`,
-              md: `repeat(${spec.cols}, 1fr)`,
+              xs: "minmax(0, 1fr)",
+              sm: `repeat(${Math.min(2, spec.cols)}, minmax(0, 1fr))`,
+              md: `repeat(${spec.cols}, minmax(0, 1fr))`,
             },
             gridTemplateRows: {
-              xs: `repeat(${slotCount}, minmax(160px, 1fr))`,
-              md:
-                slotCount > DENSE_SCROLL_SLOT_COUNT
-                  ? `repeat(${spec.rows}, minmax(${spec.minHeight}px, 1fr))`
-                  : `repeat(${spec.rows}, 1fr)`,
+              xs: "none",
+              md: `repeat(${spec.rows}, minmax(${
+                slotCount > DENSE_SCROLL_SLOT_COUNT ? spec.minHeight : 0
+              }px, 1fr))`,
             },
             gap: 0.5,
             p: 0.5,
             boxSizing: "border-box",
-            overflowY: slotCount > 16 ? "auto" : "hidden",
+            overflowY: {
+              xs: "auto",
+              md: slotCount > DENSE_SCROLL_SLOT_COUNT ? "auto" : "hidden",
+            },
             maxHeight: "100%",
           }}
         >
-          {slots.map((item) => (
+          {slots.map((item, index) => (
             <MatrixSlotItem
               key={`slot-${item.slotIndex}`}
               slotIndex={item.slotIndex}
+              span={index === 0 ? (spec.largeSpan ?? 1) : 1}
               camera={item.camera}
               renderPlayer={renderPlayer}
               onEmptySlotClick={onEmptySlotClick}

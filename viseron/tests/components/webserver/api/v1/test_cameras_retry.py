@@ -68,6 +68,25 @@ def test_retry_camera_domains_restarts_stopped_healthy_camera() -> None:
     cam.start_camera.assert_called_once()
 
 
+@pytest.mark.parametrize("is_on", [True, False])
+def test_page_does_not_interrupt_a_running_camera(is_on: bool) -> None:
+    """A page with an old status asks for a retry although the camera records."""
+    vis = MagicMock()
+    vis.data = {}
+    camera = MagicMock(is_on=is_on, connected=False)
+    entry = MagicMock(state=DomainState.LOADED)
+    vis.domain_registry.get_all_instances.return_value = {"camera_1": camera}
+    vis.domain_registry.get_by_identifier.return_value = entry
+    with patch("tns.reload.load_config", return_value={}):
+        result = retry_camera_domains(vis, ["camera_1"], automatic=True)
+        assert result == {"retried": [] if is_on else ["camera_1"], "missing": []}
+        camera.stop_camera.assert_not_called()
+        assert camera.start_camera.call_count == (0 if is_on else 1)
+        # Somebody pressed the button
+        retry_camera_domains(vis, ["camera_1"])
+    assert camera.start_camera.call_count == (1 if is_on else 2)
+
+
 def test_retry_camera_domains_rebuilds_camera_missing_nvr() -> None:
     """Camera missing NVR domain is unloaded and re-setup without touching others."""
     vis = MagicMock()
@@ -93,8 +112,8 @@ def test_retry_camera_domains_rebuilds_camera_missing_nvr() -> None:
     vis.domain_registry.get_all_instances.side_effect = lambda dom: (
         {"camera_1": cam1, "tns_2": cam2} if dom == "camera" else {"tns_2": nvr2}
     )
-    vis.domain_registry.get_by_identifier.side_effect = (
-        lambda dom, cid: entries.get((dom, cid))
+    vis.domain_registry.get_by_identifier.side_effect = lambda dom, cid: entries.get(
+        (dom, cid)
     )
 
     cfg = {
@@ -154,11 +173,15 @@ class TestCamerasRetryAPI(TestAppBaseAuth):
         with patch(
             "tns.components.webserver.api.v1.cameras.retry_camera_domains",
             return_value={"retried": ["camera_1"], "missing": []},
-        ):
-            resp_one = self.fetch_with_auth(
-                "/api/v1/cameras/camera_1/retry", method="POST", body=""
-            )
-            assert resp_one.code == HTTPStatus.OK
+        ) as mock_retry:
+            for query, automatic in (("", False), ("?automatic=true", True)):
+                resp_one = self.fetch_with_auth(
+                    f"/api/v1/cameras/camera_1/retry{query}", method="POST", body=""
+                )
+                assert resp_one.code == HTTPStatus.OK
+                mock_retry.assert_called_with(
+                    self.vis, ["camera_1"], automatic=automatic
+                )
 
         with patch(
             "tns.components.webserver.api.v1.cameras.retry_camera_domains",

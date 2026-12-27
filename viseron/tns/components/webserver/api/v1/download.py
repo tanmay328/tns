@@ -1,23 +1,23 @@
 """File download API Handler."""
 
-import asyncio
 import logging
 import os
 from asyncio import Lock
 from http import HTTPStatus
 
 import voluptuous as vol
-from tornado import iostream
-from tornado.web import StaticFileHandler
 
 from tns.components.webserver.api.handlers import BaseAPIHandler
+from tns.components.webserver.audit_actions import camera_names, format_period
 from tns.components.webserver.permissions import PLAYBACK_EXPORT
+from tns.components.webserver.static_file_handler import send_file
 
 LOGGER = logging.getLogger(__name__)
 
 ALLOWED_EXTENSIONS = {
     ".mp4": "video/mp4",
     ".jpg": "image/jpeg",
+    ".zip": "application/zip",
 }
 
 DOWNLOAD_LOCK = Lock()
@@ -51,6 +51,15 @@ class DownloadAPIHandler(BaseAPIHandler):
                 self.request_arguments["token"]
             )
 
+        self.audit_as(
+            target=format_period(*download_token.period)
+            if download_token.period
+            else os.path.basename(download_token.filename),
+            cameras=camera_names(self._vis, [download_token.camera_identifier])
+            if download_token.camera_identifier
+            else {},
+            description=download_token.description,
+        )
         if not os.path.exists(download_token.filename):
             self.response_error(HTTPStatus.NOT_FOUND, reason="File not found")
             return
@@ -78,15 +87,8 @@ class DownloadAPIHandler(BaseAPIHandler):
                 "Content-Disposition", f'attachment; filename="{safe_filename}"'
             )
 
-            content = StaticFileHandler.get_content(download_token.filename, None, None)
-            for chunk in content:
-                try:
-                    self.write(chunk)
-                    await self.flush()
-                    await asyncio.sleep(0)
-                except iostream.StreamClosedError:
-                    return
-            self.finish()
+            if await send_file(self, download_token.filename, 0, file_size):
+                self.finish()
 
         except Exception as e:  # pylint: disable=broad-except
             LOGGER.error("Download failed: %s", str(e))
@@ -95,4 +97,4 @@ class DownloadAPIHandler(BaseAPIHandler):
             )
         finally:
             if download_token.delete_after_download:
-                os.remove(download_token.filename)
+                await self.run_in_executor(os.remove, download_token.filename)

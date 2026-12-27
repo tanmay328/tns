@@ -10,3 +10,7 @@ class DownloadToken:
     filename: str
     token: str
     delete_after_download: bool
+    # For the activity log
+    camera_identifier: str | None = None
+    description: str = "Downloaded a file"
+    period: tuple[float, float | None] | None = None

@@ -107,45 +107,131 @@ def test_compute_recommended_substream_target_clamps_ranges() -> None:
     assert res["changed"] is False
 
 
-def test_list_devices_and_resolve_credentials_from_config(tmp_path: Path) -> None:
-    """Devices are grouped by host without leaking passwords to callers."""
+NVR_HOST = "192.0.2.10"
+CAM_HOST = "192.0.2.20"
+
+
+def _write_config(tmp_path: Path, text: str) -> str:
     cfg_file = tmp_path / "config.yaml"
-    cfg_file.write_text(
+    cfg_file.write_text(text, encoding="utf-8")
+    return str(cfg_file)
+
+
+def test_list_devices_and_resolve_credentials_from_config(tmp_path: Path) -> None:
+    """Saved ONVIF entries (onvif.cameras, no host) give the port and login."""
+    cfg = _write_config(
+        tmp_path,
         "ffmpeg:\n"
         "  camera:\n"
         "    nvr_ch1:\n"
         "      name: Entry\n"
-        "      host: 192.168.11.75\n"
+        f"      host: {NVR_HOST}\n"
         "      username: admin\n"
         "      password: secret123\n"
         "    nvr_ch2:\n"
         "      name: Hall\n"
-        "      host: 192.168.11.75\n"
+        f"      host: {NVR_HOST}\n"
         "      username: admin\n"
         "      password: secret123\n"
         "onvif:\n"
-        "  camera:\n"
+        "  cameras:\n"
         "    nvr_ch1:\n"
-        "      host: 192.168.11.75\n"
         "      port: 80\n"
         "      username: admin\n"
         "      password: secret123\n",
-        encoding="utf-8",
     )
 
-    devices = list_onvif_devices_from_config(str(cfg_file))
-    assert len(devices) == 2 or len(devices) == 1
-    nvr = next(d for d in devices if d["host"] == "192.168.11.75")
-    assert "password" not in nvr
+    devices = list_onvif_devices_from_config(cfg)
+    assert len(devices) == 1
+    nvr = devices[0]
+    assert nvr["host"] == NVR_HOST
+    assert nvr["port"] == 80
+    assert nvr["camera_count"] == 2
+    assert nvr["has_onvif_config"] is True
     assert nvr["has_credentials"] is True
+    assert "password" not in nvr
 
-    user, pwd, port, use_https = resolve_device_credentials_from_config(
-        str(cfg_file), "192.168.11.75"
+    user, pwd, port, use_https = resolve_device_credentials_from_config(cfg, NVR_HOST)
+    assert (user, pwd, port, use_https) == ("admin", "secret123", 80, False)
+
+
+def test_separate_onvif_login_and_port(tmp_path: Path) -> None:
+    """A camera with its own ONVIF user and port: each caller gets the right one."""
+    (tmp_path / "secrets.yaml").write_text("onvif_pw: onvif-secret\n", encoding="utf-8")
+    cfg = _write_config(
+        tmp_path,
+        "ffmpeg:\n"
+        "  camera:\n"
+        "    lobby:\n"
+        f"      host: {CAM_HOST}\n"
+        "      username: webadmin\n"
+        "      password: web-secret\n"
+        "onvif:\n"
+        "  cameras:\n"
+        "    lobby:\n"
+        "      port: 8899\n"
+        "      username: onvifuser\n"
+        "      password: !secret onvif_pw\n",
     )
-    assert user == "admin"
-    assert pwd == "secret123"
-    assert port == 80
-    assert use_https is False
+
+    devices = list_onvif_devices_from_config(cfg)
+    assert [(d["host"], d["port"]) for d in devices] == [(CAM_HOST, 8899)]
+
+    assert resolve_device_credentials_from_config(cfg, CAM_HOST, login="onvif") == (
+        "onvifuser",
+        "onvif-secret",
+        8899,
+        False,
+    )
+    assert resolve_device_credentials_from_config(cfg, CAM_HOST) == (
+        "webadmin",
+        "web-secret",
+        8899,
+        False,
+    )
+
+
+def test_login_falls_back_when_preferred_one_is_empty(tmp_path: Path) -> None:
+    """No ONVIF entry: ONVIF callers still get the camera login; no port guessed."""
+    cfg = _write_config(
+        tmp_path,
+        "ffmpeg:\n"
+        "  camera:\n"
+        "    gate:\n"
+        f"      host: {CAM_HOST}\n"
+        "      username: admin\n"
+        "      password: cam-secret\n",
+    )
+    assert resolve_device_credentials_from_config(cfg, CAM_HOST, login="onvif") == (
+        "admin",
+        "cam-secret",
+        None,
+        False,
+    )
+    assert resolve_device_credentials_from_config(cfg, "192.0.2.99") == (
+        "",
+        "",
+        None,
+        False,
+    )
+
+
+def test_nvr_with_onvif_on_some_channels_stays_one_device(tmp_path: Path) -> None:
+    """Channels without their own ONVIF entry join the host's device."""
+    cams = "".join(
+        f"    ch{n}:\n      host: {NVR_HOST}\n      username: admin\n"
+        for n in range(1, 4)
+    )
+    cfg = _write_config(
+        tmp_path,
+        "ffmpeg:\n  camera:\n"
+        + cams
+        + "onvif:\n  cameras:\n    ch1:\n      port: 80\n    ch2:\n      port: 80\n",
+    )
+    devices = list_onvif_devices_from_config(cfg)
+    assert len(devices) == 1
+    assert devices[0]["port"] == 80
+    assert devices[0]["camera_count"] == 3
 
 
 def test_get_update_and_optimize_substreams_via_onvif_media() -> None:

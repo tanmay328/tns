@@ -26,6 +26,7 @@ from tns.components.storage.const import (
     TIER_SUBCATEGORY_THUMBNAILS,
     TIER_SUBCATEGORY_TIMELAPSE,
 )
+from tns.components.storage.locks import active_locks, describe_lock
 from tns.components.storage.models import (
     Files,
     Motion,
@@ -300,6 +301,11 @@ def delete_orphaned_camera(
 
     tier_paths = get_configured_tier_paths(storage.config)
     with storage.get_session() as session:
+        if locks := active_locks(session, [camera_identifier]):
+            raise OrphanedCameraError(
+                f"Recordings of {locks[0].camera_name} are {describe_lock(locks[0])}. "
+                "Unlock them first"
+            )
         deleted = _build_orphaned_camera(session, tier_paths, camera_identifier)
 
         # Let OSError propagate so a failed delete is not reported as a success

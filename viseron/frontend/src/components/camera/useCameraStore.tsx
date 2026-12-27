@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import {
-  getCameraSourceType,
+  matchesSourceFilter,
   useSourceFilterStore,
 } from "stores/SourceFilterStore";
 import { create } from "zustand";
@@ -19,6 +19,8 @@ interface CameraState {
   selectSingleCamera: (cameraIdentifier: string) => void;
   selectAllCameras: (cameraIdentifiers: string[]) => void;
   clearSelectedCameras: () => void;
+  selectVisibleCameras: (visibleIds: string[]) => void;
+  deselectVisibleCameras: (visibleIds: string[]) => void;
   selectionOrder: string[];
   setSelectedCameras: (cameras: string[]) => void;
   setSelectionOrder: (order: string[]) => void;
@@ -27,7 +29,7 @@ interface CameraState {
 
 export const useCameraStore = create<CameraState>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       cameras: {},
       selectedCameras: [],
       toggleCamera: (cameraIdentifier) => {
@@ -93,6 +95,24 @@ export const useCameraStore = create<CameraState>()(
             selectionOrder: [],
           };
         });
+      },
+      selectVisibleCameras: (visibleIds) => {
+        const { selectionOrder, selectedCameras, selectAllCameras } = get();
+        const kept = selectionOrder.filter((id) =>
+          selectedCameras.includes(id),
+        );
+        selectAllCameras([
+          ...kept,
+          ...visibleIds.filter((id) => !kept.includes(id)),
+        ]);
+      },
+      deselectVisibleCameras: (visibleIds) => {
+        const { selectionOrder, selectedCameras, selectAllCameras } = get();
+        selectAllCameras(
+          selectionOrder.filter(
+            (id) => selectedCameras.includes(id) && !visibleIds.includes(id),
+          ),
+        );
       },
       selectionOrder: [],
       setSelectedCameras: (cameras) => {
@@ -166,7 +186,7 @@ export const useFilteredCameras = () => {
       if (
         selectedCameras.includes(cameraId) &&
         camera &&
-        getCameraSourceType(camera) === sourceFilter
+        matchesSourceFilter(camera, sourceFilter)
       ) {
         orderedCameras[cameraId] = camera;
       }
