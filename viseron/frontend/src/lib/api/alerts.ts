@@ -12,7 +12,8 @@ export type AlertKind =
   | "detection_failing"
   | "disk_low"
   | "disk_full"
-  | "pc_asleep";
+  | "pc_asleep"
+  | "pc_on_battery";
 
 export interface SystemAlert {
   id: number;

@@ -17,12 +17,16 @@ import itertools
 import math
 import statistics
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import TYPE_CHECKING, NamedTuple
 
+from tns.helpers.network_path import PathState
+
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
+
+    from tns.helpers.network_path import Path
 
 # Seconds of recording that one judgement is based on.
 WINDOW_SECONDS = 60.0
@@ -107,6 +111,9 @@ class Cause(str, Enum):
     HOST = "host"
     HOST_OR_NETWORK = "host_or_network"
     NETWORK = "network"
+    WIFI_INTERRUPTED = "wifi_interrupted"
+    # Several places are affected, but the network of this PC is fine
+    BEHIND_ROUTER = "behind_router"
     CPU = "cpu"
     SAVING = "saving"
 
@@ -559,6 +566,11 @@ class CameraQualityTracker:
         """Return the latest judgement."""
         return self._snapshot
 
+    @property
+    def reconnects(self) -> bool:
+        """Return if the connection to the camera broke during the last minute."""
+        return bool(self._reconnects)
+
     def evidence(self, identifier: str, host: str | None, now: float) -> CameraQuality:
         """Return what this camera tells about the reason for lost video.
 
@@ -629,3 +641,27 @@ def diagnose(
             Cause.HOST_OR_NETWORK if shared else Cause.CAMERA_OR_NETWORK, (host,)
         )
     return result(Cause.CAMERA, {camera.host or camera.identifier for camera in poor})
+
+
+# For these the network of this PC is one of several explanations
+UNSURE_OF_NETWORK = frozenset(
+    {Cause.CAMERA_OR_NETWORK, Cause.HOST_OR_NETWORK, Cause.NETWORK}
+)
+_NOT_THIS_PC = {
+    Cause.CAMERA_OR_NETWORK: Cause.CAMERA,
+    Cause.HOST_OR_NETWORK: Cause.HOST,
+    Cause.NETWORK: Cause.BEHIND_ROUTER,
+}
+
+
+def with_path(diagnosis: Diagnosis | None, path: Path | None) -> Diagnosis | None:
+    """Name the reason more precisely once the network of this PC was looked at."""
+    if diagnosis is None or path is None or diagnosis.cause not in UNSURE_OF_NETWORK:
+        return diagnosis
+    if path.state is PathState.FINE:
+        return replace(diagnosis, cause=_NOT_THIS_PC[diagnosis.cause])
+    if path.state is PathState.INTERRUPTED and path.is_wifi:
+        return replace(diagnosis, cause=Cause.WIFI_INTERRUPTED)
+    if path.state in (PathState.SLOW, PathState.INTERRUPTED):
+        return replace(diagnosis, cause=Cause.NETWORK)
+    return diagnosis

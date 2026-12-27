@@ -283,6 +283,8 @@ class TestSystemApiHandler(TestAppBaseAuth):
             "poor": [],
             "not_saved": [],
             "on_sub_stream": [],
+            "reconnecting": [],
+            "late": [],
             "cause": None,
         }
 
@@ -305,6 +307,8 @@ class TestSystemApiHandler(TestAppBaseAuth):
             "poor": ["cam_b"],
             "not_saved": [],
             "on_sub_stream": [],
+            "reconnecting": [],
+            "late": [],
             "cause": "network",
         }
         assert b"10.0.0" not in self._fetch_as_role(path, Role.READ).body

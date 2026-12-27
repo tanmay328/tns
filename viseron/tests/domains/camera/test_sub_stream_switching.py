@@ -115,6 +115,7 @@ class _Site:
         with (
             patch.object(stream_health.threading, "Thread", _InlineThread),
             patch.object(stream_health, "measure_stream", self._measure),
+            patch.object(stream_health, "look_at_path", return_value=None),
             patch.object(stream_health.requests, "get") as get,
             patch(SETTINGS, lambda _vis: self.settings),
         ):
@@ -337,6 +338,7 @@ def test_late_answers_of_the_other_stream_do_not_count():
 
     with (
         patch.object(stream_health, "measure_stream", switch_back),
+        patch.object(stream_health, "look_at_path", return_value=None),
         patch.object(stream_health.threading, "Thread", MagicMock()),
     ):
         site.monitor._measure("a")

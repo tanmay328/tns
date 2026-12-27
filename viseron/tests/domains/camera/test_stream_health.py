@@ -17,6 +17,7 @@ from tns.domains.camera.stream_health import (
     get_stream_health_monitor,
     measure_stream,
 )
+from tns.helpers.network_path import Path, PathState
 from tns.helpers.stream_health import Measurement, Quality
 
 
@@ -56,6 +57,7 @@ def env_fixture():
     with (
         patch.object(stream_health.threading, "Thread", threads),
         patch.object(stream_health, "measure_stream") as measure,
+        patch.object(stream_health, "look_at_path", return_value=None) as look,
         patch.object(stream_health.requests, "get") as get,
     ):
         get.side_effect = stream_health.requests.ConnectionError
@@ -66,6 +68,7 @@ def env_fixture():
             monitor=monitor,
             threads=threads,
             measure=measure,
+            look=look,
             get=get,
         )
 
@@ -117,6 +120,8 @@ def test_only_affected_camera_is_reported(env):
         "poor": ["b"],
         "not_saved": [],
         "on_sub_stream": [],
+        "reconnecting": [],
+        "late": [],
         "cause": "camera",
         "hosts": ["10.0.0.2"],
     }
@@ -132,6 +137,8 @@ def test_summary_respects_allowed_cameras(env):
         "poor": [],
         "not_saved": [],
         "on_sub_stream": [],
+        "reconnecting": [],
+        "late": [],
         "cause": None,
     }
     assert "hosts" not in env.monitor.summary()
@@ -286,6 +293,8 @@ def test_video_that_arrives_but_is_not_saved(env):
         "poor": ["a"],
         "not_saved": ["a"],
         "on_sub_stream": [],
+        "reconnecting": [],
+        "late": [],
         "cause": "saving",
     }
     assert env.monitor.summary({"b"})["not_saved"] == []
@@ -528,3 +537,78 @@ def test_count_frames_of_a_piece_with_only_sound(tmp_path):
     assert work._count_frames("piece0.m4s") == 0
     (tmp_path / "init.mp4").write_bytes(b"\0" * 40)
     assert work._count_frames("piece0.m4s") is None
+
+
+@pytest.mark.parametrize(
+    ("path", "cause"),
+    [
+        (None, "network"),
+        (Path(PathState.UNKNOWN, True), "network"),
+        (Path(PathState.FINE, True), "behind_router"),
+        (Path(PathState.INTERRUPTED, True), "wifi_interrupted"),
+        (Path(PathState.INTERRUPTED, False), "network"),
+        (Path(PathState.SLOW, True), "network"),
+    ],
+)
+def test_network_of_this_pc_is_looked_at(env, path, cause):
+    """It is only blamed when its first station answers late."""
+    env.look.return_value = path
+    for name in ("a", "b"):
+        env.monitor.start_camera(name)
+    _record(env, 400, a=[125], b=[125])
+    env.look.assert_not_called()
+    _record(env, 300, a=[10, 70, 30], b=[10, 70, 30])
+    assert env.monitor.summary()["cause"] == cause
+    looked = env.look.call_count
+    assert 1 <= looked <= 4
+    assert env.look.call_args.args[0] in ("10.0.0.1", "10.0.0.2")
+
+
+def test_no_other_stream_while_the_way_is_looked_at(env):
+    """If the Wi-Fi is interrupted, less detail would not help."""
+    for name in ("a", "b"):
+        env.monitor.start_camera(name)
+    _record(env, 400, a=[125], b=[125])
+    env.threads.waiting = []
+    with patch.object(env.monitor, "_switch_next") as switch:
+        _record(env, 200, a=[10, 70, 30], b=[10, 70, 30])
+        assert env.monitor.summary()["poor"] == ["a", "b"]
+        while_looking = switch.call_count
+        _record(env, 60, a=[10, 70, 30], b=[10, 70, 30])
+        assert switch.call_count == while_looking
+        env.look.return_value = Path(PathState.SLOW, True)
+        for work in env.threads.waiting:
+            work()
+        _record(env, 10, a=[10, 70, 30], b=[10, 70, 30])
+        assert switch.call_count == while_looking + 2
+
+
+def test_late_video_and_lost_connections_are_told_apart(env):
+    """Late is not lost, and a connection that breaks is not a slow one."""
+    _add_go2rtc(env, "a", "b", b=Measurement(25.0, 10.0))
+    streams = env.get.return_value.json.return_value
+    for name in ("a", "b"):
+        env.monitor.start_camera(name)
+
+    def listen(seconds, *arrives):
+        for _ in range(seconds // 2):
+            env.now[0] += 2
+            for name in arrives:
+                streams[name]["producers"][0]["bytes_recv"] += 1000
+            env.monitor.listen()
+
+    listen(10, "a", "b")
+    for _ in range(3):
+        listen(8, "b")
+        listen(6, "a", "b")
+    summary = env.monitor.summary()
+    assert summary["late"] == ["a"]
+    assert summary["poor"] == summary["reconnecting"] == []
+    assert env.monitor.summary({"b"})["late"] == []
+
+    _record(env, 400, a=[125], b=[125])
+    for index in range(40):
+        streams["b"]["producers"][0]["id"] = 100 + index
+        _record(env, 5, a=[125], b=[(10, 70, 30)[index % 3]])
+    summary = env.monitor.summary()
+    assert (summary["poor"], summary["reconnecting"]) == (["b"], ["b"])

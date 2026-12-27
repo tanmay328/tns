@@ -8,6 +8,8 @@ export type VideoLossCause =
   | "host"
   | "host_or_network"
   | "network"
+  | "wifi_interrupted"
+  | "behind_router"
   | "cpu"
   | "saving";
 
@@ -20,6 +22,10 @@ export interface RecordingQuality {
   not_saved?: string[];
   /** Cameras that record their sub stream until the network recovers. */
   on_sub_stream?: string[];
+  /** Cameras whose connection breaks, instead of only losing pictures on the way. */
+  reconnecting?: string[];
+  /** Cameras whose video stops now and then, but nothing of it is lost. */
+  late?: string[];
   cause: VideoLossCause | null;
   /** Only sent to administrators, on the health page. */
   hosts?: string[];

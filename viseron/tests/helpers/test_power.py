@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import os
 import subprocess as sp
 import sys
 import time
-from unittest.mock import MagicMock
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -110,3 +112,49 @@ def test_linux_lets_go(monkeypatch: pytest.MonkeyPatch) -> None:
     started.return_value.kill.assert_called_once()
     started.side_effect = FileNotFoundError
     keep.hold(True)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
+def test_full_speed_for_programs_started_later() -> None:
+    """Windows does not pass it on, so each program is asked for."""
+    asked: list[int] = []
+    speed = power.FullSpeed()
+    with patch.object(power, "run_at_full_speed", side_effect=asked.append):
+        speed.look()
+        assert os.getpid() in asked
+        asked.clear()
+        child = sp.Popen([sys.executable, "-c", "input()"], stdin=sp.PIPE)
+        try:
+            speed.look([999_999_999])
+            assert child.pid in asked
+            asked.clear()
+            speed.look()
+            assert child.pid not in asked
+        finally:
+            child.communicate()
+    assert power.run_at_full_speed()
+    assert not power.run_at_full_speed(999_999_999)
+
+
+def test_full_speed_elsewhere_does_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Linux does not slow programs down one by one."""
+    monkeypatch.setattr(power.sys, "platform", "linux")
+    assert not power.run_at_full_speed()
+    power.FullSpeed().look()
+
+
+@pytest.mark.parametrize(
+    ("battery", "expected"),
+    [
+        (None, False),
+        (SimpleNamespace(power_plugged=True), False),
+        (SimpleNamespace(power_plugged=False), True),
+        (SimpleNamespace(power_plugged=None), False),
+        (OSError(), False),
+    ],
+)
+def test_battery(monkeypatch: pytest.MonkeyPatch, battery, expected: bool) -> None:
+    """A PC without a battery, or an unknown state, is no reason to warn."""
+    sensors = MagicMock(side_effect=[battery])
+    monkeypatch.setattr(power.psutil, "sensors_battery", sensors, raising=False)
+    assert power.runs_on_battery() is expected

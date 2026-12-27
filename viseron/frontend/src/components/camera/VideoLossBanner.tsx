@@ -39,6 +39,17 @@ const ADVICE: Record<VideoLossCause, { reason: string; advice: string }> = {
     advice:
       "Connect this PC with a cable instead of Wi-Fi, or lower the bitrate of the cameras.",
   },
+  wifi_interrupted: {
+    reason: "The Wi-Fi of this PC is interrupted again and again.",
+    advice:
+      "This happens when a program searches for devices. Close windows for wireless displays, printers or phones, or connect this PC with a cable.",
+  },
+  behind_router: {
+    reason:
+      "Cameras in different places are affected, but the connection of this PC to the router is fine.",
+    advice:
+      "Check the network switches and cables between the router and them.",
+  },
   cpu: {
     reason: "This PC is overloaded.",
     advice:
@@ -50,14 +61,17 @@ const ADVICE: Record<VideoLossCause, { reason: string; advice: string }> = {
   },
 };
 
-type Topic = VideoLossCause | "sub_stream";
+type Topic = VideoLossCause | "sub_stream" | "late";
 
 /** The cause of lost video, or that some recordings have less detail instead. */
 function topicOf(quality: RecordingQuality): Topic | null {
   if (quality.poor?.length && quality.cause) {
     return quality.cause;
   }
-  return quality.on_sub_stream?.length ? "sub_stream" : null;
+  if (quality.on_sub_stream?.length) {
+    return "sub_stream";
+  }
+  return quality.late?.length ? "late" : null;
 }
 
 const camerasAre = (names: string[]) =>
@@ -65,8 +79,21 @@ const camerasAre = (names: string[]) =>
 
 function describe(
   topic: Topic,
-  { poor, on_sub_stream: switched = [], hosts = [] }: RecordingQuality,
+  {
+    poor,
+    reconnecting = [],
+    late = [],
+    on_sub_stream: switched = [],
+    hosts = [],
+  }: RecordingQuality,
 ): { severity: AlertColor; title: string; text: string } {
+  if (topic === "late") {
+    return {
+      severity: "info",
+      title: `Video of ${namedCameras(late)} arrives late`,
+      text: "Nothing is lost in the recordings, but live view can stand still for some seconds.",
+    };
+  }
   if (topic === "sub_stream") {
     return {
       severity: "info",
@@ -76,7 +103,10 @@ function describe(
   }
   const notSaved = topic === "saving";
   const sentences = [
-    !notSaved && "Live view can freeze and recordings have gaps.",
+    !notSaved &&
+      (reconnecting.length > 0
+        ? `The connection to ${namedCameras(reconnecting)} breaks. Live view can freeze and recordings have gaps.`
+        : "Pictures get lost on the way. Live view can freeze and recordings have gaps."),
     ADVICE[topic].reason,
     ADVICE[topic].advice,
     switched.length > 0 &&
@@ -114,6 +144,8 @@ function VideoLossAlert({
     ...quality,
     poor: quality.poor.map(nameOf),
     on_sub_stream: quality.on_sub_stream?.map(nameOf),
+    reconnecting: quality.reconnecting?.map(nameOf),
+    late: quality.late?.map(nameOf),
   });
   return (
     <Alert

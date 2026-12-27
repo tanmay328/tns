@@ -4,6 +4,24 @@
 >
 > Form: `# Debug Session: SHORT-NAME (YYYY-MM-DD)`, then Symptom, Cause, Resolution, and "Still open" if something is.
 
+# Debug Session: WIFI-DEVICE-SEARCH-STALLS-CAMERAS (2026-12-28)
+
+## Symptom
+- On 26 December all 16 cameras stalled again and again, and live view froze. In the diary of Windows (`Wifi.etl`), a search for Wi-Fi Direct devices ran without a break until 15:41, 5.6 s each. The router was late in the same rhythm. After the searches ended, everything was complete.
+
+## Cause
+- For such a search the Wi-Fi card leaves its channel. Measured at home (2.4 GHz, signal 61 %), in turn, twice each, 22 s: without a search the router answers after 2–3 ms (at worst 99), with it after 77 ms (at worst 389), with it in the mode for video streams after 24–31 ms (at worst 130). A round takes 5.7 s. Windows' own log confirms when the searches ran.
+- A measurement under load was not possible at home: the router drops large pings even without a search.
+- Programs do not inherit "no power throttling" from TNS, each one needs it.
+
+## Resolution
+- `helpers/wifi.py` (`media_streaming_mode`, no background scans, held while cameras record), `helpers/network_path.py`, `with_path()` in `helpers/stream_health.py`, `FullSpeed` in `helpers/power.py`.
+
+## Still open
+- Whether this was the cause on ceoitbox, and whether the mode helps there (Section 2 of the plan). Which program searched on 26 December is not known.
+
+---
+
 # Debug Session: GO2RTC-DROPS-LATE-VIDEO (2026-12-28)
 
 ## Symptom

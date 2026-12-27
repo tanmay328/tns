@@ -74,6 +74,7 @@ class _Site:
         tier = SimpleNamespace(tier=SimpleNamespace(path=str(folder)))
         self.storage = SimpleNamespace(
             get_session=get_session,
+            database_pid=None,
             camera_tier_handlers={"a": {"recorder": [{"segments": tier}]}},
         )
         health = MagicMock()
@@ -115,6 +116,12 @@ class _Site:
         self.awake = SimpleNamespace(held=False)
         self.awake.hold = lambda wanted: setattr(self.awake, "held", wanted)
         monkeypatch.setattr(alert_monitor, "KeepAwake", lambda: self.awake)
+        self.wifi = SimpleNamespace(held=False)
+        self.wifi.hold = lambda wanted: setattr(self.wifi, "held", wanted)
+        monkeypatch.setattr(alert_monitor, "SteadyWifi", lambda: self.wifi)
+        monkeypatch.setattr(alert_monitor, "FullSpeed", MagicMock)
+        self.battery = False
+        monkeypatch.setattr(alert_monitor, "runs_on_battery", lambda: self.battery)
         self.start()
 
     def start(self) -> None:
@@ -528,3 +535,32 @@ def test_send_alert_to_the_chosen_channels() -> None:
     assert got == [("T", "M")]
     notifications.unregister_alert_channel(vis, "good")
     assert notifications.alert_channels(vis) == ["broken", "off"]
+
+
+def test_battery_is_only_a_problem_while_cameras_record(site: _Site) -> None:
+    """It empties, and then nothing is recorded any more."""
+    site.battery = True
+    assert not site.wait(120)
+    assert not site.wifi.held
+    site.add("a")
+    assert site.wait(120) == ["This PC runs on battery"]
+    assert site.wifi.held
+    assert _open(site) == ["This PC runs on battery"]
+    site.battery = False
+    assert site.wait(120) == ["This PC is plugged in again"]
+    assert not _open(site)
+
+
+def test_cause_of_lost_video_is_added_later(site: _Site) -> None:
+    """Looking at the way to the router takes half a minute."""
+    site.add("a", "b")
+    site.wait(300)
+    site.quality = site.quality | {"poor": ["a"], "cause": "network"}
+    site.wait(60)
+    (alert,) = [as_dict(alert) for alert in site.monitor.recent(9)]
+    assert "Settings > Health" in alert["message"]
+    site.quality = site.quality | {"cause": "wifi_interrupted"}
+    site.wait(9)
+    (alert,) = [as_dict(alert) for alert in site.monitor.recent(9)]
+    assert "The Wi-Fi of this PC is interrupted" in alert["message"]
+    assert alert["title"] == "1 camera (Gate a) losing video"

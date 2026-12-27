@@ -42,6 +42,7 @@ class AlertKind(str, Enum):
     DISK_LOW = "disk_low"
     DISK_FULL = "disk_full"
     PC_ASLEEP = "pc_asleep"
+    PC_ON_BATTERY = "pc_on_battery"
 
 
 CAMERA_KINDS: Final = frozenset(
@@ -202,6 +203,13 @@ class AlertBook:
             if alert is None:
                 if subject.waiting_since is None:
                     subject.waiting_since = now
+            else:
+                known = alert.details.get("cause")
+                cause = subject.details.get("cause", known)
+                if cause != known:
+                    # It takes a while to find out
+                    alert.details = {**alert.details, "cause": cause}
+                    _note(changes, ChangeType.UPDATED, alert)
             return
 
         if condition is Condition.FINE:
@@ -311,6 +319,15 @@ def _names(names: list[str], shown: int | None = None) -> str:
     return names[0] if names else ""
 
 
+# What helps, by the cause that ``stream_health`` found. The health page has them all.
+_LOSS_ADVICE: Final = {
+    "wifi_interrupted": (
+        "The Wi-Fi of this PC is interrupted again and again. Close windows that search"
+        " for wireless displays, printers or phones, or connect this PC with a cable."
+    ),
+}
+
+
 def describe(alert: Alert, *, over: bool = False) -> tuple[str, str]:
     """Return the title and the text of an alert for people.
 
@@ -340,9 +357,10 @@ def describe(alert: Alert, *, over: bool = False) -> tuple[str, str]:
     if alert.kind is AlertKind.VIDEO_LOSS:
         if over:
             return f"{count}: recording complete", f"No video of {which} gets lost now."
+        advice = _LOSS_ADVICE.get(details.get("cause", ""), "See Settings > Health.")
         return (
             f"{count} losing video",
-            f"Parts of the recording of {which} are missing. See Settings > Health.",
+            f"Parts of the recording of {which} are missing. {advice}",
         )
     if alert.kind is AlertKind.RECORDER_FAILING:
         if over:
@@ -361,6 +379,16 @@ def describe(alert: Alert, *, over: bool = False) -> tuple[str, str]:
         return (
             f"{count}: detection gets no pictures",
             f"{goes_on}, but detection does not work there. Check the sub stream.",
+        )
+    if alert.kind is AlertKind.PC_ON_BATTERY:
+        if over:
+            return "This PC is plugged in again", "Recording goes on normally."
+        return (
+            "This PC runs on battery",
+            (
+                "Nothing is recorded any more when it is empty, and the PC gets slower"
+                " to save power. Plug it in."
+            ),
         )
     if alert.kind is AlertKind.PC_ASLEEP:
         start, end = float(details.get("from", 0)), float(details.get("to", 0))

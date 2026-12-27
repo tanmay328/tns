@@ -23,9 +23,11 @@ from tns.components.go2rtc.const import COMPONENT as GO2RTC_COMPONENT, GO2RTC_AP
 from tns.domains.camera.const import DOMAIN as CAMERA_DOMAIN
 from tns.exceptions import DomainNotRegisteredError
 from tns.helpers.go2rtc_streams import make_substream_id
+from tns.helpers.network_path import look_at_path
 from tns.helpers.platform import find_ffmpeg_binary
 from tns.helpers.stream_health import (
     RECOVERED_AFTER_SECONDS,
+    UNSURE_OF_NETWORK,
     WINDOW_SECONDS,
     CameraQuality,
     CameraQualityTracker,
@@ -36,19 +38,20 @@ from tns.helpers.stream_health import (
     QualitySnapshot,
     diagnose,
     measure_rates,
+    with_path,
 )
 from tns.helpers.sub_stream_fallback import (
     RecordedCamera,
     SubStreamFallback,
     Switch,
 )
-
-from tns.helpers.video_arrival import ArrivalWatch
+from tns.helpers.video_arrival import ArrivalWatch, LateWatch
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from tns import TNS
+    from tns.helpers.network_path import Path
 
 LOGGER = logging.getLogger(__name__)
 
@@ -66,6 +69,9 @@ _CPU_SAMPLES: Final = 12
 _RESTART_SECONDS: Final = 90.0
 # A camera that sends nothing for this long is gone. A slow network only stalls it.
 GONE_SECONDS: Final = 60.0
+# The network of this PC is looked at this often while it may be to blame
+PATH_AGAIN_SECONDS: Final = 120.0
+PATH_VALID_SECONDS: Final = 300.0
 # Until the measurements have forgotten that it was gone
 _GONE_BEFORE_SECONDS: Final = WINDOW_SECONDS + RECOVERED_AFTER_SECONDS
 # The sound can go on for a moment when the picture is held up
@@ -190,6 +196,10 @@ class StreamHealthMonitor:
         self._traffic: dict[str, _Traffic] = {}
         self._saved_at: dict[str, float] = {}
         self._watch = ArrivalWatch()
+        self._late = LateWatch()
+        self._path: Path | None = None
+        self._path_at = -math.inf
+        self._looks_at_path = False
         self._gone_at: dict[str, float] = {}
         self._no_picture: dict[str, _NoPicture] = {}
         self._cpu: list[float] = []
@@ -347,9 +357,47 @@ class StreamHealthMonitor:
                     before,
                 ):
                     _log_change(identifier, latest)
-            self._diagnosis = diagnose(evidence, sum(self._cpu) / len(self._cpu))
+            unsure = diagnose(evidence, sum(self._cpu) / len(self._cpu))
+            path = self._path if now - self._path_at < PATH_VALID_SECONDS else None
+            self._diagnosis = with_path(unsure, path)
         self._measure_next()
+        if unsure is not None and unsure.cause in UNSURE_OF_NETWORK:
+            self._look_at_path(unsure, cameras, now)
+            if path is None and self._looks_at_path:
+                # Less detail does not help if the Wi-Fi is interrupted
+                return
         self._switch_next(cameras)
+
+    def _look_at_path(
+        self, diagnosis: Diagnosis, cameras: dict[str, Any], now: float
+    ) -> None:
+        """Look now and then if the network of this PC is to blame."""
+        if self._looks_at_path or now - self._path_at < PATH_AGAIN_SECONDS:
+            return
+        host = next(
+            (
+                host
+                for identifier in diagnosis.cameras
+                if (host := _host(cameras.get(identifier))) is not None
+            ),
+            None,
+        )
+        if host is None:
+            return
+        self._looks_at_path = True
+
+        def look() -> None:
+            path = None
+            try:
+                path = look_at_path(host)
+            finally:
+                with self._lock:
+                    self._path, self._path_at = path, self._clock()
+                    self._looks_at_path = False
+
+        threading.Thread(
+            target=look, name="tns.stream_health.path", daemon=True
+        ).start()
 
     def _notice_switched_streams(self, cameras: dict[str, Any], now: float) -> None:
         """Start over with cameras that record their other stream by now."""
@@ -545,13 +593,19 @@ class StreamHealthMonitor:
         with self._lock:
             if streams is None:
                 self._watch.forget()
+                self._late.forget()
                 return
             received: dict[str, int | None] = {}
+            connected: dict[str, tuple[tuple[Any, ...], int]] = {}
             for identifier in self._trackers:
                 for name in (identifier, make_substream_id(identifier)):
                     connection, count = _connection_and_bytes(streams.get(name))
                     received[name] = count if connection else None
-            self._watch.look(received, self._clock())
+                    if connection:
+                        connected[name] = connection, count
+            now = self._clock()
+            self._watch.look(received, now)
+            self._late.look(connected, now)
 
     def _measure_traffic(self) -> None:
         """Read how much go2rtc received per stream, and spot new connections."""
@@ -648,6 +702,18 @@ class StreamHealthMonitor:
                 if identifier in self._on_sub_stream
                 and (allowed is None or identifier in allowed)
             ]
+            reconnecting = {
+                identifier
+                for identifier, tracker in self._trackers.items()
+                if tracker.reconnects
+            }
+            late = [
+                identifier
+                for identifier, tracker in self._trackers.items()
+                if tracker.snapshot().quality is not Quality.POOR
+                and self._late.is_late(self._recorded_name(identifier))
+                and (allowed is None or identifier in allowed)
+            ]
         poor = [
             identifier
             for identifier in (diagnosis.cameras if diagnosis else ())
@@ -662,6 +728,10 @@ class StreamHealthMonitor:
                 if identifier in poor
             ],
             "on_sub_stream": sorted(on_sub_stream),
+            # Those of the poor ones whose connection breaks, not only single pictures
+            "reconnecting": [name for name in poor if name in reconnecting],
+            # Nothing is lost here, but live view can stand still
+            "late": sorted(late),
             "cause": diagnosis.cause.value if diagnosis and poor else None,
         }
         if with_hosts:

@@ -84,6 +84,39 @@ describe("VideoLossBanner", () => {
     },
   );
 
+  test("tells a broken connection from pictures that get lost", async () => {
+    answer({
+      judged: 2,
+      poor: ["a"],
+      reconnecting: ["a"],
+      cause: "wifi_interrupted",
+    });
+    renderWithContext(<VideoLossBanner />, { user: user("read") });
+    const alert = await screen.findByTestId("video-loss-alert");
+    await waitFor(() =>
+      expect(alert).toHaveTextContent(
+        "The connection to 1 camera (Front Gate) breaks.",
+      ),
+    );
+    expect(alert).toHaveTextContent("The Wi-Fi of this PC is interrupted");
+    expect(alert).not.toHaveTextContent("Pictures get lost on the way");
+  });
+
+  test("says that late video is not lost", async () => {
+    answer({ judged: 2, poor: [], late: ["a", "b"], cause: null });
+    renderWithContext(<VideoLossBanner hint="Set Stream to AUTO." />, {
+      user: user("read"),
+    });
+    const alert = await screen.findByTestId("video-loss-alert");
+    await waitFor(() =>
+      expect(alert).toHaveTextContent(
+        "Video of 2 cameras (Front Gate and b) arrives late",
+      ),
+    );
+    expect(alert).toHaveTextContent("Nothing is lost in the recordings");
+    expect(alert).not.toHaveTextContent("Set Stream to AUTO.");
+  });
+
   test("can be closed", async () => {
     answer({ judged: 1, poor: ["a"], cause: "cpu" });
     renderWithContext(<VideoLossBanner />, { user: user("read") });

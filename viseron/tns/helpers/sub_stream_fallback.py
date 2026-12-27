@@ -39,6 +39,8 @@ _SLOW_CONNECTION = frozenset(
         Cause.HOST,
         Cause.HOST_OR_NETWORK,
         Cause.NETWORK,
+        Cause.BEHIND_ROUTER,
+        # Not when the Wi-Fi is interrupted. Less data would get stuck all the same.
     }
 )
 

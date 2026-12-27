@@ -430,6 +430,11 @@ class Storage:
         vis.data[TIMELAPSE_RENDER_MANAGER] = self._timelapse_render_manager
 
     @property
+    def database_pid(self) -> int | None:
+        """Return the process ID of the database server, None if it is not ours."""
+        return self._postgres_manager.server_pid if self._postgres_manager else None
+
+    @property
     def config(self) -> StorageConfig:
         """Return the storage configuration."""
         return self._config

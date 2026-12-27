@@ -177,7 +177,17 @@ def test_text_of_a_sleep() -> None:
     assert "to 05 Mar 02:50." in text
 
 
-@pytest.mark.parametrize("kind", [kind for kind in AlertKind if kind != "pc_asleep"])
+def test_text_of_the_battery() -> None:
+    """There is nothing to name but the PC."""
+    alert = Alert(AlertKind.PC_ON_BATTERY, {"pc": "This PC"}, 1.0)
+    assert describe(alert)[0] == "This PC runs on battery"
+    assert "Plug it in" in describe(alert)[1]
+    assert describe(alert, over=True)[0] == "This PC is plugged in again"
+
+
+@pytest.mark.parametrize(
+    "kind", [kind for kind in AlertKind if not kind.startswith("pc_")]
+)
 @pytest.mark.parametrize("count", [1, 2, 9])
 @pytest.mark.parametrize("over", [False, True])
 def test_texts(kind: AlertKind, count: int, over: bool) -> None:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from tns.helpers.video_arrival import NOTHING_FOR_SECONDS, ArrivalWatch
+from tns.helpers.video_arrival import NOTHING_FOR_SECONDS, ArrivalWatch, LateWatch
 
 STEP = 2.0
 
@@ -86,3 +86,34 @@ def test_breaks_and_removed_cameras() -> None:
     cameras.wait(20)
     cameras.watch.forget()
     assert cameras.watch.silent_since(["a"]) is None
+
+
+def _late(steps: list[tuple[int, int]]) -> bool:
+    """Return if a stream is late, given its connection and new bytes every 2 s."""
+    watch, received = LateWatch(), 0
+    for index, (connection, arrived) in enumerate(steps):
+        received += arrived
+        watch.look({"a": ((connection,), received)}, index * 2.0)
+    return watch.is_late("a")
+
+
+def test_video_that_stops_and_goes_on_is_late() -> None:
+    """Once can always happen, and a new connection means that something is lost."""
+    pause = [(1, 0), (1, 0), (1, 5)]
+    flow = [(1, 5)] * 3
+    assert _late(flow + pause + flow + pause)
+    assert not _late(flow + pause + flow)
+    assert not _late((flow + [(1, 0), (1, 5)]) * 5)
+    assert not _late(flow + [(1, 0), (1, 0), (2, 5)] + [(2, 0), (2, 0), (3, 5)])
+    assert not _late(flow + pause + flow + pause + [(1, 5)] * 100)
+
+
+def test_late_watch_forgets() -> None:
+    """Nobody looked for a while, or the camera is gone."""
+    watch = LateWatch()
+    for at, received in ((0, 1), (60, 1), (62, 2), (120, 2), (122, 3)):
+        watch.look({"a": ((1,), received)}, at)
+    assert not watch.is_late("a")
+    watch.look({}, 124)
+    assert not watch.is_late("a")
+    watch.forget()

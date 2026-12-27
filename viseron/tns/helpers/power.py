@@ -1,4 +1,4 @@
-"""Keep the PC awake while cameras record, and find out when it slept anyway.
+"""Keep the PC awake and fast while cameras record, and find out when it slept anyway.
 
 No program can stop the sleep that a closed lid or the power button starts.
 """
@@ -8,11 +8,17 @@ from __future__ import annotations
 import ctypes
 import datetime
 import logging
+import os
 import re
 import subprocess as sp
 import sys
 import time
-from typing import Final, NamedTuple
+from typing import TYPE_CHECKING, Final, NamedTuple
+
+import psutil
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 LOGGER = logging.getLogger(__name__)
 
@@ -187,6 +193,92 @@ def sleep_between(start: float, end: float) -> Sleep | None:
     except (OSError, ValueError, sp.SubprocessError) as error:
         LOGGER.debug("Could not read when the PC slept: %s", error)
         return None
+
+
+class _PowerThrottling(ctypes.Structure):
+    """PROCESS_POWER_THROTTLING_STATE of Windows."""
+
+    _fields_ = (
+        ("version", ctypes.c_ulong),
+        ("control", ctypes.c_ulong),
+        ("state", ctypes.c_ulong),
+    )
+
+
+def run_at_full_speed(pid: int | None = None) -> bool:
+    """Ask Windows not to slow a program down to save power, by default TNS itself.
+
+    Every program needs this for itself, it is not passed on to those it starts. The
+    power settings of the PC are not changed.
+    """
+    if sys.platform != "win32":
+        return False
+    set_information, power_throttling = 0x0200, 4
+    execution_speed, timer_resolution = 0x1, 0x4
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.SetProcessInformation.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            ctypes.c_ulong,
+        ]
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        handle = kernel32.OpenProcess(set_information, False, pid or os.getpid())
+        if not handle:
+            return False
+        try:
+            # Controlled, but not switched on
+            wanted = _PowerThrottling(1, execution_speed | timer_resolution, 0)
+            return bool(
+                kernel32.SetProcessInformation(
+                    handle,
+                    power_throttling,
+                    ctypes.byref(wanted),
+                    ctypes.sizeof(wanted),
+                )
+            )
+        finally:
+            kernel32.CloseHandle(handle)
+    except (OSError, AttributeError) as error:
+        LOGGER.debug("Could not ask for full speed: %s", error)
+        return False
+
+
+class FullSpeed:
+    """Ask for full speed for TNS and for all programs that it has started."""
+
+    def __init__(self) -> None:
+        self._asked: set[tuple[int, float]] = set()
+
+    def look(self, others: Iterable[int] = ()) -> None:
+        """Include what was started since the last look.
+
+        ``others`` are programs of TNS that Windows does not know as such.
+        """
+        if sys.platform != "win32":
+            return
+        found = set()
+        for pid in (os.getpid(), *others):
+            try:
+                process = psutil.Process(pid)
+                programs = [process, *process.children(recursive=True)]
+                found |= {(child.pid, child.create_time()) for child in programs}
+            except psutil.Error:
+                continue
+        for pid, _started in found - self._asked:
+            run_at_full_speed(pid)
+        self._asked = found
+
+
+def runs_on_battery() -> bool:
+    """Return if the PC is not plugged in. Unknown counts as plugged in."""
+    try:
+        battery = psutil.sensors_battery()
+    except (AttributeError, OSError, RuntimeError):
+        return False
+    return battery is not None and battery.power_plugged is False
 
 
 class SleepWatch:

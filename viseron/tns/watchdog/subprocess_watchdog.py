@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from tns.const import TNS_SIGNAL_SHUTDOWN
 from tns.helpers import utcnow
+from tns.helpers.power import run_at_full_speed
 from tns.watchdog import WatchDog
 
 if TYPE_CHECKING:
@@ -136,6 +137,7 @@ class RestartablePopen(_Base):
             *self._args,
             **self._kwargs,
         )
+        run_at_full_speed(self._subprocess.pid)
         self._start_time = utcnow().timestamp()
         self._restart_at = None
         self._started = True

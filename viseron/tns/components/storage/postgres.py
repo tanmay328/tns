@@ -272,6 +272,18 @@ class PostgresManager:
         """Return True if this manager instance started the local server."""
         return self._started_by_us
 
+    @property
+    def server_pid(self) -> int | None:
+        """Return the process ID of the server that TNS manages."""
+        if not self._pgdata:
+            return None
+        pid_path = os.path.join(self._pgdata, "postmaster.pid")
+        try:
+            with open(pid_path, encoding="utf-8") as pid_file:
+                return int(pid_file.readline())
+        except (OSError, ValueError):
+            return None
+
     def _is_ready(self, pg_bin: str, port: int) -> bool:
         """Return True when PostgreSQL accepts connections on localhost:port."""
         pg_isready_exe = _pg_executable(pg_bin, "pg_isready")

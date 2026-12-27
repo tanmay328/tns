@@ -43,10 +43,17 @@ from tns.helpers.alerts import (
 )
 from tns.helpers.disk_space import RECOVERED_FACTOR, DiskState, DiskWatcher
 from tns.helpers.notifications import notifications_paused, send_alert
-from tns.helpers.power import KeepAwake, Sleep, SleepWatch
+from tns.helpers.power import (
+    FullSpeed,
+    KeepAwake,
+    Sleep,
+    SleepWatch,
+    runs_on_battery,
+)
 from tns.helpers.recording_config import get_alert_settings
 from tns.helpers.stream_health import SILENT_AFTER_SECONDS
 from tns.helpers.video_arrival import NOTHING_FOR_SECONDS
+from tns.helpers.wifi import SteadyWifi
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable
@@ -63,6 +70,8 @@ EVENT_ALERT_CLOSED: Final = "alert/closed"
 EVENT_ALERT_CHANGED: Final = "alert/changed"
 CHECK_SECONDS: Final = 3
 CHECK_DISKS_SECONDS: Final = 30.0
+# How often to look for new programs, new Wi-Fi cards and the battery
+CHECK_POWER_SECONDS: Final = 20.0
 KEEP_DAYS: Final = 90
 # Pieces last 5 seconds, or until the next full picture of the camera
 NO_PIECE_FOR_SECONDS: Final = 20.0
@@ -170,6 +179,9 @@ class AlertMonitor:
         self._books = _Books()
         self._sleep = SleepWatch()
         self._keep_awake = KeepAwake()
+        self._wifi = SteadyWifi()
+        self._full_speed = FullSpeed()
+        self._power_checked_at = -math.inf
         # Whatever was missing before that was missing because the PC slept
         self._awake_since = -math.inf
         self._not_seen_since: dict[str, float] = {}
@@ -219,6 +231,7 @@ class AlertMonitor:
             self._not_seen_since.clear()
         for look in (
             lambda: self._check_power(slept, settings),
+            lambda: self._check_speed(settings, now),
             lambda: self._check_cameras(settings, now),
             lambda: self._check_disks(settings, now),
         ):
@@ -260,6 +273,23 @@ class AlertMonitor:
         self._store(alert)
         self._show(alert)
         self._send(alert, settings)
+
+    def _check_speed(self, settings: dict[str, Any], now: float) -> None:
+        """Keep the PC and its Wi-Fi fast while cameras record."""
+        records = self._keep_awake.held
+        if now - self._power_checked_at < CHECK_POWER_SECONDS:
+            return
+        self._power_checked_at = now
+        self._wifi.hold(records)
+        if records:
+            # The database is started by a program that has ended since
+            database = self._storage.database_pid
+            self._full_speed.look([database] if database else [])
+        condition = (
+            Condition.FAILING if records and runs_on_battery() else Condition.FINE
+        )
+        battery: _Conditions = {"pc": (condition, "This PC", {})}
+        self._update(AlertKind.PC_ON_BATTERY, battery, battery, settings, now)
 
     def _close(self, alert: Alert) -> None:
         alert.closed_at = time.time()
@@ -360,7 +390,13 @@ class AlertMonitor:
                     if kind is AlertKind.VIDEO_LOSS and was_silent:
                         # The measurements still contain the time it was away
                         condition = Condition.UNKNOWN
-                    conditions[kind][identifier] = condition, name, {}
+                    conditions[kind][identifier] = (
+                        condition,
+                        name,
+                        {"cause": quality.get("cause")}
+                        if kind is AlertKind.VIDEO_LOSS and failing
+                        else {},
+                    )
 
         # Cameras that were not there when TNS started have never been set up
         for identifier, entry in self._vis.domain_registry.get_failed(
