@@ -60,6 +60,8 @@ Ask user to confirm or modify.
 
 ## 4. Update ROADMAP.md
 
+If the roadmap still has phases that are not archived, add to it. Do not replace it without the user's OK.
+
 ```markdown
 # ROADMAP.md
 
@@ -73,30 +75,31 @@ Ask user to confirm or modify.
 ## Phases
 
 ### Phase 1: {name}
-**Status**: ⬜ Not Started
 **Objective**: {description}
 
 ### Phase 2: {name}
-**Status**: ⬜ Not Started
 **Objective**: {description}
 
 ...
+
+## Progress
+
+| Phase | Status | Started | Completed | Notes |
+|---|---|---|---|---|
+| 1 | ⬜ | — | — | |
 ```
 
 ---
 
 ## 5. Update STATE.md
 
-```markdown
-## Current Position
-- **Milestone**: {name}
-- **Phase**: Not started
-- **Status**: Milestone planned
-```
+Replace the sections of `.gsd/STATE.md` that changed. Never add a session summary or a second copy of a section; history goes to `.gsd/JOURNAL.md`. Limit: 6 KB (`npm run docs:check`). **Now** names the milestone.
 
 ---
 
 ## 5b. Reset Session Files (if starting fresh)
+
+**Only after `/complete-milestone` archived them, and only with the user's OK.** Check that `.gsd/milestones/{previous}/DECISIONS.md` and `JOURNAL.md` exist first. If not, leave both files as they are.
 
 If DECISIONS.md or JOURNAL.md contain entries from a previous milestone, reset them to prevent monolithic growth:
 
@@ -126,6 +129,8 @@ fi
 ---
 
 ## 6. Commit
+
+**Only if the user asked for a commit.** Otherwise skip this step and leave the changes in the working tree. Stage the files you changed by name, never everything.
 
 ```bash
 git add .gsd/ROADMAP.md .gsd/STATE.md

@@ -121,9 +121,8 @@ For quick state dumps during debugging:
 
 State snapshots are point-in-time captures. After creating a snapshot:
 
-1. Update STATE.md with current position
-2. Reference the snapshot in SESSION Context
-3. Commit both together
+1. Bring STATE.md up to date (replace, never add)
+2. Commit only if the user asked for it
 
 STATE.md is current state; snapshots are historical records.
 

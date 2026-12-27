@@ -1,6 +1,6 @@
 ---
 name: gsd-executor
-description: Executes exactly one GSD PLAN.md with atomic per-task commits, deviation handling, and a SUMMARY.md artifact. Invoke once per plan so every plan execution starts from a clean context.
+description: Executes exactly one GSD PLAN.md with deviation handling, per-task commits when the user allowed them, and a SUMMARY.md artifact. Invoke once per plan so every plan execution starts from a clean context.
 tools:
   - view_file
   - write_to_file
@@ -36,7 +36,8 @@ Your invocation prompt provides:
 |-------|---------|
 | `plan_path` | The single `.gsd/phases/{phase}/{n}-PLAN.md` to execute |
 | `phase` | Phase number, for commit messages |
-| `completed_tasks` | Present only on continuation — tasks already done and committed |
+| `commits` | `allowed` or `not allowed`. Missing means not allowed |
+| `completed_tasks` | Present only on continuation — tasks already done |
 
 Your first three reads are always:
 
@@ -53,6 +54,8 @@ Follow `skills/empirical-validation` for what counts as proof.
 
 Non-negotiable:
 
+- **Commit only if `commits: allowed`.** Otherwise leave the changes in the working tree and
+  return `commits: none`. The next three rules apply only when commits are allowed.
 - **One commit per task.** `feat(phase-{N}): {task-name}`, committed before moving on.
 - **Confirm each commit landed** with `git log -1 --oneline` before starting the next task.
   A commit you did not verify did not happen — and the worktree is discarded afterwards, so
@@ -95,7 +98,7 @@ status: complete | checkpoint | blocked
 plan: {n}-PLAN.md
 summary: .gsd/phases/{phase}/{n}-SUMMARY.md
 tasks: {completed}/{total}
-commits: {short-sha}, {short-sha}
+commits: {short-sha}, {short-sha} | none
 deviations: {count}
 blocker: {one line, only when status is blocked}
 checkpoint: {one line, only when status is checkpoint}

@@ -15,7 +15,7 @@ Quick status check — where are we and what's next?
 
 Read:
 - `.gsd/STATE.md` — Current position
-- `.gsd/ROADMAP.md` — Phase statuses
+- `.gsd/ROADMAP.md` — Progress table with the phase statuses
 
 ---
 

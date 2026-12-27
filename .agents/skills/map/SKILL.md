@@ -42,7 +42,8 @@ This workflow should be run BEFORE `/plan` on brownfield projects to give the pl
 ```
 mode: map
 
-Write .gsd/ARCHITECTURE.md and .gsd/STACK.md.
+If .gsd/ARCHITECTURE.md and .gsd/STACK.md exist: correct wrong facts and add missing ones, keep
+their structure and the "Where to change X" table. Create them only if they are missing.
 Cite findings with file:line. Record what you could not determine.
 Return the compact digest from your Return Contract — nothing else.
 ```
@@ -252,6 +253,8 @@ Identify gaps:
 
 ## 6. Write ARCHITECTURE.md
 
+**If the file exists, do not rewrite it.** Correct wrong facts, add missing ones, and keep its structure. The template below is only for a missing file.
+
 ```markdown
 # Architecture
 
@@ -309,6 +312,8 @@ Identify gaps:
 
 ## 7. Write STACK.md
 
+**If the file exists, do not rewrite it.** Correct wrong facts, add missing ones, and keep its structure. The template below is only for a missing file.
+
 ```markdown
 # Technology Stack
 
@@ -355,21 +360,16 @@ Identify gaps:
 
 ## 8. Update State
 
-Update `.gsd/STATE.md`:
-```markdown
-## Last Session Summary
-Codebase mapping complete.
-- {N} components identified
-- {M} dependencies analyzed
-- {K} technical debt items found
-```
+`.gsd/STATE.md` does not change because of a mapping.
 
 ---
 
 ## 9. Commit Documentation
 
+**Only if the user asked for a commit.** Otherwise skip this step and leave the changes in the working tree. Stage the files you changed by name, never everything.
+
 ```bash
-git add .gsd/ARCHITECTURE.md .gsd/STACK.md .gsd/STATE.md
+git add .gsd/ARCHITECTURE.md .gsd/STACK.md
 git commit -m "docs: map existing codebase"
 ```
 

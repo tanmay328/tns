@@ -6,6 +6,12 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+# Checks the project documents before every commit
+if [[ -e .git ]] && command -v git >/dev/null 2>&1; then
+  git config core.hooksPath .githooks
+  chmod +x .githooks/pre-commit
+fi
+
 PY="${PYTHON:-python3.12}"
 if ! command -v "$PY" >/dev/null 2>&1; then
   PY=python3

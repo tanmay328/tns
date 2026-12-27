@@ -2,7 +2,7 @@
 phase: 5.11
 title: User roles & login permissions
 created: 2026-12-23
-status: in-progress
+status: built
 ---
 
 # Part A — User roles & login permissions (Phase 5.11)

@@ -70,14 +70,11 @@ Create `.gsd/SPRINT.md` using the template from `.gsd/templates/sprint.md`:
 
 ### Update STATE.md
 
-```markdown
-## Current Position
-- **Sprint**: {name}
-- **Status**: Sprint in progress
-- **Milestone**: (paused if active)
-```
+**Now** names the sprint. Replace the sections of `.gsd/STATE.md` that changed. Never add a session summary or a second copy of a section; history goes to `.gsd/JOURNAL.md`. Limit: 6 KB (`npm run docs:check`).
 
 ### Commit
+
+**Only if the user asked for a commit.** Otherwise skip this step and leave the changes in the working tree. Stage the files you changed by name, never everything.
 
 ```bash
 git add .gsd/SPRINT.md .gsd/STATE.md
@@ -148,6 +145,8 @@ mv .gsd/SPRINT.md ".gsd/sprints/{name}-SPRINT.md"
 Restore previous milestone position or mark as idle.
 
 ### Commit
+
+**Only if the user asked for a commit.** Otherwise skip this step and leave the changes in the working tree. Stage the files you changed by name, never everything.
 
 ```bash
 git add .gsd/sprints/ .gsd/STATE.md

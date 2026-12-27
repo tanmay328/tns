@@ -58,10 +58,10 @@ When uncertain about an approach:
 
 ## State Dump Format
 
-When triggered, write to `.gsd/STATE.md`:
+When triggered, write this to the bug's session in `.gsd/DEBUG.md` (or to `.gsd/JOURNAL.md` if it is not a bug). In `.gsd/STATE.md` only replace **Now** and **Next steps**:
 
 ```markdown
-## Context Health: State Dump
+### Context Health: State Dump
 
 **Triggered**: [date/time]
 **Reason**: [3 failures / circular / uncertainty]
@@ -89,7 +89,7 @@ When triggered, write to `.gsd/STATE.md`:
 
 ### Steps
 
-1. **Write** a state snapshot to `.gsd/STATE.md` immediately when a threshold is hit
+1. **Replace** the "Now" and "Next steps" sections of `.gsd/STATE.md` immediately when a threshold is hit
 2. **Include** at minimum: current phase, current task, last action, next step
 3. **Then** inform the user of the situation and recommend `/pause`
 
@@ -102,4 +102,4 @@ Sessions can terminate abruptly (usage limits, context limits, network errors). 
 This skill integrates with:
 - `/pause` — Triggers proper session handoff (includes proactive auto-save)
 - `/resume` — Loads the state dump context
-- Rule 3 in `GEMINI.md` — Context Hygiene enforcement
+- `CLAUDE.md` — project rules, which win over this skill

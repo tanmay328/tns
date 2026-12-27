@@ -231,16 +231,16 @@ Generate requirements from SPEC.md:
 # REQUIREMENTS.md
 
 ## Format
-| ID | Requirement | Source | Status |
-|----|-------------|--------|--------|
-| REQ-01 | {requirement} | SPEC goal 1 | Pending |
-| REQ-02 | {requirement} | SPEC goal 2 | Pending |
+| ID | Requirement | Source | Phase |
+|----|-------------|--------|-------|
+| REQ-01 | {requirement} | SPEC goal 1 | 1 |
+| REQ-02 | {requirement} | SPEC goal 2 | 1 |
 ```
 
 **Rules:**
 - Each requirement is testable
 - Each maps to a SPEC goal
-- Status starts as "Pending"
+- No status here; it is only in the ROADMAP Progress table
 
 **If simple project:** Skip formal requirements, SPEC.md is sufficient.
 
@@ -263,22 +263,24 @@ Create `.gsd/ROADMAP.md`:
 ## Phases
 
 ### Phase 1: {Foundation}
-**Status**: ⬜ Not Started
 **Objective**: {what this delivers}
 **Requirements**: REQ-01, REQ-02
 
 ### Phase 2: {Core Feature}
-**Status**: ⬜ Not Started
 **Objective**: {what this delivers}
 **Requirements**: REQ-03
 
 ### Phase 3: {Integration}
-**Status**: ⬜ Not Started
 **Objective**: {what this delivers}
 
 ### Phase 4: {Polish/Launch}
-**Status**: ⬜ Not Started
 **Objective**: {final touches}
+
+## Progress
+
+| Phase | Status | Started | Completed | Notes |
+|---|---|---|---|---|
+| 1 | ⬜ | — | — | |
 ```
 
 **Phase creation rules:**
@@ -304,8 +306,10 @@ Create directories:
 
 ## Phase 9: Initial Commit
 
+**Only if the user asked for a commit.** Otherwise skip this step and leave the changes in the working tree. Stage the files you changed by name, never everything.
+
 ```bash
-git add .gsd/
+git add {files you changed}
 git commit -m "chore: initialize GSD project
 
 - SPEC.md with vision and goals

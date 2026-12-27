@@ -162,12 +162,7 @@ verdict: PASS | FAIL | PARTIAL
 
 ### If PASS (all must-haves verified):
 
-Update `.gsd/STATE.md`:
-```markdown
-## Current Position
-- **Phase**: {N} (verified)
-- **Status**: ✅ Complete and verified
-```
+Set the phase's row in the **Progress** table of `.gsd/ROADMAP.md`. Then: Replace the sections of `.gsd/STATE.md` that changed. Never add a session summary or a second copy of a section; history goes to `.gsd/JOURNAL.md`. Limit: 6 KB (`npm run docs:check`).
 
 Output:
 ```
@@ -241,6 +236,8 @@ Gap closure plans created.
 ---
 
 ## 6. Commit Verification
+
+**Only if the user asked for a commit.** Otherwise skip this step and leave the changes in the working tree. Stage the files you changed by name, never everything.
 
 ```bash
 git add .gsd/phases/{phase}/VERIFICATION.md

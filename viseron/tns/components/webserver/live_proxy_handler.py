@@ -8,6 +8,7 @@ import logging
 import os
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Final
+from urllib.parse import parse_qsl, urlencode
 
 import tornado.httpclient
 import tornado.iostream
@@ -65,7 +66,12 @@ class LiveStreamProxyHandler(TNSRequestHandler, tornado.websocket.WebSocketHandl
             or env_url
             or f"ws://127.0.0.1:{GO2RTC_API_PORT}/api/ws"
         )
-        query = self.request.query
+        query = urlencode(
+            [
+                (name, value.strip() if name == "src" else value)
+                for name, value in parse_qsl(self.request.query, keep_blank_values=True)
+            ]
+        )
         if not query:
             return base
         if "?" in base:
@@ -79,7 +85,18 @@ class LiveStreamProxyHandler(TNSRequestHandler, tornado.websocket.WebSocketHandl
         if self._finished:
             return
 
-        src = self.get_argument("src", None, strip=True)
+        # The address goes to go2rtc, which plays its first src: a second one, or
+        # one in the body, would be checked instead of the camera that is played.
+        sources = self.get_query_arguments("src")
+        if len(sources) > 1:
+            self.set_status(
+                HTTPStatus.BAD_REQUEST,
+                reason="Only one src query parameter is allowed",
+            )
+            self.finish()
+            return
+
+        src = sources[0] if sources else ""
         if not src:
             self.set_status(
                 HTTPStatus.BAD_REQUEST,

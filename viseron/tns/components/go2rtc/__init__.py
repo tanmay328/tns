@@ -36,6 +36,7 @@ from .const import (
     ENV_GO2RTC_NETWORK_WATCH_SEC,
     ENV_GO2RTC_RESTREAM,
     ENV_GO2RTC_RTSP_PORT,
+    GO2RTC_API_PORT,
     GO2RTC_API_URL,
     GO2RTC_CONFIG,
     GO2RTC_LOG_PATH,
@@ -204,6 +205,20 @@ def webrtc_binds_per_interface(go2rtc_config: dict[str, Any]) -> bool:
     return host == ""
 
 
+def _is_open_to_network(listen: Any) -> bool:
+    """Return whether other computers can reach a go2rtc listen address."""
+    address = str(listen or "").strip()
+    if not address:
+        return False
+    host = address.rsplit(":", 1)[0].strip("[]")
+    if host.lower() == "localhost":
+        return False
+    try:
+        return not ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return True
+
+
 def setup(vis: TNS, config: Go2RTCRoot) -> bool:
     """Set up the go2rtc component."""
     go2rtc = Go2RTC(vis, {COMPONENT: config.go2rtc})
@@ -246,6 +261,7 @@ class Go2RTC:
         self._streams_cache: list[str] | None = None
         self._streams_cache_at = 0.0
         self._streams_refreshing = False
+        self._open_listen_warned: set[tuple[str, str]] = set()
 
         self._create_config()
         self.restart()
@@ -258,6 +274,42 @@ class Go2RTC:
                 return
             self._unsubscribe_shutdown = unsubscribe
 
+    def _config_for_go2rtc(self) -> dict[Any, Any]:
+        """Return the user's go2rtc options, reachable only from this PC by default.
+
+        go2rtc has no login and listens on every address unless told otherwise,
+        which shows all cameras and their passwords to the network. Viewers go
+        through the TNS web server; only WebRTC (8555) stays open, for video that
+        TNS has already authorized.
+        """
+        config = dict(self._config[COMPONENT])
+        rtsp_port = self.rtsp_port
+        defaults = {
+            "api": f"127.0.0.1:{GO2RTC_API_PORT}",
+            "rtsp": f"127.0.0.1:{rtsp_port}" if rtsp_port else "",
+        }
+        for section, default in defaults.items():
+            options = config.get(section)
+            if options is None:
+                options = {}
+            if not isinstance(options, dict):
+                continue
+            listen = options.get("listen")
+            if listen is None:
+                config[section] = {**options, "listen": default}
+                continue
+            key = (section, str(listen))
+            if _is_open_to_network(listen) and key not in self._open_listen_warned:
+                self._open_listen_warned.add(key)
+                LOGGER.warning(
+                    "go2rtc: %s: listen: '%s' in config.yaml lets other computers "
+                    "reach all cameras without a TNS login. Remove it to allow "
+                    "only this PC",
+                    section,
+                    listen,
+                )
+        return config
+
     def _create_config(self) -> None:
         config_dir = os.path.dirname(GO2RTC_CONFIG)
         if config_dir:
@@ -268,7 +320,7 @@ class Go2RTC:
         # live view on every camera.
         yaml.indent(mapping=2, sequence=4, offset=2)
         with open(GO2RTC_CONFIG, "w", encoding="utf-8") as config_file:
-            yaml.dump(self._config[COMPONENT], config_file)
+            yaml.dump(self._config_for_go2rtc(), config_file)
 
     def _wait_for_ready(
         self, proc: RestartablePopen, timeout: float = _READY_TIMEOUT_SECONDS

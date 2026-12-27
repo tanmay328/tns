@@ -152,6 +152,8 @@ researched_at: {date}
 
 ## 5. Commit Research
 
+**Only if the user asked for a commit.** Otherwise skip this step and leave the changes in the working tree. Stage the files you changed by name, never everything.
+
 ```powershell
 git add .gsd/phases/{N}/RESEARCH.md
 git commit -m "docs(phase-{N}): research complete"

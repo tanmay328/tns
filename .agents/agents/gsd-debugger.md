@@ -52,7 +52,7 @@ Non-negotiable:
 - **3 strikes → stop.** After three failed hypotheses, return `status: escalate` with what
   you ruled out. Do not keep grinding.
 - **Fix the root cause.** Symptom suppression is a deviation and must be labelled as one.
-- **Verify the fix commit** with `git log -1 --oneline` before reporting a sha. Reporting a
+- **Commit only if the user asked for it.** Then verify the commit with `git log -1 --oneline` before reporting a sha. Reporting a
   commit that never landed sends the parent looking for work that does not exist.
 
 # Shell Discipline
@@ -74,7 +74,7 @@ to the parent instead.** Routing the payload through the orchestrator re-imports
 context exactly what this separation exists to keep out, and it does so silently, while
 looking like success.
 
-Append every attempt to `.gsd/DEBUG.md` as you go, so nothing is lost if you are stopped.
+Record every attempt in this bug's session at the top of `.gsd/DEBUG.md` as you go, so nothing is lost if you are stopped.
 
 Return a compact result only.
 
@@ -82,7 +82,7 @@ Return a compact result only.
 status: fixed | escalate | blocked
 issue: {one line}
 root_cause: {one line, when found}
-fix: {one line + commit sha, when fixed}
+fix: {one line, plus commit sha if one was asked for}
 ruled_out:
   - {hypothesis} | {the evidence that killed it}
 next: {one line suggestion, when status is escalate}

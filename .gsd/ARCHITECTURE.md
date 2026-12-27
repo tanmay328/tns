@@ -1,14 +1,14 @@
 # Architecture
 
-> Updated 2026-12-24 (Phase 5.21) — native `viseron/tns/` (Phases 1–5.10, 5.15 in flight), target Electron packaging (`Phase 6`). Sections 3–6 added as a change-oriented reference (data flows, concurrency, storage, "where to change X").
+> How TNS works, and where to change what. No phase status here (see [`ROADMAP.md`](ROADMAP.md)). Correct the matching section in the same change that alters how something works.
 
 ## Overview
 
 **TNS Surveillance** runs natively on **Windows 10/11** and **Ubuntu Linux** with zero Docker, s6-overlay, or Nginx. Tornado serves the built React UI (`viseron/frontend/dist/`), REST APIs, WebSocket commands, and authenticated `/live` WebSocket proxy directly on port `8888`, while supervising managed PostgreSQL 16 (`55432`) and `go2rtc` (`1984`).
 
 ```text
-TARGET DESKTOP & NATIVE ARCHITECTURE (Windows & Ubuntu):
-  Electron Desktop Shell + Tray (Phase 6)
+NATIVE ARCHITECTURE (Windows & Ubuntu). The Electron shell is planned (Phase 6); today `npm run dev` or `python -m tns` starts the process:
+  Electron Desktop Shell + Tray (planned)
     ├─► Embedded Chromium Window -> http://127.0.0.1:8888
     └─► Managed Child Process (`python -m tns`, TNS_NO_SUPERVISOR=1)
           ├─► Tornado Webserver (:8888)
@@ -19,7 +19,9 @@ TARGET DESKTOP & NATIVE ARCHITECTURE (Windows & Ubuntu):
           └─► NVR / Camera Pipeline (Option C View-First Smart Idle + In-Process Threads)
                 ├─► FragmenterThreadPoolWorker (in-process) + hourly_compactor.py
                 ├─► FrameReader RestartableThread (in-process)
-                └─► AI / Motion Child Workers (`spawn` on Windows, `forkserver` on POSIX)
+                ├─► Motion and most AI detectors (yolo, ...): threads in the main process
+                └─► Child processes only for darknet, hailo, gstreamer and storage jobs
+                    (`spawn` on Windows, `forkserver` on POSIX)
 ```
 
 ## Components Mapped
@@ -29,12 +31,13 @@ TARGET DESKTOP & NATIVE ARCHITECTURE (Windows & Ubuntu):
 - **Cross-Platform Helpers (`tns/helpers/`):**
   - `platform.py` (OS app-data/config/temp/PG/FFmpeg/`go2rtc` discovery, `to_files_url()`, `attach_windows_job_object()`, `prefer_python_threads()`)
   - `child_process_context.py` (`spawn` on `win32`, `forkserver` on POSIX), `watchdog/process_watchdog.py` (`psutil` on Windows, `killpg` on POSIX)
-  - `recording_config.py` (7-mode profiles + `analytics` block + recording-store `compute:` / `playback`), `compute_config.py` (accelerator catalog, probe, apply-on-enable), `filesystem_browser.py`, `onvif_discovery.py`, `nvr_presets.py`, `go2rtc_streams.py`, `rtsp_throttle.py` (`acquire_host_slot`)
+  - `recording_config.py` (7-mode profiles + `analytics` block + recording-store `compute:` / `playback`), `compute_config.py` (accelerator catalog, probe, apply-on-enable), `accelerators.py` (picks the best device for YOLO), `filesystem_browser.py`, `onvif_discovery.py`, `nvr_presets.py`, `go2rtc_streams.py`, `rtsp_throttle.py` (`acquire_host_slot`)
   - `stream_health.py` (is the saved video complete, and why not) and `sub_stream_fallback.py` (which camera records its sub stream): pure logic, fed by `domains/camera/stream_health.py`; `recording_files.py` (names of pieces, headers and joined hours); `hang_watchdog.py` (records pauses of the web server and of the whole process); `memory.py` (keeps garbage collections short); `ffmpeg_progress.py` (percentage of an export, ends it when nobody waits)
   - `alerts.py` (when a problem becomes an alert) and `disk_space.py` (how full a drive is): pure logic, fed by `alert_monitor.py`, which stores alerts and sends them through `notifications.py` (`register_alert_channel`). It keeps one `AlertBook` for the bell (fast, always true) and one for messages (slower, holds back what comes and goes); `video_arrival.py` (cameras that are connected but send nothing), `power.py` (keep the PC awake, find out when it slept)
-- **8 Functional Domains (`tns/domains/`):**
-  `camera` (including `fragmenter.py`, `fragmenter_process.py`, `joining.py`, `hourly_compactor.py`, `stream_health.py`, `recorder.py`; clean `get_cached_snapshot_path` / `grab_mainstream_still` for `?hd=1`), `face_recognition`, `image_classification`, `license_plate_recognition`, `motion_detector`, `nvr`, `object_detector` (incl. `tripwire.py`), `post_processor`.
-- **25 Components (`tns/components/`):**
+- **Lifecycle contract:** `tns/lifecycle_contract.py` (`CameraAttachment`, `ResourceBudget`, `ComponentAttachmentRegistry`) and `helpers/resource_pool.py` (`SharedResourcePool`).
+- **Domains (`tns/domains/`):**
+  `camera` (including `fragmenter.py`, `fragmenter_process.py`, `joining.py`, `hourly_compactor.py`, `stream_health.py`, `recorder.py`, `lifecycle.py`; clean `get_cached_snapshot_path` / `grab_mainstream_still` for `?hd=1`), `face_recognition`, `image_classification`, `license_plate_recognition`, `motion_detector`, `nvr`, `object_detector` (incl. `tripwire.py`, `tripwire_capture.py`), `post_processor`. `events` is no detection domain: it holds the registry of event types, so a new type needs no database migration.
+- **Components (`tns/components/`, listed in `registry.py`):**
   - *Media/Streaming:* `ffmpeg`, `gstreamer`, `go2rtc`
   - *Motion:* `background_subtractor`, `mog2`
   - *Object Detection:* `yolo` (default), `darknet`, `edgetpu`, `hailo` (Linux-only), `deepstack`, `codeprojectai`
@@ -50,27 +53,29 @@ TARGET DESKTOP & NATIVE ARCHITECTURE (Windows & Ubuntu):
 
 ## 3. Runtime Data Flows
 
-- **Ingest:** camera RTSP → `ffmpeg`/`gstreamer` → `go2rtc` local restream (`rtsp://127.0.0.1:8554/<id>` main, `<id>__sub` sub). FrameReader (in-process `RestartableThread`) pulls frames into `SharedFrame`/`SharedFrames`.
-- **Live view:** React `LivePlayer` → `HlsPlayer` → `GET /api/v1/hls/<id>/index.m3u8` (Tornado) → HLS segments off the **mainstream**. Authenticated `/live` WS can proxy go2rtc. Analytics decode is a separate low-fps software path so Live keeps GPU/decoder sessions.
+- **Ingest:** camera RTSP → go2rtc → local restream (`<id>` main, `<id>__sub` sub) → `ffmpeg`/`gstreamer`. If go2rtc has no restream for a camera, FFmpeg reads from the camera directly. FrameReader (in-process `RestartableThread`) pulls frames into `SharedFrame`/`SharedFrames`.
+- **Reach of go2rtc:** `Go2RTC._config_for_go2rtc` lets the API (`1984`) and RTSP (`8554`) answer on `127.0.0.1` only, unless the user sets `listen`. Other computers use `/live` on `8888` and WebRTC on `8555`. `/live` accepts exactly one `src` and passes on only the camera it checked.
+- **Live view:** `pages/Live.tsx` → `LivePlayer` → `<video-stream>` (`liveplayer/video-rtc.js`) → authenticated `/live` WebSocket proxy (`components/webserver/live_proxy_handler.py`) → go2rtc. It negotiates WebRTC first and falls back to MSE on the same socket. The sub stream (`<id>__sub`) is used in automatic quality with more than 4 tiles, on a poor connection, or beyond the browser's decoder limit; fullscreen and zoom use the main stream.
+- **Events page and playback:** HLS from the saved recordings, `HlsPlayer` / `HlsVodPlayer` → `/api/v1/hls/...` (`api/v1/hls.py`).
 - **Recording:** NVR thread + `recorder.py` write fragments via the in-process `Fragmenter` (`fragmenter.py` / `fragmenter_process.py`); `hourly_compactor.py` joins the pieces of a finished hour with `joining.py`. An hour is one file, or several if the recorder was restarted, the format changed or nothing came for more than 10 s. Pieces are deleted only when the joined file holds every frame. Modes/tiers come from `helpers/recording_config.py`.
 - **Completeness:** `FragmenterWork` reports every saved piece → `StreamHealthMonitor` (one per TNS, every 5 s) → `/system/recording_quality`, `/system/health`, and the optional switch of one camera at a time to its sub stream (`Stream` restarts only the recorder process). Sub stream files end in `_sd` and use `init_sd.mp4`.
-- **Analytics / tripwire:** `object_detector` (YOLO) runs at the configured fps; `object_detector/tripwire.py` `TripwireTracker` matches feet-points across a drawn line, keeps a bounded `_frame_buffer` ring (last 16 scans), and emits **one `PendingCrossingCapture` per crossing** with the exact-moment frame (smallest `|signed_side|`). NVR drains captures → `tripwire_events` rows + `_in.jpg`/`_out.jpg` snapshots; people-counter counts read from `tripwire_events`.
-- **Delete / purge:** `_run_recording_purge` pauses writers → settle → delete (DB + disk) → staggered resume on the single-worker `_PURGE_EXECUTOR`. `delete_all_recordings` and `reset_people_counter_api` are **fire-and-forget**: respond immediately, run purge in background (`asyncio.create_task` tracked in `_PENDING_BACKGROUND_PURGES`; `wait_pending_background_purges()` for tests).
+- **Analytics / tripwire:** `object_detector` (YOLO) runs at the configured fps. `TripwireTracker` (`tripwire.py`) follows people and reports a crossing when the feet change side by more than the jitter band **and** their path meets the drawn line (`line_mode`: `segment` or `extended`). `TripwireCaptureWriter` (`tripwire_capture.py`) then writes the snapshot and the `tripwire_events` row, independent of recording. The NVR only starts or extends a clip, from a `SimpleQueue`. People counts are read from `tripwire_events`.
+- **Delete / purge:** `_run_recording_purge` pauses writers → settle → delete (DB + disk) → staggered resume on the single-worker `_PURGE_EXECUTOR`. `delete_all_recordings` and `reset_people_counter_api` are **fire-and-forget**: they respond at once and purge in the background (`wait_pending_background_purges()` for tests).
 
 ## 4. Concurrency & Threading Model (critical)
 
-Everything runs in **one Python process** (plus per-camera `ffmpeg` subprocesses and `spawn`/`forkserver` AI child workers):
+Nearly everything runs in **one Python process**. Outside it: `ffmpeg` per camera, go2rtc, PostgreSQL, and child processes for darknet, hailo, gstreamer and storage jobs.
 
-- **Tornado IOLoop + default ThreadPoolExecutor** serve all HTTP/WS and relay all live video on one thread. A long synchronous handler blocks the UI — hence the dedicated `_PURGE_EXECUTOR` and fire-and-forget pattern. Never open or fingerprint a file there: use `send_file` / `NonBlockingFileHandler`.
+- **Tornado IOLoop** serves all HTTP/WS and relays all live video on one thread. Blocking work goes to an executor: the default pool, the named pools `hls_live`, `media_api` and `config_api` (`components/webserver/__init__.py`), or `_PURGE_EXECUTOR`. Long work is fire-and-forget. Never open or fingerprint a file there: use `send_file` / `NonBlockingFileHandler`.
 - **File calls that stop every thread (Windows):** `os.listdir`, `os.utime`, `shutil.copystat` and `Path.iterdir` keep the GIL while they wait for the drive. Use `list_names`, `set_file_time`, `move_file` (`helpers/platform.py`), `os.scandir` or `os.walk` in the main process.
 - **Priority (Windows):** Python threads run one step above normal, because the one that holds the GIL must not wait for a processor. Native libraries, FFmpeg and go2rtc stay normal.
-- **DataStream dispatcher** fans frames to subscribers (motion/object detectors). It is **shared**: one slow consumer (e.g. a multi-second YOLO infer on CPU) back-pressures the dispatcher and can mass-timeout every camera's `motion_detector` at once. Queues (`frame_q`) currently grow rather than drop → the main scalability risk.
-- **GIL contention** is the core live-view-freeze cause on CPU-only hosts: YOLO infer holding the GIL stalls the IOLoop that serves HLS. Mitigations that belong in a future **5.15.05 backpressure contract**: per-attachment bounded queues + drop-oldest, request-class executors, GPU/subprocess inference.
-- **Per-camera isolation** is the Phase 5.15 goal: `CameraAttachment` phases 10→60, `AttachmentHealth.DEGRADED`, hot add/edit/retry/remove with no restart.
+- **DataStream** (`components/data_stream/`): one thread looks up subscribers and hands the data on; a shared pool runs the callbacks, in order per subscriber. The data queue and the queue of each callback subscriber are bounded, drop data when full and warn (sizes in `const.py`). Signals are never dropped. A subscriber can set its own limits with a `ResourceBudget`; no component does so yet.
+- **GIL contention** is the main cause of live-view freezes on hosts that run AI on the processor: YOLO holds the GIL and stalls the IOLoop. Use a GPU (`helpers/accelerators.py`) or lower the fps.
+- **Per-camera isolation:** `CameraLifecycleManager` (`domains/camera/lifecycle.py`) keeps one state machine per camera and reports it in `/system/health`. The ordered attachments (phases 10→60) are ready to use, but no component registers one yet; components still start through the domain setup and `reload.py`.
 
 ## 5. Storage & Database
 
-- **PostgreSQL 16** managed on `:55432` (or external `POSTGRES_DATABASE_URL`). SQLAlchemy via `components/storage` (lazy `get_engine`/`get_worker_engine`), schema by **Alembic** (`components/storage/alembic/versions/`). Recent: `tripwire_events` (`f3b8d5c2a1e4`), `trigger_direction` (`e2a7c4b9d1f3`); 5.15 widens trigger types to `VARCHAR`.
+- **PostgreSQL 16** managed on `:55432` (or external `POSTGRES_DATABASE_URL`). SQLAlchemy via `components/storage` (lazy `get_engine`/`get_worker_engine`), schema by **Alembic** (`components/storage/alembic/versions/`). Before adding a migration, look up the current head there. Trigger types are text columns, not a database enum; known types are in the event-type registry.
 - **Tiers:** storage tiers + retention from `recording_config.py`; `StorageCleanup`/timelapse manage disk. Files tracked in the `Files` table (category/subcategory); snapshots live under `snapshots/<kind>/<camera>/`.
 
 ## 6. Where to change X
@@ -79,14 +84,17 @@ Everything runs in **one Python process** (plus per-camera `ffmpeg` subprocesses
 |---|---|
 | Recording modes / tiers / schedule / analytics config | `tns/helpers/recording_config.py` |
 | YOLO fps / scan-on-motion / min-confidence | `tns/domains/object_detector/__init__.py`, `recording_config.py` |
-| Tripwire counting / crossing capture | `tns/domains/object_detector/tripwire.py` |
+| Tripwire counting / crossing capture | `tns/domains/object_detector/tripwire.py`, `tripwire_capture.py`, `frontend/src/lib/tripwireGeometry.ts` |
+| Event types | `tns/domains/events/registry.py` |
+| Roles and permissions | `tns/components/webserver/permissions.py`, `frontend/src/lib/permissions.ts` |
 | Snapshot drawing / overlays (`show_filter`) | `tns/helpers/__init__.py`, `domains/camera/recorder.py`, `domains/camera/__init__.py` |
 | Recordings/purge/people-counter APIs | `tns/components/webserver/api/v1/recordings.py` |
 | Camera add/edit/remove lifecycle | `tns/domains/camera/`, `components/nvr/nvr.py`, `api/v1/cameras.py` |
 | Direct cameras (bulk add, RTSP detection, move from NVR, undo) | `api/v1/direct.py`, `tns/helpers/direct_cameras.py`, `frontend/src/components/camera/AddDirectCamerasDialog.tsx`, `MigrateToDirectDialog.tsx` |
 | Camera setup / password / IP / clock (Device tools) | `api/v1/provision.py`, `tns/helpers/camera_provisioning.py`, `onvif_admin.py`, `item_jobs.py`, vendor calls in `tns/helpers/camera_control/`, `frontend/src/components/camera/DeviceToolsMenu.tsx` |
 | ONVIF (PTZ/events; future encoder/image) | `tns/components/onvif/` |
-| Live player / HLS | `frontend/src/components/player/`, `api/v1/hls.py` |
+| Live player | `frontend/src/components/player/liveplayer/`, `player/grid/`, `components/webserver/live_proxy_handler.py`, `tns/components/go2rtc/` |
+| Playback over HLS | `frontend/src/components/player/hlsplayer/`, `api/v1/hls.py` |
 | Lost video: thresholds, cause, advice | `tns/helpers/stream_health.py`, `tns/domains/camera/stream_health.py`, `frontend/src/components/camera/VideoLossBanner.tsx`, `pages/settings/Health.tsx` |
 | Slow network: when to record the sub stream | `tns/helpers/sub_stream_fallback.py`, `api/v1/recording.py`, `frontend/src/components/recording/SlowNetworkCard.tsx` |
 | Activity log: what is recorded, texts, saving | `tns/components/webserver/audit_actions.py`, `tns/helpers/audit_log.py`, `api/v1/audit.py`, `frontend/src/pages/settings/ActivityLog.tsx` |

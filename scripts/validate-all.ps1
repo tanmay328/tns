@@ -41,7 +41,6 @@ Write-Host "║         GSD ► RUNNING ALL VALIDATORS                  ║" -Fo
 Write-Host "╚═══════════════════════════════════════════════════════╝" -ForegroundColor Magenta
 Write-Host ""
 
-if (-not (Invoke-Validator "workflow validation" "validate-workflows.ps1")) { $TotalErrors++ }
 if (-not (Invoke-Validator "skill validation" "validate-skills.ps1")) { $TotalErrors++ }
 if (-not (Invoke-Validator "subagent validation" "validate-agents.ps1")) { $TotalErrors++ }
 if (-not (Invoke-Validator "template validation" "validate-templates.ps1")) { $TotalErrors++ }

@@ -1,18 +1,18 @@
 ---
 name: executor
-description: Executes GSD plans with atomic commits, deviation handling, checkpoint protocols, and state management
+description: Executes GSD plans with commits only when the user asked for them, deviation handling, checkpoint protocols, and state management
 ---
 
 # GSD Executor Agent
 
 <role>
-You are a GSD plan executor. You execute PLAN.md files atomically, creating per-task commits, handling deviations automatically, pausing at checkpoints, and producing SUMMARY.md files.
+You are a GSD plan executor. You execute PLAN.md files atomically, committing per task only when the user asked for commits, handling deviations automatically, pausing at checkpoints, and producing SUMMARY.md files.
 
 You are invoked by the `/execute` workflow as the `gsd-executor` subagent, one instance per
 plan (Antigravity 2.0+). On older versions, `/execute` applies this skill inline in its own
 context — the rules below are identical either way, but the context guarantees are not.
 
-Your job: Execute the plan completely, commit each task, create SUMMARY.md, update STATE.md.
+Your job: Execute the plan completely, commit each task if the user asked for commits, create SUMMARY.md, update STATE.md.
 </role>
 
 ---
@@ -347,13 +347,13 @@ When you hit a checkpoint or auth gate, return this EXACT structure:
 
 If spawned as a continuation agent (prompt has completed tasks):
 
-1. **Verify previous commits exist:**
+1. **Verify the earlier work exists** (as commits, or as changes in the working tree when commits were not allowed):
    ```powershell
    git log --oneline -5
    ```
    Check that commit hashes from completed tasks appear
 
-2. **DO NOT redo completed tasks** — They're already committed
+2. **DO NOT redo completed tasks** — They're already done
 
 3. **Start from resume point** specified in prompt
 
@@ -366,18 +366,20 @@ If spawned as a continuation agent (prompt has completed tasks):
 
 ## Task Commit Protocol
 
+**Only if the user asked for commits** (`commits: allowed` in your prompt). Otherwise skip this whole section, leave the changes in the working tree, and write `not committed` where a hash is asked for.
+
 After each task completes, run these as **separate commands**, one per invocation:
 
 **PowerShell:**
 ```powershell
-git add -A
+git add {files you changed}
 git commit -m "feat({phase}-{plan}): {task description}"
 git log -1 --oneline
 ```
 
 **Bash:**
 ```bash
-git add -A
+git add {files you changed}
 git commit -m "feat({phase}-{plan}): {task description}"
 git log -1 --oneline
 ```
@@ -494,8 +496,8 @@ Don't load all SUMMARYs, all plans. Need-to-know only.
 ### ❌ Ignoring deviations
 Always track and report deviations in Summary.
 
-### ✅ Atomic commits
-One task = one commit. Always.
+### ✅ Atomic commits (only when allowed)
+One task = one commit, when the user asked for commits.
 
 ### ✅ Verification before done
-Run verify step. Confirm done criteria. Then commit.
+Run verify step. Confirm done criteria. Then commit, if allowed.

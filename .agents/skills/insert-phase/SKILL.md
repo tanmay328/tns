@@ -61,7 +61,7 @@ For phases >= position, increment phase number by 1.
 
 ## 5. Insert New Phase
 
-Add at position with correct numbering.
+Add at position with correct numbering, and a row with ⬜ in the **Progress** table.
 
 ---
 
@@ -73,8 +73,10 @@ If currently in a phase >= position, update position reference.
 
 ## 7. Commit
 
+**Only if the user asked for a commit.** Otherwise skip this step and leave the changes in the working tree. Stage the files you changed by name, never everything.
+
 ```bash
-git add -A
+git add {files you changed}
 git commit -m "docs: insert phase {N} - {name} (renumbered {M} phases)"
 ```
 

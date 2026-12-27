@@ -11,6 +11,11 @@ Set-Location $Root
 
 Write-Host "==> Repo root: $Root"
 
+# Checks the project documents before every commit
+if ((Test-Path (Join-Path $Root ".git")) -and (Get-Command git -ErrorAction SilentlyContinue)) {
+  git config core.hooksPath .githooks
+}
+
 $PyLauncher = "py"
 $PyArgs = @("-3.12")
 try {

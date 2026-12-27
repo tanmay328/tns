@@ -19,8 +19,10 @@
 
 ## Git Operations (Same on Both)
 
+**Only if the user asked for it.** Name the files, never stage everything.
+
 ```bash
-git add -A
+git add {files you changed}
 git commit -m "message"
 git push
 git status --short

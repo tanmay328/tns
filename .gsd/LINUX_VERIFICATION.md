@@ -8,6 +8,8 @@ baseline_windows_result: "47 failed, 2183 passed, 1196 warnings, 5 errors in 108
 
 # Linux Verification Checklist (Deferred Windows Backend Test Audit)
 
+> The Windows numbers here are from 14 December 2026 (commit `e03da07`) and only explain where the list comes from. Windows no longer has these failures; the current result is in the [Windows guide](WINDOWS_GUIDE.md). The Linux run itself is still owed.
+
 During full Windows backend verification (`task-380` after Plan `5.6.7`, commit `e03da07`), running:
 
 ```powershell
@@ -25,8 +27,8 @@ None of the `52` failing/erroring items were Phase 5.6 regressions, **but all of
 
 ## Pre-Flight Requirements on Ubuntu Linux
 
-1. **Ensure `localhost:55432` has no live PostgreSQL running during `pytest`:**
-   - Stop any running TNS/PostgreSQL service listening on port `55432` before running the test suite. (On Windows, a live PostgreSQL instance on `localhost:55432` interfered with `test_hls.py`, returning `11` `#EXTINF` entries instead of `4`.)
+1. **TNS may keep running during `pytest`:**
+   - Every test process gets its own database and folders (`viseron/tests/isolation.py`) and refuses the real database on `55432`. Never work around that.
 2. **Run from `viseron/` and pass `tests` explicitly:**
    - Do not run bare `pytest` if any runtime/server tree (such as `viseron/server/`) exists locally; always run `cd viseron && pytest tests ...`.
 3. **Check optional Linux test dependencies in the venv:**

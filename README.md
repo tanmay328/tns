@@ -47,8 +47,9 @@ Defaults: `~/.config/tns` and `~/.local/share/tns`.
 | Service | Port |
 |---------|------|
 | Web UI | `8888` |
-| go2rtc API | `1984` |
-| go2rtc RTSP | `8554` |
+| go2rtc API (this PC only) | `1984` |
+| go2rtc RTSP (this PC only) | `8554` |
+| go2rtc WebRTC (live video) | `8555` |
 | Managed PostgreSQL | `55432` |
 
 ## Docs
@@ -56,7 +57,7 @@ Defaults: `~/.config/tns` and `~/.local/share/tns`.
 - [Windows guide](.gsd/WINDOWS_GUIDE.md)
 - [Linux guide](.gsd/LINUX_GUIDE.md)
 - [Production-ready checklist](.gsd/PRODUCTION_READY.md)
-- [Project state / roadmap](.gsd/STATE.md)
+- [Project state](.gsd/STATE.md) and [roadmap](.gsd/ROADMAP.md)
 
 ## Fresh install rules
 

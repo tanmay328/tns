@@ -1,18 +1,17 @@
 # Debug Template
 
-Template for `.gsd/debug/[slug].md` — active debug session tracking.
+Template for one session at the **top** of `.gsd/DEBUG.md`, below its frontmatter. Never a file of its own, and never replace the sessions that are already there.
 
 ---
 
 ## File Template
 
 ```markdown
----
+# Debug Session: {ISSUE-ID} ({YYYY-MM-DD})
+
 status: gathering | investigating | fixing | verifying | resolved
 trigger: "[verbatim user input]"
-created: [ISO timestamp]
 updated: [ISO timestamp]
----
 
 ## Current Focus
 <!-- OVERWRITE on each update - always reflects NOW -->
@@ -59,10 +58,9 @@ files_changed: []
 
 ## Section Rules
 
-**Frontmatter (status, trigger, timestamps):**
+**First lines (status, trigger, updated):**
 - `status`: OVERWRITE - reflects current phase
 - `trigger`: IMMUTABLE - verbatim user input, never changes
-- `created`: IMMUTABLE - set once
 - `updated`: OVERWRITE - update on every change
 
 **Current Focus:**
@@ -95,7 +93,7 @@ files_changed: []
 ## Lifecycle
 
 **Creation:** When /debug is called
-- Create file with trigger from user input
+- Add the session with the trigger from user input
 - Set status to "gathering"
 - next_action = "gather symptoms"
 
@@ -106,18 +104,18 @@ files_changed: []
 
 **On resolution:**
 - status → "resolved"
-- Move file to .gsd/debug/resolved/
+- Leave it in place; `npm run changelog:rotate` moves old sessions to `DEBUG_ARCHIVE.md`
 
 ---
 
 ## Resume Behavior
 
-When AI reads this file after session reset:
+When AI reads the session after a reset:
 
-1. Parse frontmatter → know status
+1. Read the first lines → know status
 2. Read Current Focus → know exactly what was happening
 3. Read Eliminated → know what NOT to retry
 4. Read Evidence → know what's been learned
 5. Continue from next_action
 
-The file IS the debugging brain.
+The session IS the debugging brain.

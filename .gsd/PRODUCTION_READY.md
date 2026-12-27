@@ -19,7 +19,9 @@ Ship a clean product where:
 
 ---
 
-## Active plan: GitHub → Linux fresh setup (2026-12-16)
+## Done: fresh setup from GitHub (2026-12-16)
+
+> Finished; kept as history. What comes next is in [`STATE.md`](STATE.md).
 
 **Branch to pull on Linux:** `win` (`origin/win`).  
 **Config on Linux:** **fresh setup** — do not copy Windows `%LOCALAPPDATA%\TNS\config`; re-add cameras and pick a Linux storage path in the UI.
@@ -117,8 +119,9 @@ True if `/.dockerenv` exists or `TNS_DOCKER=1/true/yes`.
 | Service | Default |
 |---------|---------|
 | Web UI | `8888` (`DEFAULT_PORT`) |
-| go2rtc API | `1984` |
-| go2rtc RTSP | `8554` |
+| go2rtc API (this PC only) | `1984` |
+| go2rtc RTSP (this PC only) | `8554` |
+| go2rtc WebRTC (live video to other computers) | `8555` |
 
 **Risk:** Conflict with other software on customer machines.
 
@@ -161,7 +164,7 @@ Already decided in product (keep for production docs):
 - [ ] Bundle FFmpeg + go2rtc for Win and Linux (or documented install deps)
 - [x] Remove or gate Docker path heuristics (`/config`, `/segments`, tier `/`)
 - [x] Replace “mount to container” user-facing errors
-- [ ] Document ports 8888 / 1984 / 8554 and firewall needs
+- [ ] Document ports 8888 / 8555 and firewall needs (1984 and 8554 answer on this PC only)
 - [ ] Windows: Job Object / process tree cleanup already present — verify installer service vs desktop app
 - [ ] Linux: XDG dirs; no root-owned `/config` by default
 - [ ] Smoke test: fresh Win VM + fresh Linux VM, add one camera, record to custom path, restart, still finds data

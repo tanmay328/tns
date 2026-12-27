@@ -34,7 +34,7 @@
 | Rule | Enforcement |
 |------|-------------|
 | 🔒 Planning Lock | No code until SPEC finalized |
-| 💾 State Persistence | Update STATE.md after tasks |
+| 💾 State Persistence | Replace what changed in STATE.md; no session summaries |
 | 🧹 Context Hygiene | 3 failures → fresh session |
 | ✅ Empirical Validation | Proof required for "done" |
 
@@ -43,9 +43,9 @@
 | File | Purpose | Updated By |
 |------|---------|------------|
 | SPEC.md | Vision (finalize first!) | User |
-| ROADMAP.md | Phase definitions | /plan |
-| STATE.md | Session memory | All |
-| ARCHITECTURE.md | System design | /map |
+| ROADMAP.md | Phase definitions and status | /plan, /execute |
+| STATE.md | What is true now | All |
+| ARCHITECTURE.md | System design | Every change to how something works |
 | TODO.md | Quick capture | /add-todo |
 
 ## XML Task Structure

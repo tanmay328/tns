@@ -1,5 +1,7 @@
 # GSD Workflow Example
 
+> **In this project:** commit only if the user asked for it (`CLAUDE.md`). The commits below are an example of a session where that was the case.
+
 > A complete walkthrough of using GSD from start to finish.
 
 ## Scenario: Building a Simple Todo API
@@ -81,7 +83,7 @@ GSD:
 1. Loads Plan 1.1
 2. Executes tasks in order
 3. Runs verify commands
-4. Creates atomic commits
+4. Commits per task, only if you asked for commits
 5. Creates SUMMARY.md
 6. Proceeds to Plan 1.2
 7. Verifies phase goal

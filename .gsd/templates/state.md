@@ -7,71 +7,36 @@ Template for `.gsd/STATE.md` — project memory across sessions.
 ## File Template
 
 ```markdown
----
-updated: [ISO timestamp]
----
-
 # Project State
 
-## Current Position
+> Only what is true now. Replace, never add. Limit 6 KB. History: `JOURNAL.md`. Phase status: `ROADMAP.md`.
 
-**Milestone:** {name}
-**Phase:** {N} - {name}
-**Status:** {planning | executing | verifying | blocked}
-**Plan:** {current plan if executing}
+## Now
 
-## Last Action
-
-{What was just completed}
-
-## Next Steps
-
-1. {Immediate next action}
-2. {Following action}
-3. {Third action if known}
-
-## Active Decisions
-
-Decisions made that affect current work:
-
-| Decision | Choice | Made | Affects |
-|----------|--------|------|---------|
-| {what} | {choice} | {date} | {phases/plans} |
+{Active phase and what is being worked on}
 
 ## Blockers
 
 {None if clear}
 
-- [ ] {Blocker 1}: {resolution approach}
-- [ ] {Blocker 2}: {resolution approach}
+## Owed checks
 
-## Concerns
+- {What still has to be checked, and where}
 
-Things to watch but not blocking:
+## Open questions
 
-- {Concern 1}
-- {Concern 2}
+- {What waits for the user}
 
-## Session Context
+## Next steps
 
-{Any context the next session needs to know}
+1. {Immediate next action}
 ```
 
 ---
 
 ## Update Rules
 
-**Update STATE.md after:**
-- Every completed task
-- Every decision made
-- Any blocker identified
-- Session end/pause
-
-**What to update:**
-- `updated` timestamp
-- Current Position
-- Last Action
-- Next Steps
+**Update STATE.md when something in it is no longer true.**
 
 **Keep it lean:**
 - STATE.md is read frequently

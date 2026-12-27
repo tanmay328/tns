@@ -22,23 +22,23 @@ Requirements derived from SPEC.md for traceability and coverage tracking.
 
 ## Functional Requirements
 
-| ID | Requirement | Source | Phase | Status |
-|----|-------------|--------|-------|--------|
-| REQ-01 | {requirement description} | SPEC Goal 1 | 1 | Pending |
-| REQ-02 | {requirement description} | SPEC Goal 1 | 1 | Pending |
-| REQ-03 | {requirement description} | SPEC Goal 2 | 2 | Pending |
-| REQ-04 | {requirement description} | SPEC Goal 2 | 2 | Pending |
-| REQ-05 | {requirement description} | SPEC Goal 3 | 3 | Pending |
+| ID | Requirement | Source | Phase |
+|----|-------------|--------|-------|
+| REQ-01 | {requirement description} | SPEC Goal 1 | 1 |
+| REQ-02 | {requirement description} | SPEC Goal 1 | 1 |
+| REQ-03 | {requirement description} | SPEC Goal 2 | 2 |
+| REQ-04 | {requirement description} | SPEC Goal 2 | 2 |
+| REQ-05 | {requirement description} | SPEC Goal 3 | 3 |
 
 ---
 
 ## Non-Functional Requirements
 
-| ID | Requirement | Category | Phase | Status |
-|----|-------------|----------|-------|--------|
-| NFR-01 | Response time < 200ms | Performance | 4 | Pending |
-| NFR-02 | Mobile responsive | UX | All | Pending |
-| NFR-03 | 99% uptime | Reliability | 4 | Pending |
+| ID | Requirement | Category | Phase |
+|----|-------------|----------|-------|
+| NFR-01 | Response time < 200ms | Performance | 4 |
+| NFR-02 | Mobile responsive | UX | All |
+| NFR-03 | 99% uptime | Reliability | 4 |
 
 ---
 
@@ -53,23 +53,13 @@ Requirements derived from SPEC.md for traceability and coverage tracking.
 
 ## Traceability Matrix
 
-| Requirement | Plans | Tests | Status |
-|-------------|-------|-------|--------|
-| REQ-01 | 1.1, 1.2 | TC-01 | — |
-| REQ-02 | 1.2 | TC-02, TC-03 | — |
-| REQ-03 | 2.1 | TC-04 | — |
+| Requirement | Plans | Tests |
+|-------------|-------|-------|
+| REQ-01 | 1.1, 1.2 | TC-01 |
+| REQ-02 | 1.2 | TC-02, TC-03 |
+| REQ-03 | 2.1 | TC-04 |
 
----
-
-## Status Definitions
-
-| Status | Meaning |
-|--------|---------|
-| Pending | Not yet started |
-| In Progress | Being implemented |
-| Complete | Implemented and verified |
-| Blocked | Cannot proceed |
-| Deferred | Moved to later milestone |
+> Status is in the Progress table of `ROADMAP.md`, not here.
 ```
 
 ---
@@ -87,6 +77,4 @@ Requirements derived from SPEC.md for traceability and coverage tracking.
 - Traceable to SPEC goals
 
 **Update when:**
-- Phase completes (mark requirements satisfied)
 - Scope changes (add/defer requirements)
-- Verification passes (update status)

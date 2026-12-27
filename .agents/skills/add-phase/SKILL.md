@@ -48,7 +48,6 @@ Append:
 ---
 
 ### Phase {N}: {name}
-**Status**: ⬜ Not Started
 **Objective**: {objective}
 **Depends on**: Phase {N-1}
 
@@ -59,15 +58,19 @@ Append:
 - TBD
 ```
 
+Add a row with ⬜ to the **Progress** table. It is the only place for phase status.
+
 ---
 
 ## 5. Update STATE.md
 
-Note phase added.
+Change **Next steps** only if the new phase comes next.
 
 ---
 
 ## 6. Commit
+
+**Only if the user asked for a commit.** Otherwise skip this step and leave the changes in the working tree. Stage the files you changed by name, never everything.
 
 ```powershell
 git add .gsd/ROADMAP.md .gsd/STATE.md

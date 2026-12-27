@@ -26,6 +26,7 @@ from tns.components.go2rtc import (
 from tns.components.go2rtc.const import (
     COMPONENT,
     ENV_GO2RTC_BIN,
+    GO2RTC_API_PORT,
     GO2RTC_API_URL,
 )
 from tns.const import TNS_SIGNAL_LAST_WRITE
@@ -199,7 +200,7 @@ def test_setup_writes_config_spawns_process_waits_ready_and_registers_shutdown(
         go2rtc = vis.data[COMPONENT]
 
         loaded_yaml = YAML().load(config_path.read_text(encoding="utf-8"))
-        assert loaded_yaml == options
+        assert loaded_yaml["streams"] == options["streams"]
 
         mock_popen.assert_called_once()
         popen_args, popen_kwargs = mock_popen.call_args
@@ -451,6 +452,10 @@ def test_config_layout_can_be_edited_by_go2rtc(tmp_path: Path) -> None:
         "streams:",
         "  cam_1:",
         "    - rtsp://a",
+        "api:",
+        f"  listen: 127.0.0.1:{GO2RTC_API_PORT}",
+        "rtsp:",
+        "  listen: 127.0.0.1:8554",
     ]
 
 

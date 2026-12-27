@@ -91,7 +91,7 @@ Every subagent definition in `.agents/agents/` therefore declares its tools expl
 **Copy tool names exactly.** An unmapped or misspelled name makes the subagent hang rather
 than fail — the worst possible failure mode, because it looks like slow work.
 
-`scripts/validate-agents.ps1/.sh` enforces both rules: `tools:` must be present and non-empty,
+`scripts/validate-agents.ps1` and `scripts/validate-agents.sh` enforce both rules: `tools:` must be present and non-empty,
 and every declared name must exist in the registry above.
 
 ---
@@ -104,7 +104,8 @@ and every declared name must exist in the registry above.
 | `branch` | Two or more subagents writing files concurrently (isolated git worktree) |
 | `share` | Read-only concurrent work — research, mapping, verification |
 
-**Wave mapping:** a wave with one plan runs `inherit`. A wave with multiple plans runs
+**Wave mapping:** a wave with one plan runs `inherit`. Without the user's request for commits,
+multiple plans also run `inherit`, one after another. With it, a wave with multiple plans runs
 `branch`, one worktree per plan, merged after the wave completes. Concurrent writers sharing
 a workspace corrupt each other's commits — this is not a theoretical risk.
 

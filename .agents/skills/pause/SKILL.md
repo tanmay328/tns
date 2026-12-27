@@ -21,48 +21,11 @@ Safely pause work with complete state preservation for session handoff.
 
 ## 1. Capture Current State
 
-Update `.gsd/STATE.md`:
+Replace the sections of `.gsd/STATE.md` that changed. Never add a session summary or a second copy of a section; history goes to `.gsd/JOURNAL.md`. Limit: 6 KB (`npm run docs:check`).
 
-```markdown
-## Current Position
-- **Phase**: {current phase number and name}
-- **Task**: {specific task in progress, if any}
-- **Status**: Paused at {timestamp}
+Sections: **Now**, **Blockers**, **Owed checks**, **Open questions**, **Next steps**. Remove what is no longer true.
 
-## Last Session Summary
-{What was accomplished this session}
-
-## In-Progress Work
-{Any uncommitted changes or partial work}
-- Files modified: {list}
-- Tests status: {passing/failing/not run}
-
-## Blockers
-{What was preventing progress, if anything}
-
-## Context Dump
-{Critical context that would be lost}:
-
-### Decisions Made
-- {Decision 1}: {rationale}
-- {Decision 2}: {rationale}
-
-### Approaches Tried
-- {Approach 1}: {outcome}
-- {Approach 2}: {outcome}
-
-### Current Hypothesis
-{Best guess at solution/issue}
-
-### Files of Interest
-- `{file1}`: {what's relevant}
-- `{file2}`: {what's relevant}
-
-## Next Steps
-1. {Specific first action for next session}
-2. {Second priority}
-3. {Third priority}
-```
+Approaches that failed go to `.gsd/DEBUG.md`, decisions to `.gsd/DECISIONS.md`.
 
 ---
 
@@ -94,6 +57,8 @@ Create entry in `.gsd/JOURNAL.md`:
 ---
 
 ## 3. Commit State
+
+**Only if the user asked for a commit.** Otherwise skip this step and leave the changes in the working tree. Stage the files you changed by name, never everything.
 
 ```bash
 git add .gsd/STATE.md .gsd/JOURNAL.md
@@ -152,7 +117,7 @@ A fresh context often immediately sees solutions that a polluted context missed.
 
 | Trigger | Action |
 |---------|--------|
-| Context usage reaches ~50-70% | Write lightweight state snapshot to `.gsd/STATE.md` |
+| Context usage reaches ~50-70% | Bring `.gsd/STATE.md` up to date |
 | 3-strike debugging rule fires | Save state dump BEFORE recommending `/pause` |
 | Extended session detected | Periodic state checkpoints to `.gsd/STATE.md` |
 
@@ -165,13 +130,7 @@ A fresh context often immediately sees solutions that a polluted context missed.
 
 ### Minimum Auto-Save Content
 
-```markdown
-## Auto-Save: {timestamp}
-- **Phase**: {current phase}
-- **Task**: {current task or "between tasks"}
-- **Last Action**: {what was just completed}
-- **Next Step**: {what should happen next}
-```
+The **Now** and **Next steps** sections of `.gsd/STATE.md`, replaced with the current phase, task, last action and next step. Do not add an "Auto-Save" block.
 
 **Key principle:** Save first, recommend second. Never rely on the user being able to issue `/pause`.
 </proactive_state_save>

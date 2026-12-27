@@ -10,7 +10,7 @@ Transform the upstream **Viseron** NVR and AI computer vision platform (`roflcoo
 ## Goals
 1. **Complete TNS Rebrand (Backend & Frontend)** — Replace `Viseron`/`viseron` with `TNS`/`tns` across the Python backend (package, CLI, core class, loggers, env vars, DB, logs, paths, services) and rebrand the entire React frontend to **"TNS Surveillance"** with the custom TNS logo (`assets/tns-logo.png`) replacing all Viseron logos and icons.
 2. **Zero-Docker Native Core** — Eliminate all hard dependencies on Docker, s6-overlay, Nginx, and POSIX-only Python APIs so TNS runs natively on Windows and Ubuntu Linux.
-3. **Full Component & AI Parity** — Preserve and natively support all **25 backend components** (all 24 documented components on `viseron.netlify.app` plus internal `data_stream`) and **8 domains**, plus expose component discovery, live status, and visual configuration in the Web UI.
+3. **Full Component & AI Parity** — Preserve and natively support all **backend components** (listed in `components/registry.py`) and **domains**, plus expose component discovery, live status, and visual configuration in the Web UI.
 4. **Native Service & Web Runtime** — Replace Docker's s6 + Nginx + external service scripts with native supervision of PostgreSQL, `go2rtc`, and Tornado serving the built React UI and authenticated `/live` WebSocket stream proxy directly on port `8888`.
 5. **Electron Desktop App & Offline Native Installers** — Deliver 100% offline, self-contained **Electron** desktop installers for **Windows** (`.exe` via `electron-builder`) and **Ubuntu Linux** (`.deb` / `.AppImage`), managing the native Python/CUDA/PostgreSQL/FFmpeg/`go2rtc` backend as a tray-supervised child process branded for **TNS Surveillance**.
 
@@ -29,14 +29,17 @@ Transform the upstream **Viseron** NVR and AI computer vision platform (`roflcoo
 - **Hardware Graceful Degradation:** Linux-only accelerators (e.g., `/dev/dri` VA-API, Hailo PCIe driver) or optional native binaries must degrade gracefully when absent on Windows.
 
 ## Success Criteria
-- [x] Backend has `viseron` replaced with `TNS`/`tns` across package, symbols, env vars, logs, DB, and services, and passes `pytest` + `ruff`.
-- [x] `tns` starts natively on Windows and Ubuntu Linux without Docker, s6, or Nginx, serving the **TNS Surveillance** Web UI on `http://localhost:8888`.
-- [x] Internal/local PostgreSQL (with Alembic migrations) and `go2rtc` (`1984`) launch, reload, and shut down cleanly under native supervision on both OSes.
-- [x] All 25 components (24 user-facing + `data_stream`) and 8 domains pass native verification and appear visually in the **TNS Surveillance** Web UI (`Components` page) with live status and configuration support.
-- [x] Frontend displays **"TNS Surveillance"** and the TNS logo (`assets/tns-logo.png`) everywhere, and passes Vitest, lint, and `vite build`.
-- [ ] Recording pipeline across all 7 modes, hourly compaction, retention, and playback/timeline passes end-to-end audit (Phase 5.10).
-- [ ] Granular per-user RBAC permissions (`admin` / `write` / `read` base roles + customizable permission checkboxes scoped to `assigned_cameras`) are enforced across API and UI (Phase 5.11).
-- [ ] Windows (`.exe`) and Ubuntu (`.deb` / `.AppImage`) offline Electron desktop installers install, launch/minimize-to-tray, record, and uninstall **TNS Surveillance** reliably on fresh machines (Phase 6).
+
+> What must be true at the end. How far each phase is: Progress table in [`ROADMAP.md`](ROADMAP.md).
+
+- Backend has `viseron` replaced with `TNS`/`tns` across package, symbols, env vars, logs, DB, and services, and passes `pytest` + `ruff`.
+- `tns` starts natively on Windows and Ubuntu Linux without Docker, s6, or Nginx, serving the **TNS Surveillance** Web UI on `http://localhost:8888`.
+- Internal/local PostgreSQL (with Alembic migrations) and `go2rtc` (`1984`) launch, reload, and shut down cleanly under native supervision on both OSes.
+- All components and domains pass native verification and appear visually in the **TNS Surveillance** Web UI (`Components` page) with live status and configuration support.
+- Frontend displays **"TNS Surveillance"** and the TNS logo (`assets/tns-logo.png`) everywhere, and passes Vitest, lint, and `vite build`.
+- Recording pipeline across all 7 modes, hourly compaction, retention, and playback/timeline passes end-to-end audit (Phase 5.10).
+- Three roles with switches per user, limited to the assigned cameras, are enforced across API and UI (Phase 5.11).
+- Windows (`.exe`) and Ubuntu (`.deb` / `.AppImage`) offline Electron desktop installers install, launch/minimize-to-tray, record, and uninstall **TNS Surveillance** reliably on fresh machines (Phase 6).
 
 ---
 

@@ -181,7 +181,8 @@ For each wave in order, invoke one `gsd-executor` subagent per plan.
 | Plans in wave | Mode | Reason |
 |---------------|------|--------|
 | 1 | `inherit` | Nothing to collide with |
-| 2+ | `branch` | Concurrent writers need isolated worktrees |
+| 2+, commits not asked for | `inherit`, one plan after another | The user's changes stay uncommitted, and worktrees lose uncommitted work |
+| 2+, user asked for commits | `branch` | Concurrent writers need isolated worktrees |
 
 **Invocation prompt** — paths only, never file contents:
 
@@ -191,7 +192,8 @@ phase: {N}
 completed_tasks: {only on continuation, from a prior checkpoint}
 
 Read .gsd/STATE.md and CLAUDE.md first.
-Execute this plan only. Commit per task. Write your SUMMARY.md.
+commits: {allowed | not allowed}   (allowed only if the user asked for commits)
+Execute this plan only. Write your SUMMARY.md.
 Return the compact block from your Return Contract — nothing else.
 ```
 
@@ -209,7 +211,7 @@ enough to route, and reading them re-imports the context delegation just saved.
 
 | `status` | Action |
 |----------|--------|
-| `complete` | Record commits, continue |
+| `complete` | Record commits (if allowed), continue |
 | `checkpoint` | Present the checkpoint to the user, stop the wave, resume with a fresh subagent carrying `completed_tasks` |
 | `blocked` | Report the blocker, stop the wave, do not start the next one |
 | no result / subagent died | Report as failure and stop — do not silently redo the work inline |
@@ -239,18 +241,18 @@ Then, for **one plan only** — never a full wave:
 1. **Load plan context** — Read only the PLAN.md file
 2. **Execute tasks** — Follow `<task>` blocks in order
 3. **Verify each task** — Run `<verify>` commands
-4. **Commit per task** — separate commands, never chained with `&&`:
+4. **Commit per task, only if the user asked for commits.** Otherwise skip. Separate commands, never chained with `&&`:
 
    **PowerShell:**
    ```powershell
-   git add -A
+   git add {files you changed}
    git commit -m "feat(phase-{N}): {task-name}"
    git log -1 --oneline
    ```
 
    **Bash:**
    ```bash
-   git add -A
+   git add {files you changed}
    git commit -m "feat(phase-{N}): {task-name}"
    git log -1 --oneline
    ```
@@ -297,37 +299,20 @@ inherit the executors' assumptions about their own work.
 
 ## 8. Update Roadmap and State
 
-**Update ROADMAP.md:**
-```markdown
-### Phase {N}: {Name}
-**Status**: ✅ Complete
-```
+**Update ROADMAP.md:** change the phase's row in the **Progress** table. That table is the only place for phase status.
 
-**Update STATE.md:**
-```markdown
-## Current Position
-- **Phase**: {N} (completed)
-- **Task**: All tasks complete
-- **Status**: Verified
+**Update STATE.md:** replace "Now", "Owed checks" and "Next steps" so they are true again. Remove what is done. Never add a session summary; that goes to `JOURNAL.md`.
 
-## Last Session Summary
-Phase {N} executed successfully. {X} plans, {Y} tasks completed.
-
-## Next Steps
-1. Proceed to Phase {N+1}
-```
-
-**Update REQUIREMENTS.md** (if exists):
-- Cross-reference completed tasks with requirement IDs
-- Mark requirements satisfied by this phase as `In Progress` or `Complete`
-- Update the traceability matrix with plan references
+**REQUIREMENTS.md** carries no status. Change it only if a requirement itself changed.
 
 ---
 
 ## 9. Commit Phase Completion
 
+**Only if the user asked for a commit.** Otherwise skip this step and leave the changes in the working tree. Stage the files you changed by name, never everything.
+
 ```bash
-git add .gsd/ROADMAP.md .gsd/STATE.md .gsd/REQUIREMENTS.md
+git add .gsd/ROADMAP.md .gsd/STATE.md
 git commit -m "docs(phase-{N}): complete {phase-name}"
 ```
 
@@ -392,7 +377,7 @@ Gap closure plans created.
 <context_hygiene>
 **After 3 failed debugging attempts:**
 1. Stop current approach
-2. Document to `.gsd/STATE.md` what was tried
+2. Document in `.gsd/DEBUG.md` what was tried
 3. Recommend `/pause` for fresh session
 </context_hygiene>
 

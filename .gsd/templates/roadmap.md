@@ -16,7 +16,6 @@ updated: [ISO timestamp]
 # Roadmap
 
 > **Current Phase:** {N} - {name}
-> **Status:** {planning | executing | verifying}
 
 ## Must-Haves (from SPEC)
 
@@ -29,7 +28,6 @@ updated: [ISO timestamp]
 ## Phases
 
 ### Phase 1: {Foundation}
-**Status:** ⬜ Not Started | 🔄 In Progress | ✅ Complete
 **Objective:** {What this phase delivers}
 **Requirements:** REQ-01, REQ-02
 
@@ -40,7 +38,6 @@ updated: [ISO timestamp]
 ---
 
 ### Phase 2: {Core Feature}
-**Status:** ⬜ Not Started
 **Objective:** {What this phase delivers}
 **Depends on:** Phase 1
 
@@ -51,38 +48,25 @@ updated: [ISO timestamp]
 ---
 
 ### Phase 3: {Integration}
-**Status:** ⬜ Not Started
 **Objective:** {What this phase delivers}
 **Depends on:** Phase 2
 
 ---
 
 ### Phase 4: {Polish/Launch}
-**Status:** ⬜ Not Started
 **Objective:** {Final touches and deployment}
 **Depends on:** Phase 3
 
 ---
 
-## Progress Summary
+## Progress
 
-| Phase | Status | Plans | Complete |
-|-------|--------|-------|----------|
-| 1 | ⬜ | 0/2 | — |
-| 2 | ⬜ | 0/2 | — |
-| 3 | ⬜ | 0/1 | — |
-| 4 | ⬜ | 0/1 | — |
-
----
-
-## Timeline
-
-| Phase | Started | Completed | Duration |
-|-------|---------|-----------|----------|
-| 1 | — | — | — |
-| 2 | — | — | — |
-| 3 | — | — | — |
-| 4 | — | — | — |
+| Phase | Status | Started | Completed | Notes |
+|---|---|---|---|---|
+| 1 | ⬜ | — | — | |
+| 2 | ⬜ | — | — | |
+| 3 | ⬜ | — | — | |
+| 4 | ⬜ | — | — | |
 ```
 
 ---
@@ -100,4 +84,4 @@ updated: [ISO timestamp]
 - 3-5 phases per milestone
 - Each phase has clear deliverable
 - Dependencies flow forward
-- Update status as work progresses
+- Phase status lives only in the Progress table

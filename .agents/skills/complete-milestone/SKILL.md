@@ -16,13 +16,13 @@ Finalize the current milestone, archive documentation, and prepare for next mile
 **PowerShell:**
 ```powershell
 # Check ROADMAP.md for incomplete phases
-Select-String -Path ".gsd/ROADMAP.md" -Pattern "Status.*Not Started|Status.*In Progress"
+Select-String -Path ".gsd/ROADMAP.md" -Encoding UTF8 -Pattern "^\| [0-9.]+ \|" | Where-Object { $_.Line -notmatch "✅" }
 ```
 
 **Bash:**
 ```bash
 # Check ROADMAP.md for incomplete phases
-grep -E "Status.*Not Started|Status.*In Progress" ".gsd/ROADMAP.md"
+grep -E "^\| [0-9.]+ \|" ".gsd/ROADMAP.md" | grep -v "✅"
 ```
 
 **If incomplete phases found:**
@@ -108,8 +108,10 @@ mv .gsd/phases/* ".gsd/milestones/{name}/"
 
 ## 5. Reset for Next Milestone
 
+**Show the user what will be emptied and wait for their OK** before clearing any file in this step.
+
 Clear ROADMAP.md phases section (keep header).
-Update STATE.md to show milestone complete.
+Replace **Now** and **Next steps** in STATE.md.
 
 **Reset DECISIONS.md** — replace contents with a fresh header referencing the archive:
 
@@ -135,7 +137,7 @@ Update STATE.md to show milestone complete.
 
 ## 5c. Refresh Architecture
 
-Update `.gsd/ARCHITECTURE.md` to reflect the current state of the codebase after the milestone:
+Correct `.gsd/ARCHITECTURE.md` where the codebase changed in the milestone. Keep its structure:
 
 1. **Scan the project** — identify new components, removed modules, changed dependencies
 2. **Update the architecture diagram** — reflect structural changes from this milestone
@@ -148,20 +150,16 @@ Update `.gsd/ARCHITECTURE.md` to reflect the current state of the codebase after
 
 ## 5d. Update Requirements
 
-If `.gsd/REQUIREMENTS.md` exists, mark completed requirements:
-
-1. Read each requirement's status
-2. Cross-reference with milestone deliverables and verification results
-3. Mark satisfied requirements as `Complete`
-4. Mark deferred items as `Deferred` with reason
-5. Archive the requirements snapshot into `.gsd/milestones/{name}/REQUIREMENTS.md`
+If `.gsd/REQUIREMENTS.md` exists, archive a copy to `.gsd/milestones/{name}/REQUIREMENTS.md`. It carries no status; status is in the ROADMAP Progress table.
 
 ---
 
 ## 6. Commit and Tag
 
+**Only if the user asked for a commit.** Otherwise skip this step and leave the changes in the working tree. Stage the files you changed by name, never everything.
+
 ```bash
-git add -A
+git add {files you changed}
 git commit -m "docs: complete milestone {name}"
 git tag -a "{name}" -m "Milestone {name} complete"
 ```

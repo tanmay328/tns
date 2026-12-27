@@ -1,6 +1,6 @@
 # GSD-STYLE.md
 
-> **Comprehensive reference.** Core rules auto-load from `.gemini/GEMINI.md`. This document provides deep explanations and examples for when you need the full picture.
+> **How the GSD files are written.** Read it only when you change a GSD skill, agent or template. Project rules are in [`CLAUDE.md`](CLAUDE.md), which wins over this file. The toolkit is adjusted for TNS and is not updated from upstream (DECISION-018).
 
 This document explains how GSD is written so future AI instances can contribute consistently.
 
@@ -16,19 +16,12 @@ GSD is a **meta-prompting system** where every file is both implementation and s
 
 ## File Structure Conventions
 
-### Workflows (`.agent/workflows/*.md`)
-
-Slash commands the user invokes. Each workflow:
-- Has YAML frontmatter with `description`
-- Contains XML-structured process blocks
-- Ends with "Next Steps" routing
-
 ### Skills (`.agents/skills/*/SKILL.md`)
 
-Specialized agent behaviors. Each skill:
+Slash commands the user invokes, and the detailed methods they use. Each skill:
 - Has YAML frontmatter with `name` and `description`
-- Contains detailed methodology
-- Is referenced by parent workflows
+- Contains XML-structured process blocks
+- Ends with "Next Steps" routing if it is a command
 
 ### Templates (`.gsd/templates/*.md`)
 
@@ -90,8 +83,6 @@ The `effort` attribute hints at task complexity for model selection:
 
 **Default:** `medium` if omitted. No workflow should fail if this attribute is absent.
 
-See [docs/model-selection-playbook.md](docs/model-selection-playbook.md) for model selection guidance.
-
 
 ### Checkpoint Structure
 
@@ -150,7 +141,7 @@ In return, it gives back a compact result block, not its working material.
 ### State Preservation
 
 STATE.md exists because context windows are temporary.
-Everything important goes in STATE.md so the next session can continue.
+It holds only what is true now and is replaced, not extended. History goes to JOURNAL.md.
 
 ---
 
@@ -222,7 +213,8 @@ type(scope): description
 | `chore` | Maintenance |
 
 ### Rules
-- One task = one commit
+- Commit only when the user asked for it
+- Then: one task = one commit, files staged by name
 - Scope is phase number for phase work
 - No commit before verification passes
 
@@ -268,7 +260,7 @@ Which do you prefer?
 
 1. **Plans are prompts** — PLAN.md is read and executed directly
 2. **Fresh context for execution** — Each plan runs in clean context
-3. **STATE.md is memory** — Everything important persists there
+3. **STATE.md is memory** — What is true now, and nothing else
 4. **Verify before done** — No "trust me, it works"
-5. **Aggressive atomicity** — Small tasks, atomic commits
+5. **Aggressive atomicity** — Small tasks
 6. **No enterprise theater** — Solo dev + AI workflow only

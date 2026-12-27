@@ -332,6 +332,29 @@ class TestLiveProxyAuth(TestAppBaseAuth):
         await asyncio.wait_for(upstream.closed_event.wait(), timeout=5)
         await self._wait_deregistered()
 
+    def test_second_camera_in_one_request_rejected_400(self) -> None:
+        """go2rtc plays the first src, so checking another one opens any camera."""
+        MockCamera(self.vis, identifier="secret", access_tokens=["other_tok"])
+        MockCamera(self.vis, identifier="cam1", access_tokens=["good_tok"])
+
+        for query in ("src=secret&src=cam1", "src=cam1&src=secret", "src=cam1&src="):
+            resp = self.fetch(f"/live?{query}&access_token=good_tok")
+            assert resp.code == HTTPStatus.BAD_REQUEST, query
+
+    def test_camera_in_request_body_is_not_the_checked_camera(self) -> None:
+        """Only the address reaches go2rtc, so only the address is checked."""
+        MockCamera(self.vis, identifier="secret", access_tokens=["other_tok"])
+        MockCamera(self.vis, identifier="cam1", access_tokens=["good_tok"])
+
+        resp = self.fetch(
+            "/live?src=secret&access_token=good_tok",
+            method="GET",
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            body="src=cam1",
+            allow_nonstandard_methods=True,
+        )
+        assert resp.code == HTTPStatus.UNAUTHORIZED
+
     @gen_test(timeout=30)
     async def test_substream_auth_checks_parent_camera_and_forwards_sub_src(
         self,

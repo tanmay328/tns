@@ -11,12 +11,6 @@ echo "║         GSD ► RUNNING ALL VALIDATORS                  ║"
 echo "╚═══════════════════════════════════════════════════════╝"
 echo ""
 
-# Run workflow validator
-echo "▶ Running workflow validation..."
-"$script_dir/validate-workflows.sh"
-if [ $? -ne 0 ]; then ((total_errors++)); fi
-echo ""
-
 # Run skill validator
 echo "▶ Running skill validation..."
 "$script_dir/validate-skills.sh"

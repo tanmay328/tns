@@ -121,6 +121,7 @@ Installers move to Phase 6 so they package the complete feature set.
 ## [DECISION-007] Native Runtime Invariants: Managed PG Port `55432`, Windows `/files` Regex Safety, Bundled `go2rtc`, and Default `yolo` Detector
 **Date**: 2026-12-04
 **Status**: Accepted
+**Note (2026-12-27)**: The rules are now in `CLAUDE.md`; `.gemini/rules/viseron-native.md` is only a pointer.
 
 ### Context
 Live Windows native testing (`python -m tns` with a real RTSP camera) exposed four practical native deployment pitfalls that do not appear inside Docker:
@@ -188,6 +189,7 @@ Recording stability precedes permission enforcement, and both must be verified a
 ## [DECISION-010] 3-Tier Base Roles + Per-User Granular Permission Checkboxes
 **Date**: 2026-12-11
 **Status**: Accepted
+**Note (2026-12-27)**: Built in phase 5.11 as switches per user for single permissions (`TOGGLEABLE_PERMISSIONS` in `tns/components/webserver/permissions.py`), not as 10 checkboxes.
 
 ### Context
 Phase 5 established 3 fixed roles (`admin` / Super Admin, `write` / Live View + Playback, `read` / Live View Only) plus `assigned_cameras`, which does not allow toggling individual capabilities (e.g., granting playback without delete, or manual record without settings admin).
@@ -222,6 +224,7 @@ Chromium inside Electron avoids Linux WebKitGTK codec/WebRTC inconsistencies, wh
 ## [DECISION-012] Consolidate Changelog into OS Guides & `DEBUG.md`
 **Date**: 2026-12-11
 **Status**: Accepted
+**Superseded by [DECISION-018]**: one shared changelog instead of a history in each OS guide.
 
 ### Context
 Maintaining `.gsd/POST_PHASE_5_CHANGES.md` alongside `.gsd/LINUX_GUIDE.md`, `.gsd/WINDOWS_GUIDE.md`, `.gsd/DEBUG.md`, and `.gsd/phases/` caused triple-entry duplication and stale Phase 6 notes.
@@ -288,6 +291,7 @@ Do not reintroduce display-name folder renames without an explicit new decision 
 ## [DECISION-016] Commercial VMS Standard: Zero Camera Hardcoding & Component Isolation (Cross-IDE Mandatory Rule)
 **Date**: 2026-12-19
 **Status**: Accepted
+**File layout superseded by [DECISION-017] and [DECISION-018]**; the rule itself still holds and is in `CLAUDE.md`. The files named below no longer exist.
 
 ### Context
 TNS Surveillance is intended to ship as commercial VMS/NVR software comparable to CP Plus, Hikvision, Dahua, and Axis. Developers use multiple IDE agents (Antigravity, Cursor, Claude Code, Copilot, Codex/Windsurf, etc.), and a rule placed in only one IDE's directory risks being missed by other agents.
@@ -313,6 +317,7 @@ A single canonical rule file prevents long-term drift and cuts token bloat, whil
 ## [DECISION-017] Collapse Rule Mirrors into a Single Canonical `CLAUDE.md` (+ `.gsd/ARCHITECTURE.md`)
 **Date**: 2026-12-21
 **Status**: Accepted (Supersedes the multi-file layout of [DECISION-016] parts 1–3; the mandate itself is unchanged)
+**Extended by [DECISION-018]**: `.agent/workflows/` and the `install`, `update` and `whats-new` skills are gone.
 
 ### Context
 The cross-IDE adapter strategy from [DECISION-016] spread the same Commercial VMS / Zero-Hardcoding mandate across five full-or-partial copies (`CLAUDE.md`, `AGENTS.md`, `PROJECT_RULES.md`, `.agents/rules/viseron-native.md`, `.github/copilot-instructions.md`) plus two Gemini pointer stubs. In practice this caused rule drift and measurable token/hallucination cost, and the workflow is now Claude-primary with Gemini/Antigravity secondary.
@@ -332,4 +337,39 @@ One rules file eliminates drift and token bloat outright. Other IDEs can still b
 
 ---
 
-*Last updated: 2026-12-21*
+## [DECISION-018] One Home per Fact, One Changelog, a Check Before Every Commit, and an Adjusted GSD
+**Date**: 2026-12-27
+**Status**: Accepted (supersedes [DECISION-012], extends [DECISION-017])
+
+### Context
+Project documents contradicted each other and the code again. The cause was not carelessness: rules and GSD skills ordered the same fact to be written in several files (both OS guides, STATE, ROADMAP, REQUIREMENTS), and nothing checked the result.
+
+### Decision
+1. Every fact has one home; the table is in `CLAUDE.md`. What the code or git says is not written down.
+2. One changelog (`CHANGELOG.md`) replaces the histories in both OS guides.
+3. `STATE.md` is replaced, not extended, and limited in size. Phase status is only in the ROADMAP table.
+4. `npm run docs:check` (`scripts/check-docs.mjs`) enforces this before every commit (`.githooks/pre-commit`) and at the end of Claude Code sessions.
+5. GSD is adjusted for TNS: no commits unless asked, no rewriting of existing documents, no second copy of the commands (`.agent/workflows/`), no `install`, `update` or `whats-new`.
+
+### Consequences
+- GSD no longer updates itself. A new upstream version has to be merged by hand, keeping these changes.
+- The check finds copies, dead references and size, not whether a sentence is true. Whoever changes how something works corrects `ARCHITECTURE.md` in the same change.
+
+---
+
+## [DECISION-019] Viewing Apps Use Only Ports 8888 and 8555
+**Date**: 2026-12-27
+**Status**: Accepted
+
+### Context
+A separate viewing app (live view with playback, or live view only) is planned. go2rtc delivers the video but knows no TNS users, so whoever reaches it directly sees every camera.
+
+### Decision
+1. Browsers and every future viewing app talk to TNS on `8888`: login, `/live`, recordings. Live video comes over `8888` or, after TNS checked the user, over WebRTC on `8555`.
+2. go2rtc's `1984` and `8554` answer on the TNS PC only. No app, page or installer opens or uses them from another computer.
+
+### Consequences
+- Roles, assigned cameras and the activity log apply to viewing apps without extra work.
+- Another program that reads RTSP from TNS on another computer needs `go2rtc: rtsp: listen` in `config.yaml`, set on purpose.
+
+---

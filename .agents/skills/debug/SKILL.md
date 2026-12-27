@@ -77,10 +77,10 @@ Steps 2-7 describe what the debugger does. Run them yourself only in inline mode
 
 ## 2. Document Symptom
 
-Create/update `.gsd/DEBUG.md`:
+Add a session at the **top** of `.gsd/DEBUG.md` (below the frontmatter). Never replace the sessions that are already there:
 
 ```markdown
-# Debug Session: {Issue ID}
+# Debug Session: {ISSUE-ID} ({YYYY-MM-DD})
 
 ## Symptom
 {Exact description of the problem}
@@ -199,12 +199,14 @@ Update DEBUG.md and recommend next steps.
 ## 8. Commit Resolution
 
 If fixed:
+**Only if the user asked for a commit.** Otherwise skip this step and leave the changes in the working tree. Stage the files you changed by name, never everything.
+
 ```bash
-git add -A
+git add {files you changed}
 git commit -m "fix: {brief description of fix}"
 ```
 
-Update STATE.md with resolution.
+If the bug was listed in `.gsd/STATE.md`, remove it there.
 
 </process>
 
@@ -219,7 +221,7 @@ Update STATE.md with resolution.
 Root cause: {what was wrong}
 Fix: {what was done}
 
-Committed: {hash}
+Committed: {hash, or "no, not asked for"}
 
 ───────────────────────────────────────────────────────
 ```

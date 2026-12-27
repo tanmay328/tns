@@ -24,27 +24,21 @@ Read `.gsd/STATE.md` completely.
  GSD ► RESUMING SESSION
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-LAST POSITION
-─────────────
-Phase: {phase from STATE.md}
-Task: {task from STATE.md}
-Status: {status when paused}
-
-───────────────────────────────────────────────────────
-
-CONTEXT FROM LAST SESSION
-─────────────────────────
-{Context dump content from STATE.md}
-
-───────────────────────────────────────────────────────
+NOW
+───
+{"Now" from STATE.md}
 
 BLOCKERS
 ────────
 {Blockers from STATE.md, or "None"}
 
+OWED CHECKS
+───────────
+{Owed checks from STATE.md}
+
 ───────────────────────────────────────────────────────
 
-NEXT STEPS (from last session)
+NEXT STEPS
 ──────────────────────────────
 1. {First priority}
 2. {Second priority}
@@ -83,12 +77,9 @@ Review before proceeding.
 
 ---
 
-## 5. Update State
+## 5. State
 
-Mark session as active in `.gsd/STATE.md`:
-```markdown
-**Status**: Active (resumed {timestamp})
-```
+Do not mark the session in `.gsd/STATE.md`. Correct it only if something in it is no longer true.
 
 ---
 

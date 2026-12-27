@@ -139,6 +139,8 @@ Select-String -Path "src/**/*" -Pattern "console\.(log|debug|warn)"
 
 ### ARCHITECTURE.md
 
+**If the file exists, do not rewrite it.** Correct wrong facts, add missing ones, and keep its structure. The same goes for STACK.md. The templates below are only for missing files.
+
 ```markdown
 # Architecture
 
@@ -222,5 +224,5 @@ Before Completing Map:
 - [ ] Key patterns identified
 - [ ] Integrations mapped
 - [ ] Technical debt surfaced
-- [ ] ARCHITECTURE.md created
-- [ ] STACK.md created
+- [ ] ARCHITECTURE.md correct (created only if it was missing)
+- [ ] STACK.md correct (created only if it was missing)

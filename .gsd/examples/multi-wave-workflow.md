@@ -1,5 +1,7 @@
 # Multi-Wave Workflow Example
 
+> **In this project:** commit only if the user asked for it (`CLAUDE.md`). The commits below are an example of a session where that was the case.
+
 This example demonstrates a complete GSD workflow with:
 - Short spec
 - Plan breakdown
@@ -99,12 +101,12 @@ Files to read: src/app/api/ structure, existing auth if any
 
 ### 4. Wave 1 Execution
 
-**Task 1 Commit:**
+**Task 1 Commit.** Only if the user asked for commits:
 ```
 git commit -m "feat(phase-1): create login endpoint"
 ```
 
-**Task 2 Commit:**
+**Task 2 Commit.** Only if the user asked for commits:
 ```
 git commit -m "feat(phase-1): create logout endpoint"
 ```
@@ -209,7 +211,7 @@ JWT is stored in httpOnly cookie named "token".
 
 ### 7. Wave 2 Execution & Snapshot
 
-**Commits:**
+**Commits.** Only if the user asked for commits:
 ```
 git commit -m "feat(phase-1): create auth middleware"
 git commit -m "feat(phase-1): apply middleware to profile route"
@@ -246,7 +248,7 @@ curl -X POST localhost:3000/api/auth/logout -b cookies.txt
 
 1. **Waves group dependent work** — Wave 2 waited for Wave 1
 2. **State snapshots preserve context** — Each wave ends with documented state
-3. **Atomic commits per task** — Easy to trace and revert
+3. **Atomic commits per task, only when asked for** — Easy to trace and revert
 4. **Verification built into plan** — No "trust me, it works"
 5. **Effort hints model selection** — `high` effort = use reasoning model
 

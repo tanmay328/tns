@@ -36,7 +36,6 @@ Add new phase to ROADMAP.md:
 
 ```markdown
 ### Phase {N}: Gap Closure
-**Status**: ⬜ Not Started
 **Objective**: Address gaps from milestone audit
 
 **Gaps to Close:**
@@ -88,8 +87,10 @@ Addressing {N} gaps from milestone audit.
 
 ## 6. Commit Plans
 
+**Only if the user asked for a commit.** Otherwise skip this step and leave the changes in the working tree. Stage the files you changed by name, never everything.
+
 ```powershell
-git add .gsd/
+git add {files you changed}
 git commit -m "docs: create gap closure plans"
 ```
 

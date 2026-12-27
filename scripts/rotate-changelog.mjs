@@ -1,141 +1,73 @@
 #!/usr/bin/env node
-// Changelog rotation: keep only the newest N change-history entries in each OS
-// guide and push older ones into .gsd/CHANGELOG_ARCHIVE.md. Entries are added at
-// the TOP of each guide's change-history section by agents (mandatory OS-guide
-// sync rule); this script enforces the cap so the session-loaded guides stay
-// lean without anyone trimming by hand. Idempotent: a run with <= KEEP entries
-// changes nothing. Run: `npm run changelog:rotate` (or `node scripts/rotate-changelog.mjs`).
+// Keeps .gsd/CHANGELOG.md and .gsd/DEBUG.md short: the newest KEEP entries stay,
+// older ones move to their archive. Nothing is ever deleted, and a second run
+// changes nothing. Run: `npm run changelog:rotate`.
 //
-// Why a script and not a prose rule: the cap must hold deterministically across
-// every agent/IDE/session; a remembered manual trim silently stops happening.
+// Why a script and not a rule in prose: a trim that someone has to remember
+// silently stops happening.
 
-import { readFileSync, writeFileSync, existsSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const KEEP = 12; // newest entries retained in each guide; older ones get archived
+const KEEP = 12;
+const GSD = join(dirname(fileURLToPath(import.meta.url)), "..", ".gsd");
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const ARCHIVE = join(ROOT, ".gsd", "CHANGELOG_ARCHIVE.md");
-
-// Each guide: file + the change-history section header + the archive section
-// header it feeds. Section bodies run to EOF (change history is the last section).
-const GUIDES = [
+const FILES = [
   {
-    file: join(ROOT, ".gsd", "WINDOWS_GUIDE.md"),
-    sectionRe: /^## 7\. Windows Change History\b.*$/m,
-    archiveHeader: "## Windows (§7) — archived entries",
+    name: "CHANGELOG.md",
+    archive: "CHANGELOG_ARCHIVE.md",
+    header: "## Changelog — archived entries",
+    // Sub-bullets and wrapped text belong to the entry above them.
+    boundary: /^(?=- \*\*20\d\d)/m,
+    isEntry: (block) => /^- \*\*20\d\d/.test(block),
+    isPinned: () => false,
   },
   {
-    file: join(ROOT, ".gsd", "LINUX_GUIDE.md"),
-    sectionRe: /^## 8\. Linux Change History\b.*$/m,
-    archiveHeader: "## Linux (§8) — archived entries",
+    name: "DEBUG.md",
+    archive: "DEBUG_ARCHIVE.md",
+    header: "# Archived debug sessions",
+    // Not every "# ": it is also a comment in a shell example.
+    boundary: /^(?=# (?:Debug Session:|Master Resolved Debug Index))/m,
+    isEntry: (block) => /^# Debug Session:/.test(block),
+    // Open points must stay where people look for them.
+    isPinned: (block) => /still open|not fixed yet/i.test(block),
   },
 ];
 
-// A change-history entry starts at a line like "- **2026-...". Sub-bullets
-// ("  1." etc.) and wrapped text belong to the entry above them. Pointer lines
-// (the DEBUG "> ..." note and the italic "- *Earlier entries archived...*"
-// line) are NOT entries and must stay pinned at the bottom of the kept section.
-const ENTRY_START = /(?:^|\n)(?=- \*\*20\d\d)/; // split boundary before each entry
-const IS_ENTRY = (block) => /^- \*\*20\d\d/.test(block);
-
-function splitSection(text, sectionRe) {
-  const m = text.match(sectionRe);
-  if (!m) throw new Error("change-history section header not found");
-  const headerStart = m.index;
-  const headerEnd = headerStart + m[0].length;
-  return {
-    before: text.slice(0, headerEnd), // everything up to & incl. the "## N. ..." line
-    body: text.slice(headerEnd), // the section body (to EOF)
-  };
+function read(path) {
+  return readFileSync(path, "utf8").replace(/\r\n/g, "\n");
 }
 
-// Split a section body into { entries: [block...], trailer: string }.
-// The trailer is everything from the first non-entry "pinned" line (a "> " note
-// or a "- *" italic pointer) onward — it stays below the kept entries.
-function parseBody(body) {
-  const trimmed = body.replace(/^\n+/, "");
-  const lines = trimmed.split("\n");
-  let trailerIdx = -1;
-  let seenEntry = false;
-  for (let i = 0; i < lines.length; i++) {
-    const ln = lines[i];
-    if (/^- \*\*20\d\d/.test(ln)) {
-      seenEntry = true;
-      continue;
-    }
-    // Pinned trailer markers: DEBUG blockquote or the italic archive pointer.
-    if (seenEntry && (/^> /.test(ln) || /^- \*(?!\*)/.test(ln))) {
-      trailerIdx = i;
-      break;
-    }
+function prependToArchive(archiveText, header, entries) {
+  const block = entries.map((entry) => entry.trim()).join("\n\n");
+  const at = archiveText.indexOf(header);
+  if (at === -1) return `${header}\n\n${block}\n\n${archiveText}`.trimEnd() + "\n";
+  const end = at + header.length;
+  const rest = archiveText.slice(end).replace(/^\n+/, "");
+  return `${archiveText.slice(0, end)}\n\n${block}\n\n${rest}`.trimEnd() + "\n";
+}
+
+console.log(`[rotate-changelog] keeps the newest ${KEEP}`);
+for (const file of FILES) {
+  const path = join(GSD, file.name);
+  const blocks = read(path).split(file.boundary);
+  let seen = 0;
+  const moved = [];
+  const kept = blocks.filter((block) => {
+    if (!file.isEntry(block)) return true;
+    seen += 1;
+    if (seen <= KEEP || file.isPinned(block)) return true;
+    moved.push(block);
+    return false;
+  });
+
+  if (moved.length > 0) {
+    // The archive first: if the second write fails, an entry exists twice, not never.
+    const archivePath = join(GSD, file.archive);
+    const archive = existsSync(archivePath) ? read(archivePath) : "";
+    writeFileSync(archivePath, prependToArchive(archive, file.header, moved), "utf8");
+    writeFileSync(path, `${kept.join("").trimEnd()}\n`, "utf8");
   }
-  let entriesText;
-  let trailer = "";
-  if (trailerIdx === -1) {
-    entriesText = trimmed.trimEnd();
-  } else {
-    entriesText = lines.slice(0, trailerIdx).join("\n").trimEnd();
-    trailer = lines.slice(trailerIdx).join("\n").trim();
-  }
-  const entries = entriesText
-    ? entriesText.split(ENTRY_START).map((b) => b.trim()).filter(IS_ENTRY)
-    : [];
-  return { entries, trailer };
+  console.log(`  ${file.name}: ${seen - moved.length} kept, ${moved.length} archived`);
 }
-
-function prependToArchiveSection(archiveText, header, rolledEntries) {
-  const block = rolledEntries.join("\n\n");
-  const idx = archiveText.indexOf(header);
-  if (idx === -1) {
-    // Section missing — append a fresh one.
-    return `${archiveText.trimEnd()}\n\n${header}\n\n${block}\n`;
-  }
-  const afterHeader = idx + header.length;
-  const rest = archiveText.slice(afterHeader).replace(/^\n+/, "");
-  return `${archiveText.slice(0, afterHeader)}\n\n${block}\n\n${rest}`;
-}
-
-function run() {
-  let archiveText = existsSync(ARCHIVE)
-    ? readFileSync(ARCHIVE, "utf8")
-    : "# TNS Change-History Archive\n\n";
-  let totalRolled = 0;
-  const summaries = [];
-
-  for (const g of GUIDES) {
-    const text = readFileSync(g.file, "utf8");
-    const { before, body } = splitSection(text, g.sectionRe);
-    const { entries, trailer } = parseBody(body);
-
-    if (entries.length <= KEEP) {
-      summaries.push(`${shorten(g.file)}: ${entries.length} entries (<= ${KEEP}), no change`);
-      continue;
-    }
-
-    const kept = entries.slice(0, KEEP);
-    const rolled = entries.slice(KEEP);
-
-    const newBody = `\n\n${kept.join("\n\n")}${trailer ? `\n\n${trailer}` : ""}\n`;
-    writeFileSync(g.file, `${before}${newBody}`, "utf8");
-
-    archiveText = prependToArchiveSection(archiveText, g.archiveHeader, rolled);
-    totalRolled += rolled.length;
-    summaries.push(
-      `${shorten(g.file)}: kept ${kept.length}, archived ${rolled.length}`,
-    );
-  }
-
-  if (totalRolled > 0) writeFileSync(ARCHIVE, archiveText, "utf8");
-
-  console.log(`[rotate-changelog] KEEP=${KEEP}`);
-  for (const s of summaries) console.log(`  ${s}`);
-  if (totalRolled === 0) console.log("  nothing to archive — guides already within cap");
-}
-
-function shorten(p) {
-  return p.slice(ROOT.length + 1).replace(/\\/g, "/");
-}
-
-run();

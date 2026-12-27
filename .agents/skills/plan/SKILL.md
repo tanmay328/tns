@@ -359,20 +359,16 @@ Tests must verify real behavior, not just pass. Reject plans with tests that:
 
 ## 8. Update State
 
-Update `.gsd/STATE.md`:
-```markdown
-## Current Position
-- **Phase**: {N}
-- **Task**: Planning complete
-- **Status**: Ready for execution
+Replace the sections of `.gsd/STATE.md` that changed. Never add a session summary or a second copy of a section; history goes to `.gsd/JOURNAL.md`. Limit: 6 KB (`npm run docs:check`).
 
-## Next Steps
-1. /execute {N}
-```
+- **Now**: phase {N} is planned
+- **Next steps**: `/execute {N}`
 
 ---
 
 ## 9. Commit Plans
+
+**Only if the user asked for a commit.** Otherwise skip this step and leave the changes in the working tree. Stage the files you changed by name, never everything.
 
 ```bash
 git add .gsd/phases/$PHASE/

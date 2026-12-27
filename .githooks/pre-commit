@@ -1,0 +1,8 @@
+#!/bin/sh
+# Checks the project documents before every commit (DECISION-018).
+# Switched on by: git config core.hooksPath .githooks (the setup scripts do it)
+if ! command -v node >/dev/null 2>&1; then
+  echo "[docs:check] Skipped: Node.js was not found." >&2
+  exit 0
+fi
+exec node scripts/check-docs.mjs --staged

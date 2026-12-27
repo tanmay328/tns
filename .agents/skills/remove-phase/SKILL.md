@@ -35,12 +35,12 @@ fi
 
 **PowerShell:**
 ```powershell
-$status = Select-String -Path ".gsd/ROADMAP.md" -Pattern "Phase $N:.*\n.*Status: (.*)"
+$status = Select-String -Path ".gsd/ROADMAP.md" -Pattern "^\| $([regex]::Escape($N)) \|"
 ```
 
 **Bash:**
 ```bash
-status=$(grep -A1 "Phase $N:" ".gsd/ROADMAP.md" | grep "Status:" | cut -d: -f2)
+status=$(grep -F "| $N |" ".gsd/ROADMAP.md")
 ```
 
 **Safety checks:**
@@ -113,8 +113,10 @@ If currently in removed phase, set to previous phase or "Planning".
 
 ## 7. Commit
 
+**Only if the user asked for a commit.** Otherwise skip this step and leave the changes in the working tree. Stage the files you changed by name, never everything.
+
 ```bash
-git add -A
+git add {files you changed}
 git commit -m "docs: remove phase {N} - {name}"
 ```
 

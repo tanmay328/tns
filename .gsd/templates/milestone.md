@@ -10,7 +10,6 @@ Template for `.gsd/milestones/{name}/MILESTONE.md` — milestone definition and 
 ---
 name: {milestone-name}
 version: {semantic version, e.g., v1.0}
-status: planning | active | complete | archived
 created: [ISO timestamp]
 target_date: [optional target]
 ---
@@ -38,11 +37,13 @@ If time permits:
 
 ## Phases
 
-| Phase | Name | Status | Objective |
-|-------|------|--------|-----------|
-| 1 | {name} | ⬜ Not Started | {objective} |
-| 2 | {name} | ⬜ Not Started | {objective} |
-| 3 | {name} | ⬜ Not Started | {objective} |
+Status is only in the Progress table of `.gsd/ROADMAP.md`.
+
+| Phase | Name | Objective |
+|-------|------|-----------|
+| 1 | {name} | {objective} |
+| 2 | {name} | {objective} |
+| 3 | {name} | {objective} |
 
 ## Success Criteria
 
@@ -77,7 +78,7 @@ Key technical decisions for this milestone:
 ## Lifecycle
 
 1. **Creation:** `/new-milestone` creates this file
-2. **Active:** Updated as phases complete
+2. **Active:** Changed only when the goal or the phases change
 3. **Complete:** `/complete-milestone` moves to archive
 4. **Archived:** Read-only reference
 
