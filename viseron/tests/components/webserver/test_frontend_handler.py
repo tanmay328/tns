@@ -157,17 +157,43 @@ class TestFrontendHandler(TestAppBaseNoAuth):
         assert "text/html" in root_resp.headers["Content-Type"]
         assert b"SPA_INDEX" in root_resp.body
 
-        spa_resp = self.fetch("/events")
-        assert spa_resp.code == HTTPStatus.OK
-        assert spa_resp.headers["Cache-Control"] == "no-store"
-        assert b"SPA_INDEX" in spa_resp.body
-
         head_resp = self.fetch("/", method="HEAD")
         assert head_resp.code == HTTPStatus.OK
         assert head_resp.headers["Cache-Control"] == "no-store"
 
         post_resp = self.fetch("/events", method="POST", body=b"")
         assert post_resp.code == HTTPStatus.NOT_FOUND
+
+    def test_plain_page_address_leads_to_the_page(self) -> None:
+        """Scripts load relative to the address, so a page may not be served there."""
+        for address, page in (
+            ("/events", "/#/events"),
+            ("/settings/logs/", "/#/settings/logs"),
+            ("/events?camera=a%20b", "/#/events?camera=a%20b"),
+            ("//evil.example/x", "/#/evil.example/x"),
+        ):
+            for method in ("GET", "HEAD"):
+                response = self.fetch(address, method=method, follow_redirects=False)
+                assert response.code == HTTPStatus.FOUND
+                assert response.headers["Location"] == page
+                assert response.headers["Cache-Control"] == "no-store"
+
+        behind_proxy = self.fetch(
+            "/events",
+            headers={"X-Ingress-Path": "/api/hassio_ingress/token123"},
+            follow_redirects=False,
+        )
+        assert (
+            behind_proxy.headers["Location"]
+            == "/api/hassio_ingress/token123/#/events"
+        )
+        for bad_header in ("/bad<script>", "/foo//bar"):
+            response = self.fetch(
+                "/events",
+                headers={"X-Ingress-Path": bad_header},
+                follow_redirects=False,
+            )
+            assert response.headers["Location"] == "/#/events"
 
     def test_static_assets_and_404_behavior(self) -> None:
         """Verify immutable caching on assets/static and 404 on missing chunks."""
@@ -315,4 +341,10 @@ class TestFrontendHandlerConfiguredSubpath(TestAppBaseNoAuth):
         response = self.fetch("/")
         assert response.code == HTTPStatus.OK
         assert b'<script>window.baseUrl="/tns";</script></head>' in response.body
+
+        page = self.fetch("/settings/logs", follow_redirects=False)
+        assert page.headers["Location"] == "/tns/#/settings/logs"
+        # A proxy that leaves its prefix in the address must not go round in circles
+        for address in ("/tns", "/tns/"):
+            assert self.fetch(address, follow_redirects=False).code == HTTPStatus.OK
 

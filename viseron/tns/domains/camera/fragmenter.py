@@ -37,8 +37,12 @@ from tns.domains.camera.const import (
     CHUNKS_DIR_NAME,
     CONFIG_FFMPEG_LOGLEVEL,
     CONFIG_RECORDER,
+    LEFTOVER_DIR_NAME,
 )
-from tns.domains.camera.fragmenter_process import FragmenterWork
+from tns.domains.camera.fragmenter_process import (
+    FragmenterWork,
+    set_aside_leftovers,
+)
 from tns.domains.camera.joining import (
     concat_list,
     join_in_one_size,
@@ -368,6 +372,18 @@ class Fragmenter:
                 return
 
             self._logger.debug("Starting fragmenter")
+            leftover_folder = os.path.join(
+                os.path.dirname(self._camera.temp_segments_folder),
+                LEFTOVER_DIR_NAME,
+                self._camera.identifier,
+            )
+            try:
+                has_leftovers = set_aside_leftovers(
+                    self._camera.temp_segments_folder, leftover_folder
+                )
+            except OSError as error:
+                self._logger.warning("Could not look for unsaved video: %s", error)
+                has_leftovers = False
             self._fragment_worker = FragmenterThreadPoolWorker(
                 self._vis,
                 self._storage,
@@ -376,6 +392,10 @@ class Fragmenter:
                 self._camera.segments_folder,
                 self._on_metadata_from_worker,
             )
+            if has_leftovers:
+                self._fragment_worker.enqueue(
+                    {"cmd": "leftovers", "folder": leftover_folder}
+                )
             self._fragment_job = self._vis.background_scheduler.add_job(
                 self._fragment_command,
                 "interval",

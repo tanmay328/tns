@@ -14,6 +14,7 @@ import logging
 import os
 import re
 import shutil
+import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -35,8 +36,12 @@ from tns.components.storage.models import (
     PostProcessorResults,
     Recordings,
 )
-from tns.const import FAILED, LOADING
-from tns.domains.camera.const import DOMAIN as CAMERA_DOMAIN
+from tns.const import FAILED, LOADING, TEMP_DIR
+from tns.domains.camera.const import (
+    CONTINUOUS_THUMBNAIL_DIR_NAME,
+    DOMAIN as CAMERA_DOMAIN,
+    LEFTOVER_DIR_NAME,
+)
 from tns.tns_types import SnapshotDomain
 
 if TYPE_CHECKING:
@@ -63,6 +68,16 @@ CAMERA_SUBCATEGORY_DIRS = (
 
 # Snapshot domains are nested one level deeper, under <tier>/snapshots/<domain>
 SNAPSHOT_DOMAIN_DIRS = tuple(domain.value for domain in SnapshotDomain)
+
+# Folders below TEMP_DIR that contain one folder per camera
+TEMP_CAMERA_DIRS = (
+    TIER_SUBCATEGORY_SEGMENTS,
+    os.path.join(TIER_SUBCATEGORY_SEGMENTS, LEFTOVER_DIR_NAME),
+    TIER_SUBCATEGORY_TIMELAPSE,
+    CONTINUOUS_THUMBNAIL_DIR_NAME,
+)
+# A second TNS on this PC may share the folder, and its cameras are not known here
+TEMP_FOLDER_MIN_AGE_SECONDS = 24 * 60 * 60
 
 # Tables holding rows keyed by camera_identifier
 CAMERA_TABLES: tuple[
@@ -337,3 +352,36 @@ def delete_orphaned_camera(
         deleted.database_rows,
     )
     return deleted
+
+
+def _newest_change(path: str) -> float:
+    """Return when anything in a folder was last changed."""
+    newest = os.path.getmtime(path)
+    for root, _, files in os.walk(path):
+        for file in files:
+            newest = max(newest, os.path.getmtime(os.path.join(root, file)))
+    return newest
+
+
+def delete_temp_folders_of_removed_cameras(vis: TNS) -> None:
+    """Delete what removed cameras have left in the temporary folder of TNS."""
+    try:
+        _assert_setup_complete(vis)
+    except OrphanedCameraUnavailableError as error:
+        LOGGER.debug("Leaving the temporary folders alone: %s", error)
+        return
+
+    configured = _configured_identifiers(vis)
+    for camera_dir in TEMP_CAMERA_DIRS:
+        parent = os.path.join(TEMP_DIR, camera_dir)
+        for name in _list_directory_names(parent) - configured:
+            folder = os.path.join(parent, name)
+            if not CAMERA_IDENTIFIER_PATTERN.match(name) or os.path.islink(folder):
+                continue
+            try:
+                if time.time() - _newest_change(folder) < TEMP_FOLDER_MIN_AGE_SECONDS:
+                    continue
+                shutil.rmtree(folder)
+                LOGGER.info("Deleted the temporary files of removed camera %s", name)
+            except OSError as error:
+                LOGGER.debug("Could not delete %s: %s", folder, error)

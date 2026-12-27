@@ -6,7 +6,7 @@ core internals.
 
 from __future__ import annotations
 
-from collections import deque
+import contextlib
 import datetime
 import errno
 import logging
@@ -16,14 +16,17 @@ import shutil
 import struct
 import subprocess as sp
 import time
+import uuid
+from collections import deque
 from typing import TYPE_CHECKING, Any, Protocol
 
 from tns.domains.camera.const import CHUNKS_DIR_NAME, MP4BOX_PATH
 from tns.domains.camera.mp4_fmp4 import (
     SPLIT_PAUSE_SECONDS,
     count_fragment_frames,
-    has_only_sound,
     cut_out_pauses,
+    has_only_sound,
+    is_damaged,
     read_piece_clock,
     read_video_track_id,
 )
@@ -33,10 +36,13 @@ from tns.helpers.platform import (
     find_ffmpeg_binary,
     find_mp4box_binary,
     hide_path,
+    list_names,
     move_file,
+    set_file_time,
 )
 from tns.helpers.recording_files import (
     INIT_FILENAME,
+    INIT_FILENAMES,
     PLAYLIST_FILENAME,
     SUB_STREAM_PLAYLIST_FILENAME,
     SUB_STREAM_SUFFIX,
@@ -52,6 +58,9 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from tns.domains.camera.mp4_fmp4 import PieceClock
+
+
+LOGGER = logging.getLogger(__name__)
 
 
 def _read_text_with_retry(path: str, retries: int = 6, base_delay: float = 0.02) -> str:
@@ -75,6 +84,7 @@ class OutputQueue(Protocol):
 
 
 TIMELAPSE_FFMPEG_TIMEOUT = 10
+_MIN_FRAMES_FOR_LENGTH = 2
 _STRFTIME_SEGMENT_STEM_LENGTH = 14
 
 
@@ -163,6 +173,40 @@ def _get_mp4_files_to_fragment(path: str) -> list[str]:
 
     candidates = [name for name in mp4_files if not is_init_file(name)]
     return _finished_by_quiet_period(path, candidates)
+
+
+def set_aside_leftovers(temp_segments_folder: str, leftover_folder: str) -> bool:
+    """Move pieces that were never saved out of the way of a new recorder.
+
+    A new recorder replaces the playlist, and pieces that are not in it are never
+    looked at again. Returns if there is anything to save, also from earlier starts.
+    """
+    pieces = [
+        name for name in list_names(temp_segments_folder) if name.endswith(".m4s")
+    ]
+    if pieces:
+        folder = os.path.join(leftover_folder, uuid.uuid4().hex)
+        os.makedirs(folder)
+        for name in (
+            *INIT_FILENAMES,
+            PLAYLIST_FILENAME,
+            SUB_STREAM_PLAYLIST_FILENAME,
+        ):
+            source = os.path.join(temp_segments_folder, name)
+            copy = os.path.join(folder, name)
+            with contextlib.suppress(FileNotFoundError):
+                shutil.copyfile(source, copy)
+                set_file_time(copy, os.path.getmtime(source))
+        for name in pieces:
+            try:
+                os.replace(
+                    os.path.join(temp_segments_folder, name),
+                    os.path.join(folder, name),
+                )
+            except OSError as error:
+                # Somebody still has it open. The next start tries again
+                LOGGER.debug("Could not set %s aside: %s", name, error)
+    return os.path.isdir(leftover_folder)
 
 
 def _extract_extinf_number(playlist_content: str, file: str) -> float | None:
@@ -305,6 +349,7 @@ class FragmenterWork:
         self._temp_timelapse_folder = temp_timelapse_folder
         self._worker_event = worker_event
         self._copies_video = copies_video
+        self._saves_leftovers = False
         self._noted_end: datetime.datetime | None = None
         # When the clock of the recorder was at zero, by the times that FFmpeg notes
         self._clock_start: datetime.datetime | None = None
@@ -361,6 +406,9 @@ class FragmenterWork:
     def work_input(self, item) -> dict | None:
         """Handle input commands in the child process."""
         cmd = item.get("cmd")
+        if cmd == "leftovers":
+            self._save_leftovers(item["folder"])
+            return None
         if cmd not in ("fragment", "drain"):
             return None
 
@@ -380,6 +428,78 @@ class FragmenterWork:
         if cmd == "drain":
             return {"drained": True}
         return None
+
+    def _save_leftovers(self, leftover_folder: str) -> None:
+        """Save what earlier recorders left behind, and delete what is of no use."""
+        for name in list_names(leftover_folder):
+            folder = os.path.join(leftover_folder, name)
+            work = FragmenterWork(
+                self._camera_identifier,
+                folder,
+                self.segments_folder,
+                self._timelapse_folder,
+                self._temp_timelapse_folder,
+                self._worker_event,
+                self._copies_video,
+            )
+            work._log_pipe = self._log_pipe  # noqa: SLF001
+            work.output_queue = self.output_queue
+            work.save_all()
+            shutil.rmtree(folder, ignore_errors=True)
+        with contextlib.suppress(OSError):
+            os.rmdir(leftover_folder)
+
+    def save_all(self) -> None:
+        """Save every piece that can be used, from a recorder that is gone."""
+        self._saves_leftovers = True
+        found = [
+            name
+            for name in list_names(self.temp_segments_folder)
+            if name.endswith(".m4s")
+        ]
+        for name in found:
+            if os.path.exists(
+                os.path.join(self._chunks_path(), _segment_mp4_filename(name))
+            ):
+                os.remove(os.path.join(self.temp_segments_folder, name))
+        self.work_input({"cmd": "drain"})
+        for name in sorted(found):
+            if os.path.exists(os.path.join(self.temp_segments_folder, name)):
+                self._save_unlisted_piece(name)
+        saved = sum(
+            os.path.exists(
+                os.path.join(self._chunks_path(), _segment_mp4_filename(name))
+            )
+            for name in found
+        )
+        self._logger.info(
+            "Found %d pieces of an earlier recording that had not been saved: "
+            "%d are saved now, %d can not be used",
+            len(found),
+            saved,
+            len(found) - saved,
+        )
+
+    def _save_unlisted_piece(self, file: str) -> None:
+        """Save a piece that the recorder finished, but had not listed yet."""
+        path = os.path.join(self.temp_segments_folder, file)
+        header = os.path.join(self.temp_segments_folder, init_filename(file))
+        try:
+            closed_at = os.path.getmtime(path)
+            if os.path.getmtime(header) > closed_at or is_damaged(path):
+                return
+            clock = self._read_clock(file)
+            if clock is None or clock.frames < _MIN_FRAMES_FOR_LENGTH:
+                return
+            length = (clock.last - clock.first) * clock.frames / (clock.frames - 1)
+            start = datetime.datetime.fromtimestamp(
+                closed_at - length, tz=datetime.timezone.utc
+            )
+            if self._noted_end is not None:
+                start = max(start, self._noted_end + self._start_error)
+            self._save_piece(file, start, length)
+        except Exception as err:  # pylint: disable=broad-except
+            self._logger.debug(f"Could not save the leftover {file}: {err}")
 
     def _mp4box_command(self, file: str) -> bool:
         """Create fragmented fmp4 from mp4 using MP4Box."""
@@ -620,6 +740,8 @@ class FragmenterWork:
         frames: int | None,
     ) -> None:
         """Tell the parent about a piece that has arrived in the segments folder."""
+        if self._saves_leftovers:
+            return  # Says nothing about how the camera does now
         self._emit_output(
             {
                 "saved_piece": {
@@ -788,7 +910,10 @@ class FragmenterWork:
             closed_at = os.path.getmtime(os.path.join(self.temp_segments_folder, file))
         except OSError:
             return None
-        if not -1 <= time.time() - closed_at <= _MAX_HANDLING_SECONDS:
+        waited = time.time() - closed_at
+        if waited < -1 or (
+            waited > _MAX_HANDLING_SECONDS and not self._saves_leftovers
+        ):
             return None
         return datetime.datetime.fromtimestamp(closed_at, tz=datetime.timezone.utc)
 
@@ -822,6 +947,20 @@ class FragmenterWork:
         except FileNotFoundError as err:
             self._logger.error("Failed to delete broken fragment", exc_info=err)
 
+    def _save_piece(
+        self, file: str, orig_ctime: datetime.datetime, duration: float
+    ) -> None:
+        """Save a piece as a file that plays on its own."""
+        frames = self._count_frames(file)
+        duration -= self._cut_out_pauses(file, duration)
+        self._send_files_metadata(
+            os.path.join(self._chunks_path(), _segment_mp4_filename(file)),
+            orig_ctime,
+            duration,
+        )
+        if self._move_to_segments_folder(file, orig_ctime):
+            self._report_saved_piece(file, orig_ctime, duration, frames)
+
     def _handle_m4s(self, file: str) -> None:
         """Handle m4s (fragmented mp4) files."""
         try:
@@ -840,14 +979,7 @@ class FragmenterWork:
                 if is_last:
                     extinf = self._length_of_last_piece(file, program_date_time, extinf)
                 orig_ctime = self._start_time(file, program_date_time, extinf, is_last)
-                mp4_file = _segment_mp4_filename(file)
-                frames = self._count_frames(file)
-                extinf -= self._cut_out_pauses(file, extinf)
-                self._send_files_metadata(
-                    os.path.join(self._chunks_path(), mp4_file), orig_ctime, extinf
-                )
-                if self._move_to_segments_folder(file, orig_ctime):
-                    self._report_saved_piece(file, orig_ctime, extinf, frames)
+                self._save_piece(file, orig_ctime, extinf)
             else:
                 if file in m3u8:
                     self._logger.error(f"Failed to get extinf for {file}")

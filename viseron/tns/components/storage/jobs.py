@@ -35,6 +35,9 @@ from tns.components.storage.models import (
     PostProcessorResults,
     Recordings,
 )
+from tns.components.storage.orphaned_cameras import (
+    delete_temp_folders_of_removed_cameras,
+)
 from tns.const import TNS_SIGNAL_SHUTDOWN
 from tns.domains.camera.const import DOMAIN as CAMERA_DOMAIN
 from tns.exceptions import DomainNotRegisteredError
@@ -64,6 +67,8 @@ LOGGER = logging.getLogger(__name__)
 LOG_THROTTLE_SECONDS = 5
 
 BATCH_SIZE = 100
+
+TEMP_FOLDERS_INTERVAL_HOURS = 6
 
 
 @dataclass(frozen=True)
@@ -1012,6 +1017,17 @@ class CleanupManager:
                 coalesce=True,
                 replace_existing=True,
             )
+        self._vis.background_scheduler.add_job(
+            delete_temp_folders_of_removed_cameras,
+            "interval",
+            args=[self._vis],
+            hours=TEMP_FOLDERS_INTERVAL_HOURS,
+            next_run_time=utcnow() + datetime.timedelta(minutes=10),
+            id="cleanup_temp_folders",
+            max_instances=1,
+            coalesce=True,
+            replace_existing=True,
+        )
 
     def stop(self) -> None:
         """Stop the cleanup scheduler."""

@@ -115,7 +115,7 @@ class _NativeTestCamera(AbstractCamera):
 def test_get_default_data_dir_env_override(monkeypatch: pytest.MonkeyPatch) -> None:
     """TNS_DATA_DIR overrides platform-specific default data directories."""
     monkeypatch.setenv("TNS_DATA_DIR", "/custom/tns/data")
-    assert get_default_data_dir() == "/custom/tns/data"
+    assert get_default_data_dir() == os.path.normpath("/custom/tns/data")
 
 
 def test_get_default_data_dir_windows_and_posix(
@@ -161,10 +161,10 @@ def test_get_default_tier_path(monkeypatch: pytest.MonkeyPatch) -> None:
         "isdir",
         lambda path: True if path == "/segments" else real_isdir(path),
     )
-    assert get_default_tier_path() == "/native/tns/data"
+    assert get_default_tier_path() == os.path.normpath("/native/tns/data")
 
     monkeypatch.setattr(platform_helpers, "is_windows", lambda: True)
-    assert get_default_tier_path() == "/native/tns/data"
+    assert get_default_tier_path() == os.path.normpath("/native/tns/data")
 
 
 @pytest.mark.parametrize(

@@ -71,6 +71,7 @@ class _FrontendAssetResult:
     status: int
     path: str | None = None
     content: bytes | None = None
+    is_fallback: bool = False
 
 
 def _has_index_html(directory: str) -> bool:
@@ -124,6 +125,16 @@ def inject_base_url(html: str, base_url: str | None) -> str:
         html,
         count=1,
     )
+
+
+def page_address(path: str, query: str, subpath: str) -> str:
+    """Return the address the app itself uses for a page.
+
+    The app keeps its pages behind a ``#``, and loads its scripts relative to the
+    address. Served at any other address, it would stay blank.
+    """
+    page = f"{sanitize_ingress_path(subpath) or ''}/#/{path.strip('/')}"
+    return f"{page}?{query}" if query else page
 
 
 def _is_reserved_path(path: str) -> bool:
@@ -241,6 +252,7 @@ def _load_frontend_asset(
             status=HTTPStatus.OK,
             path=index_file,
             content=_read_bytes(index_file),
+            is_fallback=True,
         )
 
     if _is_within_root(real_root, not_found_file) and os.path.isfile(not_found_file):
@@ -320,8 +332,16 @@ class FrontendSPAHandler(TNSRequestHandler):
         if result.path is None or result.content is None:
             raise tornado.web.HTTPError(HTTPStatus.NOT_FOUND)
 
-        self.set_status(result.status)
         self.set_header("Cache-Control", "no-store")
+
+        if result.is_fallback:
+            subpath = self.get_subpath()
+            # A proxy that passes its own prefix on would redirect here for ever
+            if not subpath or not f"{raw_path}/".startswith(f"{subpath}/"):
+                self.redirect(page_address(raw_path, self.request.query, subpath))
+                return
+
+        self.set_status(result.status)
 
         if result.path.lower().endswith((".html", ".htm")):
             html = result.content.decode("utf-8", errors="replace")

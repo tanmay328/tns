@@ -1,17 +1,13 @@
 import {
   Activity,
-  Book,
-  Clean,
   Certificate,
+  Clean,
   Cube,
   DataBlob,
   Demo,
   Hourglass,
   IntrusionPrevention,
   Locked,
-  LogoDiscord,
-  LogoGithub,
-  Need,
   RecordingFilled,
   Script,
   SettingsAdjust,
@@ -37,10 +33,10 @@ import { useContext } from "react";
 import { Link, Location, useLocation } from "react-router-dom";
 import TnsLogo from "svg/tns-logo.svg?react";
 
-import { usePermissions } from "hooks/usePermissions";
-import { PERMISSIONS } from "lib/permissions";
 import { ViseronContext } from "context/ViseronContext";
+import { usePermissions } from "hooks/usePermissions";
 import { useCameras } from "lib/api/cameras";
+import { PERMISSIONS } from "lib/permissions";
 
 type DrawerItemHeader = { type: "header"; title: string };
 
@@ -49,7 +45,6 @@ type DrawerItemLink = {
   path: string;
   title: string;
   icon: React.ComponentType<{ size?: number | string }>;
-  external?: boolean;
 };
 
 type DrawerItemDivider = { type: "divider" };
@@ -199,36 +194,6 @@ export const getDrawerItems = (
         ]
       : []),
     { type: "divider" },
-    { type: "header", title: "Links" },
-    {
-      type: "link",
-      title: "GitHub",
-      icon: LogoGithub,
-      path: "https://github.com/roflcoopter/viseron",
-      external: true,
-    },
-    {
-      type: "link",
-      title: "Documentation",
-      icon: Book,
-      path: "https://viseron.netlify.app",
-      external: true,
-    },
-    {
-      type: "link",
-      title: "Discord",
-      icon: LogoDiscord,
-      path: "https://discord.gg/MxP5xpyvk7",
-      external: true,
-    },
-    {
-      type: "link",
-      title: "Donations",
-      icon: Need,
-      path: "https://github.com/sponsors/roflcoopter",
-      external: true,
-    },
-    { type: "divider" },
   ];
 
   const bottomItems: Array<DrawerItemTypes> = [];
@@ -302,11 +267,6 @@ function AppDrawerHeader() {
 
 function getItem(index: number, location: Location, item: DrawerItemTypes) {
   const isSelected = (itemPath: string, currentLocation: Location) => {
-    // Handle external URLs (skip selection logic for external links)
-    if (itemPath.startsWith("http://") || itemPath.startsWith("https://")) {
-      return false;
-    }
-
     // Handle empty or invalid paths
     if (!itemPath || typeof itemPath !== "string") {
       return false;
@@ -347,22 +307,6 @@ function getItem(index: number, location: Location, item: DrawerItemTypes) {
         </ListSubheader>
       );
     case "link":
-      if (item.external) {
-        return (
-          <ListItemButton
-            key={index}
-            component="a"
-            href={item.path}
-            target="_blank"
-            rel="noopener"
-          >
-            <ListItemIcon sx={{ minWidth: 40 }}>
-              <item.icon size={23} />
-            </ListItemIcon>
-            <ListItemText primary={item.title} />
-          </ListItemButton>
-        );
-      }
       return (
         <ListItemButton
           key={index}

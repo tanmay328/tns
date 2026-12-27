@@ -25,6 +25,21 @@ if TYPE_CHECKING:
     from tns.components.webserver import Webserver
 
 
+def _find_image_on_disk(token: str) -> str | None:
+    """Return the image of a token that is no longer in memory, None if there is none.
+
+    Raises ValueError if the token leads out of the folder with public images.
+    """
+    base = os.path.realpath(PUBLIC_IMAGES_PATH) + os.sep
+    for ext in ALLOWED_EXTENSIONS:
+        candidate = os.path.realpath(os.path.join(PUBLIC_IMAGES_PATH, f"{token}{ext}"))
+        if not candidate.startswith(base):
+            raise ValueError(token)
+        if os.path.exists(candidate):
+            return candidate
+    return None
+
+
 class PublicimageAPIHandler(BaseAPIHandler):
     """Handler for API calls related to public image access."""
 
@@ -52,19 +67,11 @@ class PublicimageAPIHandler(BaseAPIHandler):
 
         # If token not in memory, try to find file on disk (survives restart)
         if not public_image_token:
-            # Try all allowed extensions to find the file
-            file_path = None
-            for ext in ALLOWED_EXTENSIONS:
-                candidate = os.path.realpath(
-                    os.path.join(PUBLIC_IMAGES_PATH, f"{token}{ext}")
-                )
-                base = os.path.realpath(PUBLIC_IMAGES_PATH) + os.sep
-                if not candidate.startswith(base):
-                    self.response_error(HTTPStatus.BAD_REQUEST, reason="Invalid token")
-                    return
-                if await self.run_in_executor(os.path.exists, candidate):
-                    file_path = candidate
-                    break
+            try:
+                file_path = await self.run_in_executor(_find_image_on_disk, token)
+            except ValueError:
+                self.response_error(HTTPStatus.BAD_REQUEST, reason="Invalid token")
+                return
 
             if not file_path:
                 LOGGER.debug(f"Token not found in memory and file not on disk: {token}")

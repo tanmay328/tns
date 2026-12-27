@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, patch
 
@@ -23,6 +24,7 @@ from tns.components.storage.orphaned_cameras import (
     OrphanedCameraError,
     OrphanedCameraUnavailableError,
     delete_orphaned_camera,
+    delete_temp_folders_of_removed_cameras,
     get_camera_directories,
     get_configured_tier_paths,
     get_orphaned_cameras,
@@ -479,3 +481,37 @@ class TestDeleteOrphanedCamera:
             vis, _mock_storage(str(tmp_path), get_db_session), "camera_3"
         )
         vis.domain_registry.get_identifiers.assert_called_with(CAMERA_DOMAIN)
+
+
+@pytest.mark.parametrize("configured", [[], ["gate"], ["gate", "yard", "door"]])
+def test_temp_folders_of_removed_cameras_are_deleted(
+    tmp_path: Path, configured: list[str]
+) -> None:
+    """Nobody else would ever look at them again."""
+    old = time.time() - 2 * 24 * 60 * 60
+    kept = [f"segments/{name}/latest_snapshot.jpg" for name in configured]
+    kept += ["go2rtc.yaml", "segments/not-a-camera/file", "timelapse_segments/x/file"]
+    removed = [
+        "segments/removed/latest_snapshot.jpg",
+        "segments/.leftover/removed/1/1.m4s",
+        "timelapse/removed/1.jpg",
+        "continuous_thumbnails/removed/1.jpg",
+    ]
+    for name in [*kept, *removed, "segments/just_used/1.m4s"]:
+        path = tmp_path / name
+        _write_file(str(path))
+        for changed in (path, path.parent, path.parent.parent):
+            os.utime(changed, (old, old))
+    # Another TNS on this PC may record into the same folder
+    os.utime(tmp_path / "segments/just_used/1.m4s")
+
+    with patch("tns.components.storage.orphaned_cameras.TEMP_DIR", str(tmp_path)):
+        vis = _mock_vis(configured)
+        vis.data[LOADING] = {"ffmpeg": MagicMock()}
+        delete_temp_folders_of_removed_cameras(vis)
+        assert all((tmp_path / name).exists() for name in removed)
+        delete_temp_folders_of_removed_cameras(_mock_vis(configured))
+
+    assert not any((tmp_path / name).exists() for name in removed)
+    assert all((tmp_path / name).exists() for name in kept)
+    assert (tmp_path / "segments/just_used/1.m4s").exists()

@@ -96,6 +96,7 @@ from .const import (
     CONFIG_SAVE_TO_DISK,
     CONFIG_SCHEDULE,
     CONFIG_THUMBNAIL,
+    CONTINUOUS_THUMBNAIL_DIR_NAME,
     DEFAULT_LOOKBACK,
     DOMAIN,
     EVENT_RECORDER_COMPLETE,
@@ -1989,7 +1990,6 @@ def get_continuous_recordings(
     return result
 
 
-CONTINUOUS_THUMBNAIL_DIR_NAME = "continuous_thumbnails"
 _CONTINUOUS_THUMBNAIL_CANDIDATES = 3
 _CONTINUOUS_THUMBNAIL_LOCKS_GUARD = threading.Lock()
 _CONTINUOUS_THUMBNAIL_LOCKS: dict[str, threading.Lock] = {}

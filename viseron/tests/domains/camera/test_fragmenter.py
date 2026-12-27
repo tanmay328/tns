@@ -38,6 +38,7 @@ from tns.domains.camera.fragmenter_process import (
     _extract_extinf_number,
     _extract_program_date_time,
     fragmenter_logger_names,
+    set_aside_leftovers,
 )
 from tns.helpers import utcnow
 from tns.helpers.platform import is_windows
@@ -828,6 +829,70 @@ class TestFragmenterWork:
         ]
         assert frames == [20, 20]
 
+    @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is required")
+    def test_video_from_before_a_crash_is_saved(self) -> None:
+        """A new recorder replaces the playlist, so nobody would look at it again."""
+        folder = Path(self.temp_segments_folder)
+        sp.run(
+            ["ffmpeg", "-v", "error", "-f", "lavfi", "-i"]
+            + ["testsrc=r=10:d=12:s=320x180"]
+            + ["-c:v", "libx264", "-preset", "ultrafast", "-g", "20", "-f", "hls"]
+            + ["-hls_time", "2", "-hls_segment_type", "fmp4", "-hls_list_size", "0"]
+            + ["-hls_flags", "program_date_time", "-hls_fmp4_init_filename"]
+            + [str(folder / "init.mp4") if is_windows() else "init.mp4"]
+            + ["-hls_segment_filename", str(folder / "%d.m4s")]
+            + [str(folder / "index.m3u8")],
+            check=True,
+        )
+        # An hour ago, three pieces were in the playlist, and 0 had been saved
+        playlist = (folder / "index.m3u8").read_text().split("3.m4s", maxsplit=1)[0]
+        (folder / "index.m3u8").write_text(playlist.rpartition("#EXTINF")[0])
+        closed_at = time.time() - 3600
+        os.utime(folder / "init.mp4", (closed_at - 1, closed_at - 1))
+        for index in range(6):
+            path = folder / f"{index}.m4s"
+            os.utime(path, (closed_at + 2 * index, closed_at + 2 * index))
+        chunks = Path(self.segments_folder) / ".chunks"
+        (chunks / "0.mp4").write_text("SAVED")
+        # The PC went off while 4 was written, and 5 comes from another recorder
+        cut_off = (folder / "4.m4s").read_bytes()[:-500]
+        (folder / "4.m4s").write_bytes(cut_off)
+        os.utime(folder / "5.m4s", (closed_at - 600, closed_at - 600))
+        (folder / "latest_snapshot.jpg").write_text("PICTURE")
+
+        leftover = folder.parent / f"{folder.name}_leftover"
+        assert set_aside_leftovers(str(folder), str(leftover))
+        # The next recorder starts at once
+        (folder / "index.m3u8").write_text("#EXTM3U\n")
+        (folder / "init.mp4").write_text("NEW")
+        self.work._copies_video = lambda: True
+        self.work.output_queue = MagicMock()
+        self.work._worker_event = MagicMock()
+        self.work.work_input({"cmd": "leftovers", "folder": str(leftover)})
+
+        assert not leftover.exists()
+        assert sorted(os.listdir(folder)) == [
+            "index.m3u8",
+            "init.mp4",
+            "latest_snapshot.jpg",
+        ]
+        assert (chunks / "0.mp4").read_text() == "SAVED"
+        saved = {path.name for path in chunks.glob("[0-9]*.mp4")}
+        assert saved == {"0.mp4", "1.mp4", "2.mp4", "3.mp4"}
+        items = [call.args[0] for call in self.work.output_queue.put.mock_calls]
+        # An old piece says nothing about how the camera does now
+        assert not any("saved_piece" in item for item in items)
+        times = {
+            Path(item["path"]).name: item["orig_ctime"].timestamp() - closed_at
+            for item in items
+        }
+        assert times == {
+            "1.mp4": pytest.approx(0, abs=0.1),
+            "2.mp4": pytest.approx(2, abs=0.1),
+            "3.mp4": pytest.approx(4, abs=0.1),
+        }
+        assert set_aside_leftovers(str(folder), str(leftover)) is False
+
     @pytest.mark.parametrize(
         ("error", "reported"),
         [
@@ -1069,6 +1134,24 @@ class TestFragmenterLifecycle:
         """No child process is spawned until the camera is started."""
         self.mock_worker_cls.assert_not_called()
         self.vis.background_scheduler.add_job.assert_not_called()
+
+    @pytest.mark.parametrize("left", [0, 1, 3])
+    def test_start_saves_what_was_left_behind(self, left: int) -> None:
+        """This comes first, before anything of the new recorder."""
+        folder = Path(self.camera.temp_segments_folder)
+        for index in range(left):
+            (folder / f"{index}.m4s").write_text("PIECE")
+        self.fragmenter.start()
+        leftover = folder.parent / ".leftover" / "test_camera"
+        if left:
+            self.mock_worker.enqueue.assert_called_once_with(
+                {"cmd": "leftovers", "folder": str(leftover)}
+            )
+            assert len(list(leftover.glob("*/*.m4s"))) == left
+            shutil.rmtree(leftover)
+        else:
+            self.mock_worker.enqueue.assert_not_called()
+        assert list(folder.glob("*.m4s")) == []
 
     def test_start_is_idempotent(self) -> None:
         """Starting twice spawns a single worker and job."""

@@ -32,10 +32,19 @@ def is_container() -> bool:
     return os.getenv("TNS_DOCKER", "").strip().lower() in ("1", "true", "yes")
 
 
+def _dir_from_env(name: str) -> str | None:
+    """Return the folder an environment variable names, None if it is not set.
+
+    FFmpeg and the database compare paths as text, so both kinds of slashes that
+    Windows accepts must become one.
+    """
+    value = os.getenv(name, "").strip()
+    return os.path.normpath(value) if value else None
+
+
 def get_default_config_dir() -> str:
     """Return the configuration directory for TNS."""
-    env_dir = os.getenv("TNS_CONFIG_DIR")
-    if env_dir:
+    if env_dir := _dir_from_env("TNS_CONFIG_DIR"):
         return env_dir
 
     if is_container():
@@ -53,16 +62,14 @@ def get_default_config_dir() -> str:
 
 def get_default_temp_dir() -> str:
     """Return the temporary directory for TNS."""
-    env_dir = os.getenv("TNS_TEMP_DIR")
-    if env_dir:
+    if env_dir := _dir_from_env("TNS_TEMP_DIR"):
         return env_dir
     return os.path.join(tempfile.gettempdir(), "tns")
 
 
 def get_default_data_dir() -> str:
     """Return the default native data directory for TNS."""
-    env_dir = os.getenv("TNS_DATA_DIR")
-    if env_dir and env_dir.strip():
+    if env_dir := _dir_from_env("TNS_DATA_DIR"):
         return env_dir
 
     if is_windows():

@@ -106,6 +106,18 @@ describe("CameraCard", () => {
     expect(screen.getByTestId("camera-mode-badge")).toHaveTextContent("Active");
   });
 
+  test("knows a recorder channel, although the camera itself does not tell", async () => {
+    renderWithContext(
+      <CameraCard camera_identifier="camera1" buttons sourceType="nvr" />,
+      { user: adminUser },
+    );
+    await screen.findByText("Camera 1");
+    fireEvent.click(screen.getByTestId("remove-camera-button"));
+    expect(
+      screen.getByRole("dialog", { name: "Remove NVR / DVR channel" }),
+    ).toBeInTheDocument();
+  });
+
   test("skips snapshot polling and renders Live View Ready placeholder when view_first_idle is true and cold", async () => {
     let snapshotRequests = 0;
     const setIntervalSpy = vi.spyOn(globalThis, "setInterval");

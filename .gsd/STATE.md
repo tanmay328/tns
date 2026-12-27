@@ -6,6 +6,8 @@
 
 Milestone v1.0-native. The stages of the plan "Close the gaps between TNS and production VMS software" that can be built with fake cameras are built. What is open are checks on real cameras (below) and phase 5.23.
 
+**Running since 28 December:** one plan for all open bugs and unbuilt plans, done by one session, committed after every stage. Other sessions do not edit the project meanwhile. Stage 1 (pages, folders, leftovers, move back) is done. Next: 2 recording core, 3 PC and network, 4 decoding and motion, 5 live view, 6 self-test. Real cameras come after that.
+
 Real cameras: start such a test only when the user says the PC is connected to the camera network. The user changes networks and settings.
 
 ## Blockers
@@ -35,15 +37,12 @@ Real cameras: start such a test only when the user says the PC is connected to t
 
 ## Open questions for the user
 
-- Cards of cameras that only record show the picture of the last live view. Is that wanted?
-- Set aside by the user: phase 5.25 (camera time stamps, full speed, old rules).
-- Not approved: the go2rtc test plan.
+- None. Decided on 28 December: cards of cameras that only record show the newest recorded picture (stage 5); phase 5.25 is part of the running plan (stages 2 to 4); the go2rtc comparison runs only if live view still freezes on real cameras.
 
 ## Known open problems
 
-- Pages below the first level cannot be refreshed: [`DEBUG.md`](DEBUG.md), PAGES-CANNOT-BE-REFRESHED. To be fixed after all stages of the gaps plan.
-- Rare pauses without CPU time: `DEBUG.md`, MEMORY-CLEAN-UPS-STOP-ALL-THREADS.
-- Cameras with Dahua firmware need their first password set on their own page. Undoing a move to direct works until TNS restarts.
+- Rare pauses without CPU time: [`DEBUG.md`](DEBUG.md), MEMORY-CLEAN-UPS-STOP-ALL-THREADS.
+- Cameras with Dahua firmware need their first password set on their own page.
 
 ## Next steps
 

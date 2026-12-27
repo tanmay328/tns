@@ -1,4 +1,4 @@
-import { Cube, LogoDiscord, LogoGithub } from "@carbon/icons-react";
+import { Cube } from "@carbon/icons-react";
 import Box from "@mui/material/Box";
 import Link from "@mui/material/Link";
 import Typography from "@mui/material/Typography";
@@ -67,35 +67,6 @@ export default function AppFooter() {
             gap: 3,
           }}
         >
-          {/* GitHub link */}
-          <Link
-            target="_blank"
-            href="https://github.com/roflcoopter/viseron"
-            color={theme.palette.text.secondary}
-            variant="body2"
-            sx={{
-              fontWeight: "medium",
-              display: "flex",
-              alignItems: "center",
-              textDecoration: "none",
-              "&:hover": {
-                textDecoration: "underline",
-              },
-            }}
-          >
-            <Box
-              component="span"
-              sx={{
-                display: "inline-flex",
-                alignItems: "center",
-                marginRight: "5px",
-              }}
-            >
-              <LogoGithub size={16} />
-            </Box>
-            GitHub
-          </Link>
-
           {/* Components link */}
           {(!auth.enabled || (auth.enabled && user?.role === "admin")) && (
             <Link
@@ -126,34 +97,6 @@ export default function AppFooter() {
               Components
             </Link>
           )}
-
-          <Link
-            target="_blank"
-            href="https://discord.gg/MxP5xpyvk7"
-            color={theme.palette.text.secondary}
-            variant="body2"
-            sx={{
-              fontWeight: "medium",
-              display: "flex",
-              alignItems: "center",
-              textDecoration: "none",
-              "&:hover": {
-                textDecoration: "underline",
-              },
-            }}
-          >
-            <Box
-              component="span"
-              sx={{
-                display: "inline-flex",
-                alignItems: "center",
-                marginRight: "5px",
-              }}
-            >
-              <LogoDiscord size={16} />
-            </Box>
-            Discord
-          </Link>
         </Box>
       </Box>
 
@@ -176,7 +119,7 @@ export default function AppFooter() {
         </Typography>
         <Link
           target="_blank"
-          href="https://github.com/roflcoopter/viseron/blob/master/LICENSE"
+          href="./static/LICENSE.txt"
           color={theme.palette.text.secondary}
           variant="caption"
           sx={{

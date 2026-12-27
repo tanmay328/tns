@@ -229,12 +229,16 @@ class TestLiveProxyAuth(TestAppBaseAuth):
             await asyncio.sleep(0.01)
         raise AssertionError("Live proxy connection was not deregistered")
 
-    def test_missing_src_rejected_400(self) -> None:
-        """Requesting /live without src fails with HTTP 400 before upgrade."""
+    def test_live_in_a_browser_leads_to_the_page(self) -> None:
+        """The page has the same address as the stream, but asks for no camera."""
         MockCamera(self.vis, identifier="cam1", access_tokens=["good_tok"])
 
-        resp = self.fetch("/live")
-        assert resp.code == HTTPStatus.BAD_REQUEST
+        for method in ("GET", "HEAD"):
+            resp = self.fetch("/live", method=method, follow_redirects=False)
+            assert resp.code == HTTPStatus.FOUND
+            assert resp.headers["Location"] == "/#/live"
+        resp = self.fetch("/live?camera=cam1", follow_redirects=False)
+        assert resp.headers["Location"] == "/#/live?camera=cam1"
         assert self.vis.data[LIVE_PROXY_CONNECTIONS] == []
 
     @gen_test(timeout=30)
@@ -557,8 +561,9 @@ class TestLiveProxyRelayAndTeardown(TestAppBaseNoAuth):
         health_resp = await self.http_client.fetch(
             self.get_url("/live"),
             raise_error=False,
+            follow_redirects=False,
         )
-        assert health_resp.code == HTTPStatus.BAD_REQUEST
+        assert health_resp.code == HTTPStatus.FOUND
 
     @gen_test(timeout=30)
     async def test_force_close_cancels_relay_and_closes_both_sides(self) -> None:

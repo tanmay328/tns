@@ -35,6 +35,7 @@ from tns.helpers.camera_sources import (
     remove_camera_sources_safe,
     resolve_camera_source_types,
 )
+from tns.helpers.direct_undo import forget_snapshots, undoable_cameras
 from tns.helpers.go2rtc_streams import infer_substream_path, make_substream_id
 from tns.helpers.notifications import (
     NOTIFICATIONS_SCHEMA,
@@ -890,12 +891,19 @@ class CamerasAPIHandler(BaseAPIHandler):
         serialized_failed = await self._attach_source_types(failed)
 
         def _build() -> list[dict[str, Any]]:
-            return build_device_tree(
+            tree = build_device_tree(
                 serialized,
                 serialized_failed,
                 collect_camera_hosts(self._vis, cameras),
                 load_camera_sources(self._vis),
             )
+            undoable = undoable_cameras(self._vis)
+            for device in tree:
+                if device["role"] == "standalone":
+                    device["can_move_back"] = (
+                        device["channels"][0]["identifier"] in undoable
+                    )
+            return tree
 
         devices = await self.run_in_executor(_build)
         await self.response_success(response={"devices": devices})
@@ -1058,6 +1066,7 @@ class CamerasAPIHandler(BaseAPIHandler):
             return
 
         await self.run_in_executor(remove_camera_sources_safe, self._vis, identifiers)
+        await self.run_in_executor(forget_snapshots, self._vis, identifiers)
 
         # Drop any lifecycle controllers for the removed cameras so no stale
         # state leaks after a hot-remove (missing controllers are ignored).

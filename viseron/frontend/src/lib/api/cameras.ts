@@ -406,6 +406,8 @@ export interface CameraDevice {
   info?: Record<string, string>;
   connection?: "onvif" | "rtsp" | null;
   migrated_from?: Record<string, string> | null;
+  /** The connection through the recorder is known and can be restored. */
+  can_move_back?: boolean;
 }
 
 export const useCameraDevices = (enabled = true) => {

@@ -20,6 +20,7 @@ import { useTheme } from "@mui/material/styles";
 import { Link } from "react-router-dom";
 
 import { EditCredentialsButton } from "components/camera/EditCredentialsDialog";
+import { MoveBackButton } from "components/camera/MoveBackButton";
 import { RemoveCameraButton } from "components/camera/RemoveCameraButton";
 import { usePermissions } from "hooks/usePermissions";
 import { useRetryCamera } from "lib/api/cameras";
@@ -273,6 +274,11 @@ export function FailedCameraCard({
                   </IconButton>
                 </Tooltip>
               )}
+              <MoveBackButton
+                cameraIdentifier={failedCamera.identifier}
+                cameraName={failedCamera.name}
+                sourceType={failedCamera.source_type}
+              />
               <RemoveCameraButton
                 cameraIdentifier={failedCamera.identifier}
                 cameraName={failedCamera.name}

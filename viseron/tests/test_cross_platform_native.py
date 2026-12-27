@@ -39,6 +39,7 @@ from tns.helpers.child_process_context import (
 from tns.helpers.platform import (
     force_exit_process,
     get_default_config_dir,
+    get_default_data_dir,
     get_default_temp_dir,
     is_container,
     is_windows,
@@ -147,6 +148,12 @@ def test_default_config_and_temp_dirs_resolve_and_honor_overrides(
     monkeypatch.setenv("TNS_TEMP_DIR", custom_tmp)
     assert get_default_config_dir() == custom_cfg
     assert get_default_temp_dir() == custom_tmp
+
+    # Windows accepts both kinds of slashes, but FFmpeg compares paths as text
+    monkeypatch.setenv("TNS_TEMP_DIR", f"{custom_tmp.replace(os.sep, '/')}/")
+    monkeypatch.setenv("TNS_DATA_DIR", f" {custom_cfg.replace(os.sep, '/')}/x/../ ")
+    assert get_default_temp_dir() == custom_tmp
+    assert get_default_data_dir() == custom_cfg
 
     monkeypatch.delenv("TNS_CONFIG_DIR", raising=False)
     monkeypatch.setenv("TNS_DOCKER", "true")

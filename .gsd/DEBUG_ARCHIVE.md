@@ -1,5 +1,19 @@
 # Archived debug sessions
 
+# Debug Session: PAGES-CANNOT-BE-REFRESHED (2026-12-24)
+
+## Symptom
+- Refreshing a page below the first level shows a blank page, and `/live` answers 400.
+
+## Causes
+- `frontend/vite.config.ts` uses `base: "./"`, so the scripts are looked for below the current path.
+- `(r"/live$", LiveStreamProxyHandler)` in `components/webserver/__init__.py` also catches normal page requests.
+
+## Resolution (2026-12-28)
+- See PAGES-FOLDERS-AND-LEFTOVERS.
+
+---
+
 # Debug Session: LIVE-TILES-RETRY-LOOP-ON-H265-MAINSTREAMS (2026-12-23)
 
 ## Symptoms

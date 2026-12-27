@@ -4,6 +4,7 @@ import Grid from "@mui/material/Grid";
 import Grow from "@mui/material/Grow";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
+import { Link } from "react-router-dom";
 import TnsLogo from "svg/tns-logo.svg?react";
 import ServerDown from "svg/undraw/server_down.svg?react";
 
@@ -11,13 +12,12 @@ import { ErrorMessage } from "components/error/ErrorMessage";
 import { Loading } from "components/loading/Loading";
 import { TimelapseCameraCard } from "components/timelapse/TimelapseCameraCard";
 import { useTitle } from "hooks/UseTitle";
+import { usePermissions } from "hooks/usePermissions";
 import { useCameras } from "lib/api/cameras";
 import { useTimelapseSummary } from "lib/api/timelapse";
 
-const TIMELAPSE_DOCS_URL =
-  "https://viseron.netlify.app/docs/documentation/configuration/timelapse";
-
 function TimelapseNotEnabled() {
+  const { isAdmin } = usePermissions();
   return (
     <Stack
       spacing={2}
@@ -37,14 +37,15 @@ function TimelapseNotEnabled() {
       <Typography color="text.secondary">
         You can configure timelapse through the storage component
       </Typography>
-      <Button
-        variant="contained"
-        href={TIMELAPSE_DOCS_URL}
-        target="_blank"
-        rel="noopener"
-      >
-        Open Documentation
-      </Button>
+      {isAdmin ? (
+        <Button
+          variant="contained"
+          component={Link}
+          to="/settings/configuration"
+        >
+          Open Configuration
+        </Button>
+      ) : null}
     </Stack>
   );
 }

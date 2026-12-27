@@ -294,3 +294,5 @@ CONFIG_RECORDER_OUPTUT_ARGS = "output_args"
 CONFIG_FFMPEG_LOGLEVEL = "ffmpeg_loglevel"
 
 CHUNKS_DIR_NAME = ".chunks"
+LEFTOVER_DIR_NAME = ".leftover"
+CONTINUOUS_THUMBNAIL_DIR_NAME = "continuous_thumbnails"

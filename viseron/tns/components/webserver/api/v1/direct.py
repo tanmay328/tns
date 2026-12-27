@@ -33,6 +33,13 @@ from tns.helpers.direct_cameras import (
     locate_channel_cameras,
     lookup_neighbor_mac,
 )
+from tns.helpers.direct_undo import (
+    fill_in_logins,
+    forget_snapshots,
+    load_snapshots,
+    recorder_of,
+    remember_snapshots,
+)
 from tns.helpers.go2rtc_streams import make_substream_id
 from tns.helpers.nvr_presets import (
     MAX_BULK_CAMERAS,
@@ -61,9 +68,9 @@ LOGGER = logging.getLogger(__name__)
 _WORKERS = 4
 _CONFIG_WRITE_LOCK = threading.Lock()
 
-# Original config of migrated cameras, so a migration can be undone exactly.
-# Kept in memory only: it holds the recorder's login, which must not be copied
-# to another file on disk. Undo is therefore available until TNS restarts.
+# Original config of migrated cameras, so a migration can be undone exactly. It holds
+# the recorder's login, which must not be copied to another file on disk. What is saved
+# for undoing after a restart is therefore without it, see tns.helpers.direct_undo.
 _UNDO_LOCK = threading.Lock()
 _UNDO_SNAPSHOTS: dict[str, dict[str, Any]] = {}
 
@@ -499,6 +506,7 @@ def _migrate_cameras(
     record_camera_sources_safe(vis, sources)
     with _UNDO_LOCK:
         _UNDO_SNAPSHOTS.update(snapshots)
+        remember_snapshots(vis, snapshots, _load_secrets_map(config_path))
     return {"migrated": migrated, "failed": failed, "results": results}
 
 
@@ -512,6 +520,8 @@ def _undo_migration(
             for cam_id in identifiers
             if cam_id in _UNDO_SNAPSHOTS
         }
+        saved = load_snapshots(vis, set(identifiers) - set(snapshots))
+    snapshots |= saved
     failed = [
         {
             "identifier": cam_id,
@@ -536,7 +546,24 @@ def _undo_migration(
                     }
                 )
                 continue
-            _restore_camera(data, snapshot["nodes"])
+            nodes = snapshot["nodes"]
+            if cam_id in saved:
+                nodes = fill_in_logins(
+                    snapshot, cam_id, _camera_map(data), _load_secrets_map(config_path)
+                )
+            if nodes is None:
+                failed.append(
+                    {
+                        "identifier": cam_id,
+                        "reason": (
+                            "TNS no longer knows the login of recorder "
+                            f"{recorder_of(snapshot, cam_id)}. Add one of its "
+                            "channels again, then move this camera back"
+                        ),
+                    }
+                )
+                continue
+            _restore_camera(data, nodes)
             restored.append(cam_id)
         for cam_id in restored:
             streams = _node(data, (GO2RTC_COMPONENT, "streams")) or {}
@@ -570,6 +597,8 @@ def _undo_migration(
     with _UNDO_LOCK:
         for cam_id in restored:
             _UNDO_SNAPSHOTS.pop(cam_id, None)
+        if restored:
+            forget_snapshots(vis, restored)
     return {"restored": restored, "failed": failed, "results": results}
 
 

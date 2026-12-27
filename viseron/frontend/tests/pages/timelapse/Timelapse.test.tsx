@@ -69,13 +69,15 @@ describe("Timelapse", () => {
 
   test("explains how to enable timelapse when no camera has it", async () => {
     mockCameras({ front: false });
-    renderWithContext(<Timelapse />);
+    renderWithContext(<Timelapse />, {
+      auth: { enabled: false, onboarding_complete: true },
+    });
 
     expect(
       await screen.findByText("Timelapse is not enabled for any camera"),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("link", { name: "Open Documentation" }),
+      screen.getByRole("link", { name: "Open Configuration" }),
     ).toBeInTheDocument();
   });
 

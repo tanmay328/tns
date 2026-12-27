@@ -16,6 +16,7 @@ import tornado.websocket
 from tornado.ioloop import IOLoop
 
 from tns.components.go2rtc.const import GO2RTC_API_PORT
+from tns.components.webserver.frontend_handler import page_address
 from tns.components.webserver.request_handler import TNSRequestHandler
 from tns.helpers.go2rtc_streams import strip_substream_suffix
 
@@ -98,6 +99,16 @@ class LiveStreamProxyHandler(TNSRequestHandler, tornado.websocket.WebSocketHandl
 
         src = sources[0] if sources else ""
         if not src:
+            # Somebody opened the page of the same name in a browser
+            if (
+                self.request.method in ("GET", "HEAD")
+                and self.request.headers.get("Upgrade", "").lower() != "websocket"
+            ):
+                self.set_header("Cache-Control", "no-store")
+                self.redirect(
+                    page_address("live", self.request.query, self.get_subpath())
+                )
+                return
             self.set_status(
                 HTTPStatus.BAD_REQUEST,
                 reason="Missing src query parameter",

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from http import HTTPStatus
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, PropertyMock, patch
 
@@ -16,10 +17,11 @@ from tns.components.storage import Storage
 from tns.components.storage.const import COMPONENT as STORAGE_COMPONENT
 from tns.components.webserver.api.v1 import direct
 from tns.components.webserver.auth import Role, User
+from tns.helpers.direct_undo import forget_snapshots, undoable_cameras
+from tns.helpers.storage import Storage as FileStorage
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
-    from pathlib import Path
 
 NVR_HOST = "192.0.2.10"
 MODULE = "tns.components.webserver.api.v1.direct"
@@ -86,6 +88,7 @@ def isolate_direct_api() -> Iterator[None]:
         return True
 
     direct._UNDO_SNAPSHOTS.clear()
+    _undo_file().unlink(missing_ok=True)
     with (
         patch("tns.components.storage.config._check_path_exists"),
         patch("tns.components.storage.setup", side_effect=_fake_storage_setup),
@@ -105,6 +108,17 @@ def isolate_direct_api() -> Iterator[None]:
     ):
         yield
     direct._UNDO_SNAPSHOTS.clear()
+
+
+def _undo_file() -> Path:
+    return Path(FileStorage(None, "direct_undo").path)
+
+
+def _plain(text: str) -> Any:
+    """Return settings with their !secret references, but without comments."""
+    yaml = YAML(typ="safe")
+    yaml.constructor.add_constructor("!secret", lambda _loader, node: f"@{node.value}")
+    return yaml.load(text)
 
 
 def _load(path: Path) -> dict[str, Any]:
@@ -318,6 +332,71 @@ def test_undo_restores_connection_but_keeps_later_edits(tmp_path: Path) -> None:
     again = direct._undo_migration(str(cfg), ["site_ch1"])
     assert again["restored"] == []
     assert again["failed"][0]["identifier"] == "site_ch1"
+
+
+@pytest.mark.parametrize("password", ["password: nvr-secret", "password: !secret nvr"])
+def test_undo_works_after_a_restart_without_a_saved_login(
+    tmp_path: Path, password: str
+) -> None:
+    """The login comes from another camera that is still on the recorder."""
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(
+        NVR_CONFIG.replace("password: nvr-secret", password), encoding="utf-8"
+    )
+    (tmp_path / "secrets.yaml").write_text("nvr: nvr-secret", encoding="utf-8")
+    before = cfg.read_text(encoding="utf-8")
+    direct._migrate_cameras(str(cfg), [_move()])
+
+    saved = _undo_file().read_text(encoding="utf-8")
+    assert "nvr-secret" not in saved
+    assert "nvradmin" not in saved
+    assert undoable_cameras(None) == {"site_ch1"}
+
+    direct._UNDO_SNAPSHOTS.clear()
+    result = direct._undo_migration(str(cfg), ["site_ch1"])
+    assert (result["restored"], result["failed"]) == (["site_ch1"], [])
+    assert _plain(cfg.read_text(encoding="utf-8")) == _plain(before)
+    assert undoable_cameras(None) == set()
+
+
+def test_undo_after_a_restart_says_when_the_login_is_gone(tmp_path: Path) -> None:
+    """Without another camera on the recorder nobody knows its login."""
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(NVR_CONFIG, encoding="utf-8")
+    direct._migrate_cameras(str(cfg), [_move(1), _move(2)])
+    moved = cfg.read_text(encoding="utf-8")
+    direct._UNDO_SNAPSHOTS.clear()
+
+    result = direct._undo_migration(str(cfg), ["site_ch1"])
+    assert result["restored"] == []
+    assert NVR_HOST in result["failed"][0]["reason"]
+    assert cfg.read_text(encoding="utf-8") == moved
+    assert undoable_cameras(None) == {"site_ch1", "site_ch2"}
+
+
+def test_undo_is_not_saved_when_an_address_contains_the_password(
+    tmp_path: Path,
+) -> None:
+    """Some recorders take the login as a part of the path."""
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(
+        NVR_CONFIG.replace("/unicast/c1/s0/live", "/live?pw=nvr-secret"),
+        encoding="utf-8",
+    )
+    direct._migrate_cameras(str(cfg), [_move(1), _move(2)])
+    assert undoable_cameras(None) == {"site_ch2"}
+    assert "nvr-secret" not in _undo_file().read_text(encoding="utf-8")
+    # Until TNS restarts it still works
+    assert direct._undo_migration(str(cfg), ["site_ch1"])["restored"] == ["site_ch1"]
+
+
+def test_removed_camera_can_not_be_moved_back(tmp_path: Path) -> None:
+    """A new camera may get the same ID."""
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(NVR_CONFIG, encoding="utf-8")
+    direct._migrate_cameras(str(cfg), [_move(1), _move(2)])
+    forget_snapshots(None, ["site_ch1", "unknown"])
+    assert undoable_cameras(None) == {"site_ch2"}
 
 
 def test_undo_refuses_when_the_camera_changed_since(tmp_path: Path) -> None:
