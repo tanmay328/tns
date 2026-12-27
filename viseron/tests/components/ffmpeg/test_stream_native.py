@@ -226,6 +226,7 @@ def test_ffprobe_run_ffprobe_uses_find_ffprobe_binary(
         patch(
             "tns.components.ffmpeg.stream.RestartablePopen", return_value=mock_pipe
         ) as popen,
+        patch("tns.components.ffmpeg.stream.get_device", return_value=None),
     ):
         output = ffprobe.run_ffprobe("rtsp://192.168.1.10:554/stream1", config)
 

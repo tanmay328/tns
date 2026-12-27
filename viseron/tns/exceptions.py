@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from tns.tns_types import Domain
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 
 class TNSError(Exception):
@@ -53,6 +58,27 @@ class FFprobeError(TNSError):
     def __str__(self) -> str:
         """Return string representation."""
         return f"FFprobe could not connect to stream. Output: {self.ffprobe_output!r}"
+
+
+class DeviceUnreachable(FFprobeError):
+    """Raised when a camera or recorder does not answer.
+
+    ``is_back`` tells whether it makes sense to try again. It is asked every
+    ``ask_again_after`` seconds.
+    """
+
+    def __init__(
+        self, message: str, ask_again_after: float, is_back: Callable[[], bool]
+    ) -> None:
+        """Initialize error."""
+        super().__init__(message)
+        self.message = message
+        self.ask_again_after = ask_again_after
+        self.is_back = is_back
+
+    def __str__(self) -> str:
+        """Return string representation."""
+        return self.message
 
 
 class FFprobeTimeout(TNSError):

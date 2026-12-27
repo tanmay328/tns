@@ -28,7 +28,7 @@ from tns.domains import (
     unload_domain_chain,
     unload_domain_identifier,
 )
-from tns.exceptions import DomainNotReady
+from tns.exceptions import DeviceUnreachable, DomainNotReady
 from tns.helpers.config_model import ConfigModel
 from tns.helpers.config_types import CameraIdentifier
 
@@ -1167,6 +1167,82 @@ class TestSetupSingleDomain:
 
             assert result is False
             assert "aborted due to shutdown" in caplog.text
+
+    @staticmethod
+    def _away(is_back: Callable[[], bool]) -> DomainNotReady:
+        error = DomainNotReady()
+        error.__cause__ = DeviceUnreachable("Recorder does not answer", 0.01, is_back)
+        return error
+
+    def _register_camera(self, vis: MockTNS) -> DomainEntry:
+        vis.domain_registry.register(
+            component_name="test_comp",
+            component_path="tns.components.test_comp",
+            domain="camera",
+            identifier="cam1",
+            config={},
+        )
+        entry = vis.domain_registry.get("camera", "cam1")
+        assert entry is not None
+        return entry
+
+    def test_setup_waits_until_the_device_is_back(
+        self, vis: MockTNS, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """An absent device is asked, without setups, messages or longer limits."""
+        answers = iter([False] * 20 + [True])
+        module = MockDomainModule(
+            setup_side_effects=[
+                (None, self._away(lambda: next(answers))),
+                (True, None),
+            ]
+        )
+        entry = self._register_camera(vis)
+        with patch("tns.components.importlib.import_module", return_value=module):
+            assert _setup_single_domain(vis, entry) is True
+        assert next(answers, None) is None
+        assert module.setup_call_count == 2
+        assert caplog.text.count("is not ready") == 1
+        assert "Recorder does not answer" in caplog.text
+        assert "attempt 2" not in caplog.text
+
+    def test_waiting_for_a_device_can_be_cancelled(self, vis: MockTNS) -> None:
+        """A removed camera or a shutdown ends the wait."""
+        entry = self._register_camera(vis)
+
+        def is_back() -> bool:
+            entry.cancel_event.set()
+            return False
+
+        module = MockDomainModule(setup_exception=self._away(is_back))
+        with patch("tns.components.importlib.import_module", return_value=module):
+            assert _setup_single_domain(vis, entry) is False
+        assert entry.state == DomainState.FAILED
+        assert module.setup_call_count == 1
+
+    def test_retries_do_not_pile_up_threads(self, vis: MockTNS) -> None:
+        """A camera may fail for days."""
+        threads: set[int] = set()
+        module = MockDomainModule(
+            setup_side_effects=[
+                *[(None, DomainNotReady("Not ready"))] * 200,
+                (True, None),
+            ]
+        )
+        module_setup = module.setup
+
+        def setup(vis: MockTNS, config: dict, identifier: str) -> bool:
+            threads.add(threading.get_ident())
+            return module_setup(vis, config, identifier)
+
+        module.setup = setup  # type: ignore[method-assign]
+        entry = self._register_camera(vis)
+        with (
+            patch("tns.domains.DOMAIN_RETRY_INTERVAL", 0),
+            patch("tns.components.importlib.import_module", return_value=module),
+        ):
+            assert _setup_single_domain(vis, entry) is True
+        assert threads == {threading.get_ident()}
 
     def test_setup_domain_uncaught_exception(
         self,

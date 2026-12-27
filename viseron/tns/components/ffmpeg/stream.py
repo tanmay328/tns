@@ -22,7 +22,12 @@ from tns.const import (
     ENV_RASPBERRYPI4,
 )
 from tns.domains.camera.const import DEFAULT_OUTPUT_FPS
-from tns.exceptions import FFprobeError, FFprobeTimeout, StreamInformationError
+from tns.exceptions import (
+    DeviceUnreachable,
+    FFprobeError,
+    FFprobeTimeout,
+    StreamInformationError,
+)
 from tns.helpers import escape_string
 from tns.helpers.go2rtc_streams import make_substream_id
 from tns.helpers.logs import LogPipe, UnhelpfullLogFilter
@@ -36,6 +41,13 @@ from tns.helpers.recording_files import (
     SUB_STREAM_SUFFIX,
     init_filename,
     playlist_filename,
+)
+from tns.helpers.camera_sources import load_camera_sources
+from tns.helpers.device_reachability import (
+    ASK_AGAIN_AFTER,
+    SILENT_RETRY_AFTER,
+    Device,
+    get_device,
 )
 from tns.helpers.rtsp_throttle import acquire_host_slot, extract_rtsp_host
 from tns.helpers.validators import UNDEFINED
@@ -531,6 +543,8 @@ class Stream:
                 {**stream_config, CONFIG_RTSP_TRANSPORT: "tcp"},
                 source_url=stream_url,
             )
+        except DeviceUnreachable:
+            raise
         except (FFprobeError, FFprobeTimeout) as error:
             # On Windows FFprobe waits for its timeout when go2rtc is restarting and
             # refuses the connection, which says nothing about the camera.
@@ -1394,11 +1408,49 @@ class FFprobe:
             return host
         return extract_rtsp_host(str(self._config.get(CONFIG_HOST) or ""))
 
+    def _device_name(self) -> str:
+        """Return what the user calls the device, without its address."""
+        source = load_camera_sources().get(self._camera_identifier, {})
+        if source.get("source_type") != "nvr":
+            return "Camera"
+        return f"Recorder {source.get('nvr_name') or ''}".strip()
+
     def run_ffprobe(
         self,
         stream_url: str,
         stream_config: dict[str, Any],
         source_url: str | None = None,
+    ) -> dict[str, Any]:
+        """Run FFprobe command, if the camera or recorder is there."""
+        device = get_device(source_url or stream_url)
+        if device is None:
+            with acquire_host_slot(self._extract_probe_host(source_url or stream_url)):
+                return self._run_ffprobe(stream_url, stream_config)
+
+        if not device.answers():
+            raise DeviceUnreachable(
+                f"{self._device_name()} does not answer",
+                ASK_AGAIN_AFTER,
+                device.answers,
+            )
+        # Asked again with a place, as much can happen while waiting for one
+        self._step_back_if_silent(device)
+        with acquire_host_slot(self._extract_probe_host(source_url or stream_url)):
+            self._step_back_if_silent(device)
+            with device.checking(self._camera_identifier):
+                return self._run_ffprobe(stream_url, stream_config)
+
+    def _step_back_if_silent(self, device: Device) -> None:
+        """Let other channels go first if the device delivers nothing."""
+        if device.turns_down(self._camera_identifier):
+            raise DeviceUnreachable(
+                f"{self._device_name()} answers but sends no video",
+                SILENT_RETRY_AFTER,
+                lambda: True,
+            )
+
+    def _run_ffprobe(
+        self, stream_url: str, stream_config: dict[str, Any]
     ) -> dict[str, Any]:
         """Run FFprobe command."""
         ffprobe_command = (
@@ -1424,38 +1476,37 @@ class FFprobe:
         )
         self._logger.debug(f"FFprobe command: {' '.join(ffprobe_command)}")
 
-        with acquire_host_slot(self._extract_probe_host(source_url or stream_url)):
-            log_pipe = LogPipe(
-                self._logger,
-                FFPROBE_LOGLEVELS[self._config[CONFIG_FFPROBE_LOGLEVEL]],
-            )
-            win_flags = (
-                getattr(sp, "CREATE_NO_WINDOW", 0)
-                | getattr(sp, "CREATE_NEW_PROCESS_GROUP", 0)
-                if is_windows()
-                else 0
-            )
-            pipe_kwargs: dict[str, Any] = (
-                {"creationflags": win_flags} if win_flags else {}
-            )
-            pipe = RestartablePopen(
-                ffprobe_command,
-                name=f"tns.camera.{self._camera_identifier}.ffprobe",
-                register=False,
-                stdin=sp.DEVNULL,
-                stdout=sp.PIPE,
-                stderr=log_pipe,
-                **pipe_kwargs,
-            )
-            try:
-                stdout, _ = pipe.communicate(timeout=self._ffprobe_timeout)
-                pipe.wait(timeout=FFPROBE_TIMEOUT)
-            except sp.TimeoutExpired as error:
-                pipe.terminate()
-                pipe.wait(timeout=FFPROBE_TIMEOUT)
-                raise FFprobeTimeout(self._ffprobe_timeout) from error
-            finally:
-                log_pipe.close()
+        log_pipe = LogPipe(
+            self._logger,
+            FFPROBE_LOGLEVELS[self._config[CONFIG_FFPROBE_LOGLEVEL]],
+        )
+        win_flags = (
+            getattr(sp, "CREATE_NO_WINDOW", 0)
+            | getattr(sp, "CREATE_NEW_PROCESS_GROUP", 0)
+            if is_windows()
+            else 0
+        )
+        pipe_kwargs: dict[str, Any] = (
+            {"creationflags": win_flags} if win_flags else {}
+        )
+        pipe = RestartablePopen(
+            ffprobe_command,
+            name=f"tns.camera.{self._camera_identifier}.ffprobe",
+            register=False,
+            stdin=sp.DEVNULL,
+            stdout=sp.PIPE,
+            stderr=log_pipe,
+            **pipe_kwargs,
+        )
+        try:
+            stdout, _ = pipe.communicate(timeout=self._ffprobe_timeout)
+            pipe.wait(timeout=FFPROBE_TIMEOUT)
+        except sp.TimeoutExpired as error:
+            pipe.terminate()
+            pipe.wait(timeout=FFPROBE_TIMEOUT)
+            raise FFprobeTimeout(self._ffprobe_timeout) from error
+        finally:
+            log_pipe.close()
 
         try:
             # Trim away any text before start of JSON object

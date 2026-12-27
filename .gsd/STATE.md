@@ -21,6 +21,7 @@ Real cameras: start such a test only when the user says the PC is connected to t
 - Live grid of all 16 channels for 30 minutes: no freezes, WebRTC consumers in go2rtc `/api/streams` (5.15).
 - Log in as each role; operator PTZ on a PTZ camera; tripwire walk test IN and OUT with the pop-up; a custom layout (5.11).
 - YOLO runs on the integrated GPU according to Settings → Health; then raise the fps of channel 14 from 1 to 5 in Recording Settings.
+- Unplug the recorder for 5 minutes, also once before TNS starts: direct cameras go on, and all channels are back about 1 minute after it answers.
 - **Credentials / IP** on the NVR panel, by hand.
 - Delay of pages and live streams against NFR-03; no measurement is on record.
 

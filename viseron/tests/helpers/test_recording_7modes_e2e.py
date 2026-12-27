@@ -276,6 +276,9 @@ def test_all_7_recording_modes_e2e_pipeline_matrix(
     relay_thread.is_alive.return_value = True
     with (
         patch(
+            "tns.helpers.device_reachability.Device.answers", return_value=True
+        ),
+        patch(
             "tns.components.ffmpeg.stream.acquire_host_slot", side_effect=_spy_slot
         ),
         patch(

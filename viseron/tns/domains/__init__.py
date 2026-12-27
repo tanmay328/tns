@@ -27,7 +27,7 @@ from tns.const import (
     SLOW_SETUP_WARNING,
 )
 from tns.domain_registry import DomainEntry, DomainState
-from tns.exceptions import DomainNotReady
+from tns.exceptions import DeviceUnreachable, DomainNotReady
 from tns.helpers.config_validation import ConfigValidationError, validate_config
 from tns.helpers.named_timer import NamedTimer
 
@@ -201,7 +201,33 @@ def _wait_for_dependencies(
 
 
 def _setup_single_domain(vis: TNS, entry: DomainEntry, tries: int = 1) -> bool:
-    """Set up a single domain."""
+    """Set up a single domain, again and again while it is not ready."""
+    while True:
+        result = _try_to_setup_domain(vis, entry, tries)
+        if isinstance(result, bool):
+            return result
+        tries = result.tries
+
+
+@dataclass
+class _TryAgain:
+    """The domain is not ready, and it is time for another attempt."""
+
+    tries: int
+
+
+def _wait_until_device_is_back(entry: DomainEntry, error: DeviceUnreachable) -> bool:
+    """Return True if the domain was cancelled while its device was away."""
+    while not entry.cancel_event.wait(timeout=error.ask_again_after):
+        if error.is_back():
+            return False
+    return True
+
+
+def _try_to_setup_domain(
+    vis: TNS, entry: DomainEntry, tries: int
+) -> bool | _TryAgain:
+    """Try once to set up a domain."""
     registry = vis.domain_registry
     component_path = entry.component_path
 
@@ -307,31 +333,37 @@ def _setup_single_domain(vis: TNS, entry: DomainEntry, tries: int = 1) -> bool:
         _handle_failed_domain(vis, entry, DomainState.RETRYING, error=str(error))
         slow_setup_warning.cancel()
 
-        wait_time = min(tries * DOMAIN_RETRY_INTERVAL, DOMAIN_RETRY_INTERVAL_MAX)
+        # Time without a device says nothing about how long its streams need, so it
+        # does not count as an attempt
+        cause = error.__cause__
+        away = cause if isinstance(cause, DeviceUnreachable) else None
+        wait_time = (
+            away.ask_again_after
+            if away
+            else min(tries * DOMAIN_RETRY_INTERVAL, DOMAIN_RETRY_INTERVAL_MAX)
+        )
         LOGGER.error(
             f"Domain {entry.domain} "
             f"with identifier {entry.identifier} "
             f"for component {entry.component_name} is not ready. "
-            f"Retrying in {wait_time} seconds. "
+            f"{'Asking again every' if away else 'Retrying in'} {wait_time:g} seconds. "
             f"Error: {error!s}"
         )
 
         # Block until wait_time elapses or the domain is cancelled/shutdown.
         # cancel_event.wait() returns True if the event was set (cancelled),
         # False if it timed out (meaning we should retry).
-        cancelled = entry.cancel_event.wait(timeout=wait_time)
+        cancelled = (
+            _wait_until_device_is_back(entry, away)
+            if away
+            else entry.cancel_event.wait(timeout=wait_time)
+        )
         if cancelled or vis.shutdown_event.is_set():
             LOGGER.warning(warning_text)
             _handle_failed_domain(vis, entry, DomainState.FAILED, error=str(error))
             return False
 
-        # Running with ThreadPoolExecutor and awaiting the future does not
-        # cause a max recursion error if we retry for a long time
-        with ThreadPoolExecutor(
-            max_workers=1, thread_name_prefix="Component.setup_domain"
-        ) as executor:
-            future = executor.submit(_setup_single_domain, vis, entry, tries + 1)
-            return future.result()
+        return _TryAgain(tries if away else tries + 1)
     except Exception as error:  # pylint: disable=broad-except
         LOGGER.exception(
             f"Uncaught exception setting up domain {entry.domain} for"

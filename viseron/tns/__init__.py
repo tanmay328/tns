@@ -49,7 +49,7 @@ from tns.const import (
     TNS_SIGNAL_SHUTDOWN,
     TNS_SIGNAL_STOPPING,
 )
-from tns.domain_registry import DomainRegistry
+from tns.domain_registry import DomainRegistry, DomainState
 from tns.domains import setup_domains
 from tns.domains.camera.const import DOMAIN as CAMERA_DOMAIN
 from tns.domains.camera.lifecycle import CameraLifecycleManager
@@ -125,6 +125,15 @@ def _dump_all_thread_stacks(label: str) -> None:
     LOGGER.error("\n".join(lines))
 
 
+def _cameras_being_set_up(vis: TNS) -> list[str]:
+    """Return the names of cameras that are checked for the first time."""
+    return [
+        str((entry.config.get(entry.identifier) or {}).get("name") or entry.identifier)
+        for entry in vis.domain_registry.get_by_state(DomainState.LOADING)
+        if entry.domain == CAMERA_DOMAIN
+    ]
+
+
 def _arm_startup_stall_watchdog(vis: TNS) -> None:
     """Dump thread stacks if init stalls, to diagnose startup deadlocks.
 
@@ -145,6 +154,18 @@ def _arm_startup_stall_watchdog(vis: TNS) -> None:
             if vis.shutdown_event.is_set():
                 return
             dumps += 1
+            waiting_for = _cameras_being_set_up(vis)
+            # No camera needs as long as the second time, so then it is not explained
+            if waiting_for and dumps == 1:
+                LOGGER.warning(
+                    "TNS startup is not finished after %.0fs. Waiting for %d %s (%s)",
+                    first_delay,
+                    len(waiting_for),
+                    "camera" if len(waiting_for) == 1 else "cameras",
+                    ", ".join(waiting_for),
+                )
+                delay = redump_delay
+                continue
             LOGGER.error(
                 "TNS startup has not completed after %.0fs — likely a deadlock. "
                 "Dumping thread stacks (%d/%d).",

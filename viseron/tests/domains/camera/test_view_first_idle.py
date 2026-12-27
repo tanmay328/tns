@@ -334,6 +334,9 @@ def test_manual_recording_wakes_with_ensure_probed_and_returns_to_idle(
 
     with (
         patch(
+            "tns.helpers.device_reachability.Device.answers", return_value=True
+        ),
+        patch(
             "tns.components.ffmpeg.stream.acquire_host_slot",
             side_effect=_spy_acquire,
         ),

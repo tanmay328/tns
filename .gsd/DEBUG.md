@@ -4,6 +4,24 @@
 >
 > Form: `# Debug Session: SHORT-NAME (YYYY-MM-DD)`, then Symptom, Cause, Resolution, and "Still open" if something is.
 
+# Debug Session: OFFLINE-RECORDER-HOLDS-UP-THE-START (2026-12-28)
+
+## Symptom
+- With no camera within reach (PC on another Wi-Fi, 16 cameras, 13 on one recorder) TNS needed 97 s to finish starting. Until then no alerts, no activity log, and adding, changing or retrying cameras waited. The log said "likely a deadlock". Cameras also came back late after an outage.
+
+## Cause
+- `setup_domains` waits until every camera has failed once. An unanswered check took about 20 s (go2rtc, then 15 s directly), and `acquire_host_slot` lets only 3 per host run: 5 rounds.
+- Each attempt had a longer time limit (15, 30, 45 s ...) and a longer pause (up to 5 min), although an absent device says nothing about its streams.
+- "TNS initialized" was missing in the log only because `config.yaml` sets `tns.core: warning`.
+
+## Resolution
+- `helpers/device_reachability.py`: `FFprobe.run_ffprobe` first asks the address and port (5 s at most, one question for all channels, without taking a place). No answer raises `DeviceUnreachable`; `_wait_until_device_is_back` repeats only this question every 10 s, without a new setup, log line or longer limit.
+- A recorder that accepts connections and sends nothing: once 3 channels have no answer, the others step back once for 5 s. Only once, so that empty channels never keep a working one from its turn.
+- Retries run in a loop. Before, each one started a thread that lived until the camera was back.
+- The message about a long start names the cameras; a deadlock is suspected only if no camera explains it, or after 150 s.
+
+---
+
 # Debug Session: GO2RTC-OPEN-TO-THE-NETWORK (2026-12-27)
 
 ## Symptom
@@ -288,7 +306,7 @@
 
 ## Still open
 - ~~Recorded frame rate was about half of the camera's between 10:14 and 10:24 with stream copy.~~ Explained: that Wi-Fi carries about 18 Mbps, 16 main streams need about 27, and its connections drop 20 times as often as on the other network. TNS now reports this (Phase 5.21).
-- Startup took over 150 s at 10:01 (startup-stall dump in `tns.log`).
+- ~~Startup took over 150 s at 10:01 (startup-stall dump in `tns.log`).~~ Probably the same cause as OFFLINE-RECORDER-HOLDS-UP-THE-START; the log of that day is gone.
 - Nothing protects the recording disk when it is almost full; age limits alone do not.
 
 ---
