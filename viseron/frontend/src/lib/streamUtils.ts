@@ -90,26 +90,18 @@ export interface AutoStreamTierContext {
 }
 
 /**
- * Browser hardware video decoders run out long before the grid does: on-site,
- * HD main streams in a 16-grid left 8 tiles playing and 8 stuck on Loading, and
- * the playing ones froze under load (a tab switch released and re-acquired the
- * decoders, which is why it briefly "fixed" playback). Like iVMS / SmartPSS
- * ("decoding resources insufficient, switched to sub stream"), explicit HD is
- * honoured only up to this many tiles; larger grids show SD and HD applies to a
- * fullscreen or digitally zoomed tile, which always has decoder headroom.
+ * Up to this many tiles always show HD. In a larger grid it depends on the size of the
+ * tile and on what this computer can decode, see hdBudget.ts.
  */
-export const HD_GRID_MAX_TILES = 4;
-
-export function exceedsHdDecoderBudget(totalTiles: number): boolean {
-  return totalTiles > HD_GRID_MAX_TILES;
-}
+export const SAFE_HD_TILES = 4;
 
 /**
  * CP Plus / SmartPSS / iVMS adaptive dual-stream tier selection:
  * - Fullscreen, zoomed (>1.25x), or asymmetric hero main slot -> `"main"` (HD)
  * - Asymmetric small side slots -> `"sub"` (SD)
  * - 1-4 matrix/visible cameras -> `"main"` (HD)
- * - >4 matrix slots or >4 visible cameras -> `"sub"` (SD)
+ * - >4 matrix slots or >4 visible cameras -> `"sub"` (SD), unless a tile gets HD
+ *   from hdBudget.ts
  */
 export function resolveAutoLiveStreamTier({
   slotCount,
@@ -126,9 +118,9 @@ export function resolveAutoLiveStreamTier({
     return "sub";
   }
   if (slotCount !== null) {
-    return slotCount <= 4 ? "main" : "sub";
+    return slotCount <= SAFE_HD_TILES ? "main" : "sub";
   }
-  return visibleCameraCount <= 4 ? "main" : "sub";
+  return visibleCameraCount <= SAFE_HD_TILES ? "main" : "sub";
 }
 
 export const GRID_CONNECT_BATCH_SIZE = 4;

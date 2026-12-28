@@ -23,7 +23,7 @@ import Stack from "@mui/material/Stack";
 import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
 import { useTheme } from "@mui/material/styles";
-import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useRef } from "react";
 import { usePageVisibility } from "react-page-visibility";
 import { Link } from "react-router-dom";
 
@@ -39,9 +39,24 @@ import useOnScreen from "hooks/UseOnScreen";
 import { usePermissions } from "hooks/usePermissions";
 import { useCamera, useCameraStartStop } from "lib/api/camera";
 import { useRetryCamera } from "lib/api/cameras";
-import { BASE_PATH } from "lib/api/client";
 import { useOpenNativeDirectory } from "lib/api/recording";
+import {
+  getDayjs,
+  getDayjsFromUnixTimestamp,
+  getDisplayDateStringFromDayjs,
+  getTimeStringFromDayjs,
+} from "lib/helpers/dates";
+import { useCameraPicture } from "lib/hooks/useCameraPicture";
 import * as types from "lib/types";
+
+/** Time of day, with the date if that is not today. */
+function shortTime(seconds: number): string {
+  const time = getDayjsFromUnixTimestamp(seconds);
+  const clock = getTimeStringFromDayjs(time, false);
+  return time.isSame(getDayjs(), "day")
+    ? clock
+    : `${getDisplayDateStringFromDayjs(time)} ${clock}`;
+}
 
 type OnClick = (
   event: React.MouseEvent<HTMLButtonElement, MouseEvent>,
@@ -102,190 +117,19 @@ function SuccessCameraCard({
   const openNativeDirectory = useOpenNativeDirectory();
   const canOpenFileExplorer = isAdmin;
 
-  const generateSnapshotURL = useCallback(
-    (width = null) =>
-      `${BASE_PATH}/api/v1/camera/${camera.identifier}/snapshot?rand=${(
-        Math.random() + 1
-      )
-        .toString(36)
-        .substring(7)}${width ? `&width=${Math.trunc(width)}` : ""}`,
-    [camera.identifier],
-  );
   const isViewFirstIdle = Boolean(camera.view_first_idle);
-  const objectUrlRef = useRef<string | null>(null);
-  const viewFirstAttemptedKeyRef = useRef<string | null>(null);
-  const [snapshotURL, setSnapshotURL] = useState<{
-    // null until the first snapshot has been requested
-    url: string | null;
-    disableSpinner: boolean;
-    disableTransition: boolean;
-    loading: boolean;
-  }>({
-    url: null,
-    // Spinner and transition are only used until the first snapshot has loaded
-    disableSpinner: false,
-    disableTransition: false,
-    loading: false,
+  const getWidth = useCallback(() => ref.current?.offsetWidth ?? null, []);
+  const picture = useCameraPicture({
+    cameraIdentifier: camera.identifier,
+    active: Boolean(
+      onScreen && isVisible && connected && camera.still_image.available,
+    ),
+    // Nothing records or decodes an idle camera, so there will be no newer one
+    refreshSeconds: isViewFirstIdle
+      ? null
+      : camera.still_image.refresh_interval || 10,
+    getWidth,
   });
-  const updateSnapshot = useRef<NodeJS.Timeout | null>(undefined);
-  const updateImage = useCallback(() => {
-    setSnapshotURL((prevSnapshotURL) => {
-      if (prevSnapshotURL.loading) {
-        // Dont load new image if we are still loading
-        return prevSnapshotURL;
-      }
-      return {
-        ...prevSnapshotURL,
-        url: generateSnapshotURL(ref.current ? ref.current.offsetWidth : null),
-        loading: true,
-      };
-    });
-  }, [generateSnapshotURL]);
-
-  useEffect(
-    () => () => {
-      if (
-        objectUrlRef.current &&
-        typeof URL !== "undefined" &&
-        typeof URL.revokeObjectURL === "function"
-      ) {
-        URL.revokeObjectURL(objectUrlRef.current);
-        objectUrlRef.current = null;
-      }
-    },
-    [],
-  );
-
-  useEffect(() => {
-    if (isViewFirstIdle) {
-      if (updateSnapshot.current) {
-        clearInterval(updateSnapshot.current);
-        updateSnapshot.current = null;
-      }
-
-      if (
-        !onScreen ||
-        !isVisible ||
-        !connected ||
-        !camera.still_image.available
-      ) {
-        return undefined;
-      }
-
-      const attemptKey = `${camera.identifier}:${camera.still_image.available}`;
-      if (viewFirstAttemptedKeyRef.current === attemptKey) {
-        return undefined;
-      }
-      viewFirstAttemptedKeyRef.current = attemptKey;
-
-      const controller = new AbortController();
-      let settled = false;
-
-      const clearSnapshot = () => {
-        setSnapshotURL({
-          url: null,
-          disableSpinner: false,
-          disableTransition: false,
-          loading: false,
-        });
-      };
-
-      const loadSnapshot = async () => {
-        const width = ref.current ? ref.current.offsetWidth : null;
-        const url = generateSnapshotURL(width);
-        try {
-          const response = await fetch(url, {
-            credentials: "include",
-            signal: controller.signal,
-          });
-          if (!response.ok) {
-            if (!controller.signal.aborted) {
-              settled = true;
-              clearSnapshot();
-            }
-            return;
-          }
-          const blob = await response.blob();
-          if (controller.signal.aborted) {
-            return;
-          }
-          settled = true;
-          if (blob.size === 0) {
-            clearSnapshot();
-            return;
-          }
-          const nextUrl =
-            typeof URL !== "undefined" &&
-            typeof URL.createObjectURL === "function"
-              ? URL.createObjectURL(blob)
-              : url;
-          if (
-            objectUrlRef.current &&
-            objectUrlRef.current !== nextUrl &&
-            typeof URL !== "undefined" &&
-            typeof URL.revokeObjectURL === "function"
-          ) {
-            URL.revokeObjectURL(objectUrlRef.current);
-          }
-          objectUrlRef.current = nextUrl.startsWith("blob:") ? nextUrl : null;
-          setSnapshotURL({
-            url: nextUrl,
-            disableSpinner: true,
-            disableTransition: true,
-            loading: false,
-          });
-        } catch {
-          if (!controller.signal.aborted) {
-            settled = true;
-            clearSnapshot();
-          }
-        }
-      };
-
-      loadSnapshot().catch(() => {});
-
-      return () => {
-        controller.abort();
-        if (!settled) {
-          viewFirstAttemptedKeyRef.current = null;
-        }
-      };
-    }
-
-    viewFirstAttemptedKeyRef.current = null;
-
-    // If element is on screen and browser is visible, start interval to fetch images
-    if (onScreen && isVisible && connected && camera.still_image.available) {
-      updateImage();
-      updateSnapshot.current = setInterval(
-        () => {
-          updateImage();
-        },
-        camera.still_image.refresh_interval
-          ? camera.still_image.refresh_interval * 1000
-          : 10000,
-      );
-      // If element is hidden or browser loses focus, stop updating images
-    } else if (updateSnapshot.current) {
-      clearInterval(updateSnapshot.current);
-    }
-    return () => {
-      // Stop updating on unmount
-      if (updateSnapshot.current) {
-        clearInterval(updateSnapshot.current);
-      }
-    };
-  }, [
-    camera.identifier,
-    camera.still_image.available,
-    camera.still_image.refresh_interval,
-    connected,
-    generateSnapshotURL,
-    isViewFirstIdle,
-    isVisible,
-    onScreen,
-    updateImage,
-  ]);
 
   const mediaPlaceholderSx = {
     aspectRatio: "16 / 9",
@@ -307,7 +151,7 @@ function SuccessCameraCard({
             }}
           />
         </Box>
-      ) : isViewFirstIdle && snapshotURL.url === null ? (
+      ) : isViewFirstIdle && !picture ? (
         <Box
           sx={{
             ...mediaPlaceholderSx,
@@ -330,54 +174,40 @@ function SuccessCameraCard({
             Live View Ready
           </Typography>
         </Box>
-      ) : snapshotURL.url === null ? (
-        // No snapshot requested yet, card is off screen or disconnected
+      ) : !picture ? (
+        // No picture yet, or the card is off screen or disconnected
         <Box sx={mediaPlaceholderSx} data-testid="camera-snapshot-loading">
           {camera.still_image.available ? (
             <CircularProgress enableTrackSlot />
           ) : null}
         </Box>
       ) : (
-        <Image
-          src={snapshotURL.url}
-          disableSpinner={snapshotURL.disableSpinner}
-          disableTransition={snapshotURL.disableTransition}
-          animationDuration={1000}
-          aspectRatio={CARD_ASPECT_RATIO}
-          imageStyle={{ objectFit: "fill" }}
-          color={theme.palette.background.default}
-          loading={<CircularProgress enableTrackSlot />}
-          onLoad={() => {
-            setSnapshotURL((prevSnapshotURL) => ({
-              ...prevSnapshotURL,
-              disableSpinner: true,
-              disableTransition: true,
-              loading: false,
-            }));
-          }}
-          errorIcon={
-            !isViewFirstIdle && camera.still_image.available ? (
-              <CircularProgress enableTrackSlot />
-            ) : null
-          }
-          onError={() => {
-            if (isViewFirstIdle) {
-              setSnapshotURL({
-                url: null,
-                disableSpinner: false,
-                disableTransition: false,
-                loading: false,
-              });
-              return;
-            }
-            setSnapshotURL((prevSnapshotURL) => ({
-              ...prevSnapshotURL,
-              disableSpinner: false,
-              disableTransition: false,
-              loading: false,
-            }));
-          }}
-        />
+        <Box sx={{ position: "relative" }}>
+          <Image
+            src={picture.url}
+            disableSpinner
+            disableTransition
+            aspectRatio={CARD_ASPECT_RATIO}
+            imageStyle={{ objectFit: "fill" }}
+            color={theme.palette.background.default}
+          />
+          {picture.takenAt !== null ? (
+            <Chip
+              data-testid="camera-picture-time"
+              label={`${isViewFirstIdle ? "Last seen" : "Recorded"} ${shortTime(picture.takenAt)}`}
+              size="small"
+              sx={{
+                position: "absolute",
+                bottom: 8,
+                right: 8,
+                height: 22,
+                fontSize: "0.7rem",
+                bgcolor: "rgba(18, 22, 30, 0.72)",
+                color: "common.white",
+              }}
+            />
+          ) : null}
+        </Box>
       )}
     </CardMedia>
   );

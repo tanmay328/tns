@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
 from typing import TYPE_CHECKING
 
@@ -18,7 +20,7 @@ import voluptuous as vol
 from tns.components.storage.models import TriggerTypes
 from tns.components.webserver.api.handlers import BaseAPIHandler
 from tns.components.webserver.auth import Role
-from tns.components.webserver.permissions import LIVE_VIEW
+from tns.components.webserver.permissions import LIVE_SNAPSHOT, LIVE_VIEW
 from tns.domains.camera.const import (
     AUTHENTICATION_BASIC,
     AUTHENTICATION_DIGEST,
@@ -41,6 +43,12 @@ if TYPE_CHECKING:
 LOGGER = logging.getLogger(__name__)
 _MAX_SNAPSHOT_CACHE_BYTES = 2 * 1024 * 1024
 _JPEG_SOI_MAGIC = b"\xff\xd8"
+_PICTURE_TIME_HEADER = "X-Picture-Time"
+# Pictures of cameras that only record are made one after the other, and only while
+# somebody looks at their cards.
+_RECORDED_PICTURES = ThreadPoolExecutor(1, thread_name_prefix="tns.recorded_picture")
+_RECORDED_PICTURE_SECONDS = 120.0
+_FIRST_PICTURE_RETRY_SECONDS = 8.0
 
 
 def _encode_resized_jpeg(
@@ -66,6 +74,7 @@ class CameraAPIHandler(BaseAPIHandler):
     """Handler for API calls related to a camera."""
 
     camera_snapshots: dict[str, bytes | None] = {}
+    recorded_picture_due: dict[str, float] = {}
 
     routes = [
         {
@@ -75,6 +84,14 @@ class CameraAPIHandler(BaseAPIHandler):
             ),
             "supported_methods": ["POST"],
             "method": "post_snapshot_cache",
+        },
+        {
+            "requires_permission": [LIVE_SNAPSHOT],
+            "path_pattern": (
+                r"/camera/(?P<camera_identifier>[A-Za-z0-9_]+)/snapshot/save"
+            ),
+            "supported_methods": ["POST"],
+            "method": "post_save_picture",
         },
         {
             "requires_auth": False,
@@ -209,6 +226,30 @@ class CameraAPIHandler(BaseAPIHandler):
             return _encode_resized_jpeg(jpg, width, height)
         return jpg
 
+    async def _update_recorded_picture(self, camera: AbstractCamera) -> None:
+        """Make a new picture from the recordings now and then; wait for the first."""
+        identifier = camera.identifier
+        now = time.monotonic()
+        if now < self.recorded_picture_due.get(identifier, 0.0):
+            return
+        first = await self.run_in_executor(camera.cached_snapshot_time) is None
+        self.recorded_picture_due[identifier] = now + (
+            _FIRST_PICTURE_RETRY_SECONDS if first else _RECORDED_PICTURE_SECONDS
+        )
+        update = asyncio.get_running_loop().run_in_executor(
+            _RECORDED_PICTURES, camera.cache_recorded_picture
+        )
+        if first:
+            await update
+
+    async def _cached_picture_headers(self, camera: AbstractCamera) -> dict[str, str]:
+        """Return headers that tell the age of a cached picture."""
+        headers = {"Content-Type": "image/jpeg"}
+        taken_at = await self.run_in_executor(camera.cached_snapshot_time)
+        if isinstance(taken_at, float):
+            headers[_PICTURE_TIME_HEADER] = str(int(taken_at))
+        return headers
+
     def _snapshot_from_memory(self, camera: AbstractCamera) -> bytes | None:
         """Return snapshot from camera memory."""
         current_frame = camera.current_frame
@@ -280,7 +321,7 @@ class CameraAPIHandler(BaseAPIHandler):
                 )
                 return
             await self.response_success(
-                response=jpg, headers={"Content-Type": "image/jpeg"}
+                response=jpg, headers=await self._cached_picture_headers(camera)
             )
             return
 
@@ -323,6 +364,8 @@ class CameraAPIHandler(BaseAPIHandler):
             else:
                 jpg = await self.run_in_executor(self._snapshot_from_memory, camera)
                 if jpg is None and getattr(camera, "is_recording_only", False) is True:
+                    await self._update_recorded_picture(camera)
+                    no_cache_headers = await self._cached_picture_headers(camera)
                     jpg = await self.run_in_executor(
                         self._load_cached_snapshot, camera, camera_identifier
                     )
@@ -381,6 +424,27 @@ class CameraAPIHandler(BaseAPIHandler):
         CameraAPIHandler.camera_snapshots[camera_identifier] = body
         await self.response_success(
             response={"success": True, "cached": True, "bytes": len(body)}
+        )
+
+    async def post_save_picture(self, camera_identifier: str) -> None:
+        """Allow a user to save the picture they see, and note it in the log.
+
+        The browser has the picture already. It is the one the user wants, not one
+        that is taken a moment later.
+        """
+        camera = await self.run_in_executor(
+            lambda: self._get_camera(camera_identifier, failed=True)
+        )
+        if not camera:
+            self.response_error(
+                HTTPStatus.NOT_FOUND,
+                reason=f"Camera {camera_identifier} not found",
+            )
+            return
+        taken_at = time.strftime("%Y-%m-%d_%H-%M-%S")
+        name = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", camera.name).strip(" ._")
+        await self.response_success(
+            response={"filename": f"{name or camera_identifier}_{taken_at}.jpg"}
         )
 
     async def get_camera_endpoint(self, camera_identifier: str) -> None:

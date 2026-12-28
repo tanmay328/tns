@@ -775,6 +775,9 @@ class TestCameraAPIHandlerViewFirstSnapshotCache(TestAppBaseAuth):
         camera.cache_latest_snapshot = types.MethodType(
             AbstractCamera.cache_latest_snapshot, camera
         )
+        camera.cached_snapshot_time = types.MethodType(
+            AbstractCamera.cached_snapshot_time, camera
+        )
         CameraAPIHandler.camera_snapshots.pop("idle_cam", None)
         return camera
 
@@ -983,3 +986,66 @@ class TestCameraAPIHandlerViewFirstSnapshotCache(TestAppBaseAuth):
                 )
                 assert cached_resp.code == 200
                 assert cached_resp.body == jpeg_bytes
+
+    def test_card_of_a_recording_camera_shows_its_newest_recording(self):
+        """The first picture is awaited, later ones are made in the background."""
+        ok, encoded = cv2.imencode(".jpg", np.zeros((120, 160, 3), dtype=np.uint8))
+        assert ok is True
+        url = "/api/v1/camera/idle_cam/snapshot?access_token=test_access_token"
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            camera = self._build_idle_camera(tmp_dir)
+            camera.view_first_idle = False
+            camera.is_recording_only = True
+            camera.current_frame = None
+            camera.cache_recorded_picture = MagicMock(
+                side_effect=lambda: camera.cache_latest_snapshot(
+                    encoded.tobytes(), 1_700_000_000.0
+                )
+            )
+            CameraAPIHandler.recorded_picture_due.pop("idle_cam", None)
+            with patch(GET_CAMERA, return_value=camera):
+                for _ in range(3):
+                    response = self.fetch(url, method="GET")
+                    assert response.code == 200
+                    assert response.headers["X-Picture-Time"] == "1700000000"
+            camera.cache_recorded_picture.assert_called_once_with()
+
+    def test_saving_a_picture_needs_the_permission(self):
+        """Viewers may look, but not keep a picture, unless they are allowed to."""
+        camera = self._build_idle_camera("unused")
+        camera.name = 'Gate: "north" / 1'
+        url = "/api/v1/camera/idle_cam/snapshot/save"
+        granted = {"grant": ["live.snapshot"], "revoke": []}
+        for role, overrides, code in (
+            (Role.READ, None, 403),
+            (Role.READ, granted, 200),
+            (Role.WRITE, None, 200),
+        ):
+            user = User(
+                name="Test",
+                username="test",
+                password="test",
+                role=role,
+                permission_overrides=overrides,
+            )
+            with (
+                patch(GET_CAMERA, return_value=camera),
+                patch(
+                    "tns.components.webserver.request_handler."
+                    "TNSRequestHandler.current_user",
+                    new_callable=PropertyMock,
+                    return_value=user,
+                ),
+                patch(
+                    "tns.components.webserver.request_handler."
+                    "TNSRequestHandler.validate_access_token",
+                    return_value=True,
+                ),
+            ):
+                response = self.fetch_with_auth(url, method="POST", body="")
+            assert response.code == code, role
+            if code == 200:
+                name = json.loads(response.body)["filename"]
+                assert name.startswith("Gate_ _north_ _ 1_20")
+                assert name.endswith(".jpg")

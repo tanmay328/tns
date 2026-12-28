@@ -1,4 +1,5 @@
 import {
+  Camera,
   CircleFill,
   Forward_10 as Forward10,
   Launch,
@@ -28,8 +29,8 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import screenfull from "screenfull";
 
 import { ProgressBar } from "components/player/ProgressBar";
-import { usePermissions } from "hooks/usePermissions";
 import { useFullscreen } from "context/FullscreenContext";
+import { usePermissions } from "hooks/usePermissions";
 import { useCanHover } from "lib/hooks/useCanHover";
 
 const ZINDEX = 900;
@@ -105,6 +106,7 @@ interface CustomControlsProps {
   isRecording?: boolean;
   onManualRecording?: () => void;
   manualRecordingLoading?: boolean;
+  onSavePicture?: () => void;
   onVolumeChange?: (event: Event, volume: number | number[]) => void;
   isMuted?: boolean;
   onMuteToggle?: () => void;
@@ -134,6 +136,7 @@ export function CustomControls({
   isRecording = false,
   onManualRecording,
   manualRecordingLoading = false,
+  onSavePicture,
   onVolumeChange,
   isMuted = false,
   onMuteToggle,
@@ -344,30 +347,40 @@ export function CustomControls({
               </Button>
             )}
             {isAdmin && onManualRecording && (
-                <CustomFab
-                  onClick={onManualRecording}
-                  title={
-                    manualRecordingLoading
-                      ? isRecording
-                        ? "Updating recording..."
-                        : "Starting recording..."
-                      : isRecording
-                        ? "Stop Recording"
-                        : "Start Recording"
-                  }
-                  disabled={manualRecordingLoading}
-                  data-testid="manual-recording-button"
-                  color={isRecording ? "error" : "success"}
-                >
-                  {manualRecordingLoading ? (
-                    <CircularProgress enableTrackSlot size={20} />
-                  ) : isRecording ? (
-                    <StopFilledAlt size={20} />
-                  ) : (
-                    <RecordingFilled size={20} />
-                  )}
-                </CustomFab>
-              )}
+              <CustomFab
+                onClick={onManualRecording}
+                title={
+                  manualRecordingLoading
+                    ? isRecording
+                      ? "Updating recording..."
+                      : "Starting recording..."
+                    : isRecording
+                      ? "Stop Recording"
+                      : "Start Recording"
+                }
+                disabled={manualRecordingLoading}
+                data-testid="manual-recording-button"
+                color={isRecording ? "error" : "success"}
+              >
+                {manualRecordingLoading ? (
+                  <CircularProgress enableTrackSlot size={20} />
+                ) : isRecording ? (
+                  <StopFilledAlt size={20} />
+                ) : (
+                  <RecordingFilled size={20} />
+                )}
+              </CustomFab>
+            )}
+            {onSavePicture && (
+              <CustomFab
+                onClick={onSavePicture}
+                title="Save picture"
+                isFullscreen={isFullscreen}
+                data-testid="save-picture-button"
+              >
+                <Camera size={20} />
+              </CustomFab>
+            )}
           </Box>
 
           {/* Progress bar */}

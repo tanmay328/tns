@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import datetime
 import os
-from types import SimpleNamespace
-from typing import TYPE_CHECKING
+import subprocess
+from types import MethodType, SimpleNamespace
+from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, patch
 
+import cv2
 import numpy as np
 import pytest
 from apscheduler.jobstores.base import JobLookupError
@@ -17,10 +19,12 @@ from tns.domains.camera import AbstractCamera
 from tns.domains.camera.const import DEFAULT_OUTPUT_FPS
 from tns.domains.camera.entity.sensor import CameraNotificationsPausedSensor
 from tns.domains.camera.shared_frames import SharedFrame
+from tns.helpers.platform import find_ffmpeg_binary
 from tns.tns_types import SnapshotDomain
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from pathlib import Path
 
     import numpy.typing as npt
 
@@ -255,6 +259,78 @@ class TestGrabMainstreamStill:
 
         assert result is hd
         stub._still_from_go2rtc_jpeg.assert_called_once()
+
+
+def test_still_of_a_piece_that_does_not_start_at_zero(tmp_path: Path) -> None:
+    """Pieces carry the time since the recorder started."""
+    ffmpeg = find_ffmpeg_binary()
+    if not ffmpeg:
+        pytest.skip("FFmpeg is not installed")
+    piece = str(tmp_path / "piece.mp4")
+    subprocess.run(  # noqa: S603
+        [
+            *(ffmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc=s=64x36:r=10:d=3"),
+            *("-c:v", "mpeg4", "-output_ts_offset", "150", "-avoid_negative_ts"),
+            *("disabled", "-movflags", "+frag_keyframe+empty_moov", piece),
+        ],
+        check=True,
+    )
+    stub = SimpleNamespace(
+        _logger=MagicMock(), _decode_jpeg_bytes=AbstractCamera._decode_jpeg_bytes
+    )
+    still = AbstractCamera._ffmpeg_still_from_source(
+        stub,  # type: ignore[arg-type]
+        piece,
+        from_file=True,
+    )
+    assert still is not None
+    assert still.shape == (36, 64, 3)
+
+
+class TestCacheRecordedPicture:
+    """Tests for the picture of cameras that only record."""
+
+    @staticmethod
+    def _camera(folder: Path, piece: Path | None, frame: Any) -> Any:
+        camera = SimpleNamespace(
+            snapshots_folder=str(folder),
+            still_image_available=False,
+            _newest_mainstream_segment_path=lambda: str(piece) if piece else None,
+            _ffmpeg_still_from_source=MagicMock(return_value=frame),
+        )
+        for name in (
+            "get_cached_snapshot_path",
+            "cache_latest_snapshot",
+            "cached_snapshot_time",
+        ):
+            setattr(camera, name, MethodType(getattr(AbstractCamera, name), camera))
+        return camera
+
+    def test_takes_the_time_and_size_for_a_card(self, tmp_path: Path) -> None:
+        """A new piece gives one new picture, an old one none."""
+        piece = tmp_path / "piece.mp4"
+        piece.touch()
+        os.utime(piece, (1_700_000_000, 1_700_000_000))
+        camera = self._camera(tmp_path, piece, np.zeros((1080, 1920, 3), np.uint8))
+        assert AbstractCamera.cache_recorded_picture(camera) is True
+        assert camera.cached_snapshot_time() == 1_700_000_000
+        assert camera.still_image_available is True
+        picture = cv2.imread(camera.get_cached_snapshot_path())
+        assert picture.shape == (360, 640, 3)
+
+        assert AbstractCamera.cache_recorded_picture(camera) is False
+        camera._ffmpeg_still_from_source.assert_called_once()
+
+    def test_without_a_usable_recording(self, tmp_path: Path) -> None:
+        """Nothing recorded yet, or a broken piece."""
+        assert not AbstractCamera.cache_recorded_picture(
+            self._camera(tmp_path, None, None)
+        )
+        piece = tmp_path / "piece.mp4"
+        piece.touch()
+        camera = self._camera(tmp_path, piece, None)
+        assert not AbstractCamera.cache_recorded_picture(camera)
+        assert camera.cached_snapshot_time() is None
 
 
 class TestWriteSnapshot:

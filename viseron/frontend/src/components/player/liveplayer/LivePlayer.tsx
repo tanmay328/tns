@@ -18,13 +18,17 @@ import { TripwireSnapshotOverlay } from "components/player/liveplayer/TripwireSn
 import { useLivePlayerControls } from "components/player/liveplayer/useLivePlayerControls";
 import { VideoRTC } from "components/player/liveplayer/video-rtc.js";
 import "components/player/liveplayer/video-stream.js";
+import { usePermissions } from "hooks/usePermissions";
+import { useSavePicture } from "lib/api/camera";
 import { viseronAPI } from "lib/api/client";
 import { useRecordingProblem } from "lib/api/recordingQuality";
 import { useCanHover } from "lib/hooks/useCanHover";
+import { useHdTile } from "lib/hooks/useHdTile";
+import { PERMISSIONS } from "lib/permissions";
 import {
   type LiveStreamQualityMode,
   type LiveStreamTier,
-  exceedsHdDecoderBudget,
+  SAFE_HD_TILES,
   isCodecMismatchError,
   isLiveSrcIncompatible,
   markLiveSrcIncompatible,
@@ -65,6 +69,8 @@ export function captureVideoFrameJpeg(
   video: HTMLVideoElement,
   maxWidth = 640,
   quality = 0.82,
+  /** Shape of the real picture; sub streams are often squeezed. */
+  aspectRatio = 0,
 ): Promise<Blob | null> {
   if (
     !video ||
@@ -78,8 +84,13 @@ export function captureVideoFrameJpeg(
     maxWidth > 0 && video.videoWidth > maxWidth
       ? maxWidth / video.videoWidth
       : 1;
-  const targetWidth = Math.max(1, Math.round(video.videoWidth * scale));
   const targetHeight = Math.max(1, Math.round(video.videoHeight * scale));
+  const targetWidth = Math.max(
+    1,
+    Math.round(
+      aspectRatio > 0 ? targetHeight * aspectRatio : video.videoWidth * scale,
+    ),
+  );
 
   try {
     const canvas = document.createElement("canvas");
@@ -302,7 +313,7 @@ interface LivePlayerProps extends React.HTMLAttributes<HTMLElement> {
   subSrc?: string;
   preferredTier?: LiveStreamTier;
   streamQualityMode?: LiveStreamQualityMode;
-  /** Visible tile count for multi-grid SD hard-guard (>4 forces sub). */
+  /** Visible tiles; above SAFE_HD_TILES they share what can be decoded in HD. */
   totalTiles?: number;
   /** The one large tile of a layout, which may show HD beside many SD tiles. */
   isMainTile?: boolean;
@@ -402,26 +413,6 @@ export function LivePlayer({
     currentSubKey && failedSubKey === currentSubKey,
   );
 
-  // In AUTO, multi-grid (>4) stays on sub to avoid Chrome HW-decoder / NVR
-  // overload.
-  const forceMultiGridSub =
-    streamQualityMode === "auto" &&
-    totalTiles > 4 &&
-    !isMainTile &&
-    !isFullscreen &&
-    !zoomUpgraded &&
-    Boolean(subSrc);
-
-  // Past the browser's decoder budget HD cannot play on every tile, so SD is
-  // used even when the operator chose HD. A single enlarged tile (fullscreen /
-  // digital-zoom) is exempt and still gets the main stream.
-  const forceHighDensitySub =
-    exceedsHdDecoderBudget(totalTiles) &&
-    !isMainTile &&
-    !isFullscreen &&
-    !zoomUpgraded &&
-    Boolean(subSrc);
-
   // The sub stream needs far less of a connection that already loses video. The
   // server waits minutes before it changes its judgement, so tiles do not flip.
   const recordingProblem = useRecordingProblem(camera.identifier);
@@ -436,6 +427,41 @@ export function LivePlayer({
     codecBlockedSrc === src || isLiveSrcIncompatible(src);
   const mainUnplayable = Boolean(subSrc && subSrc !== src && mainCodecBlocked);
 
+  // In a large grid the tiles share what this computer can decode. A tile that is
+  // enlarged, zoomed or the large one of its layout always gets HD.
+  const sharesHd =
+    totalTiles > SAFE_HD_TILES &&
+    !isMainTile &&
+    !isFullscreen &&
+    !zoomUpgraded &&
+    !mainUnplayable &&
+    streamQualityMode !== "sub" &&
+    Boolean(subSrc);
+  const playedFrames = useCallback(() => {
+    const quality = findLiveVideoElement(
+      containerRef.current,
+    )?.getVideoPlaybackQuality?.();
+    return quality?.totalVideoFrames
+      ? { total: quality.totalVideoFrames, dropped: quality.droppedVideoFrames }
+      : null;
+  }, []);
+  const {
+    granted: hdGranted,
+    exhausted: hdExhausted,
+    rememberSubStream,
+  } = useHdTile({
+    cameraIdentifier: camera.identifier,
+    containerRef,
+    competing:
+      sharesHd &&
+      !forcePoorConnectionSub &&
+      !camera.failed &&
+      (camera as types.Camera).connected,
+    always: streamQualityMode === "main",
+    mainStream: camera.mainstream,
+    frames: playedFrames,
+  });
+
   let activeTier: LiveStreamTier = "main";
   if (mainUnplayable) {
     activeTier = "sub";
@@ -445,12 +471,10 @@ export function LivePlayer({
     // the operator wants full resolution. This overrides explicit SD too.
     if (isFullscreen || zoomUpgraded) {
       activeTier = "main";
-    } else if (
-      forceHighDensitySub ||
-      forceMultiGridSub ||
-      forcePoorConnectionSub
-    ) {
+    } else if (forcePoorConnectionSub) {
       activeTier = "sub";
+    } else if (sharesHd) {
+      activeTier = hdGranted ? "main" : "sub";
     } else if (streamQualityMode === "main") {
       activeTier = "main";
     } else if (streamQualityMode === "sub") {
@@ -467,6 +491,15 @@ export function LivePlayer({
     } else if (substreamFailed) {
       tierHint = "The sub stream of this camera does not work, so it shows HD.";
     }
+  } else if (
+    streamQualityMode === "main" &&
+    sharesHd &&
+    !hdGranted &&
+    !substreamFailed
+  ) {
+    tierHint = hdExhausted
+      ? "This computer can not show more tiles in HD at the same time. Open the tile or zoom in for HD."
+      : "Changes to HD in a moment, if this computer can show more tiles in HD.";
   }
 
   const effectiveSrc = activeTier === "sub" && subSrc ? subSrc : src;
@@ -662,11 +695,31 @@ export function LivePlayer({
     cameraConnected && !hasError && !isLoading,
   );
 
+  const { can } = usePermissions();
+  const savePicture = useSavePicture();
+  const handleSavePicture = () => {
+    const video = findLiveVideoElement(containerRef.current);
+    const { width, height } = camera.mainstream;
+    savePicture.mutate({
+      cameraIdentifier: camera.identifier,
+      picture: video
+        ? captureVideoFrameJpeg(video, 0, 0.95, height ? width / height : 0)
+        : Promise.resolve(null),
+    });
+  };
+
   useEffect(() => {
     if (!canCaptureSnapshot) {
       return undefined;
     }
     hasRenderedPlaybackRef.current = true;
+    if (activeTier === "sub") {
+      const video = findLiveVideoElement(containerRef.current);
+      rememberSubStream({
+        width: video?.videoWidth ?? 0,
+        height: video?.videoHeight ?? 0,
+      });
+    }
     let cancelled = false;
     const timer = setTimeout(() => {
       if (cancelled) {
@@ -695,7 +748,13 @@ export function LivePlayer({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [camera.identifier, canCaptureSnapshot, effectiveSrc]);
+  }, [
+    activeTier,
+    camera.identifier,
+    canCaptureSnapshot,
+    effectiveSrc,
+    rememberSubStream,
+  ]);
 
   useEffect(() => {
     const containerEl = containerRef.current;
@@ -781,6 +840,11 @@ export function LivePlayer({
         onManualRecording={camera.failed ? undefined : handleManualRecording}
         isRecording={camera.failed ? undefined : camera.is_manual_recording}
         manualRecordingLoading={manualRecordingLoading}
+        onSavePicture={
+          canCaptureSnapshot && !camera.failed && can(PERMISSIONS.liveSnapshot)
+            ? handleSavePicture
+            : undefined
+        }
         onRetry={handleManualRetry}
         retrying={retrying}
         extraButtons={extraButtons}

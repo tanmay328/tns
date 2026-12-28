@@ -319,15 +319,20 @@ describe("SurveillanceGridMatrix & Live Grid Layout", () => {
         return tiers();
       };
       const sub = (count: number) => Array(count).fill("sub");
+      const inHd = (shown: Array<string | null>) =>
+        shown.filter((tier) => tier === "main").length;
 
       show("16", "SD");
       expect(show("3plus1", "HD")).toEqual(Array(4).fill("main"));
       expect(show("3plus1", "AUTO")).toEqual(["main", ...sub(3)]);
-      expect(show("lshape", "HD")).toEqual(["main", ...sub(5)]);
+      // The large tile, and as many others as every computer can play
+      expect(show("lshape", "HD")[0]).toBe("main");
+      expect(inHd(tiers())).toBe(1 + 4);
       expect(show("8", "AUTO")).toEqual(["main", ...sub(7)]);
-      expect(show("8", "HD")).toEqual(["main", ...sub(7)]);
+      expect(show("8", "HD")[0]).toBe("main");
+      expect(inHd(tiers())).toBe(1 + 4);
       expect(show("8", "SD")).toEqual(sub(8));
-      expect(show("16", "HD")).toEqual(sub(13));
+      expect(inHd(show("16", "HD"))).toBe(4);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -406,17 +411,16 @@ describe("SurveillanceGridMatrix & Live Grid Layout", () => {
       "/live?src=camera1__sub",
     );
 
-    // HD past the decoder budget keeps the 16-grid on SD and says why
+    // HD in a 16-grid starts with a few tiles, the others follow in steps
     const hdButton = within(streamGroup).getByRole("button", { name: "HD" });
     expect(hdButton).toBeEnabled();
     fireEvent.click(hdButton);
-    expect(
-      await screen.findByText(/HD plays on up to 4 tiles/i),
-    ).toBeInTheDocument();
     videoStreams = document.querySelectorAll("video-stream");
-    expect((videoStreams[0] as HTMLElement & { src: string }).src).toBe(
-      "/live?src=camera1__sub",
-    );
+    expect(
+      Array.from(videoStreams, (stream) =>
+        stream.getAttribute("data-stream-tier"),
+      ).filter((tier) => tier === "main"),
+    ).toHaveLength(4);
 
     // ...while the 4-grid honours HD on every tile
     fireEvent.click(within(presetGroup).getByRole("button", { name: "4" }));

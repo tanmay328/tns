@@ -184,3 +184,37 @@ export const useCameraNotifications = () => {
     },
   });
 };
+
+interface SavePictureVariables {
+  cameraIdentifier: string;
+  /** What the user sees; null if there is nothing to save. */
+  picture: Promise<Blob | null>;
+}
+
+/** Save a live picture as a file. The server decides who may, and notes it down. */
+export const useSavePicture = () => {
+  const toast = useToast();
+  return useMutation<string, Error, SavePictureVariables>({
+    mutationFn: async ({ cameraIdentifier, picture }) => {
+      const [blob, response] = await Promise.all([
+        picture,
+        viseronAPI.post<{ filename: string }>(
+          `/camera/${cameraIdentifier}/snapshot/save`,
+        ),
+      ]);
+      if (!blob) {
+        throw new Error("There is no picture right now");
+      }
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = response.data.filename;
+      link.click();
+      window.URL.revokeObjectURL(url);
+      return response.data.filename;
+    },
+    onSuccess: (filename) => toast.success(`Saved ${filename}`),
+    onError: (error) =>
+      toast.error(`The picture was not saved: ${error.message}`),
+  });
+};

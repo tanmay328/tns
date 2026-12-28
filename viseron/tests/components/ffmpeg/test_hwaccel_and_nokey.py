@@ -722,6 +722,7 @@ def test_camera_decode_mode_transitions(
     camera._decode_mode = "idle"
     camera._woke_from_idle = False
     camera._view_first_idle = False
+    camera._still_image_available = True
     camera.temp_segments_folder = str(tmp_path)
     # Analysis at 2 fps or less decodes in software so Live keeps the GPU, and auto
     # nokey only applies at 1.5 fps or less, so nokey is forced on for the hw path.

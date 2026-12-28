@@ -873,9 +873,8 @@ class Camera(AbstractCamera):
             register=True,
         )
         self._check_segment_process_thread.start()
-        cache_path = self.get_cached_snapshot_path()
-        if cache_path and os.path.isfile(cache_path):
-            self.still_image_available = True
+        # There is one as soon as the first piece is saved, see cache_recorded_picture
+        self.still_image_available = True
         self.stream.record_only()
 
     @property

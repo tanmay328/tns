@@ -194,9 +194,10 @@ def test_listening_goes_on_after_the_device_was_off(
     _wait_for(lambda: on_motion.called)
 
     device.breaks = True
-    _wait_for(lambda: on_silent.call_count == 2)
+    _wait_for(lambda: on_silent.call_count >= 2)
+    heard = on_motion.call_count
     device.breaks = False
-    _wait_for(lambda: on_motion.call_count == 2)
+    _wait_for(lambda: on_motion.call_count > heard)
 
 
 def test_a_short_dropout_changes_nothing(

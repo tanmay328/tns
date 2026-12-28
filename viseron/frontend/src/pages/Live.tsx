@@ -37,6 +37,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useGridLayoutStore } from "stores/GridLayoutStore";
@@ -83,12 +84,12 @@ import { useTitle } from "hooks/UseTitle";
 import { useToast } from "hooks/UseToast";
 import { useCameras, useRetryCamera } from "lib/api/cameras";
 import { BASE_PATH } from "lib/api/client";
+import { hdBudget } from "lib/hdBudget";
 import { objHasValues, removeURLParameter } from "lib/helpers";
 import {
   type LiveStreamQualityMode,
   type LiveStreamTier,
   computeGridConnectDelayMs,
-  exceedsHdDecoderBudget,
   makeSubstreamId,
   resolveAutoLiveStreamTier,
   resolveLiveStreamMode,
@@ -1098,13 +1099,13 @@ const STREAM_QUALITY_PRESETS: ReadonlyArray<{
     value: "auto",
     label: "AUTO",
     tooltip:
-      "Auto (Default): SD Substream in multi-camera grids (5+); HD Main Stream in 1–4 view, Fullscreen, or Digital Zoom. In 2–4 view, cameras that are losing video change to SD until the connection is good again",
+      "Auto (Default): HD in 1–4 view, Fullscreen, Digital Zoom and on every tile that is larger than its SD picture, as far as this computer can play it; SD on the others. Cameras that are losing video change to SD until the connection is good again",
   },
   {
     value: "main",
     label: "HD",
     tooltip:
-      "Main Stream (HD): Full resolution on every tile in 1–4 views (including side slots); larger grids use SD because the browser runs out of video decoders. Fullscreen or Digital Zoom always gives HD",
+      "Main Stream (HD): Full resolution on as many tiles as this computer can play, the largest first. That takes a moment, because TNS adds them in steps. Fullscreen or Digital Zoom always gives HD",
   },
   {
     value: "sub",
@@ -1143,20 +1144,19 @@ function Live() {
     [cameras.data, sourceFilter],
   );
   const activeTileCount = useShownTileCount();
-  const hdCappedToSd = exceedsHdDecoderBudget(activeTileCount);
-
-  const notifyHdCappedToSd = useCallback(() => {
-    toast.info(
-      "HD plays on up to 4 tiles. Larger grids show SD, except in their large tile, so every tile stays live; open a tile fullscreen or zoom in for HD.",
-      { toastId: "live-hd-capped-sd" },
-    );
-  }, [toast]);
+  const hdExhausted = useSyncExternalStore(
+    hdBudget.subscribe,
+    hdBudget.isExhausted,
+  );
 
   useEffect(() => {
-    if (globalStreamQuality === "main" && hdCappedToSd) {
-      notifyHdCappedToSd();
+    if (globalStreamQuality === "main" && hdExhausted) {
+      toast.info(
+        "This computer can not show all tiles in HD, so the smallest ones show SD. Open a tile or zoom in for HD.",
+        { toastId: "live-hd-exhausted" },
+      );
     }
-  }, [hdCappedToSd, globalStreamQuality, notifyHdCappedToSd]);
+  }, [globalStreamQuality, hdExhausted, toast]);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const [cameraDialogOpen, setCameraDialogOpen] = useState(false);
@@ -1230,9 +1230,7 @@ function Live() {
         {!isFullscreen && (
           <VideoLossBanner
             hint={
-              globalStreamQuality === "main" &&
-              activeTileCount > 1 &&
-              !hdCappedToSd
+              globalStreamQuality === "main" && activeTileCount > 1
                 ? "Set Stream to AUTO for a smoother picture."
                 : undefined
             }

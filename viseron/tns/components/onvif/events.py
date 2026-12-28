@@ -446,6 +446,7 @@ class HostPullPointSubscriber:
         self._unsupported_reason: str | None = None
         self._listening_since: float | None = None
         self._last_event_at: float | None = None
+        self._answered = False
         self._greetings = 0
         self._silent_renewals = 0
         self._plain_numbers = False
@@ -704,6 +705,7 @@ class HostPullPointSubscriber:
         """
         failures = 0
         while not self._stop_event.is_set():
+            self._answered = False
             started = time.monotonic()
             error: Exception | None = None
             try:
@@ -716,12 +718,12 @@ class HostPullPointSubscriber:
                 if not self._subscribed(pullpoint, subscription):
                     return
                 error = self._listen(pullpoint, subscription)
-                if (
-                    error is None
-                    or time.monotonic() - started >= _QUICK_RETRY_SECONDS
-                ):
+                if error is None or self._answered:
                     # Too old, or expired because the device cannot renew
                     failures = 0
+                    lasted = time.monotonic() - started
+                    if error is not None and lasted < _QUICK_RETRY_SECONDS:
+                        self._stop_event.wait(_QUICK_RETRY_SECONDS)
                     continue
 
             if self._stop_event.is_set():
@@ -813,6 +815,7 @@ class HostPullPointSubscriber:
             if self._stop_event.is_set():
                 break
 
+            self._answered = True
             raw_messages = _attr_or_key(response, "NotificationMessage")
             if raw_messages:
                 if not isinstance(raw_messages, (list, tuple)):

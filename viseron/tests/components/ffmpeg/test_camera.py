@@ -37,6 +37,7 @@ LOGGER_NAME = frame_reader_logger_name("cam")
 def camera_fixture() -> Iterator[Camera]:
     """Return a camera with only what the frame reader methods need."""
     camera = object.__new__(Camera)
+    camera._still_image_available = True
     camera._identifier = "cam"
     camera._logger = MagicMock()
     camera._frame_queue = queue.Queue(maxsize=2)

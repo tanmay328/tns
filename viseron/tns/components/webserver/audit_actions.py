@@ -188,6 +188,7 @@ API_ACTIONS: Final[dict[tuple[str, str], Audited | None]] = {
     ),
     ("Auth", "auth_reject_access_request"): Audited(USER, "Rejected an access request"),
     ("Camera", "post_snapshot_cache"): _NOT_BY_A_PERSON,
+    ("Camera", "post_save_picture"): Audited(DOWNLOAD, "Saved a live picture"),
     ("Camera", "post_start_camera"): Audited(CAMERA, "Switched a camera on"),
     ("Camera", "post_stop_camera"): Audited(CAMERA, "Switched a camera off"),
     ("Camera", "post_manual_recording"): Audited(

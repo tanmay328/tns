@@ -3,7 +3,7 @@ import { HttpResponse, http } from "msw";
 import { API_BASE_URL } from "tests/mocks/handlers";
 import { server } from "tests/mocks/server";
 import { renderWithContext } from "tests/utils/renderWithContext";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { CameraCard } from "components/camera/CameraCard";
 import { FailedCameraCard } from "components/camera/FailedCameraCard";
@@ -67,7 +67,37 @@ const readUser: types.AuthUserResponse = {
 const renderCameraCard = () =>
   renderWithContext(<CameraCard camera_identifier="camera1" buttons={false} />);
 
-const snapshotSrc = "/api/v1/camera/camera1/snapshot";
+/** Answer requests for the picture once send() was called. */
+function snapshotAnswer(
+  headers: Record<string, string> = {},
+  camera = "camera1",
+) {
+  let send = () => {};
+  const allowed = new Promise<void>((resolve) => {
+    send = resolve;
+  });
+  const answer = { requests: 0, send };
+  server.use(
+    http.get(`${API_BASE_URL}/camera/${camera}/snapshot`, async () => {
+      answer.requests += 1;
+      await allowed;
+      return HttpResponse.arrayBuffer(new Uint8Array([0xff, 0xd8]).buffer, {
+        headers: { "Content-Type": "image/jpeg", ...headers },
+      });
+    }),
+  );
+  return answer;
+}
+
+let pictures = 0;
+beforeEach(() => {
+  pictures = 0;
+  URL.createObjectURL = vi.fn(() => {
+    pictures += 1;
+    return `blob:${pictures}`;
+  });
+  URL.revokeObjectURL = vi.fn();
+});
 
 describe("CameraCard", () => {
   test("shows a loading indicator before the first snapshot is requested", async () => {
@@ -79,31 +109,29 @@ describe("CameraCard", () => {
     expect(screen.getByRole("progressbar")).toBeInTheDocument();
   });
 
-  test("keeps the loading indicator up until the first snapshot has loaded", async () => {
-    const { container } = renderCameraCard();
+  test("keeps the loading indicator up until the first picture is there", async () => {
+    const answer = snapshotAnswer();
+    renderCameraCard();
     await screen.findByText("Camera 1");
-
-    // A load fired while off screen is not the first snapshot
-    container.querySelectorAll("img").forEach((img) => fireEvent.load(img));
-
     act(() => onScreenStore.set(true));
-
-    const snapshot = await screen.findByRole("img");
-    await waitFor(() =>
-      expect(snapshot).toHaveAttribute(
-        "src",
-        expect.stringContaining(snapshotSrc),
-      ),
-    );
-    // The snapshot is still in flight, so the spinner has to stay visible.
+    await waitFor(() => expect(answer.requests).toBe(1));
     expect(screen.getByRole("progressbar")).toBeInTheDocument();
 
-    fireEvent.load(snapshot);
-
-    await waitFor(() =>
-      expect(screen.queryByRole("progressbar")).not.toBeInTheDocument(),
-    );
+    answer.send();
+    expect(await screen.findByRole("img")).toHaveAttribute("src", "blob:1");
+    expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("camera-picture-time")).toBeNull();
     expect(screen.getByTestId("camera-mode-badge")).toHaveTextContent("Active");
+  });
+
+  test("tells when a picture that is not live was recorded", async () => {
+    snapshotAnswer({ "X-Picture-Time": "1700000000" }).send();
+    renderCameraCard();
+    await screen.findByText("Camera 1");
+    act(() => onScreenStore.set(true));
+    expect(await screen.findByTestId("camera-picture-time")).toHaveTextContent(
+      /^Recorded .*2023.* \d+:\d\d/,
+    );
   });
 
   test("knows a recorder channel, although the camera itself does not tell", async () => {
@@ -194,12 +222,7 @@ describe("CameraCard", () => {
   test("fetches cached snapshot once without interval when view_first_idle is true and falls back cleanly on 404", async () => {
     let snapshotRequests = 0;
     const setIntervalSpy = vi.spyOn(globalThis, "setInterval");
-    const originalCreateObjectUrl = URL.createObjectURL;
-    const originalRevokeObjectUrl = URL.revokeObjectURL;
-    URL.createObjectURL = vi.fn(() => "blob:cached-camera1");
-    URL.revokeObjectURL = vi.fn();
-
-    try {
+    {
       server.use(
         http.get(`${API_BASE_URL}/camera/camera1`, () =>
           HttpResponse.json(
@@ -254,7 +277,7 @@ describe("CameraCard", () => {
       act(() => onScreenStore.set(true));
 
       const img = await screen.findByRole("img");
-      expect(img).toHaveAttribute("src", "blob:cached-camera1");
+      expect(img).toHaveAttribute("src", "blob:1");
       expect(snapshotRequests).toBe(1);
       expect(
         setIntervalSpy.mock.calls.filter(
@@ -294,14 +317,12 @@ describe("CameraCard", () => {
           ([, delay]) => delay === 5000 || delay === 10000,
         ),
       ).toHaveLength(0);
-    } finally {
-      URL.createObjectURL = originalCreateObjectUrl;
-      URL.revokeObjectURL = originalRevokeObjectUrl;
     }
   });
 
   test("preserves interval polling for active non-idle cameras", async () => {
     const setIntervalSpy = vi.spyOn(globalThis, "setInterval");
+    snapshotAnswer().send();
     renderWithContext(
       <CameraCard camera_identifier="camera1" buttons={false} />,
       { queryClient },
@@ -310,11 +331,7 @@ describe("CameraCard", () => {
 
     act(() => onScreenStore.set(true));
 
-    const snapshot = await screen.findByRole("img");
-    expect(snapshot).toHaveAttribute(
-      "src",
-      expect.stringContaining(snapshotSrc),
-    );
+    expect(await screen.findByRole("img")).toHaveAttribute("src", "blob:1");
     expect(setIntervalSpy).toHaveBeenCalledWith(expect.any(Function), 5000);
     expect(screen.getByTestId("camera-mode-badge")).toHaveTextContent("Active");
   });
@@ -481,6 +498,7 @@ describe("CameraCard", () => {
       notifications_paused_until: null,
     };
 
+    snapshotAnswer({}, "pal_sub_cam").send();
     const { container } = renderWithContext(
       <CameraCard
         camera_identifier="pal_sub_cam"

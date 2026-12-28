@@ -12,8 +12,9 @@ from collections import deque
 from dataclasses import dataclass
 from datetime import datetime
 from functools import lru_cache
+from http import HTTPStatus
 from threading import Event, Timer
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 from uuid import uuid4
 
 import cv2
@@ -63,7 +64,7 @@ from tns.helpers import (
 from tns.helpers.logs import SensitiveInformationFilterTracker
 from tns.helpers.memory import look_at_everything_again
 from tns.helpers.notifications import notifications_configured
-from tns.helpers.platform import find_ffmpeg_binary, list_names
+from tns.helpers.platform import find_ffmpeg_binary, list_names, set_file_time
 from tns.helpers.recording_files import is_init_file
 from tns.tns_types import SnapshotDomain
 
@@ -109,6 +110,8 @@ if TYPE_CHECKING:
 
 
 LOGGER = logging.getLogger(__name__)
+
+RECORDED_PICTURE_WIDTH: Final = 640
 
 
 @dataclass
@@ -752,8 +755,13 @@ class AbstractCamera(AbstractDomain):
                     return os.path.join(folder_str, LATEST_SNAPSHOT_FILENAME)
         return None
 
-    def cache_latest_snapshot(self, jpeg_bytes: bytes) -> str | None:
-        """Atomically persist latest snapshot JPEG bytes to disk."""
+    def cache_latest_snapshot(
+        self, jpeg_bytes: bytes, taken_at: float | None = None
+    ) -> str | None:
+        """Atomically persist latest snapshot JPEG bytes to disk.
+
+        The time of the file says when the picture was taken.
+        """
         if not jpeg_bytes:
             return None
         cache_path = self.get_cached_snapshot_path()
@@ -765,6 +773,8 @@ class AbstractCamera(AbstractDomain):
         try:
             with open(tmp_path, "wb") as snapshot_file:
                 snapshot_file.write(jpeg_bytes)
+            if taken_at is not None:
+                set_file_time(tmp_path, taken_at)
             os.replace(tmp_path, cache_path)
         except Exception:
             if os.path.exists(tmp_path):
@@ -788,6 +798,42 @@ class AbstractCamera(AbstractDomain):
 
         self.still_image_available = True
         return cache_path
+
+    def cached_snapshot_time(self) -> float | None:
+        """Return when the cached picture was taken, None if there is none."""
+        path = self.get_cached_snapshot_path()
+        try:
+            return os.path.getmtime(path) if path else None
+        except OSError:
+            return None
+
+    def cache_recorded_picture(self) -> bool:
+        """Cache a picture of the newest recording, unless a newer one is there.
+
+        For cameras that only record: their video is not decoded otherwise.
+        """
+        path = self._newest_mainstream_segment_path()
+        if path is None:
+            return False
+        try:
+            taken_at = os.path.getmtime(path)
+        except OSError:
+            return False
+        cached_at = self.cached_snapshot_time()
+        if cached_at is not None and cached_at >= taken_at:
+            return False
+        frame = self._ffmpeg_still_from_source(path, from_file=True)
+        if frame is None:
+            return False
+        height, width = frame.shape[:2]
+        if width > RECORDED_PICTURE_WIDTH:
+            size = RECORDED_PICTURE_WIDTH, height * RECORDED_PICTURE_WIDTH // width
+            frame = cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
+        encoded, jpg = cv2.imencode(".jpg", frame)
+        if not encoded:
+            return False
+        self.cache_latest_snapshot(jpg.tobytes(), taken_at)
+        return True
 
     @property
     def still_image_available(self) -> bool:
@@ -1000,9 +1046,12 @@ class AbstractCamera(AbstractDomain):
             "error",
         ]
         if from_file:
-            cmd.extend(["-sseof", "-1"])
+            # Recorded pieces do not start at 0. Without the first option FFmpeg adds
+            # their start to their end, and finds nothing there.
+            cmd.extend(["-seek_timestamp", "1", "-sseof", "-1"])
         else:
-            cmd.extend(["-rtsp_transport", "tcp", "-probesize", "32", "-analyzeduration", "0"])
+            cmd.extend(["-rtsp_transport", "tcp"])
+            cmd.extend(["-probesize", "32", "-analyzeduration", "0"])
         cmd.extend(
             [
                 "-i",
@@ -1043,7 +1092,7 @@ class AbstractCamera(AbstractDomain):
                 params={"src": self.identifier},
                 timeout=2,
             )
-            if response.status_code != 200 or not response.content:
+            if response.status_code != HTTPStatus.OK or not response.content:
                 return None
             return self._decode_jpeg_bytes(response.content)
         except requests.RequestException as err:

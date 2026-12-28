@@ -6,7 +6,7 @@
 
 Milestone v1.0-native. The stages of the plan "Close the gaps between TNS and production VMS software" that can be built with fake cameras are built. What is open are checks on real cameras (below) and phase 5.23.
 
-**Running since 28 December:** one plan for all open bugs and unbuilt plans, done by one session, committed after every stage. Other sessions do not edit the project meanwhile. Stages 1 (pages, folders, leftovers, move back), 2 (recording core), 3 (PC and network) and 4 (decoding and motion) are done. Next: 5 live view, 6 self-test. Real cameras come after that.
+**Running since 28 December:** one plan for all open bugs and unbuilt plans, done by one session, committed after every stage. Other sessions do not edit the project meanwhile. Stages 1 (pages, folders, leftovers, move back), 2 (recording core), 3 (PC and network), 4 (decoding and motion) and 5 (live view) are done. Next: 6 self-test. Real cameras come after that.
 
 Real cameras: start such a test only when the user says the PC is connected to the camera network. The user changes networks and settings.
 
@@ -20,7 +20,7 @@ Real cameras: start such a test only when the user says the PC is connected to t
 **On the good camera network (TNSPL_1):**
 - Live for 5 minutes, one hour of playback, two cameras in the timeline, unplug one camera (5.21, 5.22).
 - Lock one recording, download it with proof, check the file; one event recording with proof (5.24).
-- Live grid of all 16 channels for 30 minutes: no freezes, WebRTC consumers in go2rtc `/api/streams` (5.15).
+- Live grid of all 16 channels for 30 minutes: no freezes, WebRTC consumers in go2rtc `/api/streams` (5.15). Also with HD on all tiles, where YOLO uses the same graphics chip.
 - Log in as each role; operator PTZ on a PTZ camera; tripwire walk test IN and OUT with the pop-up; a custom layout (5.11).
 - YOLO runs on the integrated GPU according to Settings → Health; then raise the fps of channel 14 from 1 to 5 in Recording Settings.
 - Unplug the recorder for 5 minutes, also once before TNS starts: direct cameras go on, and all channels are back about 1 minute after it answers.
