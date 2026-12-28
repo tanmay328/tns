@@ -18,7 +18,9 @@
 - In two rounds (12:17:10 and 12:25:06) the recorder and all three direct cameras answered 1.0 to 2.1 s late together, without a scan or a change of access point in the log just before.
 
 ## Still open
-- Why the connection of this laptop paused in those two rounds. The virtual Wi-Fi Direct adapters are probably not the cause: 6 rounds without them had 5 short pauses, 6 rounds with them on again right after had none. From about 12:50 on the pauses were almost gone; the power plan was changed around then.
+- **The probable cause of the scans** (28 December, 30 minutes with 16 tiles, 0.9 % pauses): Windows' log names who asks for each scan. All 36 came from `KAPS.exe`, the "Smart AP Selection" of the Killer Wi-Fi software, about every 5 minutes, and pauses follow within seconds (13:37, 13:42, 13:47, 13:52, 14:04). The mode for video streams (`helpers/wifi.py`) does not stop scans that a program asks for. It may also explain the changes of access point. Still to prove: the same 30 minutes with that software stopped.
+- At 13:45:13, 13:50:28 and 13:51:44 nearly all tiles stopped for 1 to 2 s without a scan, while all cameras answered within 0.1 s. So the PC itself was held up. Cause unknown.
+- The virtual Wi-Fi Direct adapters are probably not the cause: 6 rounds without them had 5 short pauses, 6 rounds with them had none.
 - TNS names one camera that loses video, not the change of access point. `helpers/wifi.py` could read it (BSSID of the connection) and say so.
 - Whether the PC was carried around at that time. A network cable avoids both problems.
 

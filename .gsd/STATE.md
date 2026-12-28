@@ -6,7 +6,7 @@
 
 Milestone v1.0-native. The stages of the plan "Close the gaps between TNS and production VMS software" that can be built with fake cameras are built. What is open are checks on real cameras (below) and phases 6 to 10. New work gets its own phase number, no sub-phases of 5 (user, 28 December).
 
-**28 December:** the plan for all open bugs and unbuilt plans is built (stages 1 to 6). Its checks on real cameras are partly done, on ceoitbox with 16 cameras: recording, live view on two devices, one camera cut off, start without cameras, downloads of 10 minutes, an hour of playback of two cameras, sound switched during recording, lock and proof of normal and event recordings, tripwire IN, camera times. The results are in the changelog and the bug log.
+**28 December:** the plan for all open bugs and unbuilt plans is built (stages 1 to 6). Its checks on real cameras are partly done, on ceoitbox with 16 cameras: recording, live view on two devices, one camera cut off, the recorder away for 5 minutes (13 channels reported after 12 s, back 8 s after it answered), start without cameras, downloads of 10 minutes, an hour of playback of two cameras, sound switched during recording, lock and proof of normal and event recordings, tripwire IN, camera times. The results are in the changelog and the bug log.
 
 Real cameras: start such a test only when the user says the PC is connected to the camera network. The user changes networks and settings.
 
@@ -20,10 +20,9 @@ Real cameras: start such a test only when the user says the PC is connected to t
 **On the camera network:**
 - Tripwire OUT with the pop-up; operator PTZ on a PTZ camera; a custom layout (5.11).
 - HD on all 16 tiles, where YOLO uses the same graphics chip. Then raise the fps of channel 14 from 1 to 5.
-- The recorder off for 5 minutes: direct cameras go on, all channels are back about 1 minute after it answers.
 - Motion from the NVR: it lists `VideoSource/MotionAlarm`, but sent nothing in 75 s while people moved. Look at its own page whether motion detection is on for the channels. The direct cameras send theirs.
 - **Credentials / IP** on the NVR panel, by hand. Ask first.
-- Live view for 30 minutes in one go, on ceoitbox and on TNSPL_1.
+- Live view for 30 minutes with the Killer Wi-Fi software stopped (`KAPS.exe`, see LAPTOP-JUMPS-BETWEEN-ACCESS-POINTS in the bug log), and on TNSPL_1.
 - The banner names the right reason when Windows searches for Wi-Fi networks or devices.
 
 **Direct cameras (5.20):** channel addresses from the real recorder and whether its cameras can be reached; adding over ONVIF; first setup of one factory-new camera per brand (stays Beta until then); change of password, IP and clock.

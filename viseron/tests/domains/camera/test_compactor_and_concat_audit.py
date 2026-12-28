@@ -856,6 +856,7 @@ def test_pause_in_an_old_hour_is_left_out_of_downloads(
 
     camera = MagicMock()
     camera.segments_folder = str(hour.parent)
+    camera.temp_segments_folder = str(tmp_path / "pieces")
     camera.config = {"recorder": {"ffmpeg_loglevel": "error"}}
     with patch("tns.domains.camera.fragmenter.TEMP_DIR", str(tmp_path / "clip")):
         clip = Fragmenter(MagicMock(), camera).concatenate_fragments(

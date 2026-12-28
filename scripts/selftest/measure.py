@@ -158,7 +158,14 @@ def print_recordings(since: float, until: float) -> None:
         if not files:
             continue
         with ThreadPoolExecutor(6) as pool:
-            all_times = list(pool.map(_frame_times, files))
+            read = list(pool.map(_frame_times, files))
+        # TNS joins the pieces of a finished hour, also while they are read here
+        all_times = [
+            times
+            for path, times in zip(files, read, strict=True)
+            if times or os.path.exists(path)
+        ]
+        joined = len(files) - len(all_times)
         steps: list[float] = []
         previous: float | None = None
         for times in filter(None, all_times):
@@ -175,6 +182,7 @@ def print_recordings(since: float, until: float) -> None:
             f"  {camera:<24} {shown:5.0f} s, {frames / max(shown, 1):4.1f} fps, "
             f"{sum(not times for times in all_times)} pieces without a picture, "
             f"{len(missing)} gaps over 1 s = {sum(missing):.1f} s"
+            + (f", {joined} pieces were joined meanwhile" if joined else "")
         )
 
 

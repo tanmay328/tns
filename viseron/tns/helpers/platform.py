@@ -366,6 +366,8 @@ def _add_file_attribute(path: str, attribute: int) -> None:
     """Set a file attribute on Windows and keep the others (no-op on POSIX)."""
     if sys.platform != "win32":
         return
+    # ctypes can crash the program on anything that is not a string
+    path = os.fspath(path)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.GetFileAttributesW.restype = ctypes.c_uint32
     present = kernel32.GetFileAttributesW(path)
