@@ -8,7 +8,7 @@ Milestone v1.0-native. The stages of the plan "Close the gaps between TNS and pr
 
 **28 December:** the plan for all open bugs and unbuilt plans is built (stages 1 to 6). Its checks on real cameras are partly done, on ceoitbox with 16 cameras: recording, live view on two devices, one camera cut off, the recorder away for 5 minutes (13 channels reported after 12 s, back 8 s after it answered), start without cameras, downloads of 10 minutes, an hour of playback of two cameras, sound switched during recording, lock and proof of normal and event recordings, tripwire IN and OUT in HD, camera times. The results are in the changelog and the bug log.
 
-The AI looks at HD since 28 December, 17:53 (DECISION-024), with a new crossing logic. The user stopped the real hour and wants it on 29 December: count all new pictures (none small) and look at every crossing, also whether the balloons at the line count again (once at 18:01). Then the self-test. The people counter still contains false crossings from before; the user may reset it.
+The AI looks at HD since 28 December, 17:53 (DECISION-024), with a new crossing logic. The user stopped the real hour and wants it on 29 December: count all new pictures (none small) and look at every crossing, also whether the balloons at the line count again (once at 18:01). Then the self-test, and a comparison of YOLO models on the recorded hour of 28 December: yolov8n (in use), yolov8s, yolo26n, yolo26s; real and false crossings, time per picture on this PC. The people counter still contains false crossings from before; the user may reset it.
 
 Real cameras: start such a test only when the user says the PC is connected to the camera network. The user changes networks and settings.
 
@@ -32,7 +32,7 @@ Real cameras: start such a test only when the user says the PC is connected to t
 
 ## Open questions for the user
 
-- None.
+- Licence of the AI: Ultralytics YOLO is AGPL-3.0. Selling TNS without publishing its code needs their Enterprise licence, or another AI model. To be decided before the first sale.
 
 ## Known open problems
 
