@@ -47,17 +47,17 @@ def test_update_credentials_fixes_password_in_camera_and_go2rtc(tmp_path) -> Non
     cfg = tmp_path / "config.yaml"
     cfg.write_text(CONFIG, encoding="utf-8")
     result = _update_camera_credentials(
-        str(cfg), "tns_3", {"username": "admin", "password": "Tnspl@2026"}
+        str(cfg), "tns_3", {"username": "admin", "password": "Example@123"}
     )
     text = cfg.read_text(encoding="utf-8")
     assert "# keep me" in text
     loaded = YAML(typ="safe").load(text)
-    assert loaded["ffmpeg"]["camera"]["tns_3"]["password"] == "Tnspl@2026"
+    assert loaded["ffmpeg"]["camera"]["tns_3"]["password"] == "Example@123"
     assert loaded["go2rtc"]["streams"]["tns_3"] == [
-        "rtsp://admin:Tnspl%402026@192.168.11.26:554/video/live?channel=1&subtype=0"
+        "rtsp://admin:Example%40123@192.168.11.26:554/video/live?channel=1&subtype=0"
     ]
     assert loaded["go2rtc"]["streams"]["tns_3__sub"] == [
-        "rtsp://admin:Tnspl%402026@192.168.11.26:554/video/live?channel=1&subtype=1"
+        "rtsp://admin:Example%40123@192.168.11.26:554/video/live?channel=1&subtype=1"
     ]
     assert result["go2rtc"]["identifier"] == "tns_3"
 

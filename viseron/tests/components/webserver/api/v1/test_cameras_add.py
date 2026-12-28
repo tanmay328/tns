@@ -51,10 +51,10 @@ def test_build_stream_url_encodes_special_credentials() -> None:
         554,
         "/video/live?channel=2&subtype=0",
         "admin",
-        "Tnspl@2026",
+        "Example@123",
     )
     assert url == (
-        "rtsp://admin:Tnspl%402026@192.168.11.24:554"
+        "rtsp://admin:Example%40123@192.168.11.24:554"
         "/video/live?channel=2&subtype=0"
     )
 
@@ -78,7 +78,7 @@ def test_add_camera_to_config_writes_ffmpeg_nvr_motion_yolo_go2rtc(tmp_path) -> 
                 "path": "/video/live?channel=2&subtype=0",
                 "stream_format": "rtsp",
                 "username": "admin",
-                "password": "Tnspl@2026",
+                "password": "Example@123",
                 "substream_path": "/video/live?channel=2&subtype=1",
                 "enable_go2rtc": True,
                 "motion_detector": "background_subtractor",
@@ -89,7 +89,7 @@ def test_add_camera_to_config_writes_ffmpeg_nvr_motion_yolo_go2rtc(tmp_path) -> 
         "192.168.11.24",
         port="auto",
         username="admin",
-        password="Tnspl@2026",
+        password="Example@123",
     )
     assert result["identifier"] == "camera_2"
     assert result["onvif_enabled"] is True
@@ -106,15 +106,15 @@ def test_add_camera_to_config_writes_ffmpeg_nvr_motion_yolo_go2rtc(tmp_path) -> 
     )
     assert loaded["yolo"]["object_detector"]["model_path"] == "yolov8n.pt"
     assert loaded["go2rtc"]["streams"]["camera_2"] == [
-        "rtsp://admin:Tnspl%402026@192.168.11.24:554/video/live?channel=2&subtype=0"
+        "rtsp://admin:Example%40123@192.168.11.24:554/video/live?channel=2&subtype=0"
     ]
     assert loaded["go2rtc"]["streams"]["camera_2__sub"] == [
-        "rtsp://admin:Tnspl%402026@192.168.11.24:554/video/live?channel=2&subtype=1"
+        "rtsp://admin:Example%40123@192.168.11.24:554/video/live?channel=2&subtype=1"
     ]
     assert loaded["onvif"]["cameras"]["camera_2"] == {
         "port": 8899,
         "username": "admin",
-        "password": "Tnspl@2026",
+        "password": "Example@123",
     }
 
 
@@ -131,7 +131,7 @@ class TestCamerasAddAPI(TestAppBaseAuth):
             "path": "/video/live?channel=2&subtype=0",
             "stream_format": "rtsp",
             "username": "admin",
-            "password": "Tnspl@2026",
+            "password": "Example@123",
         }
         with tempfile.TemporaryDirectory() as tmp_dir:
             cfg_file = f"{tmp_dir}/config.yaml"

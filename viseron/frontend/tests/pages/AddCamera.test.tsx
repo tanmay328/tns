@@ -84,7 +84,7 @@ describe("Cameras Add Camera button and dialog", () => {
       target: { value: "admin" },
     });
     fireEvent.change(screen.getByLabelText(/^password/i), {
-      target: { value: "Tnspl@2026" },
+      target: { value: "Example@123" },
     });
 
     const submitButtons = screen.getAllByRole("button", {
@@ -102,7 +102,7 @@ describe("Cameras Add Camera button and dialog", () => {
         substream_path: "/video/live?channel=2&subtype=1",
         stream_format: "rtsp",
         username: "admin",
-        password: "Tnspl@2026",
+        password: "Example@123",
         enable_go2rtc: true,
         motion_detector: "none",
         enable_yolo: false,

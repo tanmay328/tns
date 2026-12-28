@@ -23,7 +23,7 @@ def _cfg() -> dict:
                     "port": 554,
                     "path": "/video/live?channel=1&subtype=0",
                     "username": "admin",
-                    "password": "Tnspl@2026",
+                    "password": "Example@123",
                 },
                 "custom": {"host": "10.0.0.9", "path": "/s", "password": "x"},
                 "new_cam": {"host": "10.0.0.7", "path": "/a", "username": "u"},
@@ -42,7 +42,7 @@ def test_stale_password_is_replaced_from_camera_config() -> None:
     """Corrected camera password propagates to go2rtc stream."""
     streams = sync_go2rtc_streams(_cfg())["go2rtc"]["streams"]
     assert streams["tns_3"] == [
-        "rtsp://admin:Tnspl%402026@192.168.11.26:554/video/live?channel=1&subtype=0"
+        "rtsp://admin:Example%40123@192.168.11.26:554/video/live?channel=1&subtype=0"
     ]
 
 
