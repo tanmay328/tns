@@ -387,6 +387,8 @@ describe("SurveillanceGridMatrix & Live Grid Layout", () => {
         const before = players();
         const sources = () =>
           players().map((player) => (player as unknown as { src: string }).src);
+        // Tiles start a few at a time
+        await waitFor(() => expect(sources().every(Boolean)).toBe(true));
         const sourcesBefore = sources();
 
         const ask = async (cameras: Record<string, unknown>) => {
