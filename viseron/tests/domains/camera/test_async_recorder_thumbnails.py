@@ -193,46 +193,32 @@ def test_start_keeps_small_frame_dimensions(
     )
 
 
-def test_start_shared_frame_none_uses_cached_snapshot_off_thread(
+def test_start_without_a_frame_waits_for_the_recorded_picture(
     vis: MockTNS,
     get_db_session: Callable[[], Session],
     tmp_path,
 ) -> None:
-    """shared_frame=None falls back to cached latest_snapshot.jpg off-thread."""
+    """The preview of live view is small and may be old, so it is not used."""
     snapshot_path = os.path.join(str(tmp_path), "snapshots", "latest_snapshot.jpg")
     os.makedirs(os.path.dirname(snapshot_path), exist_ok=True)
-    cached_img = np.full((720, 1280, 3), 200, dtype=np.uint8)
-    assert cv2.imwrite(snapshot_path, cached_img)
+    assert cv2.imwrite(snapshot_path, np.full((360, 640, 3), 200, dtype=np.uint8))
 
     cam = _make_camera(str(tmp_path), cached_snapshot_path=snapshot_path)
     vis.data["storage"].get_session = get_db_session
     recorder = _ConcreteAsyncRecorder(
         vis, _make_recorder_config(save_to_disk=True), cam
     )
-
-    caller_thread_id = threading.get_ident()
-    imread_threads: list[int] = []
-    real_imread = cv2.imread
-
-    def spy_imread(path: str, *args: Any, **kwargs: Any) -> np.ndarray | None:
-        imread_threads.append(threading.get_ident())
-        return real_imread(path, *args, **kwargs)
-
-    with patch("tns.domains.camera.recorder.cv2.imread", side_effect=spy_imread):
+    with patch("tns.domains.camera.recorder.picture_of_moment") as ask:
         recording = recorder.start(None, [], TriggerTypes.MOTION)
-        assert recording.thumbnail is None
         drain_thumbnail_futures(timeout=5.0)
-
-    assert imread_threads, "Expected cv2.imread to load cached snapshot"
-    assert all(tid != caller_thread_id for tid in imread_threads)
-
     thumb_path = os.path.join(cam.thumbnails_folder, f"{recording.id}.jpg")
-    latest_path = os.path.join(cam.thumbnails_folder, "latest_thumbnail.jpg")
-    assert os.path.exists(thumb_path)
-    assert os.path.exists(latest_path)
-    saved = real_imread(thumb_path)
-    assert saved is not None
-    assert saved.shape == (720, 1280, 3)
+    assert not os.path.exists(thumb_path)
+    _camera, moment, write, _otherwise = ask.call_args.args
+    assert moment == recording.start_timestamp
+
+    write(np.full((720, 1280, 3), 90, dtype=np.uint8))
+    drain_thumbnail_futures(timeout=5.0)
+    assert cv2.imread(thumb_path).shape == (720, 1280, 3)
 
 
 def test_start_shared_frame_none_cold_cache_skips_write_cleanly(
@@ -656,7 +642,6 @@ def test_promote_active_recording_analytics_updates_trigger_thumbnail_and_snapsh
         hd_frame=ANY,
         objects_in_fov=[trigger_obj],
         trigger_direction=None,
-        shared_frame=frame_obj,
     )
     thumb_path = os.path.join(cam.thumbnails_folder, "42.jpg")
     latest_path = os.path.join(cam.thumbnails_folder, "latest_thumbnail.jpg")

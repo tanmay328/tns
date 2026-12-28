@@ -50,7 +50,6 @@ from tns.domains.camera.entity.sensor import (
     CameraNotificationsPausedSensor,
 )
 from tns.domains.camera.fragmenter import Fragmenter
-from tns.domains.camera.hd_picture import replace_picture, save_in_hd_later
 from tns.domains.camera.recorder import FailedCameraRecorder
 from tns.events import EventData, EventEmptyData
 from tns.helpers import (
@@ -721,13 +720,23 @@ class AbstractCamera(AbstractDomain):
         return bool(self._config[CONFIG_STILL_IMAGE][CONFIG_URL])
 
     @property
+    def coordinate_resolution(self) -> tuple[int, int]:
+        """Return the size of the picture that masks and zones were drawn on."""
+        return self.resolution
+
+    @property
+    def analysis_is_outdated(self) -> bool:
+        """Return True if the camera has to start again for the detectors it has now."""
+        return False
+
+    @property
     def still_image_width(self) -> int:
         """Return still image width."""
         if self.still_image[CONFIG_STILL_IMAGE_WIDTH]:
             return self.still_image[CONFIG_STILL_IMAGE_WIDTH]
         if self._still_image_width:
             return self._still_image_width
-        return self.resolution[0]
+        return self.coordinate_resolution[0]
 
     @property
     def still_image_height(self) -> int:
@@ -736,7 +745,7 @@ class AbstractCamera(AbstractDomain):
             return self.still_image[CONFIG_STILL_IMAGE_HEIGHT]
         if self._still_image_height:
             return self._still_image_height
-        return self.resolution[1]
+        return self.coordinate_resolution[1]
 
     def get_cached_snapshot_path(self) -> str | None:
         """Return path to cached latest snapshot JPEG on disk.
@@ -1007,37 +1016,6 @@ class AbstractCamera(AbstractDomain):
             )
         return frame
 
-    def improve_snapshot(
-        self,
-        path: str,
-        shared_frame: SharedFrame,
-        *,
-        zoom_coordinates: tuple[float, float, float, float] | None = None,
-        detected_object: DetectedObject | None = None,
-        bbox: tuple[float, float, float, float] | None = None,
-        text: str | None = None,
-    ) -> None:
-        """Replace a saved snapshot with the same one in HD, once it is recorded.
-
-        Everything that saves the frame of a detection calls this, see hd_picture.py.
-        """
-        save_in_hd_later(
-            self,
-            shared_frame,
-            lambda frame: replace_picture(
-                path,
-                self._annotate_snapshot(
-                    frame,
-                    zoom_coordinates=zoom_coordinates,
-                    detected_object=detected_object,
-                    bbox=bbox,
-                    text=text,
-                ),
-                self._logger,
-            ),
-            bbox=zoom_coordinates or bbox,
-        )
-
     @staticmethod
     def _decode_jpeg_bytes(data: bytes) -> np.ndarray | None:
         """Decode JPEG bytes into a BGR frame for cv2.imwrite."""
@@ -1227,18 +1205,9 @@ class AbstractCamera(AbstractDomain):
             bbox=bbox,
             text=text,
         )
-        path = self.write_snapshot(
+        return self.write_snapshot(
             snapshot_frame, domain, subfolder=subfolder, filename=filename
         )
-        self.improve_snapshot(
-            path,
-            shared_frame,
-            zoom_coordinates=zoom_coordinates,
-            detected_object=detected_object,
-            bbox=bbox,
-            text=text,
-        )
-        return path
 
     def unload(self) -> None:
         """Unload camera."""

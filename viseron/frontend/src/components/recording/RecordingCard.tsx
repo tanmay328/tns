@@ -5,6 +5,7 @@ import {
   TrashCan,
   WatsonHealth3DMprToggle,
 } from "@carbon/icons-react";
+import Box from "@mui/material/Box";
 import Card from "@mui/material/Card";
 import CardActions from "@mui/material/CardActions";
 import CardContent from "@mui/material/CardContent";
@@ -36,6 +37,9 @@ import {
 import { PERMISSIONS } from "lib/permissions";
 import * as types from "lib/types";
 
+/** The server gives up after a minute. */
+const PICTURE_WAIT_SECONDS = 90;
+
 interface RecordingCardInterface {
   camera: types.Camera | types.FailedCamera;
   recording: types.Recording;
@@ -62,6 +66,10 @@ export default function RecordingCard({
     lockEnd,
   );
   const canDelete = isAdmin && !lock;
+  // Afterwards nothing comes any more, for example because it was deleted
+  const isPicturePending =
+    recording.thumbnail_ready === false &&
+    getDayjs().unix() - recording.start_timestamp < PICTURE_WAIT_SECONDS;
 
   return (
     <Card
@@ -119,7 +127,24 @@ export default function RecordingCard({
             />
           }
         >
-          {getVideoElement(camera, recording)}
+          <Box sx={{ position: "relative" }}>
+            {getVideoElement(camera, recording)}
+            {isPicturePending ? (
+              <Typography
+                variant="caption"
+                color="text.secondary"
+                sx={{
+                  position: "absolute",
+                  bottom: 8,
+                  width: "100%",
+                  textAlign: "center",
+                  pointerEvents: "none",
+                }}
+              >
+                Picture is being prepared
+              </Typography>
+            ) : null}
+          </Box>
         </LazyLoad>
       </CardMedia>
       <CardActions>

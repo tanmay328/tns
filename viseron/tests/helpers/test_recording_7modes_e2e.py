@@ -530,7 +530,7 @@ def test_all_4_recording_formats_stream_and_download_e2e(
     seg_cmd = stream.build_segment_command()
     assert "-hwaccel" not in seg_cmd
     assert "-skip_frame" not in seg_cmd
-    assert "scale=640:-2" not in " ".join(seg_cmd)
+    assert "scale=640" not in " ".join(seg_cmd)
     assert "-hls_fmp4_init_filename" in seg_cmd
     out_portion = seg_cmd[seg_cmd.index("-i") :]
     assert out_portion[out_portion.index("-c:v") + 1] == expected_codec

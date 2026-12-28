@@ -1,5 +1,25 @@
 # Archived debug sessions
 
+# Debug Session: PAGES-FOLDERS-AND-LEFTOVERS (2026-12-28)
+
+## Symptom
+- `/settings/logs` blank and `/live` 400 (PAGES-CANNOT-BE-REFRESHED); no recording with forward slashes in `TNS_TEMP_DIR`; 146 MB of old pieces in `%TEMP%\tns\segments`; undoing a move to direct impossible after a restart; the card of a recorder channel did not offer to remove all channels.
+
+## Cause
+- The app keeps its pages behind `#` and loads its scripts relative to the address, so a page served at another address stays blank.
+- FFmpeg on Windows does not recognise `C:/...` as a full path in `-hls_fmp4_init_filename` and appends it to the folder.
+- `_get_mp4_files_to_fragment` takes only pieces that are in the playlist, and a new recorder replaces that. A crash itself leaves little: FFmpeg writes a piece when it is complete.
+- The undo data was kept in memory on purpose, because it holds the recorder's login. The button existed only in the last step of the dialog.
+- `/camera/<id>` does not return `source_type`, but the card used it instead of the value from the page.
+
+## Resolution
+- `page_address()` redirects to `/#/...`; `_dir_from_env()` normalises the folders; `set_aside_leftovers()` runs before the recorder starts, `FragmenterWork.save_all()` saves in the background; `helpers/direct_undo.py` saves everything but logins, and nothing at all if a password is part of an address.
+
+## Good to know for tests
+- Without `continuous: max_age` in the storage settings, TNS deletes all pieces that belong to no event within a minute. That looks like lost recordings.
+
+---
+
 # Debug Session: OFFLINE-RECORDER-HOLDS-UP-THE-START (2026-12-28)
 
 ## Symptom

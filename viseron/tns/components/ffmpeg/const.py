@@ -256,6 +256,11 @@ CONFIG_USERNAME = "username"
 CONFIG_PASSWORD = "password"  # noqa: S105
 CONFIG_GLOBAL_ARGS = "global_args"
 CONFIG_SUBSTREAM = "substream"
+CONFIG_ANALYSIS_STREAM = "analysis_stream"
+ANALYSIS_STREAM_MAIN = "main"
+ANALYSIS_STREAM_SUB = "sub"
+ANALYSIS_STREAMS = (ANALYSIS_STREAM_MAIN, ANALYSIS_STREAM_SUB)
+DEFAULT_ANALYSIS_STREAM = ANALYSIS_STREAM_MAIN
 CONFIG_FFMPEG_LOGLEVEL = "ffmpeg_loglevel"
 CONFIG_FFMPEG_RECOVERABLE_ERRORS = "ffmpeg_recoverable_errors"
 CONFIG_FFPROBE_LOGLEVEL = "ffprobe_loglevel"
@@ -297,6 +302,12 @@ DESC_PASSWORD = "Password for the camera stream."  # noqa: S105
 DESC_GLOBAL_ARGS = (
     "A valid list of FFmpeg arguments. "
     "These are applied before the <code>input_args</code>."
+)
+DESC_ANALYSIS_STREAM = (
+    "The stream that object detection and recognition look at. <code>main</code> finds "
+    "more and saves pictures in full resolution. <code>sub</code> needs less computing "
+    "power, and its pictures are small. Cameras that only look for motion always use the "
+    "sub stream."
 )
 DESC_SUBSTREAM = (
     "Substream to perform image processing on. Very effective for reducing system load."

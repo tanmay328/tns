@@ -49,6 +49,10 @@ from tns.helpers.validators import (
 from tns.watchdog.thread_watchdog import RestartableThread, ThreadWatchDog
 
 from .const import (
+    ANALYSIS_STREAMS,
+    CONFIG_ANALYSIS_STREAM,
+    DEFAULT_ANALYSIS_STREAM,
+    DESC_ANALYSIS_STREAM,
     COMPONENT,
     CONFIG_AUDIO_CODEC,
     CONFIG_CODEC,
@@ -196,6 +200,12 @@ _CONTINUOUS_POST_PROCESSOR_DOMAINS: tuple[str, ...] = (
     "image_classification",
 )
 
+_AI_DOMAINS = (
+    "object_detector",
+    "face_recognition",
+    "license_plate_recognition",
+    "image_classification",
+)
 _HIGH_RES_POST_PROCESSOR_DOMAINS: tuple[str, ...] = (
     "face_recognition",
     "license_plate_recognition",
@@ -356,6 +366,11 @@ def _camera_has_frame_scanner_domain(vis: TNS | None, identifier: str) -> bool:
 def _camera_has_high_res_post_processor(vis: TNS | None, identifier: str) -> bool:
     """Return True if face or license plate recognition is configured."""
     return _camera_has_any_domain(vis, identifier, _HIGH_RES_POST_PROCESSOR_DOMAINS)
+
+
+def camera_uses_ai(vis: TNS | None, identifier: str) -> bool:
+    """Return True if something looks for objects, and not only for motion."""
+    return _camera_has_any_domain(vis, identifier, _AI_DOMAINS)
 
 
 def camera_requires_frame_reader(
@@ -593,6 +608,11 @@ CAMERA_SCHEMA = _camera_schema_with_stream.extend(
         vol.Optional(
             CONFIG_SUBSTREAM, default=DEFAULT_SUBSTREAM, description=DESC_SUBSTREAM
         ): Maybe(vol.Schema(STREAM_SCEHMA_DICT)),
+        vol.Optional(
+            CONFIG_ANALYSIS_STREAM,
+            default=DEFAULT_ANALYSIS_STREAM,
+            description=DESC_ANALYSIS_STREAM,
+        ): vol.In(ANALYSIS_STREAMS),
         vol.Optional(
             CONFIG_FFMPEG_LOGLEVEL,
             default=DEFAULT_FFMPEG_LOGLEVEL,
@@ -1429,6 +1449,16 @@ class Camera(AbstractCamera):
     def resolution(self, resolution: tuple[int, int]) -> None:
         """Set stream resolution."""
         self._resolution = resolution
+
+    @property
+    def coordinate_resolution(self) -> tuple[int, int]:
+        """Return the size of the picture that masks and zones were drawn on."""
+        return self.stream.coordinate_resolution
+
+    @property
+    def analysis_is_outdated(self) -> bool:
+        """Return True if another stream has to be analysed since the last start."""
+        return self.stream.wants_main_for_analysis != self.stream.analyses_main
 
     @property
     def mainstream_resolution(self) -> tuple[int, int]:

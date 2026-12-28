@@ -34,7 +34,11 @@ export function getVideoElement(
         camera={camera}
         recording={recording}
         loop
-        poster={`${recording.thumbnail_path}`}
+        poster={
+          "thumbnail_ready" in recording && recording.thumbnail_ready === false
+            ? undefined
+            : `${recording.thumbnail_path}`
+        }
       />
     </Suspense>
   );

@@ -193,6 +193,8 @@ export interface Recording {
   trigger_direction?: "in" | "out" | "both" | null;
   trigger_id: number | null;
   thumbnail_path: string;
+  /** False while the picture is still being recorded. */
+  thumbnail_ready?: boolean;
   hls_url: string;
   /** Direct MP4 event clip when available — preferred over HLS segments. */
   video_url?: string | null;

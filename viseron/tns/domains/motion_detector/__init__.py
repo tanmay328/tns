@@ -67,7 +67,13 @@ from tns.domains.motion_detector.const import (
     WARNING_TRIGGER_RECORDER,
 )
 from tns.events import EventData
-from tns.helpers import apply_mask, generate_mask, generate_mask_image, utcnow
+from tns.helpers import (
+    apply_mask,
+    fit_coordinates,
+    generate_mask,
+    generate_mask_image,
+    utcnow,
+)
 from tns.helpers.schemas import (
     COORDINATES_SCHEMA,
     FLOAT_MIN_ZERO_MAX_ONE,
@@ -392,6 +398,9 @@ class AbstractMotionDetectorScanner(AbstractMotionDetector):
             self._mask = generate_mask(
                 config[CONFIG_CAMERAS][camera_identifier][CONFIG_MASK]
             )
+            self._mask = [
+                fit_coordinates(polygon, self._camera) for polygon in self._mask
+            ]
             self._mask_image = generate_mask_image(self._mask, self._camera.resolution)
 
         self._kill_received = False

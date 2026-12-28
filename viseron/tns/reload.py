@@ -353,6 +353,23 @@ def _unload_dependents_of_pending_domains(vis: TNS, plan: SetupPlan) -> None:
             )
 
 
+def _restart_cameras_for_other_detectors(vis: TNS, plan: SetupPlan) -> None:
+    """Unload the cameras whose detectors need another stream than before.
+
+    Object detection looks at the main stream, motion alone at the sub stream. Only the
+    cameras where that changed start again.
+    """
+    for identifier, camera in vis.domain_registry.get_all_instances("camera").items():
+        if getattr(camera, "analysis_is_outdated", False) is not True:
+            continue
+        entry = vis.domain_registry.get_by_identifier("camera", identifier)
+        if entry is None:
+            continue
+        LOGGER.info("Camera %s starts again, to analyse another stream", identifier)
+        plan.domain_components.add(entry.component_name)
+        plan.domain_components.update(unload_domain_chain(vis, "camera", identifier))
+
+
 def _apply_setup_plan(vis: TNS, new_config: dict, plan: SetupPlan) -> None:
     """Set up all components and domains collected in the plan."""
     if not plan.components and not plan.domain_components:
@@ -522,6 +539,7 @@ def _reload_config(vis: TNS) -> ReloadResult:
     # Publish new_config before setting up domains so cameras evaluate Option C
     # (camera_requires_ffmpeg_pipeline) against the incoming config, not stale state.
     vis.set_config(new_config)
+    _restart_cameras_for_other_detectors(vis, plan)
     _apply_setup_plan(vis, new_config, plan)
     return result
 

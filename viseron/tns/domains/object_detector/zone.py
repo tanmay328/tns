@@ -8,7 +8,11 @@ from typing import TYPE_CHECKING, Any
 from tns.domains.camera.const import DOMAIN as CAMERA_DOMAIN
 from tns.domains.object_detector.const import CONFIG_LABEL_LABEL
 from tns.domains.object_detector.detected_object import EventDetectedObjectsData
-from tns.helpers import generate_numpy_from_coordinates, object_in_polygon
+from tns.helpers import (
+    fit_coordinates,
+    generate_numpy_from_coordinates,
+    object_in_polygon,
+)
 from tns.helpers.filter import Filter
 
 from .binary_sensor import (
@@ -49,8 +53,9 @@ class Zone:
         self._zone_config = zone_config
         self._logger = logging.getLogger(__name__ + "." + camera_identifier)
 
-        self._coordinates = generate_numpy_from_coordinates(
-            zone_config[CONFIG_COORDINATES]
+        self._coordinates = fit_coordinates(
+            generate_numpy_from_coordinates(zone_config[CONFIG_COORDINATES]),
+            self._camera,
         )
         self._camera_resolution = self._camera.resolution
 

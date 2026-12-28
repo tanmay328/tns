@@ -202,6 +202,8 @@ export interface YoloConfig {
   inference_concurrency?: number;
   cpu_threads?: number | "auto";
   fps: number;
+  /** What the AI looks at: the main stream (HD) or the sub stream. */
+  stream?: "main" | "sub";
   scan_on_motion_only: boolean;
   labels: YoloLabelConfig[];
 }

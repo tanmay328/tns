@@ -121,7 +121,9 @@ export default function RecordingCardLatest({
 
   const cameraRecordingsPath = `/recordings/${camera_identifier}`;
   const previewSrc =
-    recording?.thumbnail_path || latestContinuous?.thumbnail_path || "";
+    (recording?.thumbnail_ready === false ? "" : recording?.thumbnail_path) ||
+    latestContinuous?.thumbnail_path ||
+    "";
 
   const statusColor = cameraQuery.data.failed
     ? cameraQuery.data.retrying

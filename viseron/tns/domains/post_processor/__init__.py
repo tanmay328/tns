@@ -28,7 +28,7 @@ from tns.domains.object_detector.const import (
     EVENT_OBJECTS_IN_FOV,
     EVENT_OBJECTS_IN_ZONE,
 )
-from tns.helpers import apply_mask, generate_mask, generate_mask_image
+from tns.helpers import apply_mask, fit_coordinates, generate_mask, generate_mask_image
 from tns.helpers.schemas import COORDINATES_SCHEMA
 from tns.helpers.validators import CameraIdentifier, CoerceNoneToDict
 from tns.watchdog.thread_watchdog import RestartableThread
@@ -134,6 +134,9 @@ class AbstractPostProcessor(AbstractDomain):
         if mask_config := config[CONFIG_CAMERAS][camera_identifier][CONFIG_MASK]:
             self._logger.debug("Creating mask")
             self._mask = generate_mask(mask_config)
+            self._mask = [
+                fit_coordinates(polygon, self._camera) for polygon in self._mask
+            ]
             self._mask_image = generate_mask_image(self._mask, self._camera.resolution)
 
         self._latest_snapshot_entity = LatestSnapshotImage(
@@ -268,14 +271,6 @@ class AbstractPostProcessor(AbstractDomain):
             frame, self.snapshot_domain, filename=LATEST_SNAPSHOT_FILENAME
         )
         self._latest_snapshot_entity.update_snapshot(frame, snapshot_path)
-        self._camera.improve_snapshot(
-            snapshot_path,
-            shared_frame,
-            zoom_coordinates=zoom_coordinates,
-            detected_object=detected_object,
-            bbox=bbox,
-            text=text,
-        )
         return snapshot_path
 
     def _insert_result(

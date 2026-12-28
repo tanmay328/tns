@@ -55,6 +55,9 @@ from tns.helpers.validators import UNDEFINED
 from tns.watchdog.subprocess_watchdog import RestartablePopen
 
 from .const import (
+    ANALYSIS_STREAM_MAIN,
+    CONFIG_ANALYSIS_STREAM,
+    DEFAULT_ANALYSIS_STREAM,
     CAMERA_INPUT_ARGS,
     CONFIG_AUDIO_CODEC,
     CONFIG_CODEC,
@@ -113,8 +116,11 @@ from .hwaccel_probe import HwaccelResolution, resolve_effective_hwaccel
 from .pipe import FFmpegPipe
 
 _AUTO_NOKEY_MAX_OUTPUT_FPS = 1.5
-_DETECTION_SCALE_WIDTH_THRESHOLD = 1280
-_DETECTION_SCALE_TARGET_WIDTH = 640
+# Looking for motion needs no detail
+_MOTION_WIDTH_THRESHOLD = 1280
+_MOTION_WIDTH = 640
+# What detection sees is also the picture that is saved
+_AI_WIDTH = 1920
 # Frame spacing in copied recordings, see Stream.timestamp_smoothing_args().
 _SMOOTHING_GAIN = 0.03
 _SMOOTHING_MAX_GAP = 4
@@ -208,6 +214,11 @@ def ffmpeg_knows_arrival_times(ffmpeg_path: str) -> bool:
     ) and "-fps_mode" in _ffmpeg_help(ffmpeg_path, "long")
 
 
+def _even(length: float) -> int:
+    """Return a length that YUV pictures can have."""
+    return max(2, round(length / 2) * 2)
+
+
 def _camera_clock(ts: str, previous_in: str, previous_out: str) -> str:
     """Return an FFmpeg expression that keeps the spacing of the camera.
 
@@ -296,6 +307,8 @@ class Stream:
     records_sub_stream = False
     # The clock of the camera proved useless
     gave_up_camera_times = False
+    # Detection looks at the main stream although there is a sub stream
+    analyses_main = False
 
     def __init__(
         self,
@@ -382,66 +395,95 @@ class Stream:
             config=stream_config,
         )
 
-    def _raw_analysis_dimensions(self) -> tuple[int, int]:
-        """Return unscaled width and height of the active analysis stream."""
+    @property
+    def wants_main_for_analysis(self) -> bool:
+        """Return True if detection has to look at the main stream.
+
+        The picture that detection looks at is the one that is saved, so it decides how
+        good proofs and thumbnails are. Looking for motion alone needs no detail.
+        """
+        if (
+            self._vis is None
+            or not self._config.get(CONFIG_SUBSTREAM)
+            or self._config.get(CONFIG_ANALYSIS_STREAM, DEFAULT_ANALYSIS_STREAM)
+            != ANALYSIS_STREAM_MAIN
+            or self._config.get(CONFIG_RAW_COMMAND)
+            or self._config[CONFIG_SUBSTREAM].get(CONFIG_RAW_COMMAND)
+        ):
+            return False
+        from .camera import camera_uses_ai  # noqa: PLC0415
+
+        return camera_uses_ai(self._vis, self._camera_identifier)
+
+    @property
+    def analysed_stream(self) -> StreamInformation:
+        """Return the stream that motion and object detection look at."""
+        if self._substream and not self.analyses_main:
+            return self._substream
+        return self._mainstream
+
+    def _may_be_made_smaller(self, raw_width: int, config: dict[str, Any]) -> bool:
+        """Return False if the user or a detector needs the pictures as they are."""
+        if (
+            raw_width <= _MOTION_WIDTH_THRESHOLD
+            or self._config.get(CONFIG_RECORD_ONLY, False)
+            or self._config.get(CONFIG_RAW_COMMAND)
+            or config.get(CONFIG_RAW_COMMAND)
+            or self._config.get(CONFIG_VIDEO_FILTERS)
+            or config.get(CONFIG_VIDEO_FILTERS)
+            or self._vis is None
+        ):
+            return False
+        from .camera import (  # noqa: PLC0415
+            _camera_has_high_res_post_processor,
+            camera_requires_frame_reader,
+        )
+
+        return camera_requires_frame_reader(
+            self._vis, self._camera_identifier, self._config
+        ) and not _camera_has_high_res_post_processor(
+            self._vis, self._camera_identifier
+        )
+
+    def _width_limit(self, raw_width: int, config: dict[str, Any]) -> int | None:
+        """Return the width that pictures are made smaller to, None to keep it."""
+        if not self._may_be_made_smaller(raw_width, config):
+            return None
+        from .camera import camera_uses_ai  # noqa: PLC0415
+
+        if not camera_uses_ai(self._vis, self._camera_identifier):
+            return _MOTION_WIDTH
+        return _AI_WIDTH if raw_width > _AI_WIDTH else None
+
+    @property
+    def coordinate_resolution(self) -> tuple[int, int]:
+        """Return the size that masks and zones in the settings refer to.
+
+        They are saved in pixels, and there is no size next to them. It has always been
+        the sub stream, or the main stream, which was never wider than 640 if it was
+        made smaller. That stays, whatever is analysed now.
+        """
         if self._substream:
             return self._substream.width, self._substream.height
-        return self._mainstream.width, self._mainstream.height
-
-    def _should_apply_scale_cap(
-        self, raw_width: int, raw_height: int, active_config: dict[str, Any]
-    ) -> bool:
-        """Return True when raw analysis frames should be scaled to 640px wide."""
-        allow_scale_cap = False
-        if (
-            raw_width > _DETECTION_SCALE_WIDTH_THRESHOLD
-            and raw_height > 0
-            and not self._config.get(CONFIG_RECORD_ONLY, False)
-            and not self._config.get(CONFIG_RAW_COMMAND)
-            and not active_config.get(CONFIG_RAW_COMMAND)
-            and not self._config.get(CONFIG_VIDEO_FILTERS)
-            and not active_config.get(CONFIG_VIDEO_FILTERS)
-            and self._vis is not None
-        ):
-            from .camera import (  # noqa: PLC0415
-                _camera_has_high_res_post_processor,
-                camera_requires_frame_reader,
-            )
-
-            needs_reader = camera_requires_frame_reader(
-                self._vis, self._camera_identifier, self._config
-            )
-            if needs_reader and not _camera_has_high_res_post_processor(
-                self._vis, self._camera_identifier
-            ):
-                allow_scale_cap = True
-        return allow_scale_cap
+        width, height = self._mainstream.width, self._mainstream.height
+        if self._may_be_made_smaller(width, self._mainstream.config):
+            return _MOTION_WIDTH, _even(height * _MOTION_WIDTH / width)
+        return width, height
 
     def _update_stream_geometry(self) -> None:
         """Update pixel format, color plane geometry, and frame buffer size."""
-        active_config = (
-            self._substream.config if self._substream else self._mainstream.config
-        )
-        raw_width, raw_height = self._raw_analysis_dimensions()
-        if self._should_apply_scale_cap(raw_width, raw_height, active_config):
-            even_scaled_height = max(
-                2,
-                int(
-                    round(
-                        raw_height * _DETECTION_SCALE_TARGET_WIDTH / raw_width / 2.0
-                    )
-                )
-                * 2,
-            )
-            self._scale_cap_active = True
-            self._scaled_width: int | None = _DETECTION_SCALE_TARGET_WIDTH
-            self._scaled_height: int | None = even_scaled_height
-        else:
-            self._scale_cap_active = False
-            self._scaled_width = None
-            self._scaled_height = None
+        self.analyses_main = self.wants_main_for_analysis
+        stream = self.analysed_stream
+        self._scaled_width: int | None = None
+        self._scaled_height: int | None = None
+        if stream.height > 0 and (
+            limit := self._width_limit(stream.width, stream.config)
+        ):
+            self._scaled_width = limit
+            self._scaled_height = _even(stream.height * limit / stream.width)
+        self._scale_cap_active = self._scaled_width is not None
 
-        self.pixel_format = active_config.get(CONFIG_PIX_FMT) or "yuv420p"
+        self.pixel_format = stream.config.get(CONFIG_PIX_FMT) or "yuv420p"
         self.color_plane_width = self.width
         self.color_plane_height = int(self.height * 1.5)
         self.frame_bytes_size = int(self.width * self.height * 1.5)
@@ -536,9 +578,7 @@ class Stream:
         scaled = getattr(self, "_scaled_width", None)
         if scaled is not None:
             return scaled
-        if self._substream:
-            return self._substream.width
-        return self._mainstream.width
+        return self.analysed_stream.width
 
     @property
     def height(self) -> int:
@@ -546,16 +586,12 @@ class Stream:
         scaled = getattr(self, "_scaled_height", None)
         if scaled is not None:
             return scaled
-        if self._substream:
-            return self._substream.height
-        return self._mainstream.height
+        return self.analysed_stream.height
 
     @property
     def fps(self) -> int:
         """Return stream FPS."""
-        if self._substream:
-            return self._substream.fps
-        return self._mainstream.fps
+        return self.analysed_stream.fps
 
     @property
     def output_fps(self) -> int:
@@ -978,9 +1014,7 @@ class Stream:
 
     def resolve_analysis_hwaccel(self) -> HwaccelResolution:
         """Resolve effective hardware decode metadata for the analysis stream."""
-        active_config = (
-            self._substream.config if self._substream else self._mainstream.config
-        )
+        active_config = self.analysed_stream.config
         ffmpeg_binary = (
             getattr(self, "_ffmpeg_binary", None) or self.resolve_ffmpeg_executable()
         )
@@ -992,9 +1026,7 @@ class Stream:
 
     def has_explicit_hwaccel(self) -> bool:
         """Return True if user explicitly configured hwaccel args or env backend."""
-        active_config = (
-            self._substream.config if self._substream else self._mainstream.config
-        )
+        active_config = self.analysed_stream.config
         return bool(
             active_config.get(CONFIG_HWACCEL_ARGS)
             or os.getenv(ENV_HWACCEL_BACKEND, "").strip()
@@ -1002,7 +1034,7 @@ class Stream:
 
     def uses_skip_non_keyframes(self) -> bool:
         """Return True when the active analysis command uses -skip_frame nokey."""
-        active_info = self._substream if self._substream else self._mainstream
+        active_info = self.analysed_stream
         return self.should_skip_non_keyframes(
             active_info.config,
             active_info.codec,
@@ -1302,7 +1334,7 @@ class Stream:
         if self.output_fps < self.fps:
             filters.append(f"fps={self.output_fps}")
         if getattr(self, "_scale_cap_active", False):
-            filters.append("scale=640:-2")
+            filters.append(f"scale={self.width}:{self.height}")
 
         if filters:
             return [
@@ -1418,13 +1450,15 @@ class Stream:
                         "raw_command is unsupported with jetson_orin_r39"
                     )
                 return self._config[CONFIG_SUBSTREAM][CONFIG_RAW_COMMAND].split(" ")
+            # The recorder is a process of its own, whichever stream is analysed
+            stream = self.analysed_stream
             restream_url = self._resolve_go2rtc_restream_url(
-                self._substream.config, is_substream=True
+                stream.config, is_substream=stream is self._substream
             )
             stream_input_command = self.stream_command(
-                self._substream.config,
-                self._substream.codec,
-                restream_url or self._substream.url,
+                stream.config,
+                stream.codec,
+                restream_url or stream.url,
                 force_software=force_software,
                 allow_skip_keyframes=allow_skip_keyframes,
                 for_frame_reader=for_frame_reader,

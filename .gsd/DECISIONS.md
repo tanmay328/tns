@@ -446,3 +446,19 @@ Milestone chooses the stream by the size of the tile, Genetec too. TNS did the s
 - AUTO does not save bandwidth for a camera that loses video. Recording still can (slow network setting).
 
 ---
+
+## [DECISION-024] The AI Looks at the HD Stream
+**Date**: 2026-12-28
+**Status**: Accepted (decided by the user)
+
+### Context
+Viseron looks at the sub stream to save computing power, so every saved picture was small. Searching the same moment in the HD recording afterwards failed when the main stream came late: 45 of 49 tripwire pictures stayed small. Genetec asks for at least 1280x720 for counting people, Eagle Eye uses a small stream, Frigate leaves the choice to the user, Milestone and i2V do not say.
+
+### Decision
+Cameras with AI are analysed in HD, also those added later. Per camera: "AI Watches: HD stream / Small stream". The search is removed. TNS never changes the setting by itself.
+
+### Consequences
+- More people are found: 3.1 instead of 2.1 per picture on one real camera (12 pictures, a small sample).
+- Measured on the development PC with 10 pictures per second asked for: 1 and 4 cameras get 9.8, 8 get 5.1, 16 get 1.6. With the small stream 8 cameras get 4.7: the AI is the limit, not HD. So the alert advises fewer cameras or a lower fps, not the small stream.
+
+---

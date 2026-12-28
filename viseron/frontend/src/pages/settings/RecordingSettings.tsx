@@ -1287,6 +1287,30 @@ function YoloConfigCard({
                 }}
               />
             </Grid>
+            <Grid size={{ xs: 12, sm: 6, md: 3 }}>
+              <TextField
+                select
+                fullWidth
+                size="small"
+                label="AI Watches"
+                disabled={!yolo.enabled}
+                value={yolo.stream ?? "main"}
+                helperText={
+                  yolo.stream === "sub"
+                    ? "Needs less computing power. AI pictures are small, and people far away are missed more often."
+                    : "Finds more, and saves AI pictures in HD."
+                }
+                onChange={(event) =>
+                  onChange({
+                    ...yolo,
+                    stream: event.target.value === "sub" ? "sub" : "main",
+                  })
+                }
+              >
+                <MenuItem value="main">HD stream (Default)</MenuItem>
+                <MenuItem value="sub">Small stream</MenuItem>
+              </TextField>
+            </Grid>
           </Grid>
 
           <Stack
@@ -1660,6 +1684,7 @@ export default function RecordingSettings() {
         yolo: {
           enabled: activeCameraProfile.yolo.enabled,
           fps: activeCameraProfile.yolo.fps,
+          stream: activeCameraProfile.yolo.stream,
           scan_on_motion_only: activeCameraProfile.yolo.scan_on_motion_only,
           labels: activeCameraProfile.yolo.labels,
         },

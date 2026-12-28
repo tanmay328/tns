@@ -1,4 +1,4 @@
-"""Tests for the FFmpeg hwaccel probe, CPU fallback, nokey, and scale=640:-2."""
+"""Tests for the FFmpeg hwaccel probe, CPU fallback, nokey, and scale=640."""
 
 from __future__ import annotations
 
@@ -504,12 +504,12 @@ def test_skip_frame_nokey_eligibility_and_segment_command_invariant(
     non_nokey_cmd = stream.build_command(allow_skip_keyframes=False)
     assert "-skip_frame" not in non_nokey_cmd
 
-    # Segment command NEVER has -hwaccel, -skip_frame nokey, or scale=640:-2.
+    # Segment command NEVER has -hwaccel, -skip_frame nokey, or scale=640.
     seg_cmd = stream.build_segment_command()
     assert "-hwaccel" not in seg_cmd
     assert "-skip_frame" not in seg_cmd
     assert "nokey" not in seg_cmd
-    assert "scale=640:-2" not in " ".join(seg_cmd)
+    assert "scale=640" not in " ".join(seg_cmd)
     out_args = seg_cmd[seg_cmd.index("-i") :]
     cv_idx = out_args.index("-c:v")
     assert out_args[cv_idx : cv_idx + 2] == ["-c:v", "copy"]
@@ -615,7 +615,7 @@ def test_long_gop_nokey_hotswap_on_4s_frame_gaps() -> None:
 def test_scale_640_cap_geometry_and_high_res_post_processor_bypass(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
-    """1920x1080 pure motion/YOLO scales to 640x360; fastalpr/dlib preserves native."""
+    """Only motion at 1920x1080 scales to 640x360; detection sees it as it is."""
     monkeypatch.setenv(ENV_HWACCEL_BACKEND, "cpu")
     monkeypatch.setattr("tns.components.ffmpeg.stream.is_container", lambda: False)
     monkeypatch.setattr(
@@ -628,8 +628,8 @@ def test_scale_640_cap_geometry_and_high_res_post_processor_bypass(
         config={CONFIG_RECORDER: {CONFIG_RECORDER_OUPTUT_ARGS: []}},
     )
 
-    # 1) Pure motion_detector + object_detector at 1920x1080 -> 640x360 + scale=640:-2.
-    vis_motion = _make_vis("motion_detector", "object_detector", camera_id="cam1")
+    # 1) Pure motion_detector at 1920x1080 -> 640x360 + scale=640.
+    vis_motion = _make_vis("motion_detector", camera_id="cam1")
     stream_scaled = Stream(
         _make_config(width=1920, height=1080, fps=15), cam, "cam1", vis=vis_motion
     )
@@ -644,8 +644,8 @@ def test_scale_640_cap_geometry_and_high_res_post_processor_bypass(
         1920,
         1080,
     )
-    assert stream_scaled.filter_args() == ["-vf", "fps=1,scale=640:-2"]
-    assert "scale=640:-2" not in " ".join(stream_scaled.build_segment_command())
+    assert stream_scaled.filter_args() == ["-vf", "fps=1,scale=640:360"]
+    assert "scale=640" not in " ".join(stream_scaled.build_segment_command())
 
     # 2) fastalpr (license_plate_recognition) preserves native 1920x1080.
     vis_lpr = _make_vis(
@@ -657,7 +657,7 @@ def test_scale_640_cap_geometry_and_high_res_post_processor_bypass(
     assert stream_lpr.width == 1920
     assert stream_lpr.height == 1080
     assert stream_lpr.frame_bytes_size == int(1920 * 1080 * 1.5)
-    assert "scale=640:-2" not in " ".join(stream_lpr.filter_args())
+    assert "scale=640" not in " ".join(stream_lpr.filter_args())
 
     # 3) dlib (face_recognition) via vis.config also preserves native 1920x1080.
     vis_face = MagicMock()
@@ -679,7 +679,7 @@ def test_scale_640_cap_geometry_and_high_res_post_processor_bypass(
     )
     assert stream_720p.width == 1280
     assert stream_720p.height == 720
-    assert "scale=640:-2" not in " ".join(stream_720p.filter_args())
+    assert "scale=640" not in " ".join(stream_720p.filter_args())
 
     # 5) record_only preserves native resolution.
     stream_rec = Stream(

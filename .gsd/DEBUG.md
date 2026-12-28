@@ -4,6 +4,23 @@
 >
 > Form: `# Debug Session: SHORT-NAME (YYYY-MM-DD)`, then Symptom, Cause, Resolution, and "Still open" if something is.
 
+# Debug Session: FALSE-CROSSINGS-AND-SMALL-PICTURES (2026-12-28)
+
+## Symptom
+- Tripwire marked "IN" on people who sat or stood far from the line, about 25 times in a busy hour. 45 of 49 tripwire pictures stayed small although HD was built the day before.
+
+## Cause
+- The tracker allowed a distance that grew with the time since the last picture, without a limit, and half a body height at any time. So a person was followed as somebody else next to them or, after a slow moment, metres away. If the line was in between, that counted.
+- Somebody half hidden has a short box whose lower edge is not where the feet are. Two special rules for that also lost real crossings.
+- HD was searched in the recording around the same time. The main stream came 9 s late after a disturbance, so the moment was not there.
+
+## Resolution
+- Overlap and same height (`tripwire.py`), the AI looks at HD (DECISION-024).
+- The load test found a bug in the new code: above 1920 pixels FFmpeg still made pictures 640 wide while TNS read 1920, so nine were glued to one. `test_what_is_analysed` compares both now.
+- Known limit: when legs only come into sight behind the line, nobody can tell where they were before. That is not counted. Things that the AI takes for a person, such as balloons, can count when their box sways over the line (seen once).
+
+---
+
 # Debug Session: RECORDINGS-PAGE-STAYS-OLD-AND-SMALL (2026-12-28)
 
 ## Symptom
@@ -203,26 +220,6 @@
 - If a stall hits the very first piece of a recorder, only that piece can have a wrong time, by a few seconds.
 - Converted recordings keep arrival times: an encoder hides how late its pictures are.
 - Whether real cameras send usable stamps shows Section 2 of the plan (`STATE.md`).
-
----
-
-# Debug Session: PAGES-FOLDERS-AND-LEFTOVERS (2026-12-28)
-
-## Symptom
-- `/settings/logs` blank and `/live` 400 (PAGES-CANNOT-BE-REFRESHED); no recording with forward slashes in `TNS_TEMP_DIR`; 146 MB of old pieces in `%TEMP%\tns\segments`; undoing a move to direct impossible after a restart; the card of a recorder channel did not offer to remove all channels.
-
-## Cause
-- The app keeps its pages behind `#` and loads its scripts relative to the address, so a page served at another address stays blank.
-- FFmpeg on Windows does not recognise `C:/...` as a full path in `-hls_fmp4_init_filename` and appends it to the folder.
-- `_get_mp4_files_to_fragment` takes only pieces that are in the playlist, and a new recorder replaces that. A crash itself leaves little: FFmpeg writes a piece when it is complete.
-- The undo data was kept in memory on purpose, because it holds the recorder's login. The button existed only in the last step of the dialog.
-- `/camera/<id>` does not return `source_type`, but the card used it instead of the value from the page.
-
-## Resolution
-- `page_address()` redirects to `/#/...`; `_dir_from_env()` normalises the folders; `set_aside_leftovers()` runs before the recorder starts, `FragmenterWork.save_all()` saves in the background; `helpers/direct_undo.py` saves everything but logins, and nothing at all if a password is part of an address.
-
-## Good to know for tests
-- Without `continuous: max_age` in the storage settings, TNS deletes all pieces that belong to no event within a minute. That looks like lost recordings.
 
 ---
 

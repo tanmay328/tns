@@ -15,6 +15,11 @@ from ruamel.yaml.comments import CommentedMap, CommentedSeq, TaggedScalar
 
 from tns.components.background_subtractor import CAMERA_SCHEMA as BS_CAMERA_SCHEMA
 from tns.components.ffmpeg.camera import RECORDER_SCHEMA as FFMPEG_RECORDER_SCHEMA
+from tns.components.ffmpeg.const import (
+    ANALYSIS_STREAMS,
+    CONFIG_ANALYSIS_STREAM,
+    DEFAULT_ANALYSIS_STREAM,
+)
 from tns.components.mog2 import CAMERA_SCHEMA as MOG2_CAMERA_SCHEMA
 from tns.components.onvif.const import DEFAULT_FALLBACK_TO_MOG2
 from tns.components.onvif.motion_detector import (
@@ -351,6 +356,7 @@ def _default_global_profile() -> dict[str, Any]:
             "inference_concurrency": DEFAULT_INFERENCE_CONCURRENCY,
             "cpu_threads": DEFAULT_CPU_THREADS,
             "fps": 1.0,
+            "stream": DEFAULT_ANALYSIS_STREAM,
             # Motion-gated by default (production VMS do not run the detector on
             # every frame of every channel). Safe as a default: when no motion
             # detector is configured the object_detector self-heals this back to
@@ -1109,6 +1115,11 @@ def _read_camera_recording(
             else DEFAULT_CPU_THREADS
         ),
         "fps": _to_float(yolo_cam_cfg.get("fps"), 1.0),
+        "stream": (
+            cam_cfg.get(CONFIG_ANALYSIS_STREAM)
+            if cam_cfg.get(CONFIG_ANALYSIS_STREAM) in ANALYSIS_STREAMS
+            else DEFAULT_ANALYSIS_STREAM
+        ),
         "scan_on_motion_only": bool(yolo_cam_cfg.get("scan_on_motion_only", True)),
         "labels": labels,
     }
@@ -1619,6 +1630,12 @@ def _normalize_yolo_fields(payload: dict[str, Any], profile: dict[str, Any]) -> 
             if fps_val <= 0:
                 raise ValueError("yolo.fps must be > 0")
             yolo["fps"] = fps_val
+        if "stream" in yolo_in and yolo_in["stream"] is not None:
+            if yolo_in["stream"] not in ANALYSIS_STREAMS:
+                raise ValueError(
+                    f"yolo.stream must be one of {', '.join(ANALYSIS_STREAMS)}"
+                )
+            yolo["stream"] = yolo_in["stream"]
         for ratio_key in ("min_confidence", "iou"):
             if ratio_key in yolo_in and yolo_in[ratio_key] is not None:
                 val = yolo_in[ratio_key]
@@ -2246,6 +2263,13 @@ def _apply_profile_to_camera_in_data(
         FFMPEG_RECORDER_SCHEMA(resolved_rec)
     except vol.Invalid as error:
         raise ValueError(f"Invalid recorder configuration: {error}") from error
+
+    # Only what differs from the default is written down
+    stream = profile["yolo"].get("stream", DEFAULT_ANALYSIS_STREAM)
+    if stream != DEFAULT_ANALYSIS_STREAM:
+        cam_cfg[CONFIG_ANALYSIS_STREAM] = stream
+    else:
+        cam_cfg.pop(CONFIG_ANALYSIS_STREAM, None)
 
     effective_engine = _apply_motion_to_camera_in_data(
         data, camera_id, profile["motion_detector"], secrets
@@ -3300,6 +3324,9 @@ def apply_recording_defaults_to_camera(
             saved_yolo=_as_dict(saved_defaults.get("yolo")),
             has_saved=has_saved,
         )
+        stream = _as_dict(saved_defaults.get("yolo")).get("stream")
+        if stream in ANALYSIS_STREAMS and stream != DEFAULT_ANALYSIS_STREAM:
+            cam_entry[CONFIG_ANALYSIS_STREAM] = stream
 
     rec_map = _apply_camera_recorder_defaults(
         cam_entry=cam_entry,

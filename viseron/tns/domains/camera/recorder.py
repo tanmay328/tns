@@ -13,7 +13,6 @@ import weakref
 from abc import ABC, abstractmethod
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
-from functools import partial
 from time import sleep
 from typing import TYPE_CHECKING, Any, TypedDict
 
@@ -52,7 +51,7 @@ from tns.const import (
     TNS_SIGNAL_LAST_WRITE,
 )
 from tns.domains.camera.fragmenter import Fragment, generate_playlist
-from tns.domains.camera.hd_picture import replace_picture, save_in_hd_later
+from tns.domains.camera.hd_picture import picture_of_moment
 from tns.domains.camera.hourly_compactor import SEGMENT_FILE_LOCK
 from tns.domains.camera.recordings_changed import announce_recordings_changed
 from tns.domains.camera.schedule import resolve_timezone
@@ -439,37 +438,6 @@ def _enqueue_latest_thumbnail(
                 _LATEST_THUMBNAIL_PENDING.pop(camera_identifier, None)
 
 
-def _write_thumbnail_from_cache(
-    camera_identifier: str,
-    thumbnail_path: str,
-    latest_path: str | None,
-    cached_snapshot_path: str,
-    objects: list[DetectedObject],
-    logger: logging.Logger,
-) -> None:
-    """Read cached latest_snapshot.jpg off-thread and write downscaled thumbnail."""
-    if not os.path.exists(cached_snapshot_path):
-        return
-    cached_frame = cv2.imread(cached_snapshot_path)
-    if cached_frame is None or cached_frame.size == 0:
-        return
-    prepared = _prepare_thumbnail_frame(cached_frame, objects)
-    _write_jpeg_atomic(thumbnail_path, prepared, logger)
-    if latest_path is None:
-        return
-    run_inline = False
-    with _LATEST_THUMBNAIL_LOCK:
-        if (
-            camera_identifier not in _LATEST_THUMBNAIL_PENDING
-            and camera_identifier not in _LATEST_THUMBNAIL_IN_FLIGHT
-        ):
-            _LATEST_THUMBNAIL_IN_FLIGHT.add(camera_identifier)
-            _LATEST_THUMBNAIL_PENDING[camera_identifier] = (latest_path, prepared)
-            run_inline = True
-    if run_inline:
-        _drain_latest_thumbnail(camera_identifier, logger)
-
-
 class RecordingDict(TypedDict):
     """Recording dict."""
 
@@ -484,6 +452,8 @@ class RecordingDict(TypedDict):
     trigger_direction: str | None
     trigger_id: int | None
     thumbnail_path: str
+    # False while the picture is still being recorded
+    thumbnail_ready: bool
     hls_url: str
     # Direct MP4 event clip when concatenate_fragments finished (preferred over HLS).
     video_url: str | None
@@ -834,7 +804,6 @@ class AbstractRecorder(ABC, RecorderBase):
         capture_time: datetime.datetime | None = None,
         snapshot_seq: int | None = None,
         trigger_direction: str | None = None,
-        shared_frame: SharedFrame | None = None,
     ) -> None:
         """Write annotated full-res JPGs into analytics snapshot folders (async).
 
@@ -885,28 +854,24 @@ class AbstractRecorder(ABC, RecorderBase):
         camera = self._camera
         logger = self._logger
 
-        def _draw(frame: np.ndarray) -> None:
-            if not objects:
-                return
-            # Saved analytics snapshots show only the clean "Label <conf>%" bounding
-            # box, never the internal "Filter: <name>" overlay used in live debug.
-            if all(_has_relative_coords(obj) for obj in objects):
-                height, width = frame.shape[:2]
-                draw_objects(
-                    frame, objects, resolution=(width, height), show_filter=False
-                )
-            else:
-                draw_objects(frame, objects, show_filter=False)
-
         def _write() -> None:
             try:
-                _draw(frame_copy)
-                paths = []
+                if objects:
+                    # Saved analytics snapshots show only the clean "Label <conf>%"
+                    # bounding box, never the internal "Filter: <name>" overlay.
+                    if all(_has_relative_coords(obj) for obj in objects):
+                        height, width = frame_copy.shape[:2]
+                        draw_objects(
+                            frame_copy,
+                            objects,
+                            resolution=(width, height),
+                            show_filter=False,
+                        )
+                    else:
+                        draw_objects(frame_copy, objects, show_filter=False)
                 for domain in domains:
                     try:
-                        paths.append(
-                            camera.write_snapshot(frame_copy, domain, filename=filename)
-                        )
+                        camera.write_snapshot(frame_copy, domain, filename=filename)
                     except Exception:  # pylint: disable=broad-exception-caught
                         logger.warning(
                             "Failed writing analytics snapshot %s for %s",
@@ -914,19 +879,12 @@ class AbstractRecorder(ABC, RecorderBase):
                             camera.identifier,
                             exc_info=True,
                         )
-                if shared_frame is not None and all(map(_has_relative_coords, objects)):
-                    save_in_hd_later(camera, shared_frame, partial(_improve, paths))
             except Exception:  # pylint: disable=broad-exception-caught
                 logger.warning(
                     "Analytics snapshot annotate/write failed for %s",
                     camera.identifier,
                     exc_info=True,
                 )
-
-        def _improve(paths: list[str], frame: np.ndarray) -> None:
-            _draw(frame)
-            for path in paths:
-                replace_picture(path, frame, logger)
 
         if _submit_thumbnail_future(_write) is None:
             # Executor unavailable — do not block clip start; best-effort sync.
@@ -1010,6 +968,7 @@ class AbstractRecorder(ABC, RecorderBase):
         thumbnail: np.ndarray | None = None
         thumb_capture_time: float | None = None
         thumb_objects: list[DetectedObject] | None = None
+        waits_for_picture = False
         if shared_frame is not None:
             # Draw bounding boxes on the exact frame YOLO analyzed so boxes align
             # with the subject; grab_mainstream_still() can lag/lead and misalign.
@@ -1018,11 +977,15 @@ class AbstractRecorder(ABC, RecorderBase):
             decoded_frame = self._camera.shared_frames.get_decoded_frame_rgb(
                 shared_frame
             ).copy()
-            thumbnail, _ = self.create_thumbnail(
-                recording_id,
-                decoded_frame,
-                objects_in_fov,
-            )
+            waits_for_picture = not objects_in_fov and self._is_small(decoded_frame)
+            if waits_for_picture:
+                thumbnail = decoded_frame
+            else:
+                thumbnail, _ = self.create_thumbnail(
+                    recording_id,
+                    decoded_frame,
+                    objects_in_fov,
+                )
             thumb_capture_time = _frame_capture_time(shared_frame, start_time)
             thumb_objects = list(objects_in_fov) if objects_in_fov else []
             self._maybe_write_analytics_snapshots(
@@ -1032,7 +995,6 @@ class AbstractRecorder(ABC, RecorderBase):
                 hd_frame=decoded_frame,
                 objects_in_fov=objects_in_fov,
                 trigger_direction=trigger_direction,
-                shared_frame=shared_frame,
             )
         else:
             hd_frame: np.ndarray | None = None
@@ -1068,32 +1030,7 @@ class AbstractRecorder(ABC, RecorderBase):
             else:
                 thumb_capture_time = start_time.timestamp()
                 thumb_objects = []
-                cached_snapshot_path = (
-                    self._camera.get_cached_snapshot_path()
-                    if hasattr(self._camera, "get_cached_snapshot_path")
-                    else None
-                )
-                if isinstance(cached_snapshot_path, (str, os.PathLike)):
-                    cached_path_str = os.fspath(cached_snapshot_path)
-                    if cached_path_str:
-                        latest_path = (
-                            os.path.join(
-                                self._camera.thumbnails_folder, "latest_thumbnail.jpg"
-                            )
-                            if save_to_disk
-                            else None
-                        )
-                        if latest_path is not None:
-                            self._latest_thumbnail_recording_id = recording_id
-                        _submit_thumbnail_future(
-                            _write_thumbnail_from_cache,
-                            self._camera.identifier,
-                            thumbnail_path,
-                            latest_path,
-                            cached_path_str,
-                            list(objects_in_fov) if objects_in_fov else [],
-                            self._logger,
-                        )
+                waits_for_picture = True
 
         recording = Recording(
             id=recording_id,
@@ -1115,8 +1052,8 @@ class AbstractRecorder(ABC, RecorderBase):
 
         self._start(recording, shared_frame, objects_in_fov)
         self._active_recording = recording
-        if shared_frame is not None:
-            self._improve_thumbnail(recording, shared_frame)
+        if waits_for_picture:
+            self._show_recorded_picture(recording)
         self._last_closed_recording = None
         self._vis.dispatch_event(
             EVENT_RECORDER_START.format(camera_identifier=self._camera.identifier),
@@ -1240,30 +1177,39 @@ class AbstractRecorder(ABC, RecorderBase):
         )
         return True
 
-    def _improve_thumbnail(
-        self, recording: Recording, shared_frame: SharedFrame
-    ) -> None:
-        """Replace the thumbnail with the same moment in HD, once it is recorded.
+    def _is_small(self, frame: np.ndarray) -> bool:
+        """Return if the main stream has clearly larger pictures than this one."""
+        full = getattr(self._camera, "mainstream_resolution", None)
+        return (
+            isinstance(full, tuple)
+            and isinstance(full[0], int)
+            and frame.shape[1] < 0.9 * min(full[0], THUMBNAIL_MAX_WIDTH)
+        )
 
-        The clip would do that too, but only when the recording has ended.
+    def _show_recorded_picture(self, recording: Recording) -> None:
+        """Make the thumbnail from the recording, for cameras that only see motion.
+
+        Until then there is none, rather than a small one that changes later.
         """
-        moment = recording.thumbnail_capture_time
+        moment = recording.start_timestamp
+        if recording.thumbnail_capture_time is not None:
+            moment = recording.thumbnail_capture_time
+        small = recording.thumbnail
 
-        def write(frame: np.ndarray) -> None:
+        def write(frame: np.ndarray | None) -> None:
             path = os.path.join(self._camera.thumbnails_folder, f"{recording.id}.jpg")
-            # Something better may have come, or the recording was deleted
-            if recording.thumbnail_capture_time != moment or not os.path.isfile(path):
+            if frame is None or os.path.isfile(path) or not self._exists(recording.id):
                 return
-            objects = recording.thumbnail_objects or []
-            recording.thumbnail, _ = self.create_thumbnail(
-                recording.id,
-                frame,
-                list(objects) if all(map(_has_relative_coords, objects)) else [],
-                update_latest=self._latest_thumbnail_recording_id == recording.id,
-            )
+            recording.thumbnail, _ = self.create_thumbnail(recording.id, frame, [])
             recording.thumbnail_capture_time = None
 
-        save_in_hd_later(self._camera, shared_frame, write)
+        picture_of_moment(self._camera, moment, write, lambda: write(small))
+
+    def _exists(self, recording_id: int) -> bool:
+        """Return if nobody has deleted a recording."""
+        with self._storage.get_session() as session:
+            stmt = select(Recordings.id).where(Recordings.id == recording_id)
+            return session.execute(stmt).first() is not None
 
     def _refresh_active_recording_visuals(
         self,
@@ -1293,7 +1239,6 @@ class AbstractRecorder(ABC, RecorderBase):
                 shared_frame, recording.start_time
             )
             recording.thumbnail_objects = list(objects_in_fov) if objects_in_fov else []
-            self._improve_thumbnail(recording, shared_frame)
         resolved_trigger = trigger_type or TriggerTypes.OBJECT
         if snapshot_kinds:
             setattr(
@@ -1310,7 +1255,6 @@ class AbstractRecorder(ABC, RecorderBase):
                     hd_frame=decoded_frame,
                     objects_in_fov=objects_in_fov,
                     trigger_direction=snapshot_direction,
-                    shared_frame=shared_frame,
                 )
             else:
                 self._maybe_write_analytics_snapshots(
@@ -1321,7 +1265,6 @@ class AbstractRecorder(ABC, RecorderBase):
                     objects_in_fov=objects_in_fov,
                     capture_time=snapshot_capture_time,
                     snapshot_seq=snapshot_seq,
-                    shared_frame=shared_frame,
                     trigger_direction=snapshot_direction,
                 )
 
@@ -2853,6 +2796,8 @@ def _recording_file_dict(recording: Recordings, subpath: str = "") -> RecordingD
         "trigger_direction": getattr(recording, "trigger_direction", None),
         "trigger_id": recording.trigger_id,
         "thumbnail_path": to_picture_url(subpath, recording.thumbnail_path),
+        "thumbnail_ready": bool(recording.thumbnail_path)
+        and os.path.isfile(recording.thumbnail_path),
         "hls_url": (
             # pylint: disable=line-too-long
             f"{subpath}/api/v1/hls/{recording.camera_identifier}/{recording.id}/index.m3u8"

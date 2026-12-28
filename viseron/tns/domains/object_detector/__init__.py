@@ -30,7 +30,7 @@ from tns.domains.camera.events import EventCameraEventData
 from tns.domains.motion_detector.const import DOMAIN as MOTION_DETECTOR_DOMAIN
 from tns.events import EventData
 from tns.exceptions import DomainNotRegisteredError
-from tns.helpers import apply_mask, generate_mask, generate_mask_image
+from tns.helpers import apply_mask, fit_coordinates, generate_mask, generate_mask_image
 from tns.helpers.filter import Filter
 from tns.helpers.schemas import (
     COORDINATES_SCHEMA,
@@ -326,6 +326,9 @@ class AbstractObjectDetector(AbstractDomain):
             self._mask = generate_mask(
                 config[CONFIG_CAMERAS][camera_identifier][CONFIG_MASK]
             )
+            self._mask = [
+                fit_coordinates(polygon, self._camera) for polygon in self._mask
+            ]
             self._mask_image = generate_mask_image(self._mask, self._camera.resolution)
 
         if config[CONFIG_CAMERAS][camera_identifier][CONFIG_LABELS]:
@@ -557,12 +560,6 @@ class AbstractObjectDetector(AbstractDomain):
             frame, SnapshotDomain.OBJECT_DETECTOR, filename=LATEST_SNAPSHOT_FILENAME
         )
         self._latest_snapshot_entity.update_snapshot(frame, snapshot_path)
-        self._camera.improve_snapshot(
-            snapshot_path,
-            shared_frame,
-            zoom_coordinates=(obj.rel_x1, obj.rel_y1, obj.rel_x2, obj.rel_y2),
-            detected_object=obj,
-        )
         return snapshot_path
 
     def _objects_in_fov_setter(

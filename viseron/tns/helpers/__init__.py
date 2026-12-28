@@ -41,6 +41,7 @@ except ImportError:
 if TYPE_CHECKING:
     import multiprocessing as mp
 
+    from tns.domains.camera import AbstractCamera
     from tns.domains.object_detector.detected_object import DetectedObject
     from tns.tns_types import Domain
 
@@ -793,6 +794,15 @@ def generate_mask(coordinates):
     for mask_coordinates in coordinates:
         mask.append(generate_numpy_from_coordinates(mask_coordinates["coordinates"]))
     return mask
+
+
+def fit_coordinates(coordinates: np.ndarray, camera: AbstractCamera) -> np.ndarray:
+    """Return coordinates from the settings in the size of the analysed picture."""
+    drawn_on, analysed = camera.coordinate_resolution, camera.resolution
+    if drawn_on == analysed or not isinstance(drawn_on, tuple):
+        return coordinates
+    factor = np.array(analysed) / np.array(drawn_on)
+    return np.rint(coordinates * factor).astype(coordinates.dtype)
 
 
 def generate_mask_image(mask, resolution):
