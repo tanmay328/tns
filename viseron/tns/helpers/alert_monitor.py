@@ -25,7 +25,10 @@ from tns.components.storage.models import Alerts
 from tns.domain_registry import DomainState
 from tns.domains.camera.const import DOMAIN as CAMERA_DOMAIN
 from tns.domains.camera.stream_health import get_stream_health_monitor
+from tns.domains.object_detector.const import DOMAIN as OBJECT_DETECTOR_DOMAIN
+from tns.domains.object_detector.scan_pace import MIN_COUNTING_FPS
 from tns.events import EventData
+from tns.exceptions import DomainNotRegisteredError
 from tns.helpers import utcnow
 from tns.helpers.alerts import (
     CAMERA_KINDS,
@@ -60,6 +63,7 @@ if TYPE_CHECKING:
 
     from tns import TNS
     from tns.components.storage import Storage
+    from tns.domains.object_detector.scan_pace import SlowDetection
 
 LOGGER = logging.getLogger(__name__)
 
@@ -107,6 +111,19 @@ class EventAlertData(EventData):
     def as_dict(self) -> dict[str, Any]:
         """Return as dict."""
         return dict(self.__dict__)
+
+
+def _details(
+    kind: AlertKind, slow: SlowDetection | None, quality: dict[str, Any]
+) -> dict[str, Any]:
+    if kind is AlertKind.VIDEO_LOSS:
+        return {"cause": quality.get("cause")}
+    if kind is AlertKind.DETECTION_SLOW and slow:
+        return {
+            "counts": slow.counts,
+            "set_too_low": slow.counts and slow.wanted_fps < MIN_COUNTING_FPS,
+        }
+    return {}
 
 
 def _timestamp(value: float | None) -> str | None:
@@ -362,6 +379,7 @@ class AlertMonitor:
             )
             receives = arrival.receives and not nothing_for
             blind_for = self._blind_for(identifier, camera, now)
+            slow = self._slow_detection(identifier)
             for conditions, delay in zip(found, delays, strict=True):
                 lost = nothing_for >= max(delay, NOTHING_FOR_SECONDS) or (
                     not receives and not_seen_for >= max(delay, SILENT_AFTER_SECONDS)
@@ -376,6 +394,11 @@ class AlertMonitor:
                         AlertKind.DETECTION_FAILING,
                         blind_for >= max(delay, NO_PICTURES_SECONDS)
                         and not (lost or unsaved or nothing_for),
+                    ),
+                    (
+                        AlertKind.DETECTION_SLOW,
+                        slow is not None
+                        and not (lost or unsaved or nothing_for or blind_for),
                     ),
                     (
                         AlertKind.VIDEO_LOSS,
@@ -400,9 +423,7 @@ class AlertMonitor:
                     conditions[kind][identifier] = (
                         condition,
                         name,
-                        {"cause": quality.get("cause")}
-                        if kind is AlertKind.VIDEO_LOSS and failing
-                        else {},
+                        _details(kind, slow, quality) if failing else {},
                     )
 
         # Cameras that were not there when TNS started have never been set up
@@ -441,6 +462,15 @@ class AlertMonitor:
         since = self._no_pictures_since.setdefault(identifier, now)
         # The moment it stops counts too
         return max(now - max(since, self._awake_since), 0.001)
+
+    def _slow_detection(self, identifier: str) -> SlowDetection | None:
+        try:
+            detector = self._vis.domain_registry.get_instance(
+                OBJECT_DETECTOR_DOMAIN, identifier
+            )
+        except DomainNotRegisteredError:
+            return None
+        return getattr(detector, "slow_detection", None)
 
     def _is_starting(self, identifier: str) -> bool:
         entry = self._vis.domain_registry.get(CAMERA_DOMAIN, identifier)

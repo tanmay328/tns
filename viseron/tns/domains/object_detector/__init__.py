@@ -121,6 +121,7 @@ from .const import (
     WARNING_LABEL_TRIGGER_RECORDER,
 )
 from .detected_object import DetectedObject, EventDetectedObjectsData
+from .scan_pace import ScanPace, SlowDetection
 from .sensor import ObjectDetectorFPSSensor
 from .tripwire import TripwireTracker, build_tripwire_tracker
 from .tripwire_capture import TripwireCaptureWriter, TripwireRecordingRequest
@@ -311,6 +312,7 @@ class AbstractObjectDetector(AbstractDomain):
         self._preproc_fps: deque[float] = deque(maxlen=50)
         self._inference_fps: deque[float] = deque(maxlen=50)
         self._theoretical_max_fps: deque[float] = deque(maxlen=50)
+        self._pace = ScanPace()
 
         self._active_frame_deadline: float | None = None
         self._scan_stage: str = "idle"
@@ -708,6 +710,7 @@ class AbstractObjectDetector(AbstractDomain):
             self._dispatch_scanner_result(shared_frame.camera_identifier)
             return
 
+        self._pace.looked(shared_frame.capture_time)
         infer_s = max(time.time() - infer_started, 1e-6)
         self._last_infer_s = infer_s
         self._inference_fps.append(1 / infer_s)
@@ -758,6 +761,11 @@ class AbstractObjectDetector(AbstractDomain):
     def fps(self):
         """Return object detector fps."""
         return self._config[CONFIG_CAMERAS][self._camera_identifier][CONFIG_FPS]
+
+    @property
+    def slow_detection(self) -> SlowDetection | None:
+        """Return if fewer pictures are looked at than needed."""
+        return self._pace.judge(float(self.fps), counts=self.tripwire is not None)
 
     @property
     def scan_on_motion_only(self):

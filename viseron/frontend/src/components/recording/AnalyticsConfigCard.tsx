@@ -18,21 +18,21 @@ import Switch from "@mui/material/Switch";
 import ToggleButton from "@mui/material/ToggleButton";
 import ToggleButtonGroup from "@mui/material/ToggleButtonGroup";
 import Typography from "@mui/material/Typography";
-import { useCallback, useState, type MouseEvent } from "react";
+import { type MouseEvent, useCallback, useState } from "react";
 
+import { BASE_PATH } from "lib/api/client";
 import {
+  type AnalyticsConfig,
   TRIPWIRE_JITTER_DEFAULT,
   TRIPWIRE_JITTER_MAX,
   TRIPWIRE_JITTER_MIN,
-  type AnalyticsConfig,
   type TripwireLineMode,
   type TripwirePoint,
 } from "lib/api/recording";
-import { BASE_PATH } from "lib/api/client";
 import { tripwireExtensionSegments } from "lib/tripwireGeometry";
 
 /** Below this detection rate a walking person may be sampled only once near the line. */
-const MIN_RECOMMENDED_TRIPWIRE_FPS = 3;
+const MIN_RECOMMENDED_TRIPWIRE_FPS = 5;
 
 // Same colors as the saved crossing snapshots.
 const LINE_COLOR = "#fbbf24";
@@ -124,8 +124,8 @@ export default function AnalyticsConfigCard({
   const [draftLine, setDraftLine] = useState<TripwirePoint[]>([]);
   const [snapshotBust, setSnapshotBust] = useState(0);
   const [snapshotFailed, setSnapshotFailed] = useState(false);
-  const [snapshotLoading, setSnapshotLoading] = useState(
-    () => Boolean(cameraIdentifier),
+  const [snapshotLoading, setSnapshotLoading] = useState(() =>
+    Boolean(cameraIdentifier),
   );
   const [prevCameraId, setPrevCameraId] = useState(cameraIdentifier);
 
@@ -142,9 +142,7 @@ export default function AnalyticsConfigCard({
 
   const canDraw =
     analytics.trespass.enabled || analytics.people_counter.enabled;
-  const displayLine = drawing
-    ? draftLine
-    : analytics.trespass.line.slice(0, 2);
+  const displayLine = drawing ? draftLine : analytics.trespass.line.slice(0, 2);
   const directionGeometry =
     !drawing && canDraw ? computeTripwireDirectionGeometry(displayLine) : null;
   const showInIndicator = Boolean(directionGeometry);
@@ -324,7 +322,10 @@ export default function AnalyticsConfigCard({
                 }}
                 data-testid="tripwire-line-mode"
               >
-                <ToggleButton value="segment" data-testid="tripwire-line-mode-segment">
+                <ToggleButton
+                  value="segment"
+                  data-testid="tripwire-line-mode-segment"
+                >
                   Drawn line only
                 </ToggleButton>
                 <ToggleButton
@@ -334,7 +335,11 @@ export default function AnalyticsConfigCard({
                   Extended across frame
                 </ToggleButton>
               </ToggleButtonGroup>
-              <Typography variant="caption" color="text.secondary" display="block">
+              <Typography
+                variant="caption"
+                color="text.secondary"
+                display="block"
+              >
                 {lineMode === "extended"
                   ? "Crossings anywhere along the line carried to the frame edges count (shown dashed)."
                   : "Only people stepping across the line you drew count — not its imaginary extension."}
@@ -358,16 +363,22 @@ export default function AnalyticsConfigCard({
                 }}
                 data-testid="tripwire-jitter-slider"
               />
-              <Typography variant="caption" color="text.secondary" display="block">
-                Lower = ignore people hovering on the line · Higher = catch
-                fast or brief crossings.
+              <Typography
+                variant="caption"
+                color="text.secondary"
+                display="block"
+              >
+                Lower = ignore people hovering on the line · Higher = catch fast
+                or brief crossings.
               </Typography>
             </Box>
             {showFpsHint ? (
               <Alert severity="info" data-testid="tripwire-fps-hint">
-                This camera runs object detection at {detectionFps} fps.
-                Tripwire accuracy needs about 3–5 detection fps so every
-                crossing is seen; raise the YOLO fps for this camera.
+                The AI looks at {detectionFps}{" "}
+                {detectionFps === 1 ? "picture" : "pictures"} per second of this
+                camera. That is too few to follow people over the line, so
+                crossings are missed. Set AI Detection FPS to 5 or more, better
+                10.
               </Alert>
             ) : null}
           </Stack>
@@ -437,7 +448,8 @@ export default function AnalyticsConfigCard({
               mt: 1,
               maxWidth: 960,
               minHeight: snapshotUrl ? 220 : undefined,
-              aspectRatio: snapshotUrl && snapshotLoading ? "16 / 9" : undefined,
+              aspectRatio:
+                snapshotUrl && snapshotLoading ? "16 / 9" : undefined,
               borderRadius: 1,
               overflow: "hidden",
               bgcolor: "grey.900",
@@ -456,7 +468,8 @@ export default function AnalyticsConfigCard({
                   onLoad={handleSnapshotLoad}
                   onError={handleSnapshotError}
                   sx={{
-                    display: snapshotLoading && !snapshotFailed ? "none" : "block",
+                    display:
+                      snapshotLoading && !snapshotFailed ? "none" : "block",
                     width: "100%",
                     height: "auto",
                     pointerEvents: "none",
@@ -658,11 +671,7 @@ export default function AnalyticsConfigCard({
                 ) : null}
               </>
             ) : (
-              <Typography
-                variant="body2"
-                color="text.secondary"
-                sx={{ p: 2 }}
-              >
+              <Typography variant="body2" color="text.secondary" sx={{ p: 2 }}>
                 Open a camera override to draw on its latest HD snapshot. Global
                 defaults can still store a line for apply-to-all after you draw
                 on a camera.

@@ -6,11 +6,15 @@ Works the way commercial line-crossing analytics do:
   with constant-velocity prediction, Hungarian assignment inside a
   scale-aware gate, a ByteTrack-style second pass that lets low-confidence
   detections keep an existing track alive, tentative->confirmed tracks and a
-  short lost-track TTL. Identities therefore never jump between people.
+  short lost-track TTL. The boxes of a person have to overlap from one picture to
+  the next, also after a pause of detection, so an identity does not jump to
+  somebody else.
 * A crossing is counted only when a track's movement segment physically
   intersects the configured line: the drawn segment (default) or, if the user
   chose it, the line extended edge to edge of the frame. Hysteresis around the
-  line (user-tunable jitter sensitivity) stops feet jitter from counting.
+  line (user-tunable jitter sensitivity) stops feet jitter from counting, and the
+  person has to be seen twice behind it. Both sides are compared by boxes of about
+  the same height, because the feet of somebody half hidden are not where the box ends.
 * Each crossing carries the frame and box of *that track's own* observation
   nearest the line plus an interpolated crossing time, so the snapshot always
   shows the person who crossed, at the moment they crossed.
@@ -71,24 +75,24 @@ ENDPOINT_TOLERANCE = 0.03
 # with the person's box height so perspective (near = big, far = small) is
 # handled without per-camera calibration.
 TRACK_CONFIRM_HITS = 2
-TRACK_LOST_TTL_SEC = 1.5
-TRACK_LOST_TTL_UPDATES = 3
 MAX_SPEED_BODY_HEIGHTS_PER_SEC = 2.5
 GATE_BASE_BODY_HEIGHTS = 0.5
+# Who is not seen for longer is a new person, and nothing is counted in between
+TRACK_LOST_TTL_SEC = 1.5
+# Seen this often behind the line before it counts, so one wrong box is not enough
+CROSS_CONFIRM_HITS = 2
 MAX_HEIGHT_RATIO = 2.0
+# From one picture to the next, at least this share of the smaller box is shared. Two
+# people next to each other do not reach that, one person who walks does.
+MIN_OVERLAP = 0.5
 LOW_CONFIDENCE_RATIO = 0.5
 LOW_CONFIDENCE_FLOOR = 0.1
 _FILTER_ALPHA = 0.6
 _FILTER_BETA = 0.3
-# Someone walking in front of a person cuts their box short from the bottom,
-# so the "feet" jump across the line. A box suddenly shorter than this
-# fraction of the track's usual height holds the side state instead of
-# moving it (the usual height adapts within a couple of frames, so a
-# persistent change is still followed). A box suddenly taller by the inverse
-# means the earlier boxes were the cut-off ones: the side is re-anchored on
-# the full box without counting, and the usual height snaps to it.
-OCCLUSION_HEIGHT_RATIO = 0.8
-_HEIGHT_EMA_ALPHA = 0.3
+# A crossing counts only between two boxes of about the same height. A box that is
+# suddenly much shorter ends where somebody or something is in front of the person,
+# or it is somebody else, so its lower edge says nothing about the feet.
+SAME_HEIGHT_RATIO = 0.8
 # One track never counts twice within this window (stops jitter double counts).
 TRACK_RECROSS_COOLDOWN_SEC = 1.0
 _MIN_BOX_HEIGHT = 0.02
@@ -269,6 +273,16 @@ def _bbox_iou(a: BBox, b: BBox) -> float:
     return inter / union if union > 0 else 0.0
 
 
+def _overlap(a: BBox, b: BBox) -> float:
+    """Return the shared part of two boxes, as a share of the smaller one."""
+    width = min(a[2], b[2]) - max(a[0], b[0])
+    height = min(a[3], b[3]) - max(a[1], b[1])
+    if width <= 0 or height <= 0:
+        return 0.0
+    smaller = min((x[2] - x[0]) * (x[3] - x[1]) for x in (a, b))
+    return width * height / smaller if smaller > 0 else 0.0
+
+
 def _feet(bbox: BBox) -> Point:
     x1, _y1, x2, y2 = bbox
     return ((x1 + x2) / 2.0, y2)
@@ -376,6 +390,17 @@ class _Observation:
 
 
 @dataclass
+class _Crossing:
+    """The way of one person over the line."""
+
+    direction: str
+    crossed_at: float
+    # The observation that shows it best
+    observation: _Observation
+    hits: int = 1
+
+
+@dataclass
 class _Track:
     track_id: int
     label: str
@@ -389,10 +414,12 @@ class _Track:
     side: int = 0
     anchor: Point | None = None
     anchor_ts: float = 0.0
-    height_ema: float = 0.0
-    feet_hidden: bool = False
-    feet_revealed: bool = False
+    # Of the last box that was not cut short
+    full_height: float = 0.0
+    cut_short_since: float | None = None
     last_cross_ts: float | None = None
+    # On the way over the line, but not seen behind it often enough yet
+    unconfirmed: _Crossing | None = None
 
     @property
     def last_seen(self) -> float:
@@ -429,8 +456,6 @@ class TripwireTracker:
     pending_crossings: list[PendingCrossingCapture] = field(default_factory=list)
     _tracks: dict[int, _Track] = field(default_factory=dict)
     _next_track_id: int = 1
-    _last_update_ts: float | None = None
-    _dt_ema: float | None = None
     _detect_line: Line = ((0.0, 0.0), (1.0, 1.0))
 
     def __post_init__(self) -> None:
@@ -467,24 +492,22 @@ class TripwireTracker:
             jitter_band_fraction(self.jitter_sensitivity) * _height(bbox),
         )
 
-    def _lost_ttl(self) -> float:
-        typical_dt = self._dt_ema or 0.0
-        return max(TRACK_LOST_TTL_SEC, TRACK_LOST_TTL_UPDATES * typical_dt)
-
     def _pair_cost(self, track: _Track, bbox: BBox, now: float) -> float:
         h_det, h_trk = _height(bbox), _height(track.obs.bbox)
         if max(h_det, h_trk) / min(h_det, h_trk) > MAX_HEIGHT_RATIO:
             return _INFEASIBLE
         dt = max(0.0, now - track.last_seen)
         scale = max(h_det, h_trk)
-        gate = (MAX_SPEED_BODY_HEIGHTS_PER_SEC * dt + GATE_BASE_BODY_HEIGHTS) * scale
+        gate = scale * (MAX_SPEED_BODY_HEIGHTS_PER_SEC * dt + GATE_BASE_BODY_HEIGHTS)
         px, py = track.predict(now)
         fx, fy = _feet(bbox)
         dist = math.hypot(fx - px, fy - py)
         if dist > gate:
             return _INFEASIBLE
-        iou = _bbox_iou(track.predicted_bbox(now), bbox)
-        return 0.5 * (1.0 - iou) + 0.5 * (dist / gate)
+        expected = track.predicted_bbox(now)
+        if _overlap(expected, bbox) < MIN_OVERLAP:
+            return _INFEASIBLE
+        return 0.5 * (1.0 - _bbox_iou(expected, bbox)) + 0.5 * (dist / gate)
 
     def _match(
         self, track_ids: list[int], dets: list[tuple[DetectedObject, BBox]], now: float
@@ -514,15 +537,6 @@ class TripwireTracker:
             vx, vy = vx * v_max / speed, vy * v_max / speed
         track.pos = (px + _FILTER_ALPHA * rx, py + _FILTER_ALPHA * ry)
         track.vel = (vx, vy)
-        height = _height(obs.bbox)
-        usual = track.height_ema or height
-        track.feet_hidden = height < OCCLUSION_HEIGHT_RATIO * usual
-        track.feet_revealed = height * OCCLUSION_HEIGHT_RATIO > usual
-        track.height_ema = (
-            height
-            if track.feet_revealed
-            else usual + _HEIGHT_EMA_ALPHA * (height - usual)
-        )
         track.prev_obs = track.obs
         track.obs = obs
         track.hits += 1
@@ -536,50 +550,91 @@ class TripwireTracker:
             label=str(getattr(obj, "label", self.label)),
             obs=obs,
             pos=obs.feet,
-            height_ema=_height(obs.bbox),
         )
         self._next_track_id += 1
         self._tracks[track.track_id] = track
         self._evaluate_crossing(track)
         return track
 
-    def _evaluate_crossing(self, track: _Track) -> tuple[str, float] | None:
-        """Advance the track's side state; return (direction, crossed_at) or None."""
-        if track.feet_hidden:
-            return None
+    @staticmethod
+    def _least_ratio(track: _Track) -> float:
+        """Return how different the heights may be; who walks towards a camera grows."""
+        unseen = track.obs.ts - track.prev_obs.ts if track.prev_obs else 0.0
+        return SAME_HEIGHT_RATIO ** (1.0 + max(0.0, unseen))
+
+    def _is_cut_short(self, track: _Track, height: float) -> bool:
+        """Return if the feet are hidden, or if this is somebody else for a moment."""
+        now = track.obs.ts
+        if height >= self._least_ratio(track) * track.full_height:
+            track.cut_short_since = None
+            return False
+        if track.cut_short_since is None:
+            track.cut_short_since = now
+        return now - track.cut_short_since <= TRACK_LOST_TTL_SEC
+
+    def _evaluate_crossing(self, track: _Track) -> _Crossing | None:
+        """Advance the track's side state; return a crossing once it is confirmed."""
+        height = _height(track.obs.bbox)
         line = self._detect_line
         feet = track.obs.feet
         dist = _signed_distance(line, feet)
         band = self._band(track.obs.bbox)
         side_now = 0 if abs(dist) <= band else (1 if dist > 0 else -1)
+        if self._is_cut_short(track, height):
+            return None
+        same_height = (
+            track.cut_short_since is None
+            and height * self._least_ratio(track) <= track.full_height
+        )
+        track.full_height = height
+        if not same_height:
+            # Where this person was before is not known
+            track.side, track.unconfirmed = 0, None
         if side_now == 0:
             return None
         now = track.obs.ts
-        if (
-            track.feet_revealed
-            or track.side == 0
-            or track.anchor is None
-            or side_now == track.side
-        ):
+        if track.side == 0 or track.anchor is None:
             track.side, track.anchor, track.anchor_ts = side_now, feet, now
             return None
+        if side_now == track.side:
+            track.anchor, track.anchor_ts = feet, now
+            return self._confirm(track)
 
         anchor, anchor_ts = track.anchor, track.anchor_ts
         track.side, track.anchor, track.anchor_ts = side_now, feet, now
-        if not track.confirmed:
-            return None
-        if not _segment_hits_line(anchor, feet, line, ENDPOINT_TOLERANCE):
-            return None
+        turned_back = track.unconfirmed is not None
+        track.unconfirmed = None
         if (
-            track.last_cross_ts is not None
-            and now - track.last_cross_ts < TRACK_RECROSS_COOLDOWN_SEC
+            turned_back
+            or not track.confirmed
+            or not _segment_hits_line(anchor, feet, line, ENDPOINT_TOLERANCE)
+            or (
+                track.last_cross_ts is not None
+                and now - track.last_cross_ts < TRACK_RECROSS_COOLDOWN_SEC
+            )
         ):
             return None
-        track.last_cross_ts = now
-        direction = "in" if side_now < 0 else "out"
         d_from = _signed_distance(line, anchor)
         frac = d_from / (d_from - dist) if d_from != dist else 1.0
-        return direction, anchor_ts + (now - anchor_ts) * max(0.0, min(1.0, frac))
+        track.unconfirmed = _Crossing(
+            direction="in" if side_now < 0 else "out",
+            crossed_at=anchor_ts + (now - anchor_ts) * max(0.0, min(1.0, frac)),
+            observation=self._exact_observation(track),
+        )
+        return None
+
+    @staticmethod
+    def _confirm(track: _Track) -> _Crossing | None:
+        """Return the crossing when the person was seen behind the line often enough."""
+        crossing = track.unconfirmed
+        if crossing is None:
+            return None
+        crossing.hits += 1
+        if crossing.hits < CROSS_CONFIRM_HITS:
+            return None
+        track.unconfirmed = None
+        track.last_cross_ts = crossing.crossed_at
+        return crossing
 
     def _exact_observation(self, track: _Track) -> _Observation:
         """The track's own observation (previous or current) nearest the line."""
@@ -602,10 +657,6 @@ class TripwireTracker:
             now = float(getattr(shared_frame, "capture_time", None) or time.time())
         except (TypeError, ValueError):
             now = time.time()
-        if self._last_update_ts is not None and now > self._last_update_ts:
-            dt = now - self._last_update_ts
-            self._dt_ema = dt if self._dt_ema is None else 0.8 * self._dt_ema + 0.2 * dt
-        self._last_update_ts = now
 
         high: list[tuple[DetectedObject, BBox]] = []
         low: list[tuple[DetectedObject, BBox]] = []
@@ -654,53 +705,48 @@ class TripwireTracker:
             updated.append(self._tracks[tid])
         matched_ids = {t.track_id for t in updated}
 
-        ttl = self._lost_ttl()
         for tid in rest_ids:
             if tid in matched_ids:
                 continue
             track = self._tracks[tid]
             track.missed += 1
-            if not track.confirmed or now - track.last_seen > ttl:
+            if not track.confirmed or now - track.last_seen > TRACK_LOST_TTL_SEC:
                 del self._tracks[tid]
 
         for k in new_high:
             self._new_track(high[k][0], _obs(high[k][1]))
 
-        crossings: list[tuple[_Track, str, float]] = []
+        crossings: list[tuple[_Track, _Crossing]] = []
         for track in updated:
-            result = self._evaluate_crossing(track)
-            if result is None:
-                continue
-            direction, crossed_at = result
-            if not self._direction_allowed(direction):
-                continue
-            crossings.append((track, direction, crossed_at))
+            crossing = self._evaluate_crossing(track)
+            if crossing and self._direction_allowed(crossing.direction):
+                crossings.append((track, crossing))
 
         return self._emit(crossings)
 
     def _emit(
-        self, crossings: list[tuple[_Track, str, float]]
+        self, crossings: list[tuple[_Track, _Crossing]]
     ) -> list[TripwireCrossEvent]:
         events: list[TripwireCrossEvent] = []
         captures: list[PendingCrossingCapture] = []
-        for track, direction, crossed_at in crossings:
+        for track, crossing in crossings:
+            direction, exact = crossing.direction, crossing.observation
             event = TripwireCrossEvent(
                 direction=direction,
                 label=track.label,
-                timestamp=crossed_at,
+                timestamp=crossing.crossed_at,
                 track_id=track.track_id,
             )
             events.append(event)
             self.last_cross = event
             kinds, recording_kinds = self._apply_counters(direction)
-            exact = self._exact_observation(track)
             captures.append(
                 PendingCrossingCapture(
                     kinds=kinds,
                     events=[event],
                     objects=list(exact.frame_objects),
                     shared_frame=exact.shared_frame,
-                    timestamp=crossed_at,
+                    timestamp=crossing.crossed_at,
                     trigger_recording=bool(recording_kinds),
                     recording_kinds=recording_kinds,
                     direction=direction,

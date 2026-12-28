@@ -15,6 +15,7 @@ from tns.components.nvr.nvr import NVR
 from tns.components.storage.models import TriggerTypes
 from tns.domains.object_detector import AbstractObjectDetector
 from tns.domains.object_detector.detected_object import DetectedObject
+from tns.domains.object_detector.scan_pace import ScanPace
 from tns.domains.object_detector.tripwire import (
     DEFAULT_TRIPWIRE_JITTER_SENSITIVITY,
     LINE_MODE_EXTENDED,
@@ -219,7 +220,7 @@ def test_person_hovering_on_line_is_ignored_at_default_sensitivity() -> None:
 def test_jitter_sensitivity_controls_hysteresis() -> None:
     # Band at BOX_H=0.2: s=1 -> ~0.024, s=100 -> ~0.004; a +/-0.015 sway
     # sits inside the first and outside the second.
-    sway = [0.515, 0.485] * 6
+    sway = [0.515, 0.515, 0.485, 0.485] * 5
     low, _, _ = _run(_tracker(jitter_sensitivity=1), _walk(0.5, [0.40, *sway]))
     high, _, _ = _run(_tracker(jitter_sensitivity=100), _walk(0.5, [0.40, *sway]))
     assert low == []
@@ -292,13 +293,13 @@ def test_person_walking_toward_camera_still_counts() -> None:
 
 
 def test_one_track_never_counts_twice_within_cooldown() -> None:
-    """Bounce across and back within 1 s counts once; a later return counts."""
+    """Across and back within 1 s counts once; a later return counts."""
     tracker = _tracker(jitter_sensitivity=100)
-    ys = [0.40, 0.46, 0.54, 0.46, 0.40]
+    ys = [0.40, 0.46, 0.54, 0.55, 0.46, 0.45]
     events, _, _ = _run(tracker, _walk(0.5, ys))
     assert [e.direction for e in events] == ["out"]
 
-    later = [0.40, 0.40, 0.40, 0.46, 0.54]
+    later = [0.40, 0.40, 0.40, 0.46, 0.54, 0.55]
     more, _, _ = _run(tracker, _walk(0.5, later), t0=100.0 + DT * len(ys) + 1.0)
     assert [e.direction for e in more] == ["out"]
 
@@ -316,6 +317,75 @@ def test_far_apart_new_person_does_not_inherit_vanished_track() -> None:
         [_person(0.75, 0.86)],
     ]
     events, _, _ = _run(_tracker(), frames)
+    assert events == []
+
+
+@pytest.mark.parametrize("pause", [0.2, 1.0, 1.4, 5.0])
+def test_walker_at_the_line_never_becomes_somebody_at_a_desk(pause) -> None:
+    """Detection was slow for a moment, 28 December 2026, 16:16:41 and 16:26:23.
+
+    Somebody walks at the line, somebody else sits far to the right of it. Then only the
+    one who sits is found. That was taken for a jump over the line.
+    """
+    line = ((0.366, 0.526), (0.085, 0.721))
+    walker = [(0.20, 0.12 + step, 0.27, 0.50 + step) for step in (0.0, 0.02, 0.04)]
+    sitting = (0.64, 0.44, 0.75, 0.73)
+
+    def found(*boxes):
+        return [DetectedObject("person", 0.8, *box, (100, 100)) for box in boxes]
+
+    tracker = _tracker(line=line)
+    ts, events = 100.0, []
+    for boxes in [[box] for box in walker] + [[sitting]] * 4:
+        ts += pause if boxes == [sitting] else 0.2
+        events += tracker.update(found(*boxes), shared_frame=_frame(ts))
+    assert events == []
+
+
+def test_who_is_hidden_on_the_line_counts_when_seen_on_both_sides() -> None:
+    """Somebody walks in front just as this person crosses, 28 December 2026."""
+    frames = [
+        [_box(0.5, 0.20, 0.42)],
+        [_box(0.5, 0.23, 0.45)],
+        [_box(0.5, 0.26, 0.36)],  # only the upper body is seen
+        [_box(0.5, 0.29, 0.39)],
+        [_box(0.5, 0.32, 0.55)],
+        [_box(0.5, 0.35, 0.58)],
+    ]
+    events, _, _ = _run(_tracker(), frames)
+    assert [e.direction for e in events] == ["out"]
+
+
+def test_somebody_smaller_next_to_the_line_is_not_the_one_who_walked() -> None:
+    """A walker is lost, and the box of somebody further back takes their place."""
+    frames = [
+        [_box(0.50, 0.34, 0.60)],
+        [_box(0.50, 0.32, 0.58)],
+        [_box(0.49, 0.28, 0.45)],
+        [_box(0.49, 0.28, 0.45)],
+        [_box(0.49, 0.28, 0.45)],
+    ]
+    events, _, _ = _run(_tracker(), frames)
+    assert events == []
+
+
+@pytest.mark.parametrize(
+    ("speed", "rate"),
+    [(0.5, 3), (1.0, 3), (0.5, 5), (1.0, 5), (2.0, 5), (1.0, 10), (2.0, 10)],
+)
+def test_slow_and_fast_walkers_count_at_every_rate(speed, rate) -> None:
+    """The speed is in body heights a second: strolling, walking and running."""
+    tracker, events, feet, ts = _tracker(), [], 0.38, 100.0
+    while feet < 0.95:
+        events += tracker.update([_person(0.5, feet)], shared_frame=_frame(ts))
+        ts += 1 / rate
+        feet += speed * BOX_H / rate
+    assert [e.direction for e in events] == ["out"]
+
+
+def test_one_wrong_box_behind_the_line_does_not_count() -> None:
+    """The next picture shows that nobody went there."""
+    events, _, _ = _run(_tracker(), _walk(0.5, [0.44, 0.45, 0.55, 0.45, 0.44, 0.45]))
     assert events == []
 
 
@@ -351,9 +421,10 @@ def test_many_people_crossing_same_frame_each_counted_with_own_direction() -> No
 
 def test_one_frame_dropout_on_the_line_still_counts() -> None:
     frames = [
-        [_person(0.5, 0.36)],
         [_person(0.5, 0.42)],
+        [_person(0.5, 0.46)],
         [],
+        [_person(0.5, 0.54)],
         [_person(0.5, 0.58)],
     ]
     events, captures, shared = _run(_tracker(), frames)
@@ -364,8 +435,9 @@ def test_one_frame_dropout_on_the_line_still_counts() -> None:
 def test_low_confidence_detection_extends_track_but_never_starts_one() -> None:
     tracker = _tracker(min_confidence=0.5)
     frames = [
-        [_person(0.5, 0.36)],
         [_person(0.5, 0.42)],
+        [_person(0.5, 0.47)],
+        [_person(0.5, 0.53, conf=0.3)],
         [_person(0.5, 0.58, conf=0.3)],
     ]
     events, _, _ = _run(tracker, frames)
@@ -395,9 +467,10 @@ def test_zero_one_and_many_tracks() -> None:
 def test_capture_uses_crossers_own_frame_box_and_interpolated_time() -> None:
     tracker = _tracker(trespass_enabled=True, people_counter_enabled=True)
     frames = [
-        [_person(0.5, 0.40), _person(0.1, 0.9)],
-        [_person(0.5, 0.45), _person(0.1, 0.9)],
-        [_person(0.5, 0.55), _person(0.1, 0.9)],
+        [_person(0.5, 0.42), _person(0.1, 0.9)],
+        [_person(0.5, 0.47), _person(0.1, 0.9)],
+        [_person(0.5, 0.53), _person(0.1, 0.9)],
+        [_person(0.5, 0.58), _person(0.1, 0.9)],
     ]
     _events, captures, shared = _run(tracker, frames)
     assert len(captures) == 1
@@ -415,7 +488,7 @@ def test_capture_uses_crossers_own_frame_box_and_interpolated_time() -> None:
 
 def test_recording_trigger_off_still_reports_crossing() -> None:
     tracker = _tracker(trespass_trigger_recording=False)
-    _events, captures, _ = _run(tracker, _walk(0.5, [0.36, 0.42, 0.58]))
+    _events, captures, _ = _run(tracker, _walk(0.5, [0.42, 0.47, 0.53, 0.58]))
     assert len(captures) == 1
     assert captures[0].trigger_recording is False
     assert captures[0].recording_kinds == []
@@ -424,16 +497,16 @@ def test_recording_trigger_off_still_reports_crossing() -> None:
 
 def test_direction_filter_blocks_disallowed_direction() -> None:
     tracker = _tracker(direction="in")
-    events, _, _ = _run(tracker, _walk(0.5, [0.36, 0.42, 0.58, 0.64]))
+    events, _, _ = _run(tracker, _walk(0.5, [0.42, 0.47, 0.53, 0.58]))
     assert events == []
-    events, _, _ = _run(tracker, _walk(0.5, [0.64, 0.58, 0.42, 0.36]), t0=200.0)
+    events, _, _ = _run(tracker, _walk(0.5, [0.58, 0.53, 0.47, 0.42]), t0=200.0)
     assert [e.direction for e in events] == ["in"]
 
 
 def test_reverse_line_swaps_in_and_out() -> None:
     reversed_line = (LINE[1], LINE[0])
     events, _, _ = _run(
-        _tracker(line=reversed_line), _walk(0.5, [0.36, 0.42, 0.58])
+        _tracker(line=reversed_line), _walk(0.5, [0.42, 0.47, 0.53, 0.58])
     )
     assert [e.direction for e in events] == ["in"]
 
@@ -467,6 +540,7 @@ class _DummyOD(AbstractObjectDetector):
         self._preproc_fps = []
         self._inference_fps = []
         self._theoretical_max_fps = []
+        self._pace = ScanPace()
         self._last_frame_age_s = 0.0
         self._last_preproc_s = 0.0
         self._last_infer_s = 0.0
@@ -493,8 +567,8 @@ class _DummyOD(AbstractObjectDetector):
 
 def test_detector_tripwire_ignores_label_settings_and_queues_requests() -> None:
     """Tripwire runs on raw detections below labels[] confidence, hands off to NVR."""
-    od = _DummyOD([[_person(0.5, y, conf=0.45)] for y in (0.36, 0.42, 0.58)])
-    for idx in range(3):
+    od = _DummyOD([[_person(0.5, y, conf=0.45)] for y in (0.42, 0.47, 0.53, 0.58)])
+    for idx in range(4):
         od._detect(_frame(100.0 + idx * DT), time.time())  # noqa: SLF001
 
     assert od.objects_in_fov == []

@@ -39,6 +39,7 @@ class AlertKind(str, Enum):
     VIDEO_LOSS = "video_loss"
     RECORDER_FAILING = "recorder_failing"
     DETECTION_FAILING = "detection_failing"
+    DETECTION_SLOW = "detection_slow"
     DECODED_BY_CPU = "decoded_by_cpu"
     DISK_LOW = "disk_low"
     DISK_FULL = "disk_full"
@@ -52,6 +53,7 @@ CAMERA_KINDS: Final = frozenset(
         AlertKind.VIDEO_LOSS,
         AlertKind.RECORDER_FAILING,
         AlertKind.DETECTION_FAILING,
+        AlertKind.DETECTION_SLOW,
         AlertKind.DECODED_BY_CPU,
     }
 )
@@ -330,6 +332,31 @@ _LOSS_ADVICE: Final = {
 }
 
 
+def _describe_slow(
+    which: str, count: str, details: dict[str, Any], *, over: bool
+) -> tuple[str, str]:
+    if over:
+        return f"{count}: detection is fast again", f"Detection keeps up at {which}."
+    problem = (
+        "so people who cross the line are missed"
+        if details.get("counts")
+        else "so short events can be missed"
+    )
+    if details.get("set_too_low"):
+        advice = (
+            "Set AI Detection FPS to 5 or more, better 10, in Settings > Recording."
+        )
+    else:
+        advice = (
+            "This PC has too much to do. Use AI on fewer cameras, or set AI Detection"
+            " FPS to 5 in Settings > Recording, which is enough to count people."
+        )
+    return (
+        f"{count}: detection is too slow",
+        f"Too few pictures of {which} are looked at, {problem}. {advice}",
+    )
+
+
 def describe(alert: Alert, *, over: bool = False) -> tuple[str, str]:
     """Return the title and the text of an alert for people.
 
@@ -380,8 +407,10 @@ def describe(alert: Alert, *, over: bool = False) -> tuple[str, str]:
         goes_on = f"{which} {'are' if many else 'is'} still recorded"
         return (
             f"{count}: detection gets no pictures",
-            f"{goes_on}, but detection does not work there. Check the sub stream.",
+            f"{goes_on}, but detection does not work there. Check its stream.",
         )
+    if alert.kind is AlertKind.DETECTION_SLOW:
+        return _describe_slow(which, count, details, over=over)
     if alert.kind is AlertKind.DECODED_BY_CPU:
         if over:
             return (

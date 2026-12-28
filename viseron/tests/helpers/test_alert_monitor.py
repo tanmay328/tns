@@ -14,6 +14,7 @@ from sqlalchemy import select
 
 from tns.components.storage.models import Alerts
 from tns.domains.camera.stream_health import Arrival
+from tns.domains.object_detector.scan_pace import SlowDetection
 from tns.helpers import alert_monitor, notifications, utcnow
 from tns.helpers.alert_monitor import (
     CHECK_SECONDS,
@@ -68,6 +69,10 @@ class _Site:
         self.vis.shutdown_event.is_set.return_value = False
         self.vis.domain_registry.get_failed.side_effect = lambda _domain: self.failed
         self.vis.domain_registry.get.return_value = None
+        self.detectors: dict[str, Any] = {}
+        self.vis.domain_registry.get_instance.side_effect = lambda _domain, name: (
+            self.detectors.get(name)
+        )
         self.vis.dispatch_event.side_effect = lambda event, _data, **_kwargs: (
             self.events.append(event)
         )
@@ -390,6 +395,18 @@ def test_detection_without_pictures(site: _Site) -> None:
     site.cameras["b"].receives_pictures = None
     site.wait(300)
     assert len(_open(site)) == 1
+
+
+def test_detection_that_is_too_slow(site: _Site) -> None:
+    """Only the camera it is about is named, and it ends when it keeps up again."""
+    site.add("a", "b")
+    site.wait(60)
+    detector = site.detectors["a"] = SimpleNamespace(
+        slow_detection=SlowDetection(2.0, 10.0, counts=True)
+    )
+    assert site.wait(60) == ["1 camera (Gate a): detection is too slow"]
+    detector.slow_detection = None
+    assert site.wait(60) == ["1 camera (Gate a): detection is fast again"]
 
 
 def test_lost_video(site: _Site) -> None:
