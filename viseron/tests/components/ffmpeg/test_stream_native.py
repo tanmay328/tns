@@ -36,6 +36,7 @@ from tns.components.ffmpeg.const import (
     CONFIG_RECORDER_AUDIO_FILTERS,
     CONFIG_RECORDER_CODEC,
     CONFIG_RECORDER_OUPTUT_ARGS,
+    CONFIG_RECORDER_TIMESTAMPS,
     CONFIG_RECORDER_VIDEO_FILTERS,
     CONFIG_RTSP_TRANSPORT,
     CONFIG_STREAM_FORMAT,
@@ -312,6 +313,7 @@ def test_sub_stream_is_saved_with_the_tracks_of_the_main_stream(
     monkeypatch.setattr("tns.components.ffmpeg.stream.is_container", lambda: False)
     config = _build_stream_config()
     config[CONFIG_RECORDER][CONFIG_RECORDER_AUDIO_CODEC] = recorder_codec
+    config[CONFIG_RECORDER][CONFIG_RECORDER_TIMESTAMPS] = "arrival"
     camera = MockCamera(identifier="front_cam", temp_segments_folder=str(tmp_path))
     stream = Stream(config, camera, "front_cam")
     stream._substream = replace(

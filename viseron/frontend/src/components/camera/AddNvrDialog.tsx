@@ -908,7 +908,7 @@ export function AddNvrDialog({
 
                 <TextField
                   label="Target Subnet / IP (optional)"
-                  placeholder="e.g. 192.168.11.0/24 or 192.168.11.75"
+                  placeholder="e.g. 192.168.1.0/24 or 192.168.1.75"
                   value={scanSubnets}
                   onChange={(e) => setScanSubnets(e.target.value)}
                   onKeyDown={(e) => {

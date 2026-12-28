@@ -627,7 +627,7 @@ def _split_subnet_tokens(
 
 
 def _expand_range_token(token: str) -> list[str]:
-    """Expand an IPv4 range like '192.168.11.1-192.168.11.100' or '192.168.11.1-50'."""
+    """Expand an IPv4 range like '192.168.1.1-192.168.1.100' or '192.168.1.1-50'."""
     start_str, end_str = (part.strip() for part in token.split("-", 1))
     start_ip = ipaddress.IPv4Address(start_str)
     if "." in end_str:
@@ -654,9 +654,9 @@ def parse_discovery_subnets(
 ) -> tuple[list[str], list[str]]:
     """Expand user/auto subnet tokens into normalized labels and IPv4 hosts.
 
-    Supports single IPv4 addresses ('192.168.11.75'), CIDR subnets
-    ('192.168.11.0/24'), and IPv4 ranges ('192.168.11.1-50' or
-    '192.168.11.1-192.168.11.50'). Raises ValueError when invalid or
+    Supports single IPv4 addresses ('192.168.1.75'), CIDR subnets
+    ('192.168.1.0/24'), and IPv4 ranges ('192.168.1.1-50' or
+    '192.168.1.1-192.168.1.50'). Raises ValueError when invalid or
     larger than _MAX_DISCOVERY_SUBNET_HOSTS per entry.
     """
     tokens = _split_subnet_tokens(subnets)

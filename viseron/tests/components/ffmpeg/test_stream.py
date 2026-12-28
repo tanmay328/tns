@@ -679,6 +679,7 @@ class TestStream:
         assert not stream.copies_video
 
         stream._config[CONFIG_RECORDER][CONFIG_RECORDER_CODEC] = "copy"
+        stream._config[CONFIG_RECORDER][CONFIG_RECORDER_TIMESTAMPS] = "arrival"
         with patch(f"{MODULE}.ffmpeg_supports_setts", return_value=True):
             assert "(1/(7*TB))" in stream.timestamp_smoothing_args()[1]
         assert not stream.is_mjpeg_stream
@@ -705,6 +706,7 @@ class TestStream:
         ("changes", "expected"),
         [
             ({}, True),
+            ({"timestamps": None}, True),
             ({"timestamps": "auto"}, True),
             ({"timestamps": "arrival"}, False),
             ({"codec": "libx265"}, False),
@@ -722,7 +724,8 @@ class TestStream:
             input_args=changes.get("input_args"),
         )
         recorder = stream._config[CONFIG_RECORDER]
-        recorder[CONFIG_RECORDER_TIMESTAMPS] = changes.get("timestamps", "camera")
+        if timestamps := changes.get("timestamps", "camera"):
+            recorder[CONFIG_RECORDER_TIMESTAMPS] = timestamps
         stream._substream = MagicMock() if changes.get("has_sub_stream", True) else None
         stream.gave_up_camera_times = changes.get("gave_up", False)
         supported = changes.get("supported", True)

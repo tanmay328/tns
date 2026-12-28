@@ -688,7 +688,7 @@ export function AddCameraDialog({
 
                 <TextField
                   label="Target Subnet / IP (optional)"
-                  placeholder="e.g. 192.168.11.0/24 or 192.168.11.75"
+                  placeholder="e.g. 192.168.1.0/24 or 192.168.1.75"
                   value={scanSubnets}
                   onChange={(e) => setScanSubnets(e.target.value)}
                   onKeyDown={(e) => {
@@ -832,7 +832,7 @@ export function AddCameraDialog({
               >
                 <TextField
                   label="Host / IP Address"
-                  placeholder="e.g. 192.168.11.24"
+                  placeholder="e.g. 192.168.1.24"
                   value={host}
                   onChange={(e) => handleHostChange(e.target.value)}
                   fullWidth

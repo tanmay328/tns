@@ -13,7 +13,12 @@
 - The network has several access points. The laptop changed between them 7 times in 6 minutes (`DOT11_ASSOC_STATUS_ROAMING_BETTER_AP_FOUND` in Windows' `Wifi.etl`), and each change matches a freeze to the second. The network itself is fine.
 - On 26 December there was no such change, but about 20 searches for Wi-Fi Direct devices per minute until 15:41:41 (WIFI-DEVICE-SEARCH-STALLS-CAMERAS).
 
+## Measured afterwards (28 December, 12:09 to 12:28, 8 rounds of 60 s, 16 tiles)
+- 65 pauses over 1 s, 1.5 % of the time, at worst 7.1 s; three rounds had none. One round fits a scan by Windows (12:12:20 to 12:12:32). At 12:18:44 to 12:18:46 three channels lost about 6 s each during a row of scans.
+- In two rounds (12:17:10 and 12:25:06) the recorder and all three direct cameras answered 1.0 to 2.1 s late together, without a scan or a change of access point in the log just before.
+
 ## Still open
+- Why the connection of this laptop paused in those two rounds. Comparing with a network cable would show whether it is the Wi-Fi of the laptop.
 - TNS names one camera that loses video, not the change of access point. `helpers/wifi.py` could read it (BSSID of the connection) and say so.
 - Whether the PC was carried around at that time. A network cable avoids both problems.
 

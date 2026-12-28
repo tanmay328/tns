@@ -149,8 +149,7 @@ Already decided in product (keep for production docs):
 | Concern | Behavior |
 |---------|----------|
 | Recording Format **Stream Copy** | Remux **main** stream (HD); zero re-encode — recommended |
-| Live multi-grid (>4 tiles) | Stays on **SD substream** for smoothness |
-| Live HD 16-grid 24/7 | Not supported / not smooth — by design |
+| Live multi-grid (>4 tiles) | HD on as many tiles as the computer can play, the largest first; SD on the others (`lib/hdBudget.ts`) |
 | Motion event clips | Same continuous segment store as 24/7 (main after HD recording fix) |
 | `create_event_clip: false` | UI motion rows ≠ files under `event_clips/`; video lives under `segments/` |
 
