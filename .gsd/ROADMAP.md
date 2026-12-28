@@ -180,28 +180,7 @@
 
 ---
 
-> **Camera Control Plane roadmap (5.16–5.19).** To be a true drop-in replacement for Milestone / Genetec / Hikvision iVMS / Dahua DSS, the operator must never leave TNS — including camera-side configuration. These phases build a single **Camera Control Plane** that owns every outbound write to the camera (generic ONVIF first, vendor adapters as overrides, capability-gated UI, desired-state reconciliation). They depend on the 5.15 `CameraAttachment.capabilities()` contract.
-
-### Phase 5.16: Camera Control Plane v1 (Discovery, Encoder, Time, Image, OSD)
-**Already done in 5.20:** clock, password and IP changes (`tns/helpers/onvif_admin.py`, `camera_provisioning.py`). Reuse them.
-**Objective:** New `tns/components/camera_control/` component owning outbound camera writes via generic ONVIF `Media`/`Imaging`/`Device` services (vendor adapters stubbed): network discovery (ONVIF WS-Discovery + vendor search), **encoder config (substream GOP/FPS/bitrate/codec/resolution)** — directly fixing the long-GOP live-view "freeze on open" — time/NTP push on add + drift re-sync, image basics (brightness/contrast/WDR/day-night), OSD overlays, and a TNS-managed per-camera service user. Every write is read-back-and-verified; config is stored desired-state and re-applied on reconnect/factory-reset. Capability-probed UI (`control.encoder`, `control.image`, …) gated on `CameraAttachment.capabilities()`. Closes ~60% of reasons to open the camera web UI.
-**Depends on:** Phase 5.15 (`capabilities()`, lifecycle, health surface)
-- [ ] ~3 waves: control-plane component + ONVIF-generic adapters; encoder/time/image/OSD + read-back-verify + desired-state reconcile; settings UI panels (capability-gated) + Camera Health panel consuming 5.15 health data
-
-### Phase 5.17: Camera Control Plane v2 (Privacy Masks, Motion Zones, PTZ Presets, Audio, Alarm I/O)
-**Objective:** Extend the control plane with privacy masks, camera-side motion zones (offloading motion off the VMS CPU), PTZ presets/tours/home/idle-return, audio config + two-way talk, and alarm I/O (dry-contact inputs → relay outputs, event-to-output wiring). Vendor adapters fleshed out where generic ONVIF falls short (Hikvision ISAPI, Dahua CGI, CP Plus), always with a generic ONVIF fallback.
-**Depends on:** Phase 5.16
-- [ ] ~2 waves
-
-### Phase 5.18: Firmware & Health Auto-Remediation
-**Objective:** Firmware inventory + vendor-approved update (config backed up first), per-camera config backup/restore (RMA replacement), drift self-heal loop (re-apply desired config when a camera drops it), and fully capability-driven UI gating so only supported controls show per model.
-**Depends on:** Phase 5.16
-- [ ] ~2 waves
-
-### Phase 5.19: Edge Analytics Offload
-**Objective:** When a camera exposes NPU-side analytics (line-cross/intrusion/loitering/people-count/face-capture), prefer the camera's native events over on-VMS YOLO via the `EventTypeRegistry` + `edge.*` capabilities, falling back to VMS analytics when absent — large CPU savings on 16+ channel installs (directly relieves the load behind the 5.15.05 backpressure problem).
-**Depends on:** Phase 5.15 (event registry + capabilities), Phase 5.16
-- [ ] ~1–2 waves
+> **Camera Control Plane roadmap (phases 7 to 9).** To be a true drop-in replacement for Milestone / Genetec / Hikvision iVMS / Dahua DSS, the operator must never leave TNS — including camera-side configuration. These phases build a single **Camera Control Plane** that owns every outbound write to the camera (generic ONVIF first, vendor adapters as overrides, capability-gated UI, desired-state reconciliation). They depend on the 5.15 `CameraAttachment.capabilities()` contract.
 
 ### Phase 5.20: Direct Cameras & Device Tools (no NVR needed)
 **Objective:** Run a site without a recorder: add many IP cameras directly, move NVR channels to direct connections, and set up and administer the cameras (first password, password, address, clock) from TNS.
@@ -211,9 +190,6 @@
 
 ### Phase 5.22: Alerts
 **Objective:** One alert service with a bell menu and optional sending: camera offline, video being lost, disk filling (warns by default; deleting the oldest continuous recordings is optional), recorder failing.
-
-### Phase 5.23: Fill Gaps from the Camera's Memory Card (direct cameras)
-**Objective:** Fetch missing video over ONVIF Profile G once the connection is healthy again. Stops after the check if the cameras do not support it.
 
 ### Phase 5.24: Evidence
 **Objective:** Audit log of who did what, locks for important video that every way of deleting respects, and a signed proof file for exports with a page to check it.
@@ -229,14 +205,34 @@
 ---
 
 ### Phase 6: Electron Desktop App & 100% Offline Windows / Ubuntu Installers
-**Objective:** After passing the Ubuntu Linux verification gate (`.gsd/LINUX_VERIFICATION.md`), package TNS Surveillance into an **Electron (`electron-builder`) desktop app** with system tray and Electron-managed backend supervision (`TNS_NO_SUPERVISOR=1`, graceful `SIGINT`/`SIGTERM` shutdown of FFmpeg/`go2rtc`/PostgreSQL `55432` on quit), producing **100% offline self-contained installers** for Windows (`TNS-Surveillance-Setup.exe` via NSIS) and Ubuntu Linux (`tns-surveillance.deb` / `.AppImage`) bundling portable Python 3.12, full CUDA PyTorch wheels (with CPU fallback), pre-cached `yolov8n.pt`, PostgreSQL 16, FFmpeg/FFprobe (`libx264`+`libx265`), `go2rtc`, and rebuilt `viseron/frontend/dist/`.
-**Depends on:** Phase 5.11, `.gsd/LINUX_VERIFICATION.md`
+**Order:** Windows first. The Ubuntu installer waits for the Linux check (`.gsd/LINUX_VERIFICATION.md`).
+**Objective:** Package TNS Surveillance into an **Electron (`electron-builder`) desktop app** with system tray and Electron-managed backend supervision (`TNS_NO_SUPERVISOR=1`, graceful `SIGINT`/`SIGTERM` shutdown of FFmpeg/`go2rtc`/PostgreSQL `55432` on quit), producing **100% offline self-contained installers** for Windows (`TNS-Surveillance-Setup.exe` via NSIS) and Ubuntu Linux (`tns-surveillance.deb` / `.AppImage`) bundling portable Python 3.12, full CUDA PyTorch wheels (with CPU fallback), pre-cached `yolov8n.pt`, PostgreSQL 16, FFmpeg/FFprobe (`libx264`+`libx265`), `go2rtc`, and rebuilt `viseron/frontend/dist/`.
+**Depends on:** Phase 5.11
 **Requirements:** REQ-13, REQ-14, DECISION-011
 
 **Plans:**
 - [ ] Plan 6.1: Electron shell, system tray & cross-platform backend supervisor + offline runtime bundle builder (Python 3.12 + CUDA PyTorch + `yolov8n.pt` + PG 16 + FFmpeg + `go2rtc` + `frontend/dist`)
 - [ ] Plan 6.2: Windows offline Electron installer (`installers/windows/` / `electron-builder` NSIS `.exe`) + fresh-machine verification
 - [ ] Plan 6.3: Ubuntu Linux offline Electron installer (`installers/ubuntu/` / `electron-builder` `.deb` & `.AppImage`) + fresh-machine verification
+
+---
+
+### Phase 7: Camera Settings from TNS
+**Already there:** clock, password and IP changes (`tns/helpers/onvif_admin.py`, `camera_provisioning.py`). Reuse them.
+**Objective:** (1) New `tns/components/camera_control/` component owning outbound camera writes via generic ONVIF `Media`/`Imaging`/`Device` services (vendor adapters stubbed): network discovery (ONVIF WS-Discovery + vendor search), **encoder config (substream GOP/FPS/bitrate/codec/resolution)** — directly fixing the long-GOP live-view "freeze on open" — time/NTP push on add + drift re-sync, image basics (brightness/contrast/WDR/day-night), OSD overlays, and a TNS-managed per-camera service user. Every write is read-back-and-verified; config is stored desired-state and re-applied on reconnect/factory-reset. Capability-probed UI (`control.encoder`, `control.image`, …) gated on `CameraAttachment.capabilities()`. Closes ~60% of reasons to open the camera web UI. (2) Extend the control plane with privacy masks, camera-side motion zones (offloading motion off the VMS CPU), PTZ presets/tours/home/idle-return, audio config + two-way talk, and alarm I/O (dry-contact inputs → relay outputs, event-to-output wiring). Vendor adapters fleshed out where generic ONVIF falls short (Hikvision ISAPI, Dahua CGI, CP Plus), always with a generic ONVIF fallback.
+**Depends on:** Phase 5.15 (`capabilities()`, lifecycle, health surface)
+
+### Phase 8: Upkeep (Backup, Restore, Firmware)
+**Objective:** Backup and restore of the TNS settings and data. Firmware inventory + vendor-approved update (config backed up first), per-camera config backup/restore (RMA replacement), drift self-heal loop (re-apply desired config when a camera drops it), and fully capability-driven UI gating so only supported controls show per model.
+**Depends on:** Phase 7
+
+### Phase 9: Use the Analytics of the Cameras
+**Objective:** When a camera exposes NPU-side analytics (line-cross/intrusion/loitering/people-count/face-capture), prefer the camera's native events over on-VMS YOLO via the `EventTypeRegistry` + `edge.*` capabilities, falling back to VMS analytics when absent — large CPU savings on 16+ channel installs (directly relieves the load behind the 5.15.05 backpressure problem).
+**Depends on:** Phase 5.15 (event registry, capabilities), phase 7
+
+### Phase 10: Fill Gaps from the Camera's Memory Card (direct cameras)
+**Objective:** Fetch missing video over ONVIF Profile G once the connection is healthy again. Stops after the check if the cameras do not support it.
+**Depends on:** The user's OK and a direct camera with a memory card
 
 ---
 
@@ -260,14 +256,13 @@
 | 5.11 | ✅ | 2026-12-23 | 2026-12-23 | Real-camera check owed |
 | 5.12 | ✅ | 2026-12-15 | 2026-12-17 | Analytics, tripwire, compute settings. Folders of 5.12–5.14 removed at the user's request; tripwire rewritten 2026-12-22 |
 | 5.15 | ✅ | 2026-12-19 | 2026-12-22 | Check with 16 live channels owed |
-| 5.16 | ⬜ | — | — |  |
-| 5.17 | ⬜ | — | — |  |
-| 5.18 | ⬜ | — | — |  |
-| 5.19 | ⬜ | — | — |  |
 | 5.20 | ✅ | 2026-12-23 | 2026-12-23 | Real-camera check owed |
 | 5.21 | ✅ | 2026-12-24 | 2026-12-24 | Real-camera check partly done |
 | 5.22 | ✅ | 2026-12-25 | 2026-12-25 | Real-camera check owed |
-| 5.23 | ⬜ | — | — | Needs the user's OK and a real camera with a memory card |
 | 5.24 | ✅ | 2026-12-26 | 2026-12-26 | Real-camera check owed |
-| 5.25 | ⏸️ | — | — | Set aside by the user: camera time stamps, full speed, old rules |
-| 6 | ⬜ | — | — | After the Linux check |
+| 5.25 | ✅ | 2026-12-28 | 2026-12-28 | Built as part of the plan for all open bugs |
+| 6 | ⬜ | — | — | Windows first; the Ubuntu part after the Linux check |
+| 7 | ⬜ | — | — | Was 5.16 and 5.17 |
+| 8 | ⬜ | — | — | Was 5.18 |
+| 9 | ⬜ | — | — | Was 5.19 |
+| 10 | ⬜ | — | — | Was 5.23 |

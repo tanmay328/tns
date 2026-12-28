@@ -4,7 +4,7 @@
 
 ## Now
 
-Milestone v1.0-native. The stages of the plan "Close the gaps between TNS and production VMS software" that can be built with fake cameras are built. What is open are checks on real cameras (below) and phase 5.23.
+Milestone v1.0-native. The stages of the plan "Close the gaps between TNS and production VMS software" that can be built with fake cameras are built. What is open are checks on real cameras (below) and phases 6 to 10. New work gets its own phase number, no sub-phases of 5 (user, 28 December).
 
 **28 December:** the plan for all open bugs and unbuilt plans is built (stages 1 to 6). Its checks on real cameras are partly done, on ceoitbox with 16 cameras: recording, live view on two devices, one camera cut off, start without cameras, download, proof and lock of a recording, tripwire IN, camera times. The results are in the changelog and the bug log.
 
@@ -12,8 +12,8 @@ Real cameras: start such a test only when the user says the PC is connected to t
 
 ## Blockers
 
-- Phase 5.23 needs the user's OK and a direct camera with a memory card.
-- Phase 6 waits for the Linux check ([`LINUX_VERIFICATION.md`](LINUX_VERIFICATION.md)).
+- Phase 10 needs the user's OK and a direct camera with a memory card.
+- The Ubuntu part of phase 6 waits for the Linux check ([`LINUX_VERIFICATION.md`](LINUX_VERIFICATION.md)).
 
 ## Owed checks
 
@@ -47,8 +47,7 @@ Real cameras: start such a test only when the user says the PC is connected to t
 
 ## Next steps
 
-1. The owed checks, when the user is on the camera network.
-2. Phase 5.23, after the user's OK.
-3. Backup and restore of the TNS settings; running TNS as a service; camera audio.
-4. Phase 5.16. Clock, password and IP changes exist already (`helpers/onvif_admin.py`, `helpers/camera_provisioning.py`): reuse them.
-5. Linux check, then phase 6.
+1. Phase 6, Windows part: desktop app and offline installer.
+2. Phases 7, 8 and 9 in this order; phase 10 after the user's OK.
+3. Owed checks whenever the user is on the camera network.
+4. Linux check, then the Ubuntu part of phase 6.
