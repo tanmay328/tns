@@ -5,15 +5,15 @@ from __future__ import annotations
 import datetime
 import logging
 import os
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, exists, func, or_, select
 
 from tns.components.storage.const import (
     TIER_CATEGORY_RECORDER,
     TIER_SUBCATEGORY_SEGMENTS,
 )
-from tns.components.storage.locks import file_is_locked
+from tns.components.storage.locks import file_end, file_is_locked
 from tns.components.storage.models import Files, Recordings
 from tns.components.storage.tier_handler import delete_file
 from tns.helpers import utcnow
@@ -22,6 +22,7 @@ from tns.helpers.recording_files import INIT_FILENAMES
 if TYPE_CHECKING:
     from collections.abc import Collection
 
+    from sqlalchemy import ColumnElement
     from sqlalchemy.orm import Session
 
     from tns.components.storage import Storage
@@ -35,15 +36,35 @@ _EVENT_MARGIN: Final = datetime.timedelta(minutes=1)
 _BATCH: Final = 500
 
 
-def _is_needed_for_event(session: Session, row: Files, end: datetime.datetime) -> bool:
-    """Return if an event has no clip of its own and is played from this file."""
+def _overlaps_event(
+    camera: Any, start: Any, end: Any
+) -> tuple[ColumnElement[bool], ...]:
+    """Return the conditions for events that are played from a period."""
+    return (
+        Recordings.camera_identifier == camera,
+        Recordings.start_time <= end + _EVENT_MARGIN,
+        func.coalesce(Recordings.end_time, utcnow()) >= start - _EVENT_MARGIN,
+    )
+
+
+def _event_without_clip_needs_file() -> ColumnElement[bool]:
+    """Return the condition for files that an event without a clip is played from.
+
+    The database answers this for all files at once. Asking for each file took over a
+    millisecond, so with many events TNS was busy with nothing else.
+    """
+    return exists().where(
+        *_overlaps_event(Files.camera_identifier, Files.orig_ctime, file_end()),
+        func.coalesce(Recordings.clip_path, "") == "",
+    )
+
+
+def _lost_clip_needs_file(session: Session, row: Files) -> bool:
+    """Return if the clip of an event is gone, so that it is played from this file."""
+    end = row.orig_ctime + datetime.timedelta(seconds=row.duration or 0)
     clips = session.scalars(
-        select(Recordings.clip_path)
-        .where(Recordings.camera_identifier == row.camera_identifier)
-        .where(Recordings.start_time <= end + _EVENT_MARGIN)
-        .where(
-            func.coalesce(Recordings.end_time, utcnow())
-            >= row.orig_ctime - _EVENT_MARGIN
+        select(Recordings.clip_path).where(
+            *_overlaps_event(row.camera_identifier, row.orig_ctime, end)
         )
     )
     return any(not clip or not os.path.isfile(clip) for clip in clips)
@@ -71,8 +92,9 @@ def delete_oldest_continuous(
                 .where(Files.subcategory == TIER_SUBCATEGORY_SEGMENTS)
                 .where(Files.tier_path.in_(list(tier_paths)))
                 .where(Files.filename.notin_(INIT_FILENAMES))
-                .where(Files.orig_ctime < utcnow() - KEEP_NEWEST)
+                .where(file_end() <= utcnow() - KEEP_NEWEST)
                 .where(~file_is_locked())
+                .where(~_event_without_clip_needs_file())
                 .order_by(Files.orig_ctime, Files.id)
                 .limit(_BATCH)
             )
@@ -88,10 +110,7 @@ def delete_oldest_continuous(
                 break
             after = rows[-1].orig_ctime, rows[-1].id
             for row in rows:
-                end = row.orig_ctime + datetime.timedelta(seconds=row.duration or 0)
-                if end > utcnow() - KEEP_NEWEST or _is_needed_for_event(
-                    session, row, end
-                ):
+                if _lost_clip_needs_file(session, row):
                     continue
                 delete_file(storage, row.path)
                 freed += row.size

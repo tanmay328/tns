@@ -70,6 +70,8 @@ EVENT_ALERT_CLOSED: Final = "alert/closed"
 EVENT_ALERT_CHANGED: Final = "alert/changed"
 CHECK_SECONDS: Final = 3
 CHECK_DISKS_SECONDS: Final = 30.0
+# When nothing may be deleted, that does not change within seconds
+NOTHING_TO_DELETE_SECONDS: Final = 300.0
 # How often to look for new programs, new Wi-Fi cards and the battery
 CHECK_POWER_SECONDS: Final = 20.0
 KEEP_DAYS: Final = 90
@@ -190,6 +192,7 @@ class AlertMonitor:
         self._was_silent_at: dict[str, float] = {}
         self._disks: dict[int, DiskWatcher] = {}
         self._disk_checked_at: float | None = None
+        self._nothing_to_delete_until: dict[int, float] = {}
         self._forgot_at: float | None = None
         self._lock = threading.Lock()
 
@@ -477,7 +480,13 @@ class AlertMonitor:
             )
             makes_space = settings["disk_action"] == "delete_oldest"
             if makes_space and state.free < state.reserve:
-                makes_space = self._make_space(state, paths, watcher)
+                makes_space = now >= self._nothing_to_delete_until.get(device, now)
+                if makes_space:
+                    makes_space = self._make_space(state, paths, watcher)
+                    if not makes_space:
+                        self._nothing_to_delete_until[device] = (
+                            now + NOTHING_TO_DELETE_SECONDS
+                        )
             name = os.path.splitdrive(folder)[0].upper() or _mount_point(folder)
             details = {
                 "free_bytes": state.free,

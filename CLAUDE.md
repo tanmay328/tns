@@ -76,7 +76,7 @@ viseron/frontend/src/            React 19 + TS + Vite + MUI v7 + Zustand + TanSt
 viseron/tests/                   Backend pytest
 .gsd/                            Project documents (table above), phases/, templates/
 .agents/                         GSD skills and agents, adjusted for this project
-scripts/                         dev.mjs (launcher), check-docs.mjs, rotate-changelog.mjs, setup
+scripts/                         dev.mjs, selftest/, check-docs.mjs, rotate-changelog.mjs, setup
 ```
 
 ## Run / build / test

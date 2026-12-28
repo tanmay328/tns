@@ -986,15 +986,19 @@ def zoom_boundingbox(
 
 
 def get_free_port(port=1024, max_port=65535) -> int:
-    """Find a free port."""
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    """Find a port that is free on this PC and on the network.
+
+    Windows calls a port free for all addresses although a program uses it on 127.0.0.1.
+    """
     while port <= max_port:
         try:
-            sock.bind(("", port))
-            sock.close()
-            return port
+            for address in ("127.0.0.1", ""):
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                    probe.bind((address, port))
         except OSError:
             port += 1
+        else:
+            return port
     raise OSError("no free ports")
 
 

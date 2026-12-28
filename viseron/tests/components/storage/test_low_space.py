@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
-from sqlalchemy import insert
+from sqlalchemy import event, insert
 
 from tns.components.storage import low_space
 from tns.components.storage.low_space import delete_oldest_continuous
@@ -134,3 +134,21 @@ def test_events_without_a_clip_keep_their_video(
     recordings.add("event_of_other_camera.mp4", 10)
     recordings.add_event(9.5, None, camera="b")
     assert recordings.delete(10**9) == ["has_clip.mp4", "event_of_other_camera.mp4"]
+
+
+@pytest.mark.parametrize("count", [3, 60])
+def test_many_recordings_do_not_need_many_questions(
+    recordings: _Recordings, get_db_session: Callable[[], Session], count: int
+) -> None:
+    """Asking for each file kept TNS busy when events needed thousands of them."""
+    for number in range(count):
+        recordings.add(f"{number}.mp4", 10 + number)
+        recordings.add_event(9.5 + number, None)
+    asked: list[str] = []
+    with get_db_session() as session:
+        engine = session.get_bind()
+    event.listen(
+        engine, "before_cursor_execute", lambda *args: asked.append(str(args[2]))
+    )
+    assert not recordings.delete(10**9)
+    assert len([statement for statement in asked if "SELECT" in statement]) == 1

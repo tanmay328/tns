@@ -89,7 +89,7 @@ from tns.domains.camera.schedule import resolve_timezone
 from tns.events import Event, EventEmptyData
 from tns.helpers import utcnow
 from tns.helpers.named_timer import NamedTimer
-from tns.helpers.platform import is_windows
+from tns.helpers.platform import is_windows, leave_out_of_search
 from tns.helpers.validators import UNDEFINED
 from tns.watchdog.thread_watchdog import RestartableThread
 
@@ -416,6 +416,7 @@ class TierHandler(FileSystemEventHandler):
             watch_paths = self._watched_paths()
             for watch_path in watch_paths:
                 os.makedirs(watch_path, exist_ok=True)
+                leave_out_of_search(watch_path)
             manager = getattr(self._storage, "observer_manager", None)
             if isinstance(manager, TierObserverManager):
                 self._observer_manager = manager

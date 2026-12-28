@@ -362,21 +362,43 @@ def move_file(source: str, target: str) -> None:
     shutil.move(source, target, copy_function=shutil.copyfile)
 
 
+def _add_file_attribute(path: str, attribute: int) -> None:
+    """Set a file attribute on Windows and keep the others (no-op on POSIX)."""
+    if sys.platform != "win32":
+        return
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetFileAttributesW.restype = ctypes.c_uint32
+    present = kernel32.GetFileAttributesW(path)
+    unknown = 0xFFFFFFFF
+    if present == unknown or present & attribute:
+        return
+    if not kernel32.SetFileAttributesW(path, present | attribute):
+        LOGGER.debug("Could not mark %s: %s", path, ctypes.get_last_error())
+
+
 def hide_path(path: str) -> None:
     """Mark a file or directory as hidden on Windows (no-op on POSIX)."""
-    if not is_windows() or not path or not os.path.exists(path):
-        return
-    try:
-        import ctypes  # noqa: PLC0415
+    if path:
+        _add_file_attribute(path, 0x0002)
 
-        file_attribute_hidden = 0x02
-        invalid_file_attributes = 0xFFFFFFFF
-        kernel32 = ctypes.windll.kernel32
-        attrs = kernel32.GetFileAttributesW(path)
-        if attrs != invalid_file_attributes and not (attrs & file_attribute_hidden):
-            kernel32.SetFileAttributesW(path, attrs | file_attribute_hidden)
-    except Exception:  # pylint: disable=broad-except
-        LOGGER.debug("Failed to hide path %s", path, exc_info=True)
+
+def leave_out_of_search(folder: str) -> None:
+    """Keep Windows Search from reading the files in a folder of TNS.
+
+    It would open every piece of every camera a moment after it was saved. New files and
+    folders take this over from the folder they are in.
+    """
+    if sys.platform != "win32":
+        return
+    not_content_indexed = 0x2000
+    _add_file_attribute(folder, not_content_indexed)
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if entry.is_dir(follow_symlinks=False):
+                    _add_file_attribute(entry.path, not_content_indexed)
+    except OSError as error:
+        LOGGER.debug("Could not look into %s: %s", folder, error)
 
 
 def force_exit_process(pid: int | None = None, exit_code: int = 1) -> None:

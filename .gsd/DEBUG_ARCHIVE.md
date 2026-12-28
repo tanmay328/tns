@@ -1,5 +1,32 @@
 # Archived debug sessions
 
+# Debug Session: DOWNLOADS-NAMED-AFTER-SERVER-PATH (2026-12-26)
+
+## Symptom
+- On Windows, a file from the timeline or an event was saved as `C__Users_..._downloads_gate-2026-12-26-07-10-00.mp4`: the whole folder path of the server.
+
+## Cause and resolution
+- `lib/api/download.ts` cut the path at `/` only. It now cuts at both kinds of slash (`tests/lib/download.test.ts`).
+
+---
+
+# Debug Session: TESTS-DELETED-REAL-RECORDINGS (2026-12-24, found 2026-12-26)
+
+## Symptom
+- `files`, `recordings`, `motion`, `objects` and `tripwire_events` of the installed TNS were empty, and the folder with the recordings held 23 MB. The folders changed at 22:04:06–22:04:08 on 24 December. TNS was not running.
+
+## Cause
+- `TestRoleMatrix.test_matrix` (`tests/components/webserver/test_permissions.py`) really sends `DELETE /api/v1/recordings` as an administrator. `TestAppBase` starts a whole TNS, whose storage opened the default database on port 55432: the one of the installed TNS. `delete_all_recordings` then removed the rows and the files they named.
+- Found with a made-up file in a separate database, looking after every test whether it was still there.
+
+## Resolution
+- `tests/isolation.py` runs before anything of TNS is imported: own database, own config, data and temp folders, and a guard that refuses to open port 55432. `tests/test_isolation.py` checks it. The web tests also became about four times faster.
+
+## Lessons
+- A test that starts the application needs its own database before its first run. Check what `DATABASE_URL` and the folders point to, not only what the test patches.
+
+---
+
 # Debug Session: ENCODER-IGNORES-SAVED-ONVIF-LOGIN (2026-12-26)
 
 ## Symptoms

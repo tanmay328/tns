@@ -5,19 +5,28 @@ from __future__ import annotations
 import ctypes
 import os
 import shutil
+import socket
+import stat
 import sys
 import threading
+from typing import TYPE_CHECKING
 
 import pytest
 
 from tns import TNS
 from tns.domains.camera.fragmenter_process import _get_mp4_files_to_fragment
+from tns.helpers import get_free_port
 from tns.helpers.platform import (
+    hide_path,
+    leave_out_of_search,
     list_names,
     move_file,
     prefer_python_threads,
     set_file_time,
 )
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Only Windows lets threads wait")
@@ -100,3 +109,36 @@ def test_all_of_tns_goes_on_while_a_drive_is_slow(
     assert _get_mp4_files_to_fragment(str(tmp_path)) == ["b.mp4"]
     with pytest.raises(AssertionError):
         shutil.copystat(target, target)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Search is meant")
+def test_recordings_are_left_out_of_search(tmp_path: Path) -> None:
+    """New folders and files take the mark over, and hiding keeps it."""
+    not_content_indexed = stat.FILE_ATTRIBUTE_NOT_CONTENT_INDEXED
+
+    def marked(path: Path) -> bool:
+        return bool(path.stat().st_file_attributes & not_content_indexed)
+
+    camera = tmp_path / "camera"
+    (camera / "old").mkdir(parents=True)
+    leave_out_of_search(str(camera))
+    leave_out_of_search(str(tmp_path / "missing"))
+    assert not marked(tmp_path)
+    hide_path(str(camera / "old"))
+    (camera / "new").mkdir()
+    for folder in (camera, camera / "old", camera / "new"):
+        piece = folder / "piece.mp4"
+        piece.touch()
+        assert marked(folder)
+        assert marked(piece)
+    assert (camera / "old").stat().st_file_attributes & stat.FILE_ATTRIBUTE_HIDDEN
+
+
+@pytest.mark.parametrize("address", ["127.0.0.1", ""])
+def test_a_used_port_is_not_free(address: str) -> None:
+    """Whether a program uses it for this PC only or for the network."""
+    with socket.socket() as used:
+        used.bind((address, 0))
+        used.listen()
+        port = used.getsockname()[1]
+        assert get_free_port(port) > port

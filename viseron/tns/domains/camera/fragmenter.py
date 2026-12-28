@@ -54,7 +54,7 @@ from tns.domains.camera.mp4_fmp4 import between_pauses_args, cuts_without_pauses
 from tns.domains.camera.stream_health import get_stream_health_monitor
 from tns.events import EventEmptyData
 from tns.helpers.logs import LogPipe
-from tns.helpers.platform import find_ffmpeg_binary
+from tns.helpers.platform import find_ffmpeg_binary, leave_out_of_search
 from tns.helpers.recording_files import (
     INIT_FILENAMES,
     init_filename,
@@ -329,6 +329,8 @@ class Fragmenter:
         self._camera = camera
         self._storage = vis.data[STORAGE_COMPONENT]
         os.makedirs(camera.temp_segments_folder, exist_ok=True)
+        # Pieces keep this mark when they are moved to the recordings
+        leave_out_of_search(camera.temp_segments_folder)
         if camera.temp_timelapse_folder is not None:
             os.makedirs(camera.temp_timelapse_folder, exist_ok=True)
         for init_name in INIT_FILENAMES:

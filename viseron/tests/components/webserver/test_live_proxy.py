@@ -7,7 +7,9 @@ import contextlib
 import json
 import os
 import threading
+import time
 from http import HTTPStatus
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs
@@ -26,6 +28,7 @@ from tns import TNS
 from tns.components.go2rtc.const import GO2RTC_API_PORT
 from tns.components.storage import Storage
 from tns.components.storage.const import COMPONENT as STORAGE_COMPONENT
+from tns.components.webserver import live_proxy_handler
 from tns.components.webserver.auth import Role, User
 from tns.components.webserver.live_proxy_handler import (
     ENV_GO2RTC_WS_URL,
@@ -604,3 +607,34 @@ class TestLiveProxyRelayAndTeardown(TestAppBaseNoAuth):
         assert await asyncio.wait_for(conn.read_message(), timeout=5) is None
         await asyncio.wait_for(upstream.closed_event.wait(), timeout=5)
         await self._wait_deregistered()
+
+
+@pytest.mark.asyncio
+async def test_a_pause_of_tns_does_not_close_live_tiles(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The browser could not take anything while TNS itself stood still."""
+    monkeypatch.setattr(live_proxy_handler, "_CLIENT_WRITE_SECONDS", 2)
+    sent = asyncio.get_running_loop().create_future()
+    handler = SimpleNamespace(write_message=lambda *_args, **_kwargs: sent)
+
+    async def stand_still() -> None:
+        time.sleep(2.5)  # noqa: ASYNC251
+        asyncio.get_running_loop().call_later(0.2, sent.set_result, None)
+
+    pause = asyncio.create_task(stand_still())
+    assert await LiveStreamProxyHandler._reaches_client(handler, b"video")  # type: ignore[arg-type]
+    await pause
+
+
+@pytest.mark.asyncio
+async def test_a_browser_that_takes_nothing_is_given_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Otherwise its video would pile up."""
+    monkeypatch.setattr(live_proxy_handler, "_CLIENT_WRITE_SECONDS", 1)
+    sent = asyncio.get_running_loop().create_future()
+    handler = SimpleNamespace(write_message=lambda *_args, **_kwargs: sent)
+    assert not await LiveStreamProxyHandler._reaches_client(handler, b"video")  # type: ignore[arg-type]
+    sent.set_exception(tornado.websocket.WebSocketClosedError())
+    await asyncio.sleep(0)

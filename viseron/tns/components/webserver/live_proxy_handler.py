@@ -25,6 +25,8 @@ if TYPE_CHECKING:
 
 LOGGER = logging.getLogger(__name__)
 
+_CLIENT_WRITE_SECONDS = 10
+
 LIVE_PROXY_CONNECTIONS: Final = "live_proxy_connections"
 ENV_GO2RTC_WS_URL: Final = "TNS_GO2RTC_WS_URL"
 
@@ -193,6 +195,28 @@ class LiveStreamProxyHandler(TNSRequestHandler, tornado.websocket.WebSocketHandl
             name="LiveProxyUpstreamReader",
         )
 
+    async def _reaches_client(self, msg: str | bytes) -> bool:
+        """Send a message, and return if the client takes it within a while.
+
+        A tile has to start from the beginning when it is closed, so a short pause of
+        the browser or the PC is no reason. The seconds are counted by looking again and
+        again: a pause of TNS itself is one look, however long it takes.
+        """
+        # Not asyncio.wait_for: cancelling write_message makes Tornado log errors
+        write_task = asyncio.ensure_future(
+            self.write_message(msg, binary=isinstance(msg, bytes))
+        )
+        for _ in range(_CLIENT_WRITE_SECONDS):
+            done, _pending = await asyncio.wait({write_task}, timeout=1.0)
+            if done:
+                await write_task
+                return True
+        # It fails once the connection is closed, and nobody waits for it any more
+        write_task.add_done_callback(
+            lambda task: None if task.cancelled() else task.exception()
+        )
+        return False
+
     async def _forward_upstream_to_client(self) -> None:
         """Relay text and binary frames from upstream go2rtc to the client."""
         upstream_ws = self._upstream_ws
@@ -206,20 +230,12 @@ class LiveStreamProxyHandler(TNSRequestHandler, tornado.websocket.WebSocketHandl
                     close_reason = upstream_ws.close_reason
                     break
                 try:
-                    # Bound slow clients without asyncio.wait_for cancel — cancelling
-                    # write_message mid-flight makes Tornado log CancelledError from
-                    # iostream done callbacks (seen as asyncio ERROR in tns.log).
-                    write_task = asyncio.ensure_future(
-                        self.write_message(msg, binary=isinstance(msg, bytes))
-                    )
-                    done, _pending = await asyncio.wait({write_task}, timeout=2.0)
-                    if write_task not in done:
+                    if not await self._reaches_client(msg):
                         LOGGER.warning(
                             "Live proxy client write timed out; closing slow connection"
                         )
                         self._closed = True
                         break
-                    await write_task
                 except (
                     tornado.websocket.WebSocketClosedError,
                     tornado.iostream.StreamClosedError,

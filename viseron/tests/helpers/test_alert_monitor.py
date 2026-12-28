@@ -455,9 +455,14 @@ def test_tells_when_there_is_nothing_to_delete(
 ) -> None:
     """Something else fills the drive."""
     site.settings["disk_action"] = "delete_oldest"
-    monkeypatch.setattr(alert_monitor, "delete_oldest_continuous", lambda *_args: 0)
+    delete = MagicMock(return_value=0)
+    monkeypatch.setattr(alert_monitor, "delete_oldest_continuous", delete)
     site.free = 40 * GB
     assert len(site.wait(120)) == 1
+    # Looking through all recordings again a moment later finds nothing either
+    delete.assert_called_once()
+    site.wait(alert_monitor.NOTHING_TO_DELETE_SECONDS)
+    assert delete.call_count == 2
 
 
 def test_broken_part_does_not_silence_the_others(

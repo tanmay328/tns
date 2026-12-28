@@ -4,6 +4,42 @@
 >
 > Form: `# Debug Session: SHORT-NAME (YYYY-MM-DD)`, then Symptom, Cause, Resolution, and "Still open" if something is.
 
+# Debug Session: SHORT-PAUSES-RESTART-LIVE-TILES (2026-12-28)
+
+## Symptom
+- Log of the real system: "Live proxy client write timed out; closing slow connection", 9 times within 5 s. The tiles of the open Live page start again then. Just before, "The web server paused 2 times" (1.0 and 2.9 s).
+
+## Cause
+- 4 of 16 tiles used MSE, so their video goes through TNS. After 2 s without progress the relay closed the connection. When TNS itself stands still for longer than that, the 2 s are over for all tiles at the same time, although no browser is slow.
+- Tiles over WebRTC get their video straight from go2rtc and do not notice. That is why measurements with WebRTC only looked perfect.
+
+## Resolution
+- `_reaches_client()` in `live_proxy_handler.py` looks once a second, 10 times. A pause of TNS is one look.
+
+## Still open
+- What makes TNS stand still for 1–3 s now and then (`short-stalls.txt`, see MEMORY-CLEAN-UPS-STOP-ALL-THREADS).
+
+---
+
+# Debug Session: LOOKING-FOR-SPACE-BLOCKS-TNS (2026-12-28)
+
+## Symptom
+- The user: on 26 December live view froze on all cameras, and became smooth the moment all recordings were deleted. The networks are fine.
+
+## Cause (one found, not proven for that day)
+- The drive was below its reserve, set to delete the oldest. `delete_oldest_continuous()` went through all recordings older than an hour and asked the database for each whether an event is played from it (1.2 ms each, most of it holding the GIL), every 30 s, even if nothing could be deleted. Without recordings there was nothing to ask.
+- Against it: finished hours are joined, so few files were old enough on that day.
+
+## Resolution
+- `_event_without_clip_needs_file()` is part of the one query; `NOTHING_TO_DELETE_SECONDS` in `alert_monitor.py`.
+- Recording folders are left out of Windows Search (`leave_out_of_search()` in `helpers/platform.py`); the temporary folder too, because a moved file keeps its mark.
+
+## Still open
+- Whether live view gets worse with time or with the number of recordings: measured every 5 minutes on the real cameras. "Delete all" also starts all recorders again, so that may be what helps.
+- Defender uses 4–9 % of the processor while 16 cameras record. Leaving the recordings out needs an administrator, so the installer would have to ask (phase 6).
+
+---
+
 # Debug Session: WRONG-FRAME-RATE-MAKES-RECORDINGS-JUMP (2026-12-28)
 
 ## Symptom
@@ -186,33 +222,6 @@
 
 ## Resolution
 - Tiles get the shape of a camera picture, and the picture always fills them (`fill`). Do not go back to `contain` or `cover`: change the grid instead. `videoFit.test.ts` checks every layout. LIVE-GRID-PRESETS-CROP below is replaced by this.
-
----
-
-# Debug Session: DOWNLOADS-NAMED-AFTER-SERVER-PATH (2026-12-26)
-
-## Symptom
-- On Windows, a file from the timeline or an event was saved as `C__Users_..._downloads_gate-2026-12-26-07-10-00.mp4`: the whole folder path of the server.
-
-## Cause and resolution
-- `lib/api/download.ts` cut the path at `/` only. It now cuts at both kinds of slash (`tests/lib/download.test.ts`).
-
----
-
-# Debug Session: TESTS-DELETED-REAL-RECORDINGS (2026-12-24, found 2026-12-26)
-
-## Symptom
-- `files`, `recordings`, `motion`, `objects` and `tripwire_events` of the installed TNS were empty, and the folder with the recordings held 23 MB. The folders changed at 22:04:06–22:04:08 on 24 December. TNS was not running.
-
-## Cause
-- `TestRoleMatrix.test_matrix` (`tests/components/webserver/test_permissions.py`) really sends `DELETE /api/v1/recordings` as an administrator. `TestAppBase` starts a whole TNS, whose storage opened the default database on port 55432: the one of the installed TNS. `delete_all_recordings` then removed the rows and the files they named.
-- Found with a made-up file in a separate database, looking after every test whether it was still there.
-
-## Resolution
-- `tests/isolation.py` runs before anything of TNS is imported: own database, own config, data and temp folders, and a guard that refuses to open port 55432. `tests/test_isolation.py` checks it. The web tests also became about four times faster.
-
-## Lessons
-- A test that starts the application needs its own database before its first run. Check what `DATABASE_URL` and the folders point to, not only what the test patches.
 
 ---
 
