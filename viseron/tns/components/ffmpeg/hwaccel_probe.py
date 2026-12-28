@@ -1,4 +1,4 @@
-"""Cached global FFmpeg hardware decode probe and circuit breaker."""
+"""Which hardware decoder this PC has, and which cameras it does not work for."""
 
 from __future__ import annotations
 
@@ -39,9 +39,9 @@ _HWACCEL_STDERR_FAILURE_MARKERS = (
     "failed to initialise",
 )
 
-_GLOBAL_HWACCEL_FALLBACK_EVENT = threading.Event()
-_GLOBAL_FALLBACK_LOCK = threading.Lock()
-_GLOBAL_FALLBACK_STATE: dict[str, str | None] = {"reason": None}
+# Cameras that are decoded by the processor because the hardware failed, and why
+_FAILURES: dict[str, str] = {}
+_FAILURES_LOCK = threading.Lock()
 _PROBE_LOCK = threading.Lock()
 
 
@@ -54,41 +54,37 @@ class HwaccelResolution:
     auto_probed: bool
 
 
-def is_global_hwaccel_disabled() -> bool:
-    """Return True if the process-wide hardware decode circuit breaker tripped."""
-    return _GLOBAL_HWACCEL_FALLBACK_EVENT.is_set()
+def hwaccel_failure(camera_identifier: str) -> str | None:
+    """Return why the hardware can not decode a camera, None if it can or may."""
+    with _FAILURES_LOCK:
+        return _FAILURES.get(camera_identifier)
 
 
-def get_global_hwaccel_fallback_reason() -> str | None:
-    """Return the recorded reason if global hwaccel fallback tripped."""
-    with _GLOBAL_FALLBACK_LOCK:
-        return _GLOBAL_FALLBACK_STATE["reason"]
+def note_hwaccel_failure(camera_identifier: str, backend: str, reason: str) -> None:
+    """Let the processor decode one camera from now on. All others stay as they are."""
+    with _FAILURES_LOCK:
+        known = camera_identifier in _FAILURES
+        _FAILURES[camera_identifier] = reason
+    if not known:
+        LOGGER.warning(
+            "Hardware decoding (%s) does not work for camera %s (%s). It is decoded by "
+            "the processor until the camera is started again",
+            backend,
+            camera_identifier,
+            reason,
+        )
 
 
-def trigger_global_hwaccel_fallback(
-    camera_identifier: str, backend: str, reason: str
-) -> bool:
-    """Trip the process-wide CPU fallback circuit breaker on the first failure."""
-    with _GLOBAL_FALLBACK_LOCK:
-        if _GLOBAL_HWACCEL_FALLBACK_EVENT.is_set():
-            return False
-        _GLOBAL_FALLBACK_STATE["reason"] = reason
-        _GLOBAL_HWACCEL_FALLBACK_EVENT.set()
-    LOGGER.warning(
-        "Hardware decode (%s) failed on camera %s (%s); "
-        "falling back to CPU software decode for ALL cameras",
-        backend,
-        camera_identifier,
-        reason,
-    )
-    return True
+def forget_hwaccel_failure(camera_identifier: str) -> None:
+    """Give the hardware another chance with a camera."""
+    with _FAILURES_LOCK:
+        _FAILURES.pop(camera_identifier, None)
 
 
-def reset_global_hwaccel_state() -> None:
-    """Reset the global hwaccel circuit breaker and cached probe state."""
-    with _GLOBAL_FALLBACK_LOCK:
-        _GLOBAL_HWACCEL_FALLBACK_EVENT.clear()
-        _GLOBAL_FALLBACK_STATE["reason"] = None
+def reset_hwaccel_state() -> None:
+    """Forget all failures and what is known about this PC."""
+    with _FAILURES_LOCK:
+        _FAILURES.clear()
     probe_host_hwaccel_backend.cache_clear()
 
 
@@ -220,7 +216,9 @@ def _extract_backend_from_hwaccel_args(hwaccel_args: list[str]) -> str:
 
 
 def resolve_effective_hwaccel(
-    ffmpeg_binary: str, configured_hwaccel_args: list[str] | None
+    ffmpeg_binary: str,
+    configured_hwaccel_args: list[str] | None,
+    camera_identifier: str = "",
 ) -> HwaccelResolution:
     """Resolve effective hardware decode backend and FFmpeg args."""
     if configured_hwaccel_args:
@@ -262,7 +260,7 @@ def resolve_effective_hwaccel(
         )
         return HwaccelResolution(backend="cpu", hwaccel_args=[], auto_probed=False)
 
-    if is_global_hwaccel_disabled():
+    if hwaccel_failure(camera_identifier) is not None:
         return HwaccelResolution(backend="cpu", hwaccel_args=[], auto_probed=False)
 
     backend = probe_host_hwaccel_backend(ffmpeg_binary)

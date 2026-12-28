@@ -378,6 +378,10 @@ class AlertMonitor:
                         AlertKind.VIDEO_LOSS,
                         identifier in poor and not (lost or unsaved),
                     ),
+                    (
+                        AlertKind.DECODED_BY_CPU,
+                        getattr(camera, "decode_mode", None) == "cpu_fallback",
+                    ),
                 ):
                     condition = Condition.FAILING if failing else Condition.FINE
                     if not failing and (

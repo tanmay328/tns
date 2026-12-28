@@ -410,3 +410,21 @@ TNS inherits its ways from Viseron, a home product. Two faults that lost recorde
 - Gaps found that no plan closes yet: another server that takes over (i2V), and a warning when locked video fills a set share of the drive (Genetec).
 
 ---
+
+## [DECISION-022] New Cameras Record 24/7
+**Date**: 2026-12-28
+**Status**: Accepted (decided by the user)
+
+### Context
+A new camera recorded nothing until somebody turned it on. Omnicast records continuously by default. Whoever forgets it notices when a recording is missing.
+
+### Decision
+1. The dialogs that add cameras have "Record 24/7" switched on. They show the space per day and how long the drive lasts, together with all other cameras.
+2. The API does not record unless it is asked to, and existing cameras stay as they are.
+3. If no recording has been kept around the clock so far, adding such a camera sets 7 days for it, without a restart. Cameras without a setting of their own get "off" written down, or they would start as well.
+
+### Consequences
+- Replaces "everything off by default" of phase 5.9 for the dialogs. Motion and AI still start off.
+- The drive fills sooner. TNS warns or deletes the oldest, as set in the alerts.
+
+---

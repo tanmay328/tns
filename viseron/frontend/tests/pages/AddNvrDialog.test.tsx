@@ -154,15 +154,13 @@ describe("Cameras Add NVR / DVR button and dialog", () => {
       "advanced-recording-ai-accordion",
     );
     const advancedSummary = within(advancedAccordion).getByRole("button", {
-      name: /advanced recording & ai/i,
+      name: /^motion & ai$/i,
     });
     expect(advancedSummary).toHaveAttribute("aria-expanded", "false");
     expect(
       screen.queryByLabelText(/enable ai detection \(yolo\)/i),
     ).not.toBeInTheDocument();
-    expect(
-      screen.queryByLabelText(/24\/7 continuous recording/i),
-    ).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/record 24\/7/i)).toBeChecked();
 
     fireEvent.click(screen.getByRole("button", { name: /^manual rtsp$/i }));
     expect(
@@ -211,7 +209,7 @@ describe("Cameras Add NVR / DVR button and dialog", () => {
         motion_detector: "none",
         enable_yolo: false,
         trigger_motion_recording: false,
-        continuous_recording: false,
+        continuous_recording: true,
         enable_onvif: true,
         onvif_port: "auto",
         channels: [
@@ -693,7 +691,7 @@ describe("Cameras Add NVR / DVR button and dialog", () => {
     });
   });
 
-  it("collapses Advanced Recording & AI by default (Everything Off) and supports explicit overrides when expanded", async () => {
+  it("collapses Motion & AI by default, records 24/7 and supports explicit overrides when expanded", async () => {
     const submittedPayloads: Array<Record<string, unknown>> = [];
     server.use(
       http.get("/api/v1/nvr/presets", () =>
@@ -752,28 +750,25 @@ describe("Cameras Add NVR / DVR button and dialog", () => {
       "advanced-recording-ai-accordion",
     );
     const summaryBtn = within(accordion).getByRole("button", {
-      name: /advanced recording & ai/i,
+      name: /^motion & ai$/i,
     });
     expect(summaryBtn).toHaveAttribute("aria-expanded", "false");
     expect(
       within(accordion).queryByLabelText(/use substream for detection/i),
     ).not.toBeInTheDocument();
 
-    // Expand Advanced Recording & AI and enable Motion + Record on Motion + YOLO + Continuous
+    // Expand Motion & AI and enable Motion + Record on Motion + YOLO, without 24/7
     fireEvent.click(summaryBtn);
     expect(summaryBtn).toHaveAttribute("aria-expanded", "true");
     await waitFor(() => {
       expect(
-        within(accordion).getByLabelText(/motion detector/i),
+        within(accordion).getByLabelText(/motion detected by/i),
       ).toBeVisible();
       expect(
         within(accordion).getByLabelText(/use substream for detection/i),
       ).toBeInTheDocument();
       expect(
         within(accordion).getByLabelText(/enable ai detection \(yolo\)/i),
-      ).toBeInTheDocument();
-      expect(
-        within(accordion).getByLabelText(/24\/7 continuous recording/i),
       ).toBeInTheDocument();
     });
 
@@ -787,22 +782,21 @@ describe("Cameras Add NVR / DVR button and dialog", () => {
       target: { value: "192.168.11.90" },
     });
 
-    fireEvent.mouseDown(within(accordion).getByLabelText(/motion detector/i));
+    fireEvent.mouseDown(
+      within(accordion).getByLabelText(/motion detected by/i),
+    );
     const motionListbox = screen.getByRole("listbox");
     expect(
-      within(motionListbox).getByText(/onvif camera \/ nvr hardware events/i),
+      within(motionListbox).getByText(
+        /^(nvr|camera)'s .*this pc if it is silent/i,
+      ),
     ).toBeInTheDocument();
-    expect(
-      within(motionListbox).getByText(/^mog2 \(local hardware/i),
-    ).toBeInTheDocument();
-    fireEvent.click(within(motionListbox).getByText(/background subtractor/i));
+    fireEvent.click(within(motionListbox).getByText("This PC"));
     fireEvent.click(within(accordion).getByLabelText(/record on motion/i));
     fireEvent.click(
       within(accordion).getByLabelText(/enable ai detection \(yolo\)/i),
     );
-    fireEvent.click(
-      within(accordion).getByLabelText(/24\/7 continuous recording/i),
-    );
+    fireEvent.click(within(dialog).getByLabelText(/record 24\/7/i));
 
     fireEvent.click(
       within(dialog).getByRole("button", { name: /add 4 channels/i }),
@@ -813,10 +807,10 @@ describe("Cameras Add NVR / DVR button and dialog", () => {
     });
     expect(submittedPayloads[0]).toMatchObject({
       enable_go2rtc: true,
-      motion_detector: "background_subtractor",
+      motion_detector: "mog2",
       trigger_motion_recording: true,
       enable_yolo: true,
-      continuous_recording: true,
+      continuous_recording: false,
       use_substream: true,
     });
   });

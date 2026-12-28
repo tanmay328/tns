@@ -24,6 +24,8 @@ _CRED_MASK_RE = re.compile(r"(rtsp|rtsps|rtmp|http|https)://[^@\s/]+@")
 _PROBE_HOST_CONCURRENCY = 3
 #: Upper bound of channels / cameras handled by one bulk request.
 MAX_BULK_CAMERAS = 64
+#: Not a limit of TNS: larger numbers in names and tokens are dates or serials.
+MAX_CHANNEL_NUMBER = 4096
 _DETECT_DEADLINE_SECONDS = 45.0
 _CONNECT_TIMEOUT_SECONDS = 3.0
 _MIN_BRAND_TOKEN_LENGTH = 3

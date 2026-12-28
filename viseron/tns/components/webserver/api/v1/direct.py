@@ -14,6 +14,7 @@ import voluptuous as vol
 from ruamel.yaml.comments import CommentedMap
 
 from tns.components.go2rtc.const import COMPONENT as GO2RTC_COMPONENT
+from tns.components.mog2 import CAMERA_SCHEMA as MOG2_CAMERA_SCHEMA
 from tns.components.webserver.api.handlers import BaseAPIHandler
 from tns.components.webserver.api.v1.cameras import (
     _apply_camera_credentials,
@@ -48,6 +49,7 @@ from tns.helpers.nvr_presets import (
 )
 from tns.helpers.onvif_discovery import (
     _atomic_write_yaml,
+    _ensure_commented_map,
     apply_onvif_camera_entries,
     parse_onvif_port,
     resolve_onvif_port,
@@ -57,7 +59,12 @@ from tns.helpers.onvif_encoder import (
     _resolve_secret_value,
     resolve_device_credentials_from_config,
 )
-from tns.helpers.recording_config import VALID_RECORDING_FORMATS
+from tns.helpers.recording_config import (
+    EDGE_MOTION_ENGINE,
+    PC_MOTION_ENGINE,
+    VALID_MOTION_ENGINES,
+    VALID_RECORDING_FORMATS,
+)
 from tns.reload import reload_config
 
 if TYPE_CHECKING:
@@ -305,12 +312,28 @@ def _node(data: CommentedMap, keys: tuple[str, ...]) -> dict[str, Any] | None:
     return current if isinstance(current, dict) else None
 
 
-def _connection_paths(identifier: str) -> list[tuple[str, ...]]:
+def _motion_path(engine: str, identifier: str) -> tuple[str, ...]:
+    return (engine, "motion_detector", "cameras", identifier)
+
+
+def _uses_device_events(data: CommentedMap, identifier: str) -> bool:
+    path = _motion_path(EDGE_MOTION_ENGINE, identifier)
+    return identifier in (_node(data, path[:-1]) or {})
+
+
+def _connection_paths(data: CommentedMap, identifier: str) -> list[tuple[str, ...]]:
     """List every config location that holds a camera's connection."""
+    # Events of the recorder belong to the connection, and moving the camera may
+    # replace them. An analysis on this PC does not depend on it.
+    engines = (
+        VALID_MOTION_ENGINES
+        if _uses_device_events(data, identifier)
+        else (EDGE_MOTION_ENGINE,)
+    )
     return [
         *(("ffmpeg", "camera", identifier, key) for key in _CONNECTION_KEYS),
         ("onvif", "cameras", identifier),
-        ("onvif", "motion_detector", "cameras", identifier),
+        *(_motion_path(engine, identifier) for engine in engines),
         (GO2RTC_COMPONENT, "streams", identifier),
         (GO2RTC_COMPONENT, "streams", make_substream_id(identifier)),
     ]
@@ -321,7 +344,7 @@ def _snapshot_camera(
 ) -> dict[tuple[str, ...], tuple[bool, Any]]:
     """Copy a camera's connection only; its other settings may change later."""
     snapshot: dict[tuple[str, ...], tuple[bool, Any]] = {}
-    for path in _connection_paths(identifier):
+    for path in _connection_paths(data, identifier):
         node = _node(data, path[:-1]) or {}
         snapshot[path] = (path[-1] in node, copy.deepcopy(node.get(path[-1])))
     return snapshot
@@ -376,10 +399,9 @@ def _point_camera_at(data: CommentedMap, camera: dict[str, Any]) -> dict[str, An
     if not entry.get("password"):
         entry.pop("password", None)
 
-    motion = (_node(data, ("onvif", "motion_detector", "cameras")) or {}).get(
-        identifier
-    )
-    if isinstance(motion, dict):
+    device_events = _uses_device_events(data, identifier)
+    motion = _node(data, _motion_path(EDGE_MOTION_ENGINE, identifier)) or {}
+    if motion:
         motion.pop("channel_token", None)
     if camera["enable_onvif"]:
         apply_onvif_camera_entries(
@@ -395,12 +417,18 @@ def _point_camera_at(data: CommentedMap, camera: dict[str, Any]) -> dict[str, An
             overwrite=True,
         )
     else:
-        # ONVIF motion cannot work without an ONVIF connection to the camera.
-        _remove_and_prune(data, ("onvif", "motion_detector", "cameras", identifier))
+        # Without ONVIF the camera cannot report motion, so this PC looks for it.
+        _remove_and_prune(data, _motion_path(EDGE_MOTION_ENGINE, identifier))
         _remove_and_prune(data, ("onvif", "cameras", identifier))
-    result["onvif_motion_removed"] = (
-        isinstance(motion, dict) and not camera["enable_onvif"]
-    )
+        if device_events:
+            understood = {str(key) for key in MOG2_CAMERA_SCHEMA.schema}
+            node: Any = data
+            for key in _motion_path(PC_MOTION_ENGINE, identifier)[:-1]:
+                node = _ensure_commented_map(node, key)
+            node[identifier] = CommentedMap(
+                (key, value) for key, value in motion.items() if key in understood
+            )
+    result["motion_on_this_pc"] = device_events and not camera["enable_onvif"]
     return result
 
 
@@ -498,7 +526,7 @@ def _migrate_cameras(
                     "identifier": identifier,
                     "name": str(entry.get("name") or identifier),
                     "host": camera["host"],
-                    "onvif_motion_removed": result["onvif_motion_removed"],
+                    "motion_on_this_pc": result["motion_on_this_pc"],
                 }
             )
         if migrated:

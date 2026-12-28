@@ -9,6 +9,7 @@ import statistics
 import threading
 import time
 from dataclasses import dataclass
+from itertools import pairwise
 from queue import Full
 from typing import TYPE_CHECKING, Any
 
@@ -23,10 +24,7 @@ from .const import (
     MAX_EMPTY_FRAMES,
     MAX_RESTART_DELAY,
 )
-from .hwaccel_probe import (
-    is_global_hwaccel_disabled,
-    trigger_global_hwaccel_fallback,
-)
+from .hwaccel_probe import hwaccel_failure, note_hwaccel_failure
 from .pipe import FFmpegPipe
 
 if TYPE_CHECKING:
@@ -42,6 +40,11 @@ _NOKEY_SAMPLE_FRAME_COUNT = 3
 _NOKEY_MIN_MEDIAN_GAP_SECONDS = 2.8
 _NOKEY_TARGET_FPS_MULTIPLIER = 2.0
 _NOKEY_MIN_TARGET_FPS = 0.1
+# A slow moment of the network looks like too few keyframes. Decoding only those is
+# tried again after this time, and later each time that it does not last.
+_NOKEY_RETRY_SECONDS = 120.0
+_NOKEY_MAX_RETRY_SECONDS = 3600.0
+_NOKEY_TRUSTED_SECONDS = 600.0
 
 
 @dataclass(frozen=True)
@@ -112,6 +115,16 @@ def _report_decode_mode(config: FrameReaderConfig, mode: str) -> None:
         config.on_decode_mode_change(mode)
 
 
+def _report_first_decode_mode(config: FrameReaderConfig, *, using_hw: bool) -> None:
+    """Tell what decodes when the frame reader starts."""
+    if using_hw:
+        _report_decode_mode(config, f"hw:{config.hwaccel_backend}")
+    elif config.auto_hwaccel and hwaccel_failure(config.camera_identifier):
+        _report_decode_mode(config, "cpu_fallback")
+    else:
+        _report_decode_mode(config, "cpu")
+
+
 def _report_pipe_change(
     config: FrameReaderConfig, pipe: FFmpegPipe | None
 ) -> None:
@@ -140,11 +153,90 @@ def _should_trigger_hw_fallback(
     steady_frames_received: int,
     consecutive_hw_init_failures: int,
 ) -> tuple[int, bool]:
-    """Increment startup hwaccel failure count and report if global fallback trips."""
+    """Count failed starts of the hardware decoder, and return if it is suspected."""
     if not using_hw or steady_frames_received >= _HW_STARTUP_STEADY_FRAME_COUNT:
         return consecutive_hw_init_failures, False
     updated = consecutive_hw_init_failures + 1
     return updated, updated >= _HW_STARTUP_FAILURE_THRESHOLD
+
+
+class _HardwareTrial:
+    """Find out if the hardware decoder or the camera is to blame for a failure.
+
+    The processor is tried when the hardware does not start. If that does not work
+    either, it is the camera. If it does, the camera may have come back just then, so
+    the hardware gets one more chance.
+    """
+
+    def __init__(self) -> None:
+        self._suspected = False
+        self._processor_worked = False
+
+    def suspect(self) -> None:
+        """The processor is tried now."""
+        self._suspected = True
+
+    def camera_to_blame(self) -> bool:
+        """Return if the processor did not get a picture either."""
+        blamed = self._suspected
+        if blamed:
+            self._suspected = self._processor_worked = False
+        return blamed
+
+    def hardware_works(self) -> None:
+        """Forget earlier failures."""
+        self._processor_worked = False
+
+    def processor_works(self) -> str | None:
+        """Return "again" to try the hardware once more, "faulty" to give up on it."""
+        if not self._suspected:
+            return None
+        self._suspected = False
+        if self._processor_worked:
+            return "faulty"
+        self._processor_worked = True
+        return "again"
+
+
+def _keyframes_are_enough(
+    config: FrameReaderConfig,
+    started_at: float,
+    arrivals: list[float],
+    logger: logging.Logger,
+) -> bool | None:
+    """Note a decoded keyframe and judge how often they come, None if too early."""
+    now = time.monotonic()
+    if not arrivals and now - started_at >= _NOKEY_FIRST_FRAME_TIMEOUT_SECONDS:
+        logger.info(
+            "Camera %s first keyframe took %.2fs (>%.1fs) with -skip_frame nokey; "
+            "switching to full decode. Configure a 1-2s substream GOP in "
+            "Settings -> Stream Encoder for optimal CPU savings.",
+            config.camera_identifier,
+            now - started_at,
+            _NOKEY_FIRST_FRAME_TIMEOUT_SECONDS,
+        )
+        return False
+    arrivals.append(now)
+    if len(arrivals) < _NOKEY_SAMPLE_FRAME_COUNT:
+        return None
+    median_gap = statistics.median(
+        later - earlier for earlier, later in pairwise(arrivals)
+    )
+    max_allowed_gap = max(
+        _NOKEY_MIN_MEDIAN_GAP_SECONDS,
+        _NOKEY_TARGET_FPS_MULTIPLIER / max(config.target_fps, _NOKEY_MIN_TARGET_FPS),
+    )
+    if median_gap <= max_allowed_gap:
+        return True
+    logger.info(
+        "Camera %s median keyframe interval %.2fs exceeded %.2fs with -skip_frame "
+        "nokey; switching to full decode. Configure a 1-2s substream GOP in "
+        "Settings -> Stream Encoder.",
+        config.camera_identifier,
+        median_gap,
+        max_allowed_gap,
+    )
+    return False
 
 
 def _read_frames_loop(
@@ -159,16 +251,11 @@ def _read_frames_loop(
     using_hw = (
         config.auto_hwaccel
         and config.hwaccel_backend != "cpu"
-        and not is_global_hwaccel_disabled()
+        and hwaccel_failure(config.camera_identifier) is None
     )
     using_nokey = config.nokey_enabled
 
-    if using_hw:
-        _report_decode_mode(config, f"hw:{config.hwaccel_backend}")
-    elif config.auto_hwaccel and is_global_hwaccel_disabled():
-        _report_decode_mode(config, "cpu_fallback")
-    else:
-        _report_decode_mode(config, "cpu")
+    _report_first_decode_mode(config, using_hw=using_hw)
 
     pipe = FFmpegPipe(
         config.camera_identifier,
@@ -186,6 +273,10 @@ def _read_frames_loop(
     consecutive_hw_init_failures = 0
     first_frame_timestamps: list[float] = []
     nokey_verified = False
+    nokey_verified_at = 0.0
+    nokey_retry_delay = _NOKEY_RETRY_SECONDS
+    nokey_retry_at = 0.0
+    trial = _HardwareTrial()
     pipe_started_at = time.monotonic() if using_nokey else 0.0
 
     def _hot_swap_pipe(*, new_hw: bool, new_nokey: bool) -> None:
@@ -203,6 +294,17 @@ def _read_frames_loop(
         nokey_verified = False
         pipe_started_at = time.monotonic() if using_nokey else 0.0
 
+    def _try_processor() -> None:
+        trial.suspect()
+        _report_decode_mode(config, "cpu")
+        _hot_swap_pipe(new_hw=False, new_nokey=using_nokey)
+
+    def _decode_every_frame() -> None:
+        nonlocal nokey_retry_at, nokey_retry_delay
+        _hot_swap_pipe(new_hw=using_hw, new_nokey=False)
+        nokey_retry_at = time.monotonic() + nokey_retry_delay
+        nokey_retry_delay = min(nokey_retry_delay * 2, _NOKEY_MAX_RETRY_SECONDS)
+
     _report_pipe_change(config, pipe)
     pipe.start()
 
@@ -210,16 +312,6 @@ def _read_frames_loop(
         while capture_frames.is_set() and (
             stop_event is None or not stop_event.is_set()
         ):
-            if using_hw and is_global_hwaccel_disabled():
-                logger.info(
-                    "Switching camera %s to CPU software decode due to global "
-                    "hardware decode fallback",
-                    config.camera_identifier,
-                )
-                _report_decode_mode(config, "cpu_fallback")
-                _hot_swap_pipe(new_hw=False, new_nokey=using_nokey)
-                continue
-
             if decode_error.is_set():
                 if (
                     using_hw
@@ -232,13 +324,7 @@ def _read_frames_loop(
                     using_hw
                     and consecutive_hw_init_failures >= _HW_STARTUP_FAILURE_THRESHOLD
                 ):
-                    trigger_global_hwaccel_fallback(
-                        config.camera_identifier,
-                        config.hwaccel_backend,
-                        "consecutive hardware decoder startup failures",
-                    )
-                    _report_decode_mode(config, "cpu_fallback")
-                    _hot_swap_pipe(new_hw=False, new_nokey=using_nokey)
+                    _try_processor()
                     continue
 
                 wait_delay = (
@@ -258,12 +344,24 @@ def _read_frames_loop(
                 )
                 if _wait_retry_delay(stop_event, capture_frames, wait_delay):
                     break
-                if using_hw and is_global_hwaccel_disabled():
-                    _report_decode_mode(config, "cpu_fallback")
-                    _hot_swap_pipe(new_hw=False, new_nokey=using_nokey)
-                    continue
                 logger.error("Restarting frame pipe")
-                pipe.restart_decoder()
+                if (
+                    steady_frames_received < _HW_STARTUP_STEADY_FRAME_COUNT
+                    and trial.camera_to_blame()
+                ):
+                    using_hw = True
+                    consecutive_hw_init_failures = 0
+                    _report_decode_mode(config, f"hw:{config.hwaccel_backend}")
+                    pipe.restart_decoder(
+                        _select_command(config, hw=True, nokey=using_nokey)
+                    )
+                else:
+                    pipe.restart_decoder()
+                if (
+                    nokey_verified
+                    and time.monotonic() - nokey_verified_at >= _NOKEY_TRUSTED_SECONDS
+                ):
+                    nokey_retry_delay = _NOKEY_RETRY_SECONDS
                 decode_error.clear()
                 empty_frames = 0
                 steady_frames_received = 0
@@ -283,63 +381,47 @@ def _read_frames_loop(
                 steady_frames_received += 1
                 if steady_frames_received >= _HW_STARTUP_STEADY_FRAME_COUNT:
                     consecutive_hw_init_failures = 0
+                    verdict = None
+                    if using_hw:
+                        trial.hardware_works()
+                    else:
+                        verdict = trial.processor_works()
+                    if verdict == "again":
+                        _report_decode_mode(config, f"hw:{config.hwaccel_backend}")
+                        _hot_swap_pipe(new_hw=True, new_nokey=using_nokey)
+                        continue
+                    if verdict == "faulty":
+                        note_hwaccel_failure(
+                            config.camera_identifier,
+                            config.hwaccel_backend,
+                            "The decoder did not start, the processor can decode it",
+                        )
+                        _report_decode_mode(config, "cpu_fallback")
+                    if (
+                        config.nokey_enabled
+                        and not using_nokey
+                        and time.monotonic() >= nokey_retry_at
+                    ):
+                        logger.debug("Trying again to decode only keyframes")
+                        _hot_swap_pipe(new_hw=using_hw, new_nokey=True)
+                        continue
                 # Dont queue frames if consumer is not ready
                 with contextlib.suppress(Full):
                     frame_queue.put_nowait(frame_bytes)
 
                 if using_nokey and not nokey_verified:
-                    now = time.monotonic()
-                    if (
-                        not first_frame_timestamps
-                        and (now - pipe_started_at)
-                        >= _NOKEY_FIRST_FRAME_TIMEOUT_SECONDS
-                    ):
-                        logger.info(
-                            "Camera %s first keyframe took %.2fs (>%.1fs) with "
-                            "-skip_frame nokey; switching to full decode. Configure a "
-                            "1-2s substream GOP in Settings -> Stream Encoder for "
-                            "optimal CPU savings.",
-                            config.camera_identifier,
-                            now - pipe_started_at,
-                            _NOKEY_FIRST_FRAME_TIMEOUT_SECONDS,
-                        )
-                        _hot_swap_pipe(new_hw=using_hw, new_nokey=False)
-                        continue
-                    first_frame_timestamps.append(now)
-                    if len(first_frame_timestamps) >= _NOKEY_SAMPLE_FRAME_COUNT:
-                        gaps = [
-                            first_frame_timestamps[idx]
-                            - first_frame_timestamps[idx - 1]
-                            for idx in range(1, len(first_frame_timestamps))
-                        ]
-                        median_gap = statistics.median(gaps)
-                        max_allowed_gap = max(
-                            _NOKEY_MIN_MEDIAN_GAP_SECONDS,
-                            _NOKEY_TARGET_FPS_MULTIPLIER
-                            / max(config.target_fps, _NOKEY_MIN_TARGET_FPS),
-                        )
-                        if median_gap > max_allowed_gap:
-                            logger.info(
-                                "Camera %s median keyframe interval %.2fs exceeded "
-                                "%.2fs with -skip_frame nokey; switching to full "
-                                "decode. Configure a 1-2s substream GOP in "
-                                "Settings -> Stream Encoder.",
-                                config.camera_identifier,
-                                median_gap,
-                                max_allowed_gap,
-                            )
-                            _hot_swap_pipe(new_hw=using_hw, new_nokey=False)
-                            continue
+                    enough = _keyframes_are_enough(
+                        config, pipe_started_at, first_frame_timestamps, logger
+                    )
+                    if enough is False:
+                        _decode_every_frame()
+                    elif enough:
                         nokey_verified = True
+                        nokey_verified_at = time.monotonic()
                 continue
 
             if _is_stopping(stop_event):
                 break
-
-            if using_hw and is_global_hwaccel_disabled():
-                _report_decode_mode(config, "cpu_fallback")
-                _hot_swap_pipe(new_hw=False, new_nokey=using_nokey)
-                continue
 
             if pipe.poll() is not None:
                 if _is_stopping(stop_event):
@@ -353,13 +435,7 @@ def _read_frames_loop(
                     )
                 )
                 if trip_fallback:
-                    trigger_global_hwaccel_fallback(
-                        config.camera_identifier,
-                        config.hwaccel_backend,
-                        "consecutive hardware decoder startup failures",
-                    )
-                    _report_decode_mode(config, "cpu_fallback")
-                    _hot_swap_pipe(new_hw=False, new_nokey=using_nokey)
+                    _try_processor()
                     continue
                 decode_error.set()
                 continue
@@ -378,7 +454,7 @@ def _read_frames_loop(
                     config.camera_identifier,
                     _NOKEY_FIRST_FRAME_TIMEOUT_SECONDS,
                 )
-                _hot_swap_pipe(new_hw=using_hw, new_nokey=False)
+                _decode_every_frame()
                 continue
 
             empty_frames += 1
@@ -394,13 +470,7 @@ def _read_frames_loop(
                     )
                 )
                 if trip_fallback:
-                    trigger_global_hwaccel_fallback(
-                        config.camera_identifier,
-                        config.hwaccel_backend,
-                        "consecutive hardware decoder startup failures",
-                    )
-                    _report_decode_mode(config, "cpu_fallback")
-                    _hot_swap_pipe(new_hw=False, new_nokey=using_nokey)
+                    _try_processor()
                     continue
                 decode_error.set()
     finally:

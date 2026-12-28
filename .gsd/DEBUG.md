@@ -4,6 +4,26 @@
 >
 > Form: `# Debug Session: SHORT-NAME (YYYY-MM-DD)`, then Symptom, Cause, Resolution, and "Still open" if something is.
 
+# Debug Session: ONVIF-MOTION-EVENTS-IGNORED (2026-12-28)
+
+## Symptom
+- Found while trying out stage 4 with a fake recorder that speaks real ONVIF: events arrived, but no camera had motion, and nothing was logged.
+
+## Cause
+- The schema of a topic (`TopicExpressionType` in `b-2.xsd`) allows text and elements. zeep keeps only the elements, so `Topic` was empty and `_is_motion_topic` false. `onvif-python` 0.4.7 also delivers the content of a message as a list of XML elements, which nobody expected.
+- The tests built their own messages, with the text in the place where TNS looked for it.
+- Because messages did arrive, TNS never saw the recorder as silent, and the analysis on this PC did not step in.
+
+## Resolution
+- `TopicTextPlugin` (`onvif/events.py`) copies the text into an attribute before zeep reads the answer. Every `ONVIFClient` that reads events needs it.
+- `tests/components/onvif/test_real_messages.py` reads a device's answers with the real library.
+- A camera counts as heard only after a motion event of its own, so ignored events would now show as "This PC, because the NVR sends no events".
+
+## Still open
+- Not seen with a real NVR or camera yet.
+
+---
+
 # Debug Session: WIFI-DEVICE-SEARCH-STALLS-CAMERAS (2026-12-28)
 
 ## Symptom
@@ -197,27 +217,6 @@
 
 ---
 
-# Debug Session: OLD-CAMERA-STATUS-RESTARTS-CAMERAS (2026-12-25)
-
-## Symptom
-- Live showed "Camera Disconnected" for NVR 1 and "4 / 5 Online" at 18:06:39, although TNS had it as connected since 18:06:31. The recording of that camera has a gap of 5 s at 18:06:22. The alert "5 cameras offline" stayed open long after all were back.
-
-## Cause
-1. `useCameras` loaded `["cameras"]` once and listened only to `domain/registered/camera`. After the restart of a camera the list was loaded while it was still connecting, and then not again.
-2. A tile that shows a camera as disconnected calls `POST /cameras/<id>/retry` after 5, 15, 30 and 60 s. `retry_camera_domains` stopped and started a camera that was fine.
-3. The first interruption came from the PC: the lid was closed, modern standby from 17:47:41 to 17:57:46.
-4. Direct A had failed twice within 10 minutes, so the alert it shared with four others needed 10 quiet minutes.
-
-## Resolution
-- The list follows `*/camera/status`, is loaded again every 15 s and on focus. Automatic retries leave cameras alone that are set up and switched on. Separate `AlertBook`s for the bell and for messages.
-- Checked on the copy: the analysis process of NVR 1 killed with a Live page open. The page asked for a retry, the pieces of the recording have no gap, and the tile was back after 10 s.
-
-## Lessons
-- `psutil.cpu_times()` goes on counting during modern standby, so it does not tell that the PC slept. The Kernel-Power events do.
-- `HangWatchdog.start` used to publish its thread before it had started; a `stop` at that moment failed with "cannot join thread before it is started".
-
----
-
 # Debug Session: MEMORY-CLEAN-UPS-STOP-ALL-THREADS (2026-12-25)
 
 ## Symptom
@@ -365,7 +364,7 @@
 | Legacy 5s `.mp4` chunks still visible at top level when "Show hidden items" is enabled; `hls.py` init lookup | Pre-`17:36` chunks had only been marked `Hidden` in place rather than moved into `.chunks/`, and `hls.py` `_get_init_file()` still checked `segments_folder/init.mp4` first. | Added `migrate_legacy_chunks_to_hidden_dir()` (`hourly_compactor.py`) called in `SegmentsTierHandler.initialize()` (`tier_handler.py`) to move legacy chunks into `.chunks/` with DB path sync; updated `_get_init_file()` (`api/v1/hls.py`). | Keeps top-level `segments/<cam>/` strictly to compacted hourly `.mp4`s on both OSes. |
 | Timeline `/events?tab=timeline` fails with `"Attempting to append to the audio SourceBuffer, but it does not exist"` on compacted hours | Compacted hourly recordings (`YYYY-MM-DD_HH-00.mp4`, progressive `+faststart` MP4s lacking `moof` boxes) were emitted verbatim in HLS `#EXT-X-MAP` playlists; `hls.js` `MP4Demuxer.probe()` returned `false` and fell back to `MP3Demuxer`/`AACDemuxer` on raw H.264 bytes, trying to append to a missing `audio` SourceBuffer. Separately, `get_recording_fragments()` passed aware UTC `now` into untyped PostgreSQL `coalesce(end_time, now)`, shifting upper bounds by local TZ on non-UTC hosts. | Added pure-Python ISO BMFF `moov`-indexer & GOP-aligned virtual fMP4 synthesizer (`domains/camera/mp4_fmp4.py`), per-fragment `#EXT-X-MAP` + `#EXT-X-DISCONTINUITY` emission (`fragmenter.py`), `/api/v1/hls/<cam>/compact/<file_key>/init.mp4` + `/<segment_index>.m4s` endpoints (`api/v1/hls.py`), and `literal(..., type_=UTCDateTime(timezone=False))` in `get_recording_fragments()` (`components/storage/queries.py`). | Works seamlessly on all existing progressive hourly `.mp4`s on disk across Linux & Windows and eliminates local-TZ skew in ongoing-recording queries. |
 | 24/7 Live View grid speeds up/slows down erratically and freezes permanently after ~1 minute | `VideoRTC.onmse()` set `playbackRate = gap > 0.1 ? gap : 0.1` (`0.1x`–`5x+` speed swings + A/V desync), ran `sb.remove(start0, end - 5)` on every frame (~480 ops/s across 16 channels), buffered incoming WS chunks in a fixed `2 MB` `Uint8Array` whose `RangeError`/append errors were silently caught (corrupting the fMP4 stream into a permanent zombie `SourceBuffer`), and had no stall/feed-timeout watchdog. | Replaced rate control with `computeLiveMsePlaybackAction()` deadband (`1.0x` normal, `1.06x`/`1.2x` catch-up, live jump `>4s`), throttled eviction via `computeMseTrimRange()` (`>=3s` & `>10s` buffer), replaced the `2 MB` array with an `8 MB`-capped whole-chunk queue + `QuotaExceededError` eviction/recovery, and added `_startWatchdog`/`_recoverStream` + listener teardown (`video-rtc.js`). | Rebuild `viseron/frontend/dist/` on Linux; keeps 16–64 channel 24/7 Live View smooth without freezing. |
-| Hardware decode errors / long-GOP `-skip_frame nokey` stall / 16-ch CPU thrash on motion+AI | Unprobed/per-camera hwaccel crashed or retried in backoff loops; long-GOP (>2.8s) streams starved `nokey` readers; pixel motion + full-res `1080p` frames + synchronous `cv2.imwrite` inside DB transactions + fragmented continuous events saturated CPU/DB/WS. | Phase 5.10: single global probe + all-camera CPU circuit breaker (`hwaccel_probe.py`, `frame_reader.py`), dynamic `>2.8s` GOP `nokey` hot-swap + `scale=640:-2` detection cap (`stream.py`), shared per-host ONVIF `PullMessages` motion (`onvif/events.py`, `mog2` auto-fallback) + demand-gated `frame_reader` (`camera.py`, `nvr.py`), 2-worker off-transaction `<=640px` async thumbnails (`recorder.py`), `20s`/`15s` continuous event coalescing (`nvr.py`), `2s` WS throttling (`sensor.py`, `entity/image.py`), and `motion_ai_hybrid` `scan_on_motion_only=True` (`recording_config.py`). | Runs identically on Linux (`vaapi` `/dev/dri/renderD128` -> `cpu` fallback, `TNS_HWACCEL_BACKEND`, `TNS_MODELS_DIR`). |
+| Hardware decode errors / long-GOP `-skip_frame nokey` stall / 16-ch CPU thrash on motion+AI | Unprobed/per-camera hwaccel crashed or retried in backoff loops; long-GOP (>2.8s) streams starved `nokey` readers; pixel motion + full-res `1080p` frames + synchronous `cv2.imwrite` inside DB transactions + fragmented continuous events saturated CPU/DB/WS. | Phase 5.10: single global probe, since 28 December with a fallback per camera (`hwaccel_probe.py`, `frame_reader.py`), dynamic `>2.8s` GOP `nokey` hot-swap + `scale=640:-2` detection cap (`stream.py`), shared per-host ONVIF `PullMessages` motion (`onvif/events.py`, `mog2` auto-fallback) + demand-gated `frame_reader` (`camera.py`, `nvr.py`), 2-worker off-transaction `<=640px` async thumbnails (`recorder.py`), `20s`/`15s` continuous event coalescing (`nvr.py`), `2s` WS throttling (`sensor.py`, `entity/image.py`), and `motion_ai_hybrid` `scan_on_motion_only=True` (`recording_config.py`). | Runs identically on Linux (`vaapi` `/dev/dri/renderD128` -> `cpu` fallback, `TNS_HWACCEL_BACKEND`, `TNS_MODELS_DIR`). |
 | Compacted hourly `.mp4` deleted while mid-hour events remain active; sub-hour continuous download returns whole hour or fails concat | `check_tier.py` checked only `orig_ctime` instead of `[orig_ctime, orig_ctime + duration]`; `prepare_continuous_download()` matched only `orig_ctime >= req_start` and skipped `-ss`/`-t` trimming; `Fragmenter.concatenate_fragments()` lacked progressive hourly sub-clipping & `-f concat` fallback; `/recordings/continuous/<cam>/download` route was registered twice. | Interval overlap + `protected_file_ids` retention in `check_tier.py`; `req_start - 2h` lookback + exact overlap + `-ss`/`-t` sub-range trimming across all 4 formats in `hourly_compactor.py`; `-ss`/`-t` sub-clipping & `-f hls` -> `-f concat -safe 0` fallback in `fragmenter.py`; deduplicated `/download` route in `recordings.py`. | Tested with real FFmpeg & PostgreSQL across `copy`, `mp4`, `h265`, and `h265_plus`. |
 | `WinError 10048` on webserver listen + `queue_manager.server` bind; TNS drops into safe mode after “save/restart” | Second (or zombie) `npm run dev` / `python -m tns` still held `:8888` and multiprocessing manager ports; log rotate `WinError 32` often co-occurs. | Kill all matching `dev.mjs` / `-m tns` processes; start **one** `npm run dev`; confirm single `LISTENING` on `:8888`. Not a compute-schema bug. | Same multi-instance bind failure on Linux (`EADDRINUSE`). |
 | Tripwire / idle snapshot shows YOLO `Person XX%` boxes | HD/`latest_snapshot` fallback used object-detector annotated JPEGs. | `?hd=1` + `get_cached_snapshot_path()` use clean mainstream/cache/memory only (`api/v1/camera.py`, `domains/camera/__init__.py`); annotated stills stay in analytics Snapshots UI (`DECISION-014`). | Rebuild frontend if serving `dist/`. |

@@ -2,7 +2,11 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 
 import { useToast } from "hooks/UseToast";
 import queryClient, { viseronAPI } from "lib/api/client";
+import { MAX_CAMERAS_PER_REQUEST, describeError } from "lib/api/portions";
 import * as types from "lib/types";
+
+/** Not a limit of TNS: larger numbers are typing mistakes. */
+export const MAX_CHANNEL_NUMBER = 4096;
 
 export interface NvrBrandPreset {
   id: string;
@@ -198,17 +202,73 @@ export const useNvrPresets = (enabled: boolean) =>
     staleTime: 5 * 60 * 1000,
   });
 
+async function probeChannels(body: ProbeNvrPayload): Promise<ProbeNvrResponse> {
+  let total: ProbeNvrResponse | undefined;
+  for (let i = 0; i < body.channels.length; i += MAX_CAMERAS_PER_REQUEST) {
+    // The recorder is asked for a few channels at a time, whatever we send.
+    // eslint-disable-next-line no-await-in-loop
+    const { data } = await viseronAPI.post<ProbeNvrResponse>("/nvr/probe", {
+      ...body,
+      channels: body.channels.slice(i, i + MAX_CAMERAS_PER_REQUEST),
+    });
+    total = {
+      ...data,
+      channels: [...(total?.channels ?? []), ...data.channels],
+      online_count: (total?.online_count ?? 0) + data.online_count,
+      total_probed: (total?.total_probed ?? 0) + data.total_probed,
+    };
+    if (data.auth_failed) {
+      break;
+    }
+  }
+  return total!;
+}
+
+async function addChannels(body: BulkNvrPayload): Promise<BulkNvrResponse> {
+  let total: BulkNvrResponse | undefined;
+  for (let i = 0; i < body.channels.length; i += MAX_CAMERAS_PER_REQUEST) {
+    try {
+      // One portion at a time: each one rewrites the same config file.
+      // eslint-disable-next-line no-await-in-loop
+      const { data } = await viseronAPI.post<BulkNvrResponse>("/nvr/bulk", {
+        ...body,
+        channels: body.channels.slice(i, i + MAX_CAMERAS_PER_REQUEST),
+      });
+      const added = [...(total?.added ?? []), ...data.added];
+      total = {
+        ...data,
+        added,
+        skipped: [...(total?.skipped ?? []), ...data.skipped],
+        message: total
+          ? `Added ${added.length} channels from '${data.nvr_name}'`
+          : data.message,
+      };
+    } catch (error) {
+      if (!total) {
+        throw error;
+      }
+      // Earlier portions are saved already, so report the rest as skipped.
+      const reason = describeError(error as types.APIErrorResponse);
+      const missing = body.channels.slice(i);
+      total.skipped.push(
+        ...missing.map(({ channel, identifier }) => ({
+          channel,
+          identifier: identifier ?? "",
+          reason,
+        })),
+      );
+      total.message = `Added ${total.added.length} channels from '${total.nvr_name}'. ${missing.length} could not be added: ${reason}`;
+      break;
+    }
+  }
+  return total!;
+}
+
 export const useProbeNvrChannels = () => {
   const toast = useToast();
   return useMutation<ProbeNvrResponse, types.APIErrorResponse, ProbeNvrPayload>(
     {
-      mutationFn: async (body) => {
-        const response = await viseronAPI.post<ProbeNvrResponse>(
-          "/nvr/probe",
-          body,
-        );
-        return response.data;
-      },
+      mutationFn: probeChannels,
       onError: (error) => {
         toast.error(
           error.response && error.response.data.error
@@ -223,13 +283,7 @@ export const useProbeNvrChannels = () => {
 export const useAddNvrBulk = () => {
   const toast = useToast();
   return useMutation<BulkNvrResponse, types.APIErrorResponse, BulkNvrPayload>({
-    mutationFn: async (body) => {
-      const response = await viseronAPI.post<BulkNvrResponse>(
-        "/nvr/bulk",
-        body,
-      );
-      return response.data;
-    },
+    mutationFn: addChannels,
     onSuccess: async (data) => {
       toast.success(
         data.message ||

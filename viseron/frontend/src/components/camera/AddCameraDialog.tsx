@@ -44,7 +44,6 @@ import {
   useDiscoverOnvif,
   useFetchOnvifProfiles,
 } from "lib/api/onvif";
-import { useRecordingSettings } from "lib/api/recording";
 import { slugifyCameraId } from "lib/cameraIds";
 import { inferSubstreamPath } from "lib/streamUtils";
 
@@ -144,7 +143,6 @@ export function AddCameraDialog({
   const addCamera = useAddCamera();
   const discoverOnvif = useDiscoverOnvif();
   const fetchProfiles = useFetchOnvifProfiles();
-  const settingsQuery = useRecordingSettings(open);
   const suggestedId = useMemo(
     () => nextDefaultCameraId(existingCameraIds),
     [existingCameraIds],
@@ -196,14 +194,11 @@ export function AddCameraDialog({
   const [continuousRecordingOverride, setContinuousRecordingOverride] =
     useState<boolean | null>(null);
 
-  const recordingDefaults = settingsQuery.data;
   const motionDetector = motionDetectorOverride ?? "none";
   const enableYolo = enableYoloOverride ?? false;
   const triggerMotionRecording =
     motionDetector !== "none" && (triggerMotionRecordingOverride ?? false);
-  const continuousRecording = continuousRecordingOverride ?? false;
-  const globalContinuousStorageEnabled =
-    recordingDefaults?.storage.continuous.enabled ?? false;
+  const continuousRecording = continuousRecordingOverride ?? true;
 
   const effectiveId = idEditedManually
     ? identifier
@@ -1194,11 +1189,13 @@ export function AddCameraDialog({
                 onChange={handleRecordingAiChange}
                 expanded={advancedOpen}
                 onExpandedChange={setAdvancedOpen}
-                showStorageHint={
-                  continuousRecording &&
-                  Boolean(recordingDefaults) &&
-                  !globalContinuousStorageEnabled
-                }
+                connection="camera"
+                ownDetection={enableOnvif}
+                bitrates={[
+                  connectionMode === "onvif"
+                    ? (selectedMainProfileObj?.bitrate ?? null)
+                    : null,
+                ]}
               />
             </Stack>
 

@@ -29,6 +29,7 @@ from tns.components.storage.config import (
     StorageConfig,
     StorageRoot,
     Tier,
+    TierRetention,
     TimelapseTier,
     TimelapseTiers,
 )
@@ -438,6 +439,15 @@ class Storage:
     def config(self) -> StorageConfig:
         """Return the storage configuration."""
         return self._config
+
+    def keep_continuous(self, max_age: dict[str, int]) -> None:
+        """Keep 24/7 recordings of cameras that are loaded from now on."""
+        first, *others = self._config.recorder.tiers
+        rule = TierRetention.model_validate({"max_age": max_age})
+        recorder = self._config.recorder.model_copy(
+            update={"tiers": [first.model_copy(update={"continuous": rule}), *others]}
+        )
+        self._config = self._config.model_copy(update={"recorder": recorder})
 
     @property
     def camera_tier_handlers(self):

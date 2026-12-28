@@ -2,11 +2,10 @@ import { useMutation, useQueries, useQuery } from "@tanstack/react-query";
 
 import { useToast } from "hooks/UseToast";
 import queryClient, { viseronAPI } from "lib/api/client";
+import { MAX_CAMERAS_PER_REQUEST, describeError } from "lib/api/portions";
 import { createLimiter } from "lib/concurrency";
 import * as types from "lib/types";
 
-/** Most cameras one request may carry (enforced by the server too). */
-export const MAX_CAMERAS_PER_REQUEST = 64;
 const PREVIEWS_IN_FLIGHT = 3;
 
 export interface DeviceIdentity {
@@ -125,7 +124,7 @@ export interface MigrateResponse {
     identifier: string;
     name: string;
     host: string;
-    onvif_motion_removed: boolean;
+    motion_on_this_pc: boolean;
   }>;
   failed: MigrationFailure[];
 }
@@ -133,10 +132,6 @@ export interface MigrateResponse {
 export interface UndoMigrationResponse {
   restored: string[];
   failed: MigrationFailure[];
-}
-
-function describeError(error: types.APIErrorResponse): string {
-  return error.response?.data?.error ?? error.message;
 }
 
 async function invalidateCameraQueries() {

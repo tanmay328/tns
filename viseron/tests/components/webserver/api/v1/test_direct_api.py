@@ -310,6 +310,60 @@ def test_migrate_rejects_same_camera_for_two_channels(tmp_path: Path) -> None:
     assert "already used by 'site_ch1'" in result["failed"][0]["reason"]
 
 
+@pytest.mark.parametrize(
+    ("entry", "carried"),
+    [
+        (
+            "{channel_token: V, area: 0.2, fallback_to_mog2: no, fps: 2}",
+            {"area": 0.2, "fps": 2},
+        ),
+        ("", {}),
+    ],
+)
+def test_motion_detection_stays_on_without_onvif(
+    tmp_path: Path, entry: str, carried: dict[str, Any]
+) -> None:
+    """This PC takes over from the recorder, and undo gives it back."""
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(
+        NVR_CONFIG.replace(
+            "site_ch1:\n        channel_token: VideoSource_1", f"site_ch1: {entry}"
+        ),
+        encoding="utf-8",
+    )
+    before = _load(cfg)
+    result = direct._migrate_cameras(
+        str(cfg), [_move(enable_onvif=False, connection="rtsp")]
+    )
+    assert result["migrated"][0]["motion_on_this_pc"] is True
+    moved = _load(cfg)
+    assert moved["mog2"]["motion_detector"]["cameras"] == {"site_ch1": carried}
+
+    direct._undo_migration(str(cfg), ["site_ch1"])
+    assert _load(cfg) == before
+
+
+def test_motion_on_this_pc_is_not_part_of_the_connection(tmp_path: Path) -> None:
+    """Undo keeps the motion settings of a camera that this PC analysed anyway."""
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(
+        NVR_CONFIG.partition("  motion_detector:")[0]
+        + "mog2:\n  motion_detector:\n    cameras:\n      site_ch1: {area: 0.2}\n",
+        encoding="utf-8",
+    )
+    result = direct._migrate_cameras(
+        str(cfg), [_move(enable_onvif=False, connection="rtsp")]
+    )
+    assert result["migrated"][0]["motion_on_this_pc"] is False
+    cfg.write_text(
+        cfg.read_text(encoding="utf-8").replace("area: 0.2", "area: 0.3"),
+        encoding="utf-8",
+    )
+    direct._undo_migration(str(cfg), ["site_ch1"])
+    cameras = _load(cfg)["mog2"]["motion_detector"]["cameras"]
+    assert cameras == {"site_ch1": {"area": 0.3}}
+
+
 def test_undo_restores_connection_but_keeps_later_edits(tmp_path: Path) -> None:
     """Undo puts the NVR connection back without reverting newer settings."""
     cfg = tmp_path / "config.yaml"

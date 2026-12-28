@@ -16,8 +16,8 @@ import pytest
 from tns import TNS
 from tns.components.storage.const import get_pg_port
 from tns.components.ffmpeg.hwaccel_probe import (
-    reset_global_hwaccel_state,
-    trigger_global_hwaccel_fallback,
+    reset_hwaccel_state,
+    note_hwaccel_failure,
 )
 from tns.components.go2rtc.const import COMPONENT as GO2RTC_COMPONENT
 from tns.components.storage import Storage
@@ -574,7 +574,7 @@ class TestSystemApiHandler(TestAppBaseAuth):
             "openvino_available": False,
         }
 
-        reset_global_hwaccel_state()
+        reset_hwaccel_state()
         try:
             with (
                 patch(
@@ -596,8 +596,6 @@ class TestSystemApiHandler(TestAppBaseAuth):
 
                 hw1 = data1["hardware"]
                 assert hw1["hwaccel_backend"] == "d3d11va"
-                assert hw1["global_hwaccel_fallback"] is False
-                assert hw1["global_hwaccel_fallback_reason"] is None
                 assert hw1["ai_accelerator"] == "cuda"
                 assert hw1["cuda_available"] is True
                 assert hw1["openvino_available"] is False
@@ -611,18 +609,20 @@ class TestSystemApiHandler(TestAppBaseAuth):
                 assert by_id["cam_idle"]["decode_mode"] == "idle"
                 assert by_id["cam_idle"]["motion_backend"] == "none"
 
-                trigger_global_hwaccel_fallback(
+                note_hwaccel_failure(
                     "cam_hw", "d3d11va", "DXVA init failed"
                 )
                 resp2 = self.fetch_with_auth("/api/v1/system/health", method="GET")
                 assert resp2.code == 200
                 data2 = json.loads(resp2.body)
-                hw2 = data2["hardware"]
-                assert hw2["global_hwaccel_fallback"] is True
-                assert hw2["global_hwaccel_fallback_reason"] == "DXVA init failed"
-                assert hw2["hwaccel_backend"] == "cpu"
+                faults = {
+                    cam["identifier"]: cam["decode_fault"] for cam in data2["cameras"]
+                }
+                assert faults["cam_hw"] == "DXVA init failed"
+                assert faults["cam_idle"] is None
+                assert data2["hardware"]["hwaccel_backend"] == "d3d11va"
         finally:
-            reset_global_hwaccel_state()
+            reset_hwaccel_state()
 
     def test_get_health_recording_only_openvino_and_motion_backends(self):
         """Verify recording_only exclusions, OpenVINO telemetry, and /health alias."""
@@ -688,7 +688,7 @@ class TestSystemApiHandler(TestAppBaseAuth):
             "openvino_available": True,
         }
 
-        reset_global_hwaccel_state()
+        reset_hwaccel_state()
         try:
             with (
                 patch(
@@ -709,7 +709,6 @@ class TestSystemApiHandler(TestAppBaseAuth):
                 data1 = json.loads(resp1.body)
                 hw1 = data1["hardware"]
                 assert hw1["hwaccel_backend"] == "vaapi"
-                assert hw1["global_hwaccel_fallback"] is False
                 assert hw1["ai_accelerator"] == "openvino"
                 assert hw1["cuda_available"] is False
                 assert hw1["openvino_available"] is True
@@ -722,19 +721,18 @@ class TestSystemApiHandler(TestAppBaseAuth):
                 assert by_id["cam_mog2"]["decode_mode"] == "hw:vaapi"
                 assert by_id["cam_mog2"]["motion_backend"] == "mog2"
                 assert by_id["cam_unsup"]["decode_mode"] == "idle"
-                assert by_id["cam_unsup"]["motion_backend"] == "none"
+                assert by_id["cam_unsup"]["motion_backend"] == "silent"
 
-                trigger_global_hwaccel_fallback(
+                note_hwaccel_failure(
                     "cam_mog2", "vaapi", "VAAPI surface exhausted"
                 )
                 resp2 = self.fetch_with_auth("/api/v1/health", method="GET")
                 assert resp2.code == 200
                 data2 = json.loads(resp2.body)
-                hw2 = data2["hardware"]
-                assert hw2["global_hwaccel_fallback"] is True
-                assert (
-                    hw2["global_hwaccel_fallback_reason"] == "VAAPI surface exhausted"
-                )
-                assert hw2["hwaccel_backend"] == "cpu"
+                faults = {
+                    cam["identifier"]: cam["decode_fault"] for cam in data2["cameras"]
+                }
+                assert faults["cam_mog2"] == "VAAPI surface exhausted"
+                assert faults["cam_rec_only"] is None
         finally:
-            reset_global_hwaccel_state()
+            reset_hwaccel_state()

@@ -23,6 +23,8 @@ import requests
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, TaggedScalar
 
+from tns.helpers.nvr_presets import MAX_CHANNEL_NUMBER
+
 try:
     from zeep.exceptions import Fault
 except ImportError:
@@ -58,7 +60,8 @@ LOGGER = logging.getLogger(__name__)
 DEFAULT_ONVIF_PORTS: tuple[int, ...] = (80, 8000, 8080, 8899, 2020)
 DEFAULT_RTSP_PORT = 554
 _MAX_PORT = 65535
-_MAX_NVR_CHANNELS = 64
+# A bare number in a name is only a channel if the recorder has that many.
+_MIN_CHANNELS_ASSUMED = 64
 _STREAM_ROLE_MAIN = 2
 _STREAM_ROLE_NEUTRAL = 1
 _STREAM_ROLE_SUB = 0
@@ -1907,8 +1910,10 @@ def _fetch_osd_names(
 def _extract_channel_number(
     source_token: str,
     group_profiles: list[dict[str, Any]],
+    channel_count: int = 0,
 ) -> tuple[int | None, tuple[int, tuple[int, ...], str]]:
-    """Extract explicit 1..64 channel number and deterministic sort key."""
+    """Extract explicit channel number and deterministic sort key."""
+    plausible = max(channel_count, _MIN_CHANNELS_ASSUMED)
     # 1. VideoSourceConfiguration.Name (e.g., VideoSourceConfig_Channel1..16)
     for prof in group_profiles:
         vsc_name = _optional_str(
@@ -1919,12 +1924,12 @@ def _extract_channel_number(
         match = _VSC_CHANNEL_NAME_RE.search(vsc_name)
         if match:
             num = int(match.group(1))
-            if 1 <= num <= _MAX_NVR_CHANNELS:
+            if 1 <= num <= MAX_CHANNEL_NUMBER:
                 return num, (0, (num,), source_token.lower())
         trailing = _TRAILING_DIGITS_RE.search(vsc_name)
         if trailing:
             num = int(trailing.group(1))
-            if 1 <= num <= _MAX_NVR_CHANNELS:
+            if 1 <= num <= plausible:
                 return num, (0, (num,), source_token.lower())
 
     # 2. RTSP path across profiles in this channel group
@@ -1936,7 +1941,7 @@ def _extract_channel_number(
             match = pattern.search(rtsp_path)
             if match:
                 num = int(match.group(1))
-                if 1 <= num <= _MAX_NVR_CHANNELS:
+                if 1 <= num <= MAX_CHANNEL_NUMBER:
                     return num, (0, (num,), source_token.lower())
 
     # 3. SourceToken (e.g., VideoSource_1, vs_2, or numeric 00100..01600)
@@ -1944,7 +1949,7 @@ def _extract_channel_number(
         match = _SOURCE_TOKEN_CH_RE.search(source_token)
         if match:
             num = int(match.group(1))
-            if 1 <= num <= _MAX_NVR_CHANNELS:
+            if 1 <= num <= plausible:
                 return num, (0, (num,), source_token.lower())
         digit_tokens = tuple(int(tok) for tok in _DIGITS_RE.findall(source_token))
         if digit_tokens:
@@ -1981,7 +1986,9 @@ def _build_channel_groups(
         ]
     ] = []
     for orig_idx, (source_token, group_profiles) in enumerate(groups.items()):
-        explicit_num, sort_key = _extract_channel_number(source_token, group_profiles)
+        explicit_num, sort_key = _extract_channel_number(
+            source_token, group_profiles, len(groups)
+        )
         grouped_entries.append(
             (sort_key, orig_idx, explicit_num, source_token, group_profiles)
         )

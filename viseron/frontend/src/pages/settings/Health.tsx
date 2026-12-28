@@ -41,6 +41,8 @@ import {
   ServiceStatus,
   useSystemHealth,
 } from "lib/api/health";
+import { namedCameras } from "lib/helpers/cameraNames";
+import { motionInUseLabel, toMotionConnection } from "lib/motionSource";
 
 function formatUptime(seconds: number): string {
   const d = Math.floor(seconds / 86400);
@@ -200,18 +202,9 @@ function ServiceCard({
 
 function formatVideoDecodeStatus(hardware: HardwareTelemetry): {
   label: string;
-  color: "success" | "warning" | "default";
+  color: "success" | "default";
   tooltip: string;
 } {
-  if (hardware.global_hwaccel_fallback) {
-    return {
-      label: "Video Decode: CPU Fallback",
-      color: "warning",
-      tooltip: hardware.global_hwaccel_fallback_reason
-        ? `Global CPU fallback active: ${hardware.global_hwaccel_fallback_reason}`
-        : "Hardware decode failed; running CPU software decode across all cameras",
-    };
-  }
   const backend = (hardware.hwaccel_backend || "cpu").trim().toLowerCase();
   if (backend && backend !== "cpu") {
     return {
@@ -250,17 +243,6 @@ function formatDecodeModeBadge(mode?: string): string {
   if (mode === "cpu") return "CPU";
   if (mode.startsWith("hw:")) return `HW: ${mode.slice(3).toUpperCase()}`;
   return mode;
-}
-
-function formatMotionBackendBadge(backend?: string): string {
-  if (!backend) return "—";
-  if (backend === "onvif") return "ONVIF";
-  if (backend === "mog2_fallback") return "MOG2 Fallback";
-  if (backend === "mog2") return "MOG2";
-  if (backend === "background_subtractor") return "BG Subtractor";
-  if (backend === "mqtt") return "MQTT";
-  if (backend === "none") return "None";
-  return backend;
 }
 
 function CameraStatusChip({ camera }: { camera: CameraHealth }) {
@@ -348,6 +330,10 @@ export default function Health() {
       : data?.status === "critical"
         ? "error"
         : "warning";
+
+  const notDecodedByHardware = (data?.cameras ?? []).filter(
+    ({ decode_fault }) => decode_fault,
+  );
 
   return (
     <Container maxWidth="lg" sx={{ py: 4, px: { xs: 2, md: 4 }, pb: 10 }}>
@@ -618,17 +604,15 @@ export default function Health() {
                         );
                       })()}
                     </Stack>
-                    {data.hardware.global_hwaccel_fallback &&
-                      data.hardware.global_hwaccel_fallback_reason && (
-                        <Typography
-                          variant="caption"
-                          color="warning.main"
-                          sx={{ display: "block", mt: 0.75 }}
-                        >
-                          Fallback reason:{" "}
-                          {data.hardware.global_hwaccel_fallback_reason}
-                        </Typography>
-                      )}
+                    {notDecodedByHardware.length > 0 && (
+                      <Typography
+                        variant="caption"
+                        color="warning.main"
+                        sx={{ display: "block", mt: 0.75 }}
+                      >
+                        {`${namedCameras(notDecodedByHardware.map(({ name }) => name))}: decoded by the processor. ${notDecodedByHardware[0].decode_fault}. The graphics chip is tried again when a camera is started again.`}
+                      </Typography>
+                    )}
                   </>
                 )}
               </CardContent>
@@ -860,7 +844,7 @@ export default function Health() {
                                               ? "info"
                                               : "default"
                                         }
-                                        label={`Motion: ${formatMotionBackendBadge(cam.motion_backend)}`}
+                                        label={`Motion: ${motionInUseLabel(cam.motion_backend, toMotionConnection(cam.source_type))}`}
                                         sx={{ fontSize: "0.7rem", height: 22 }}
                                       />
                                     )}

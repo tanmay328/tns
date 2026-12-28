@@ -32,6 +32,7 @@ import {
 import {
   BulkNvrPayload,
   FALLBACK_NVR_PRESETS,
+  MAX_CHANNEL_NUMBER,
   ProbedChannelResult,
   useAddNvrBulk,
   useNvrPresets,
@@ -46,7 +47,6 @@ import {
   useDiscoverOnvif,
   useFetchOnvifProfiles,
 } from "lib/api/onvif";
-import { useRecordingSettings } from "lib/api/recording";
 import { slugifyCameraId } from "lib/cameraIds";
 import { inferSubstreamPath } from "lib/streamUtils";
 
@@ -63,9 +63,12 @@ interface ChannelOnvifPathInfo {
   path: string;
   substream_path: string;
   rtsp_port?: number | null;
+  bitrate?: number | null;
 }
 
-const CHANNEL_COUNT_PRESETS = [4, 8, 16, 32];
+const CHANNEL_COUNT_PRESETS = [4, 8, 16, 32, 64, 128];
+/** Only keeps a typing mistake from drawing thousands of rows. */
+const MAX_CHANNELS_SHOWN = 1024;
 
 function formatDiscoveredDeviceLabel(device: OnvifDiscoveredDevice): string {
   const primary = (device.name || device.hardware || device.host).trim();
@@ -95,7 +98,6 @@ export function AddNvrDialog({
 }: AddNvrDialogProps) {
   const presetsQuery = useNvrPresets(open);
   const presets = presetsQuery.data?.presets ?? FALLBACK_NVR_PRESETS;
-  const settingsQuery = useRecordingSettings(open);
   const probeMutation = useProbeNvrChannels();
   const addNvrMutation = useAddNvrBulk();
   const discoverOnvif = useDiscoverOnvif();
@@ -165,14 +167,11 @@ export function AddNvrDialog({
   const [continuousRecordingOverride, setContinuousRecordingOverride] =
     useState<boolean | null>(null);
 
-  const recordingDefaults = settingsQuery.data;
   const motionDetector = motionDetectorOverride ?? "none";
   const enableYolo = enableYoloOverride ?? false;
   const triggerMotionRecording =
     motionDetector !== "none" && (triggerMotionRecordingOverride ?? false);
-  const continuousRecording = continuousRecordingOverride ?? false;
-  const globalContinuousStorageEnabled =
-    recordingDefaults?.storage.continuous.enabled ?? false;
+  const continuousRecording = continuousRecordingOverride ?? true;
 
   const activePreset = useMemo(
     () => presets.find((p) => p.id === brandId) ?? presets[0],
@@ -209,11 +208,14 @@ export function AddNvrDialog({
 
   const parsedStart = Math.max(
     1,
-    Math.min(64, Number.parseInt(startChannel, 10) || 1),
+    Math.min(MAX_CHANNEL_NUMBER, Number.parseInt(startChannel, 10) || 1),
   );
   const parsedEnd = Math.max(
     parsedStart,
-    Math.min(64, Number.parseInt(endChannel, 10) || parsedStart),
+    Math.min(
+      parsedStart + MAX_CHANNELS_SHOWN - 1,
+      Number.parseInt(endChannel, 10) || parsedStart,
+    ),
   );
 
   const rangeChannels = useMemo(() => {
@@ -228,7 +230,7 @@ export function AddNvrDialog({
     () =>
       Object.keys(channelOnvifPaths)
         .map(Number)
-        .filter((n) => Number.isInteger(n) && n >= 1 && n <= 64)
+        .filter((n) => n >= 1)
         .sort((a, b) => a - b),
     [channelOnvifPaths],
   );
@@ -393,14 +395,12 @@ export function AddNvrDialog({
     connectionMode === "onvif"
       ? host.trim().length > 0 &&
         channelList.length > 0 &&
-        channelList.length <= 64 &&
         !probeMutation.isPending &&
         !addNvrMutation.isPending
       : host.trim().length > 0 &&
         pathTemplate.trim().length > 0 &&
         isPortValid &&
         rangeChannels.length > 0 &&
-        rangeChannels.length <= 32 &&
         !probeMutation.isPending &&
         !addNvrMutation.isPending;
 
@@ -605,10 +605,11 @@ export function AddNvrDialog({
                   path: effectiveMain,
                   substream_path: effectiveSub,
                   rtsp_port: chRtspPort,
+                  bitrate: ch.profiles?.find(
+                    ({ rtsp_path }) => rtsp_path === ch.main_path,
+                  )?.bitrate,
                 };
-                if (chNum >= 1 && chNum <= 64) {
-                  detectedIndices.push(chNum);
-                }
+                detectedIndices.push(chNum);
               }
               if (ch.channel_name?.trim()) {
                 nextNames[chNum] = ch.channel_name.trim();
@@ -1358,11 +1359,17 @@ export function AddNvrDialog({
                       onChange={(e) => {
                         const val = Number.parseInt(e.target.value, 10);
                         setStartChannel(e.target.value);
-                        if (Number.isInteger(val) && val >= 1 && val <= 64) {
-                          applyChannelRange(val, Math.max(val, parsedEnd));
+                        if (val >= 1 && val <= MAX_CHANNEL_NUMBER) {
+                          applyChannelRange(
+                            val,
+                            Math.min(
+                              Math.max(val, parsedEnd),
+                              val + MAX_CHANNELS_SHOWN - 1,
+                            ),
+                          );
                         }
                       }}
-                      sx={{ width: 68, flexShrink: 0 }}
+                      sx={{ width: 84, flexShrink: 0 }}
                     />
                     <TextField
                       label="To"
@@ -1373,14 +1380,13 @@ export function AddNvrDialog({
                         const val = Number.parseInt(e.target.value, 10);
                         setEndChannel(e.target.value);
                         if (
-                          Number.isInteger(val) &&
                           val >= parsedStart &&
-                          val <= 64
+                          val < parsedStart + MAX_CHANNELS_SHOWN
                         ) {
                           applyChannelRange(parsedStart, val);
                         }
                       }}
-                      sx={{ width: 68, flexShrink: 0 }}
+                      sx={{ width: 84, flexShrink: 0 }}
                     />
                   </Stack>
 
@@ -1707,11 +1713,13 @@ export function AddNvrDialog({
                 onChange={handleRecordingAiChange}
                 expanded={advancedOpen}
                 onExpandedChange={setAdvancedOpen}
-                showStorageHint={
-                  continuousRecording &&
-                  Boolean(recordingDefaults) &&
-                  !globalContinuousStorageEnabled
-                }
+                connection="nvr"
+                ownDetection={enableOnvif}
+                bitrates={activeSelectedChannels.map((ch) =>
+                  connectionMode === "onvif"
+                    ? (channelOnvifPaths[ch]?.bitrate ?? null)
+                    : null,
+                )}
                 extraSwitches={
                   <FormControlLabel
                     control={

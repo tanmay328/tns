@@ -63,7 +63,7 @@ describe("Cameras Add Camera button and dialog", () => {
     ).not.toBeInTheDocument();
     const advancedBtn = within(
       within(dialog).getByTestId("advanced-recording-ai-accordion"),
-    ).getByRole("button", { name: /advanced recording & ai/i });
+    ).getByRole("button", { name: /^motion & ai$/i });
     expect(advancedBtn).toHaveAttribute("aria-expanded", "false");
 
     fireEvent.click(
@@ -107,7 +107,7 @@ describe("Cameras Add Camera button and dialog", () => {
         motion_detector: "none",
         enable_yolo: false,
         trigger_motion_recording: false,
-        continuous_recording: false,
+        continuous_recording: true,
         enable_onvif: true,
         onvif_port: "auto",
       });
@@ -288,7 +288,7 @@ describe("Cameras Add Camera button and dialog", () => {
     ).not.toBeInTheDocument();
     const advancedBtn = within(
       within(dialog).getByTestId("advanced-recording-ai-accordion"),
-    ).getByRole("button", { name: /advanced recording & ai/i });
+    ).getByRole("button", { name: /^motion & ai$/i });
     expect(advancedBtn).toHaveAttribute("aria-expanded", "false");
 
     // Defaults to ONVIF mode and hides Manual RTSP fields; submit disabled until profiles fetched.
@@ -500,7 +500,7 @@ describe("Cameras Add Camera button and dialog", () => {
     ).not.toBeInTheDocument();
     const advancedBtn = within(
       within(dialog).getByTestId("advanced-recording-ai-accordion"),
-    ).getByRole("button", { name: /advanced recording & ai/i });
+    ).getByRole("button", { name: /^motion & ai$/i });
     expect(advancedBtn).toHaveAttribute("aria-expanded", "false");
 
     fireEvent.click(
@@ -557,7 +557,7 @@ describe("Cameras Add Camera button and dialog", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("defaults Everything Off when /api/v1/recording/settings returns 404 and submits user overrides when Advanced Recording & AI is expanded", async () => {
+  it("records 24/7 by default when /api/v1/recording/settings returns 404 and submits user overrides when Motion & AI is expanded", async () => {
     const submittedPayloads: Array<Record<string, unknown>> = [];
     server.use(
       http.get("/api/v1/recording/settings", () =>
@@ -589,7 +589,7 @@ describe("Cameras Add Camera button and dialog", () => {
       },
     });
 
-    // 1. Even with 404 from /recording/settings, Everything starts Off by default.
+    // 1. Even with 404 from /recording/settings, 24/7 recording is on and the rest off.
     await openAddDialog("single");
     let dialog = await screen.findByRole("dialog");
     expect(
@@ -600,7 +600,7 @@ describe("Cameras Add Camera button and dialog", () => {
     );
     expect(
       within(firstAccordion).getByRole("button", {
-        name: /advanced recording & ai/i,
+        name: /^motion & ai$/i,
       }),
     ).toHaveAttribute("aria-expanded", "false");
 
@@ -626,13 +626,13 @@ describe("Cameras Add Camera button and dialog", () => {
       motion_detector: "none",
       enable_yolo: false,
       trigger_motion_recording: false,
-      continuous_recording: false,
+      continuous_recording: true,
     });
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
 
-    // 2. Reopen, expand Advanced Recording & AI, and enable explicit user overrides.
+    // 2. Reopen, expand Motion & AI, and enable explicit user overrides.
     await openAddDialog("single");
     dialog = await screen.findByRole("dialog");
     fireEvent.click(
@@ -649,7 +649,7 @@ describe("Cameras Add Camera button and dialog", () => {
       "advanced-recording-ai-accordion",
     );
     const summaryBtn = within(accordion).getByRole("button", {
-      name: /advanced recording & ai/i,
+      name: /^motion & ai$/i,
     });
     expect(summaryBtn).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(summaryBtn);
@@ -657,25 +657,24 @@ describe("Cameras Add Camera button and dialog", () => {
 
     await waitFor(() => {
       expect(
-        within(accordion).getByLabelText(/motion detector/i),
+        within(accordion).getByLabelText(/motion detected by/i),
       ).toBeVisible();
     });
-    fireEvent.mouseDown(within(accordion).getByLabelText(/motion detector/i));
+    fireEvent.mouseDown(
+      within(accordion).getByLabelText(/motion detected by/i),
+    );
     const motionListbox = screen.getByRole("listbox");
     expect(
-      within(motionListbox).getByText(/onvif camera \/ nvr hardware events/i),
+      within(motionListbox).getByText(
+        /^(nvr|camera)'s .*this pc if it is silent/i,
+      ),
     ).toBeInTheDocument();
-    expect(
-      within(motionListbox).getByText(/^mog2 \(local hardware/i),
-    ).toBeInTheDocument();
-    fireEvent.click(within(motionListbox).getByText(/background subtractor/i));
+    fireEvent.click(within(motionListbox).getByText("This PC"));
     fireEvent.click(within(accordion).getByLabelText(/record on motion/i));
     fireEvent.click(
       within(accordion).getByLabelText(/enable ai detection \(yolo\)/i),
     );
-    fireEvent.click(
-      within(accordion).getByLabelText(/24\/7 continuous recording/i),
-    );
+    fireEvent.click(within(dialog).getByLabelText(/record 24\/7/i));
 
     fireEvent.click(
       within(dialog).getByRole("button", { name: /^add camera$/i }),
@@ -687,10 +686,10 @@ describe("Cameras Add Camera button and dialog", () => {
     expect(submittedPayloads[1]).toMatchObject({
       identifier: "active_gate",
       enable_go2rtc: true,
-      motion_detector: "background_subtractor",
+      motion_detector: "mog2",
       trigger_motion_recording: true,
       enable_yolo: true,
-      continuous_recording: true,
+      continuous_recording: false,
     });
   });
 

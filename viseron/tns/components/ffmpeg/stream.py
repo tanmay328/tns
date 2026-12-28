@@ -978,7 +978,9 @@ class Stream:
             getattr(self, "_ffmpeg_binary", None) or self.resolve_ffmpeg_executable()
         )
         return resolve_effective_hwaccel(
-            ffmpeg_binary, active_config.get(CONFIG_HWACCEL_ARGS)
+            ffmpeg_binary,
+            active_config.get(CONFIG_HWACCEL_ARGS),
+            self._camera_identifier,
         )
 
     def has_explicit_hwaccel(self) -> bool:
@@ -1054,7 +1056,9 @@ class Stream:
                     or self.resolve_ffmpeg_executable()
                 )
                 hwaccel_res = resolve_effective_hwaccel(
-                    ffmpeg_binary, stream_config.get(CONFIG_HWACCEL_ARGS)
+                    ffmpeg_binary,
+                    stream_config.get(CONFIG_HWACCEL_ARGS),
+                    self._camera_identifier,
                 )
                 hwaccel_args = hwaccel_res.hwaccel_args
                 hwaccel_backend = hwaccel_res.backend

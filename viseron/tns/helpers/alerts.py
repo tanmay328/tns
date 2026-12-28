@@ -39,6 +39,7 @@ class AlertKind(str, Enum):
     VIDEO_LOSS = "video_loss"
     RECORDER_FAILING = "recorder_failing"
     DETECTION_FAILING = "detection_failing"
+    DECODED_BY_CPU = "decoded_by_cpu"
     DISK_LOW = "disk_low"
     DISK_FULL = "disk_full"
     PC_ASLEEP = "pc_asleep"
@@ -51,6 +52,7 @@ CAMERA_KINDS: Final = frozenset(
         AlertKind.VIDEO_LOSS,
         AlertKind.RECORDER_FAILING,
         AlertKind.DETECTION_FAILING,
+        AlertKind.DECODED_BY_CPU,
     }
 )
 CRITICAL_KINDS: Final = frozenset(
@@ -379,6 +381,20 @@ def describe(alert: Alert, *, over: bool = False) -> tuple[str, str]:
         return (
             f"{count}: detection gets no pictures",
             f"{goes_on}, but detection does not work there. Check the sub stream.",
+        )
+    if alert.kind is AlertKind.DECODED_BY_CPU:
+        if over:
+            return (
+                f"{count}: graphics chip decodes again",
+                f"The processor has less to do for {which} now.",
+            )
+        return (
+            f"{count} decoded by the processor",
+            (
+                f"The graphics chip can not decode {which}, so detection there needs"
+                " more of the processor. Recordings are not affected."
+                " See Settings > Health."
+            ),
         )
     if alert.kind is AlertKind.PC_ON_BATTERY:
         if over:

@@ -103,7 +103,7 @@ describe("MigrateToDirectDialog", () => {
               identifier: "site_ch1",
               name: "Cam 1",
               host: "198.51.100.21",
-              onvif_motion_removed: true,
+              motion_on_this_pc: true,
             },
           ],
           failed: [],
@@ -132,7 +132,7 @@ describe("MigrateToDirectDialog", () => {
       await dialog.findByText("1 moved to direct connection."),
     ).toBeInTheDocument();
     expect(
-      dialog.getByText(/motion detection is now off/i),
+      dialog.getByText(/this PC now detects motion for 1 camera/i),
     ).toBeInTheDocument();
     expect(moved!.cameras).toHaveLength(1);
     expect(moved!.cameras[0]).toMatchObject({

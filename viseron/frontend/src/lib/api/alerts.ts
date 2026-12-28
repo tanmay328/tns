@@ -10,6 +10,7 @@ export type AlertKind =
   | "video_loss"
   | "recorder_failing"
   | "detection_failing"
+  | "decoded_by_cpu"
   | "disk_low"
   | "disk_full"
   | "pc_asleep"

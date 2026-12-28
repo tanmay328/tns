@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Literal
 
 from tns.const import SECRETS_PATH
+from tns.helpers.nvr_presets import MAX_CHANNEL_NUMBER
 from tns.helpers.onvif_discovery import (
     DEFAULT_ONVIF_PORTS,
     ONVIFClient,
@@ -76,7 +77,6 @@ _DEFAULT_ENCODER_TIMEOUT = 10.0
 _DEFAULT_TARGET_GOP_SECONDS = 1.0
 _DEFAULT_MAX_SUBSTREAM_BITRATE_KBPS = 384
 _DEFAULT_MAX_SUBSTREAM_WIDTH = 720
-_MAX_CHANNEL_INDEX = 256
 _WRITE_PACING_SECONDS = 0.15
 # Empty Multicast IPv4Address crashes some embedded gSOAP servers; never bound.
 _UNSPECIFIED_IPV4 = "0.0.0.0"  # noqa: S104
@@ -877,7 +877,7 @@ def get_onvif_encoder_configs(
         ch_match = _CHANNEL_NUM_RE.search(f"{vsc_name or ''} {profile_name}")
         if ch_match:
             parsed_ch = int(ch_match.group(1))
-            if 1 <= parsed_ch <= _MAX_CHANNEL_INDEX:
+            if 1 <= parsed_ch <= MAX_CHANNEL_NUMBER:
                 channel_num = parsed_ch
         if channel_num is None:
             extracted_num, _ = _extract_channel_number(

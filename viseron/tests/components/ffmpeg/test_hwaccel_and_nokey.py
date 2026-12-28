@@ -1,4 +1,4 @@
-"""Tests for global FFmpeg hwaccel probe, CPU fallback, nokey, and scale=640:-2."""
+"""Tests for the FFmpeg hwaccel probe, CPU fallback, nokey, and scale=640:-2."""
 
 from __future__ import annotations
 
@@ -7,7 +7,9 @@ import queue
 import subprocess as sp
 import threading
 import time
-from typing import Any
+from itertools import pairwise
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -68,18 +70,23 @@ from tns.components.ffmpeg.frame_reader import (
 )
 from tns.components.ffmpeg.hwaccel_probe import (
     HwaccelResolution,
-    get_global_hwaccel_fallback_reason,
-    is_global_hwaccel_disabled,
+    forget_hwaccel_failure,
+    hwaccel_failure,
+    note_hwaccel_failure,
     probe_host_hwaccel_backend,
-    reset_global_hwaccel_state,
+    reset_hwaccel_state,
     resolve_effective_hwaccel,
-    trigger_global_hwaccel_fallback,
 )
 from tns.components.ffmpeg.stream import Stream
 from tns.const import ENV_CUDA_SUPPORTED, ENV_FFMPEG_BACKEND
 from tns.helpers.validators import UNDEFINED
 
 from tests.common import MockCamera
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+READER = "tns.components.ffmpeg.frame_reader"
 
 
 @pytest.fixture(autouse=True)
@@ -88,9 +95,9 @@ def _clean_hwaccel_state(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(ENV_HWACCEL_BACKEND, raising=False)
     monkeypatch.delenv(ENV_CUDA_SUPPORTED, raising=False)
     monkeypatch.delenv(ENV_FFMPEG_BACKEND, raising=False)
-    reset_global_hwaccel_state()
+    reset_hwaccel_state()
     yield
-    reset_global_hwaccel_state()
+    reset_hwaccel_state()
 
 
 def _make_config(
@@ -242,7 +249,7 @@ def test_linux_probe_checks_vaapi_render_node_and_timeout_falls_back_to_cpu(
     ):
         assert probe_host_hwaccel_backend("ffmpeg") == "vaapi"
 
-    reset_global_hwaccel_state()
+    reset_hwaccel_state()
     monkeypatch.setattr(
         "tns.components.ffmpeg.hwaccel_probe.os.access",
         lambda _path, _mode: False,
@@ -254,166 +261,194 @@ def test_linux_probe_checks_vaapi_render_node_and_timeout_falls_back_to_cpu(
         assert probe_host_hwaccel_backend("ffmpeg") == "cpu"
 
 
-def test_global_circuit_breaker_logs_once_and_disables_all_cameras(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """First camera tripping fallback warns once and disables auto-hwaccel globally."""
+def test_failure_concerns_only_one_camera(caplog: pytest.LogCaptureFixture) -> None:
+    """The others stay with the hardware, and the log names the camera once."""
     with caplog.at_level(logging.WARNING):
-        first = trigger_global_hwaccel_fallback("cam1", "d3d11va", "driver error")
-        second = trigger_global_hwaccel_fallback("cam2", "d3d11va", "driver error")
+        note_hwaccel_failure("cam1", "d3d11va", "driver error")
+        note_hwaccel_failure("cam1", "d3d11va", "driver error")
+    assert hwaccel_failure("cam1") == "driver error"
+    assert hwaccel_failure("cam2") is None
+    (warning,) = [rec for rec in caplog.records if rec.levelno == logging.WARNING]
+    assert "camera cam1" in warning.message
 
-    assert first is True
-    assert second is False
-    assert is_global_hwaccel_disabled() is True
-    assert get_global_hwaccel_fallback_reason() == "driver error"
-    warnings = [rec for rec in caplog.records if rec.levelno == logging.WARNING]
-    assert len(warnings) == 1
-    assert "ALL cameras" in warnings[0].message
-    assert resolve_effective_hwaccel("ffmpeg", None) == HwaccelResolution(
-        "cpu", [], auto_probed=False
-    )
+    with patch(
+        "tns.components.ffmpeg.hwaccel_probe.probe_host_hwaccel_backend",
+        return_value="d3d11va",
+    ):
+        backends = [
+            resolve_effective_hwaccel("ffmpeg", None, camera).backend
+            for camera in ("cam1", "cam2")
+        ]
+        assert backends == ["cpu", "d3d11va"]
+        forget_hwaccel_failure("cam1")
+        assert resolve_effective_hwaccel("ffmpeg", None, "cam1").backend == "d3d11va"
 
 
-def test_single_camera_hwaccel_failure_trips_all_3_concurrent_cameras() -> None:
-    """One camera failing hwaccel twice forces all 3 running cameras to CPU fallback."""
-    decode_modes: dict[str, str] = {"cam1": "idle", "cam2": "idle", "cam3": "idle"}
-    mode_events = {
-        "cam1_fallback": threading.Event(),
-        "cam2_fallback": threading.Event(),
-        "cam3_fallback": threading.Event(),
-    }
-    swapped_commands: dict[str, list[list[str]]] = {"cam1": [], "cam2": [], "cam3": []}
-    lock = threading.Lock()
+class _Decoders:
+    """Frame readers with pretended decoders, one for each camera."""
 
-    class _FakePipe:
-        def __init__(
-            self,
-            camera_identifier: str,
-            _logger: logging.Logger,
-            _loglevel: int,
-            decoder_command: list[str] | None = None,
-            **_kwargs: Any,
-        ) -> None:
-            self.cam = camera_identifier
-            self.cmd = list(decoder_command or [])
-            with lock:
-                swapped_commands[self.cam].append(self.cmd)
-            self._exited = False
+    def __init__(self, reads: Callable[[str, list[str]], bytes | None]) -> None:
+        self.commands: dict[str, list[list[str]]] = {}
+        self.modes: dict[str, list[str]] = {}
+        self._reads = reads
+        self._stops: list[threading.Event] = []
+        self._threads: list[threading.Thread] = []
 
-        def restart_decoder(self, command: list[str] | None = None) -> None:
-            if command is not None:
-                self.cmd = command
-                with lock:
-                    swapped_commands[self.cam].append(command)
-            self._exited = False
+    def pipe(self, camera: str, _logger, _level, decoder_command, **_kwargs):
+        """Return a pretended FFmpegPipe."""
+        state = {"command": decoder_command, "exited": False}
+        self.commands.setdefault(camera, []).append(decoder_command)
 
-        def start(self) -> None:
-            self._exited = False
+        def restart_decoder(command: list[str] | None = None) -> None:
+            state.update(command=command or state["command"], exited=False)
+            self.commands[camera].append(state["command"])
 
-        def poll(self) -> int | None:
-            return 1 if self._exited else None
+        def read(_size: int) -> bytes:
+            time.sleep(0.002)
+            frame = self._reads(camera, state["command"])
+            state["exited"] = frame is None
+            return frame or b""
 
-        def read(self, _size: int) -> bytes | None:
-            # Camera 1 fails whenever hwaccel command is active; succeeds on CPU.
-            if self.cam == "cam1" and "-hwaccel" in self.cmd:
-                self._exited = True
-                return b""
-            # Cameras 2 and 3 yield healthy frames on hwaccel without failing.
-            time.sleep(0.01)
-            return b"1234"
+        return SimpleNamespace(
+            restart_decoder=restart_decoder,
+            read=read,
+            start=lambda: None,
+            close=lambda: None,
+            poll=lambda: 1 if state["exited"] else None,
+        )
 
-        def close(self) -> None:
-            return None
-
-    configs = {}
-    queues: dict[str, queue.Queue[bytes]] = {}
-    captures: dict[str, threading.Event] = {}
-    decode_errors: dict[str, threading.Event] = {}
-    stops: dict[str, threading.Event] = {}
-
-    for cam_id in ("cam1", "cam2", "cam3"):
-        def _make_cb(cid: str):
-            def _cb(mode: str) -> None:
-                with lock:
-                    decode_modes[cid] = mode
-                if mode == "cpu_fallback":
-                    mode_events[f"{cid}_fallback"].set()
-
-            return _cb
-
-        configs[cam_id] = FrameReaderConfig(
-            camera_identifier=cam_id,
-            decoder_command=["ffmpeg", "-hwaccel", "d3d11va", "-i", f"rtsp://{cam_id}"],
+    def start(self, camera: str, **changes: Any) -> None:
+        """Start the frame reader of a camera."""
+        settings = {
+            "decoder_command": ["-hwaccel", "nokey"],
+            "non_nokey_decoder_command": ["-hwaccel"],
+            "fallback_decoder_command": ["software", "nokey"],
+            "software_non_nokey_decoder_command": ["software"],
+            "hwaccel_backend": "d3d11va",
+            "auto_hwaccel": True,
+            "nokey_enabled": False,
+        }
+        config = FrameReaderConfig(
+            camera_identifier=camera,
             segment_command=None,
             frame_bytes_size=4,
             ffmpeg_loglevel="error",
             recoverable_errors=[],
             sensitive_strings=(),
             log_level=logging.INFO,
-            fallback_decoder_command=["ffmpeg", "-i", f"rtsp://{cam_id}"],
-            non_nokey_decoder_command=[
-                "ffmpeg",
-                "-hwaccel",
-                "d3d11va",
-                "-i",
-                f"rtsp://{cam_id}",
-            ],
-            software_non_nokey_decoder_command=["ffmpeg", "-i", f"rtsp://{cam_id}"],
-            hwaccel_backend="d3d11va",
-            auto_hwaccel=True,
-            nokey_enabled=False,
-            target_fps=1.0,
-            on_decode_mode_change=_make_cb(cam_id),
+            on_decode_mode_change=self.modes.setdefault(camera, []).append,
+            **(settings | changes),
         )
-        queues[cam_id] = queue.Queue(maxsize=4)
-        captures[cam_id] = threading.Event()
-        captures[cam_id].set()
-        decode_errors[cam_id] = threading.Event()
-        stops[cam_id] = threading.Event()
+        capture, stop = threading.Event(), threading.Event()
+        capture.set()
+        thread = threading.Thread(
+            target=run_frame_reader_thread,
+            args=(config, queue.Queue(4), capture, threading.Event(), stop),
+            daemon=True,
+        )
+        thread.start()
+        self._stops.append(stop)
+        self._threads.append(thread)
 
-    threads: list[threading.Thread] = []
-    with patch("tns.components.ffmpeg.frame_reader.FFmpegPipe", side_effect=_FakePipe):
-        for cam_id in ("cam1", "cam2", "cam3"):
-            thread = threading.Thread(
-                target=run_frame_reader_thread,
-                args=(
-                    configs[cam_id],
-                    queues[cam_id],
-                    captures[cam_id],
-                    decode_errors[cam_id],
-                    stops[cam_id],
-                ),
-                daemon=True,
-            )
-            thread.start()
-            threads.append(thread)
+    def stop(self) -> None:
+        """Stop all frame readers."""
+        for stop in self._stops:
+            stop.set()
+        for thread in self._threads:
+            thread.join(timeout=3)
 
+
+def _wait_for(condition: Callable[[], bool]) -> None:
+    deadline = time.monotonic() + 15
+    while not condition():
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+
+
+@pytest.mark.parametrize("cameras", [1, 3])
+def test_only_the_camera_with_the_fault_moves_to_the_processor(cameras: int) -> None:
+    """A fault of one camera costs nothing at the others."""
+
+    def reads(camera: str, command: list[str]) -> bytes | None:
+        return None if camera == "cam0" and "-hwaccel" in command else b"1234"
+
+    decoders = _Decoders(reads)
+    with patch(f"{READER}.FFmpegPipe", side_effect=decoders.pipe):
+        for number in range(cameras):
+            decoders.start(f"cam{number}")
         try:
-            for ev_name, ev in mode_events.items():
-                assert ev.wait(timeout=4.0), f"Timed out waiting for {ev_name}"
+            _wait_for(lambda: hwaccel_failure("cam0") is not None)
+            time.sleep(0.1)
         finally:
-            for cam_id in ("cam1", "cam2", "cam3"):
-                captures[cam_id].clear()
-                stops[cam_id].set()
-            for thread in threads:
-                thread.join(timeout=3.0)
+            decoders.stop()
+    hardware = "hw:d3d11va"
+    assert decoders.modes["cam0"] == [hardware, "cpu", hardware, "cpu", "cpu_fallback"]
+    assert decoders.commands["cam0"][-1] == ["software"]
+    for number in range(1, cameras):
+        assert decoders.modes[f"cam{number}"] == ["hw:d3d11va"]
+        assert decoders.commands[f"cam{number}"] == [["-hwaccel"]]
+        assert hwaccel_failure(f"cam{number}") is None
 
-    assert is_global_hwaccel_disabled() is True
-    assert decode_modes == {
-        "cam1": "cpu_fallback",
-        "cam2": "cpu_fallback",
-        "cam3": "cpu_fallback",
-    }
-    # Cameras 2 and 3 ran initial hwaccel, then hot-swapped straight to software CPU.
-    for cam_id in ("cam2", "cam3"):
-        assert swapped_commands[cam_id][0] == [
-            "ffmpeg",
-            "-hwaccel",
-            "d3d11va",
-            "-i",
-            f"rtsp://{cam_id}",
-        ]
-        assert swapped_commands[cam_id][-1] == ["ffmpeg", "-i", f"rtsp://{cam_id}"]
+
+def test_absent_camera_is_no_fault_of_the_hardware() -> None:
+    """The processor gets no picture from it either."""
+    back = threading.Event()
+    decoders = _Decoders(lambda *_args: b"1234" if back.is_set() else None)
+    with (
+        patch(f"{READER}.FFmpegPipe", side_effect=decoders.pipe),
+        patch(f"{READER}.DEFAULT_RESTART_DELAY", 0.02),
+        patch(f"{READER}.MAX_RESTART_DELAY", 0.02),
+    ):
+        decoders.start("cam")
+        try:
+            _wait_for(lambda: decoders.commands["cam"].count(["software"]) >= 2)
+            assert hwaccel_failure("cam") is None
+            # It comes back just while the processor is tried
+            _wait_for(lambda: decoders.commands["cam"][-1] == ["software"])
+            back.set()
+            time.sleep(0.3)
+        finally:
+            decoders.stop()
+    assert hwaccel_failure("cam") is None
+    assert decoders.modes["cam"][-1] == "hw:d3d11va"
+    assert decoders.commands["cam"][-1] == ["-hwaccel"]
+
+
+def test_only_keyframes_are_decoded_again_after_a_slow_moment() -> None:
+    """Decoding every frame can load the processor for hours otherwise."""
+    slow = threading.Event()
+    slow.set()
+
+    def reads(_camera: str, command: list[str]) -> bytes:
+        if slow.is_set() and "nokey" in command:
+            time.sleep(0.4)
+        return b"1234"
+
+    decoders = _Decoders(reads)
+    with (
+        patch(f"{READER}.FFmpegPipe", side_effect=decoders.pipe),
+        patch(f"{READER}._NOKEY_FIRST_FRAME_TIMEOUT_SECONDS", 0.3),
+        patch(f"{READER}._NOKEY_RETRY_SECONDS", 0.2),
+        patch(f"{READER}._NOKEY_MAX_RETRY_SECONDS", 0.6),
+    ):
+        started = time.monotonic()
+        decoders.start("cam", nokey_enabled=True, auto_hwaccel=False)
+        try:
+            # Later and later, as long as it does not last
+            _wait_for(lambda: len(decoders.commands["cam"]) >= 7)
+            assert time.monotonic() - started > 0.2 + 0.4 + 0.6
+            slow.clear()
+            time.sleep(0.5)
+            _wait_for(lambda: "nokey" in decoders.commands["cam"][-1])
+            time.sleep(0.3)
+        finally:
+            decoders.stop()
+    commands = decoders.commands["cam"]
+    assert "nokey" in commands[-1]
+    assert all(
+        ("nokey" in earlier) != ("nokey" in later)
+        for earlier, later in pairwise(commands)
+    )
 
 
 def test_skip_frame_nokey_eligibility_and_segment_command_invariant(

@@ -54,6 +54,7 @@ from tns.helpers.onvif_discovery import (
 from tns.helpers.recording_config import (
     VALID_RECORDING_FORMATS,
     apply_recording_defaults_to_camera,
+    ensure_continuous_storage,
 )
 from tns.reload import reload_config, retry_camera_domains
 
@@ -560,6 +561,7 @@ def _insert_camera_entry(
             cam_entry["recorder"] = rec_cfg
         if "continuous_recording" not in rec_cfg:
             rec_cfg["continuous_recording"] = False
+    ensure_continuous_storage(vis, data, cam_entry)
 
     go2rtc_streams_updated = None
     if payload.get("enable_go2rtc", True):

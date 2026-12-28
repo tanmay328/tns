@@ -2,7 +2,6 @@ import { ChevronDown } from "@carbon/icons-react";
 import Accordion from "@mui/material/Accordion";
 import AccordionDetails from "@mui/material/AccordionDetails";
 import AccordionSummary from "@mui/material/AccordionSummary";
-import Alert from "@mui/material/Alert";
 import FormControlLabel from "@mui/material/FormControlLabel";
 import Grid from "@mui/material/Grid";
 import MenuItem from "@mui/material/MenuItem";
@@ -12,7 +11,13 @@ import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
 import { ReactNode } from "react";
 
+import { RecordAroundTheClock } from "components/camera/RecordAroundTheClock";
 import { AddCameraPayload } from "lib/api/cameras";
+import {
+  MotionConnection,
+  motionSourceLabel,
+  noOwnDetectionReason,
+} from "lib/motionSource";
 
 export interface RecordingAiValues {
   motionDetector: AddCameraPayload["motion_detector"];
@@ -26,8 +31,11 @@ interface RecordingAiOptionsProps {
   onChange: (change: Partial<RecordingAiValues>) => void;
   expanded: boolean;
   onExpandedChange: (expanded: boolean) => void;
-  /** Continuous recording is on here but its storage tier is off globally. */
-  showStorageHint: boolean;
+  connection: MotionConnection;
+  /** The camera or NVR can report motion, because ONVIF is on. */
+  ownDetection: boolean;
+  /** Bitrate of the main stream of each new camera, null where it is unknown. */
+  bitrates: Array<number | null>;
   /** Extra switches shown above the shared ones. */
   extraSwitches?: ReactNode;
 }
@@ -37,11 +45,18 @@ export function RecordingAiOptions({
   onChange,
   expanded,
   onExpandedChange,
-  showStorageHint,
+  connection,
+  ownDetection,
+  bitrates,
   extraSwitches = null,
 }: RecordingAiOptionsProps) {
   return (
     <>
+      <RecordAroundTheClock
+        checked={values.continuousRecording}
+        onChange={(continuousRecording) => onChange({ continuousRecording })}
+        bitrates={bitrates}
+      />
       <Accordion
         disableGutters
         variant="outlined"
@@ -51,9 +66,7 @@ export function RecordingAiOptions({
         data-testid="advanced-recording-ai-accordion"
       >
         <AccordionSummary expandIcon={<ChevronDown size={18} />}>
-          <Typography variant="subtitle2">
-            Advanced Recording &amp; AI
-          </Typography>
+          <Typography variant="subtitle2">Motion &amp; AI</Typography>
         </AccordionSummary>
         <AccordionDetails>
           <Stack spacing={1.5}>
@@ -61,8 +74,15 @@ export function RecordingAiOptions({
               <Grid size={{ xs: 12, sm: extraSwitches ? 5 : 6 }}>
                 <TextField
                   select
-                  label="Motion Detector"
-                  value={values.motionDetector}
+                  label="Motion detected by"
+                  value={
+                    values.motionDetector === "onvif" && !ownDetection
+                      ? "mog2"
+                      : values.motionDetector
+                  }
+                  helperText={
+                    ownDetection ? undefined : noOwnDetectionReason(connection)
+                  }
                   onChange={(e) =>
                     onChange({
                       motionDetector: e.target
@@ -72,17 +92,15 @@ export function RecordingAiOptions({
                   fullWidth
                   size="small"
                 >
-                  <MenuItem value="onvif">
-                    ONVIF Camera / NVR Hardware Events (Ultra-Low CPU,
-                    Auto-Fallback to MOG2)
-                  </MenuItem>
+                  <MenuItem value="none">Nothing (off)</MenuItem>
+                  {ownDetection ? (
+                    <MenuItem value="onvif">
+                      {motionSourceLabel("camera_first", connection)}
+                    </MenuItem>
+                  ) : null}
                   <MenuItem value="mog2">
-                    MOG2 (Local Hardware-Accelerated Video Analysis)
+                    {motionSourceLabel("tns", connection)}
                   </MenuItem>
-                  <MenuItem value="background_subtractor">
-                    Background Subtractor (Local Video Analysis)
-                  </MenuItem>
-                  <MenuItem value="none">None</MenuItem>
                 </TextField>
               </Grid>
               <Grid size={{ xs: 12, sm: extraSwitches ? 7 : 6 }}>
@@ -113,36 +131,16 @@ export function RecordingAiOptions({
                     }
                     label="Record on Motion"
                   />
-                  <FormControlLabel
-                    control={
-                      <Switch
-                        checked={values.continuousRecording}
-                        onChange={(e) =>
-                          onChange({ continuousRecording: e.target.checked })
-                        }
-                        size="small"
-                      />
-                    }
-                    label="24/7 Continuous Recording"
-                  />
                 </Stack>
               </Grid>
             </Grid>
-
-            {showStorageHint ? (
-              <Alert severity="info">
-                Continuous Storage retention is currently off in Settings →
-                Recording &amp; Storage. Enable it there (and restart TNS) for
-                24/7 continuous footage to be retained.
-              </Alert>
-            ) : null}
           </Stack>
         </AccordionDetails>
       </Accordion>
 
       <Typography variant="caption" color="text.secondary">
-        Everything starts Off for instant Live View — enable Recording, Motion,
-        or AI anytime here or in Settings → Recording
+        Motion and AI detection start off. You can change all of this later in
+        Settings → Recording.
       </Typography>
     </>
   );

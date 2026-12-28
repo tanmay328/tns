@@ -1,5 +1,26 @@
 # Archived debug sessions
 
+# Debug Session: OLD-CAMERA-STATUS-RESTARTS-CAMERAS (2026-12-25)
+
+## Symptom
+- Live showed "Camera Disconnected" for NVR 1 and "4 / 5 Online" at 18:06:39, although TNS had it as connected since 18:06:31. The recording of that camera has a gap of 5 s at 18:06:22. The alert "5 cameras offline" stayed open long after all were back.
+
+## Cause
+1. `useCameras` loaded `["cameras"]` once and listened only to `domain/registered/camera`. After the restart of a camera the list was loaded while it was still connecting, and then not again.
+2. A tile that shows a camera as disconnected calls `POST /cameras/<id>/retry` after 5, 15, 30 and 60 s. `retry_camera_domains` stopped and started a camera that was fine.
+3. The first interruption came from the PC: the lid was closed, modern standby from 17:47:41 to 17:57:46.
+4. Direct A had failed twice within 10 minutes, so the alert it shared with four others needed 10 quiet minutes.
+
+## Resolution
+- The list follows `*/camera/status`, is loaded again every 15 s and on focus. Automatic retries leave cameras alone that are set up and switched on. Separate `AlertBook`s for the bell and for messages.
+- Checked on the copy: the analysis process of NVR 1 killed with a Live page open. The page asked for a retry, the pieces of the recording have no gap, and the tile was back after 10 s.
+
+## Lessons
+- `psutil.cpu_times()` goes on counting during modern standby, so it does not tell that the PC slept. The Kernel-Power events do.
+- `HangWatchdog.start` used to publish its thread before it had started; a `stop` at that moment failed with "cannot join thread before it is started".
+
+---
+
 # Debug Session: PLAYBACK-STOPS-AT-DAMAGED-PICTURES (2026-12-24)
 
 ## Symptom

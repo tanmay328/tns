@@ -14,6 +14,7 @@ from onvif import CacheMode, ONVIFOperationException
 from ruamel.yaml import YAML
 from zeep.exceptions import Fault
 
+from tns.helpers import onvif_discovery
 from tns.helpers.onvif_discovery import (
     DEFAULT_ONVIF_PORTS,
     OnvifAuthError,
@@ -1575,3 +1576,37 @@ def test_discover_onvif_devices_behind_nat_sweeps_responder_subnets() -> None:
     assert [(d["host"], d["port"], d["hardware"]) for d in devices] == [
         ("172.20.4.13", 80, "SYNTH-CAM"),
     ]
+
+
+@pytest.mark.parametrize("count", [1, 16, 128, 256])
+@pytest.mark.parametrize("numbered_by", ["name", "path", "token"])
+def test_large_recorders_keep_their_channel_numbers(
+    count: int, numbered_by: str
+) -> None:
+    """The recorder itself says how many channels it has."""
+    profiles = [
+        {
+            "token": f"profile_{number}",
+            "video_source_token": (
+                f"VideoSource_{number}" if numbered_by == "token" else f"src{number:05}"
+            ),
+            "_video_source_name": f"Config {number}" if numbered_by == "name" else "",
+            "rtsp_path": (
+                f"/Streaming/Channels/{number}01" if numbered_by == "path" else "/live"
+            ),
+        }
+        for number in range(count, 0, -1)
+    ]
+    channels = onvif_discovery._build_channel_groups(profiles)
+    assert [channel["channel_index"] for channel in channels] == list(
+        range(1, count + 1)
+    )
+    assert channels[-1]["main_profile"] == f"profile_{count}"
+
+
+def test_a_serial_number_is_not_a_channel() -> None:
+    """A long number at the end of a name says nothing about the channel."""
+    number, _ = onvif_discovery._extract_channel_number(
+        "src", [{"_video_source_name": "Config 20260101", "rtsp_path": "/live"}], 16
+    )
+    assert number is None

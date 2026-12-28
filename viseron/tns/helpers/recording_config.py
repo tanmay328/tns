@@ -25,7 +25,10 @@ from tns.components.storage.config import (
     _is_reserved_path,
     normalize_tier_path,
 )
-from tns.components.storage.const import DEFAULT_TIER_PATH
+from tns.components.storage.const import (
+    COMPONENT as STORAGE_COMPONENT,
+    DEFAULT_TIER_PATH,
+)
 from tns.components.yolo import CONFIG_SCHEMA as YOLO_CONFIG_SCHEMA
 from tns.components.yolo.const import (
     DEFAULT_CPU_THREADS,
@@ -58,6 +61,7 @@ from tns.domains.motion_detector.const import (
     DEFAULT_MAX_RECORDER_KEEPALIVE,
     DEFAULT_RECORDER_KEEPALIVE,
 )
+from tns.helpers.camera_sources import resolve_camera_source_types
 from tns.helpers.compute_config import (
     apply_compute_to_config_data,
     build_compute_inventory,
@@ -73,6 +77,7 @@ from tns.helpers.filesystem_browser import (
     get_disk_metrics,
     is_directory_writable,
 )
+from tns.helpers.motion_in_use import motion_in_use
 from tns.helpers.storage import Storage
 
 if TYPE_CHECKING:
@@ -84,6 +89,7 @@ RECORDING_SETTINGS_STORAGE_KEY = "recording_settings"
 VALID_MOTION_ENGINES = ("onvif", "mog2", "background_subtractor")
 ALL_MOTION_ENGINES = ("onvif", "mog2", "background_subtractor", "none")
 EDGE_MOTION_ENGINE = "onvif"
+PC_MOTION_ENGINE = "mog2"
 TNS_MOTION_ENGINES = ("mog2", "background_subtractor")
 DEFAULT_TNS_MOTION_ENGINE = "mog2"
 # Operator-facing view over (motion engine, fallback_to_mog2). Never stored on its
@@ -1459,6 +1465,25 @@ def _apply_tripwire_tuning(tres_in: dict[str, Any], tres: dict[str, Any]) -> Non
     tres["jitter_sensitivity"] = int(raw_sens)
 
 
+def _apply_analytics_switches(
+    analytics_in: dict[str, Any], analytics: dict[str, Any], key: str
+) -> dict[str, Any] | None:
+    """Apply the on/off settings of one kind of analytics and return its payload."""
+    section = analytics_in.get(key)
+    if section is None:
+        return None
+    if not isinstance(section, dict):
+        raise TypeError(f"analytics.{key} must be an object")
+    for switch in ("enabled", "trigger_event_recording"):
+        value = section.get(switch)
+        if value is None:
+            continue
+        if not isinstance(value, bool):
+            raise TypeError(f"analytics.{key}.{switch} must be a boolean")
+        analytics[key][switch] = value
+    return section
+
+
 def _normalize_analytics_fields(
     payload: dict[str, Any], profile: dict[str, Any]
 ) -> None:
@@ -1472,23 +1497,9 @@ def _normalize_analytics_fields(
         raise TypeError("analytics must be an object")
     analytics = profile["analytics"]
 
-    if "trespass" in analytics_in and analytics_in["trespass"] is not None:
-        tres_in = analytics_in["trespass"]
-        if not isinstance(tres_in, dict):
-            raise TypeError("analytics.trespass must be an object")
+    tres_in = _apply_analytics_switches(analytics_in, analytics, "trespass")
+    if tres_in is not None:
         tres = analytics["trespass"]
-        if "enabled" in tres_in and tres_in["enabled"] is not None:
-            if not isinstance(tres_in["enabled"], bool):
-                raise TypeError("analytics.trespass.enabled must be a boolean")
-            tres["enabled"] = tres_in["enabled"]
-        if "trigger_event_recording" in tres_in and tres_in[
-            "trigger_event_recording"
-        ] is not None:
-            if not isinstance(tres_in["trigger_event_recording"], bool):
-                raise TypeError(
-                    "analytics.trespass.trigger_event_recording must be a boolean"
-                )
-            tres["trigger_event_recording"] = tres_in["trigger_event_recording"]
         if "label" in tres_in and tres_in["label"] is not None:
             label = str(tres_in["label"]).strip() or "person"
             tres["label"] = label
@@ -1504,41 +1515,8 @@ def _normalize_analytics_fields(
             tres["line"] = _normalize_analytics_line(tres_in["line"])
         _apply_tripwire_tuning(tres_in, tres)
 
-    if "people_counter" in analytics_in and analytics_in["people_counter"] is not None:
-        pc_in = analytics_in["people_counter"]
-        if not isinstance(pc_in, dict):
-            raise TypeError("analytics.people_counter must be an object")
-        pc = analytics["people_counter"]
-        if "enabled" in pc_in and pc_in["enabled"] is not None:
-            if not isinstance(pc_in["enabled"], bool):
-                raise TypeError("analytics.people_counter.enabled must be a boolean")
-            pc["enabled"] = pc_in["enabled"]
-        if "trigger_event_recording" in pc_in and pc_in[
-            "trigger_event_recording"
-        ] is not None:
-            if not isinstance(pc_in["trigger_event_recording"], bool):
-                raise TypeError(
-                    "analytics.people_counter.trigger_event_recording must be a boolean"
-                )
-            pc["trigger_event_recording"] = pc_in["trigger_event_recording"]
-
-    if "lpr" in analytics_in and analytics_in["lpr"] is not None:
-        lpr_in = analytics_in["lpr"]
-        if not isinstance(lpr_in, dict):
-            raise TypeError("analytics.lpr must be an object")
-        lpr = analytics["lpr"]
-        if "enabled" in lpr_in and lpr_in["enabled"] is not None:
-            if not isinstance(lpr_in["enabled"], bool):
-                raise TypeError("analytics.lpr.enabled must be a boolean")
-            lpr["enabled"] = lpr_in["enabled"]
-        if "trigger_event_recording" in lpr_in and lpr_in[
-            "trigger_event_recording"
-        ] is not None:
-            if not isinstance(lpr_in["trigger_event_recording"], bool):
-                raise TypeError(
-                    "analytics.lpr.trigger_event_recording must be a boolean"
-                )
-            lpr["trigger_event_recording"] = lpr_in["trigger_event_recording"]
+    _apply_analytics_switches(analytics_in, analytics, "people_counter")
+    _apply_analytics_switches(analytics_in, analytics, "lpr")
 
     # Arm YOLO when tripwire/LPR analytics are enabled.
     # Tripwire runs independently of motion detection (scan_on_motion_only=False).
@@ -2117,6 +2095,94 @@ def _camera_has_lpr_analytics(data: CommentedMap, camera_id: str) -> bool:
     return isinstance(cams, dict) and camera_id in cams
 
 
+def _apply_motion_to_camera_in_data(
+    data: CommentedMap,
+    camera_id: str,
+    md: dict[str, Any],
+    secrets: dict[str, Any] | None,
+) -> str:
+    """Write the motion settings of one camera and return the engine it uses."""
+    requested_engine = str(md["engine"])
+    effective_engine = requested_engine
+    if requested_engine == "onvif":
+        onvif_cameras = _as_dict(_as_dict(data.get("onvif")).get("cameras"))
+        if camera_id not in onvif_cameras:
+            effective_engine = "mog2"
+
+    for other_engine in VALID_MOTION_ENGINES:
+        if other_engine == effective_engine:
+            continue
+        other_comp = data.get(other_engine)
+        if isinstance(other_comp, dict):
+            other_dom = other_comp.get("motion_detector")
+            if isinstance(other_dom, dict) and isinstance(
+                other_dom.get("cameras"), dict
+            ):
+                other_dom["cameras"].pop(camera_id, None)
+            _prune_empty_motion_root(data, other_engine)
+
+    if effective_engine in VALID_MOTION_ENGINES:
+        md_root = _ensure_map(data, effective_engine)
+        md_dom = _ensure_map(md_root, "motion_detector")
+        md_cams = _ensure_map(md_dom, "cameras")
+        md_cam = _ensure_map(md_cams, camera_id)
+        md_cam.pop("trigger_recorder", None)
+        md_cam["fps"] = float(md["fps"])
+        md_cam["area"] = float(md["area"])
+        md_cam["trigger_event_recording"] = bool(md["trigger_event_recording"])
+        md_cam["recorder_keepalive"] = bool(md["recorder_keepalive"])
+        md_cam["max_recorder_keepalive"] = int(md["max_recorder_keepalive"])
+        if effective_engine == "onvif":
+            md_cam["fallback_to_mog2"] = bool(
+                md.get("fallback_to_mog2", DEFAULT_FALLBACK_TO_MOG2)
+            )
+        else:
+            md_cam.pop("fallback_to_mog2", None)
+
+        resolved_md_cam = _resolve_secrets_for_validation(md_cam, secrets)
+        if effective_engine == "onvif":
+            md_schema = ONVIF_MOTION_CAMERA_SCHEMA
+        elif effective_engine == "background_subtractor":
+            md_schema = BS_CAMERA_SCHEMA
+        else:
+            md_schema = MOG2_CAMERA_SCHEMA
+        try:
+            md_schema(resolved_md_cam)
+        except vol.Invalid as error:
+            raise ValueError(
+                f"Invalid motion detector configuration: {error}"
+            ) from error
+    return effective_engine
+
+
+def _apply_lpr_to_camera_in_data(
+    data: CommentedMap, camera_id: str, lpr: dict[str, Any], *, keep: bool
+) -> None:
+    """Turn license-plate reading of one camera on or off, or keep it as it is."""
+    if lpr.get("enabled"):
+        falpr_root = _ensure_map(data, "fastalpr")
+        falpr_dom = _ensure_map(falpr_root, "license_plate_recognition")
+        falpr_cams = _ensure_map(falpr_dom, "cameras")
+        falpr_cam = _ensure_map(falpr_cams, camera_id)
+        falpr_cam["trigger_event_recording"] = bool(
+            lpr.get("trigger_event_recording", True)
+        )
+        if "labels" not in falpr_cam:
+            falpr_cam["labels"] = CommentedSeq(["car", "truck", "bus", "motorcycle"])
+    elif not keep:
+        falpr_comp = data.get("fastalpr")
+        if isinstance(falpr_comp, dict):
+            falpr_dom = falpr_comp.get("license_plate_recognition")
+            if isinstance(falpr_dom, dict) and isinstance(
+                falpr_dom.get("cameras"), dict
+            ):
+                falpr_dom["cameras"].pop(camera_id, None)
+                if not falpr_dom["cameras"]:
+                    falpr_comp.pop("license_plate_recognition", None)
+            if not falpr_comp:
+                data.pop("fastalpr", None)
+
+
 def _apply_profile_to_camera_in_data(
     data: CommentedMap,
     camera_id: str,
@@ -2181,58 +2247,9 @@ def _apply_profile_to_camera_in_data(
     except vol.Invalid as error:
         raise ValueError(f"Invalid recorder configuration: {error}") from error
 
-    # Update motion detector and remove stale entries from inactive engines.
-    md = profile["motion_detector"]
-    requested_engine = str(md["engine"])
-    effective_engine = requested_engine
-    if requested_engine == "onvif":
-        onvif_cameras = _as_dict(_as_dict(data.get("onvif")).get("cameras"))
-        if camera_id not in onvif_cameras:
-            effective_engine = "mog2"
-
-    for other_engine in VALID_MOTION_ENGINES:
-        if other_engine == effective_engine:
-            continue
-        other_comp = data.get(other_engine)
-        if isinstance(other_comp, dict):
-            other_dom = other_comp.get("motion_detector")
-            if isinstance(other_dom, dict) and isinstance(
-                other_dom.get("cameras"), dict
-            ):
-                other_dom["cameras"].pop(camera_id, None)
-            _prune_empty_motion_root(data, other_engine)
-
-    if effective_engine in VALID_MOTION_ENGINES:
-        md_root = _ensure_map(data, effective_engine)
-        md_dom = _ensure_map(md_root, "motion_detector")
-        md_cams = _ensure_map(md_dom, "cameras")
-        md_cam = _ensure_map(md_cams, camera_id)
-        md_cam.pop("trigger_recorder", None)
-        md_cam["fps"] = float(md["fps"])
-        md_cam["area"] = float(md["area"])
-        md_cam["trigger_event_recording"] = bool(md["trigger_event_recording"])
-        md_cam["recorder_keepalive"] = bool(md["recorder_keepalive"])
-        md_cam["max_recorder_keepalive"] = int(md["max_recorder_keepalive"])
-        if effective_engine == "onvif":
-            md_cam["fallback_to_mog2"] = bool(
-                md.get("fallback_to_mog2", DEFAULT_FALLBACK_TO_MOG2)
-            )
-        else:
-            md_cam.pop("fallback_to_mog2", None)
-
-        resolved_md_cam = _resolve_secrets_for_validation(md_cam, secrets)
-        if effective_engine == "onvif":
-            md_schema = ONVIF_MOTION_CAMERA_SCHEMA
-        elif effective_engine == "background_subtractor":
-            md_schema = BS_CAMERA_SCHEMA
-        else:
-            md_schema = MOG2_CAMERA_SCHEMA
-        try:
-            md_schema(resolved_md_cam)
-        except vol.Invalid as error:
-            raise ValueError(
-                f"Invalid motion detector configuration: {error}"
-            ) from error
+    effective_engine = _apply_motion_to_camera_in_data(
+        data, camera_id, profile["motion_detector"], secrets
+    )
 
     # Update YOLO object detector or remove camera & prune empty root.
     existing_tripwire_active = (
@@ -2381,30 +2398,7 @@ def _apply_profile_to_camera_in_data(
                 yolo_dom["cameras"].pop(camera_id, None)
             _prune_empty_yolo_root(data)
 
-    # fastALPR camera membership for license-plate analytics.
-    if lpr.get("enabled"):
-        falpr_root = _ensure_map(data, "fastalpr")
-        falpr_dom = _ensure_map(falpr_root, "license_plate_recognition")
-        falpr_cams = _ensure_map(falpr_dom, "cameras")
-        falpr_cam = _ensure_map(falpr_cams, camera_id)
-        falpr_cam["trigger_event_recording"] = bool(
-            lpr.get("trigger_event_recording", True)
-        )
-        if "labels" not in falpr_cam:
-            falpr_cam["labels"] = CommentedSeq(["car", "truck", "bus", "motorcycle"])
-    elif existing_lpr_active:
-        # Preserve existing per-camera LPR membership during global apply-to-all.
-        pass
-    else:
-        falpr_comp = data.get("fastalpr")
-        if isinstance(falpr_comp, dict):
-            falpr_dom = falpr_comp.get("license_plate_recognition")
-            if isinstance(falpr_dom, dict) and isinstance(falpr_dom.get("cameras"), dict):
-                falpr_dom["cameras"].pop(camera_id, None)
-                if not falpr_dom["cameras"]:
-                    falpr_comp.pop("license_plate_recognition", None)
-            if not falpr_comp:
-                data.pop("fastalpr", None)
+    _apply_lpr_to_camera_in_data(data, camera_id, lpr, keep=existing_lpr_active)
 
 
 def get_recording_settings(vis: TNS | None, config_path: str) -> dict[str, Any]:
@@ -2422,6 +2416,10 @@ def get_recording_settings(vis: TNS | None, config_path: str) -> dict[str, Any]:
             _as_dict(cam_cfg),
             storage_continuous_enabled=storage_cont_enabled,
         )
+    source_types = resolve_camera_source_types(vis, raw_cameras)
+    for cam_id, camera in cameras.items():
+        camera["source_type"] = source_types.get(cam_id, "camera")
+        camera["motion_in_use"] = motion_in_use(vis, cam_id)
 
     stored = _load_recording_store(vis)
     saved_defaults = _as_dict(stored.get("defaults"))
@@ -3234,6 +3232,34 @@ def _apply_camera_recorder_defaults(
     if len(rec_map) > 0:
         cam_entry["recorder"] = rec_map
     return rec_map
+
+
+def ensure_continuous_storage(
+    vis: TNS | None, data: CommentedMap, cam_entry: dict[str, Any]
+) -> None:
+    """Keep the 24/7 recordings of a new camera, also when no other camera has any.
+
+    Without a rule for them, TNS records around the clock and deletes it at once.
+    """
+    if _as_dict(cam_entry.get("recorder")).get("continuous_recording") is not True:
+        return
+    state = _extract_storage_state(data)
+    if state["continuous"]["enabled"]:
+        return
+    days = DEFAULT_RETENTION_DAYS
+    state["continuous"].update(enabled=True, max_age_days=days)
+    try:
+        _apply_storage_to_config(data, state, load_secrets())
+    except ValueError as error:
+        LOGGER.warning("24/7 recordings are not kept: %s", error)
+        return
+    for other in _as_dict(_as_dict(data.get("ffmpeg")).get("camera")).values():
+        if isinstance(other, dict) and other is not cam_entry:
+            # The other cameras would start to record around the clock as well
+            _ensure_map(other, "recorder").setdefault("continuous_recording", False)
+    storage = vis.data.get(STORAGE_COMPONENT) if vis is not None else None
+    if storage is not None:
+        storage.keep_continuous({"days": days})
 
 
 def apply_recording_defaults_to_camera(

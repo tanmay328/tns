@@ -66,6 +66,8 @@ export interface CameraHealth {
   is_recording?: boolean;
   live_stream_available?: boolean;
   decode_mode?: string;
+  /** Why the graphics chip can not decode this camera. */
+  decode_fault?: string | null;
   /** Recordings keep the spacing of the camera, so late video leaves no gap. */
   records_camera_times?: boolean;
   motion_backend?: string;
@@ -96,8 +98,6 @@ export interface CameraSummary {
 
 export interface HardwareTelemetry {
   hwaccel_backend: string;
-  global_hwaccel_fallback: boolean;
-  global_hwaccel_fallback_reason?: string | null;
   ai_accelerator: "cuda" | "openvino" | "cpu" | string;
   cuda_available: boolean;
   openvino_available?: boolean;

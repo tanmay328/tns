@@ -163,7 +163,7 @@ from .frame_reader import (
     FrameReaderConfig,
     run_frame_reader_thread,
 )
-from .hwaccel_probe import is_global_hwaccel_disabled
+from .hwaccel_probe import forget_hwaccel_failure, hwaccel_failure
 from .recorder import Recorder
 from .stream import Stream
 
@@ -774,7 +774,8 @@ class Camera(AbstractCamera):
             hw_res = self.stream.resolve_analysis_hwaccel()
             hwaccel_backend = hw_res.backend
             auto_hwaccel = hw_res.auto_probed or (
-                is_global_hwaccel_disabled() and not self.stream.has_explicit_hwaccel()
+                hwaccel_failure(self.identifier) is not None
+                and not self.stream.has_explicit_hwaccel()
             )
             nokey_enabled = self.stream.uses_skip_non_keyframes()
             fallback_decoder_command = self.stream.build_command(force_software=True)
@@ -1283,6 +1284,8 @@ class Camera(AbstractCamera):
         self._logger.debug("Starting capture thread")
         if not self._frame_reader or not self._frame_reader.is_alive():
             self._logger.debug("Creating new frame reader")
+            # A new driver or other settings may have helped
+            forget_hwaccel_failure(self.identifier)
             self._forget_frame_reader_threads()
             self._frame_reader, self._frame_relay = self._create_frame_reader()
             self._frame_reader.start()

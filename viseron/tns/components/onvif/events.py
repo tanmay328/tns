@@ -12,8 +12,10 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 try:
+    from zeep import Plugin as ZeepPlugin
     from zeep.exceptions import Fault as ZeepFault
 except ImportError:
+    ZeepPlugin = object  # type: ignore[assignment, misc]
     ZeepFault = None  # type: ignore[assignment, misc]
 
 try:
@@ -24,6 +26,8 @@ except ImportError:
         """Fallback exception when onvif-python is not installed."""
 
 
+from tns.helpers.nvr_presets import MAX_CHANNEL_NUMBER
+
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
@@ -31,17 +35,24 @@ if TYPE_CHECKING:
 
 LOGGER = logging.getLogger(__name__)
 
-_MAX_NVR_CHANNELS = 64
 _DEFAULT_POLL_TIMEOUT_SECONDS = 5
 _DEFAULT_MESSAGE_LIMIT = 64
 _DEFAULT_RENEW_INTERVAL_SECONDS = 45.0
 _DEFAULT_UNSUBSCRIBE_TIMEOUT_SECONDS = 2.0
 _THREAD_JOIN_TIMEOUT_SECONDS = 2.5
 _MIN_CHANNEL_TOKEN_DIGITS_HUNDREDS = 3
-# After force-kill / NVR subscription stalls, PullMessages can succeed forever
-# with zero NotificationMessages. Re-create the PullPoint if we go this long
-# without any notification while cameras are registered.
+# Quiet for this long: open a new subscription, in case a recorder dropped it.
 _STALE_SUBSCRIPTION_SECONDS = 90.0
+# Most devices send the present state right after subscribing.
+_GREETING_SECONDS = 15.0
+_GREETINGS_EXPECTED = 3
+_MAX_SILENT_RENEWALS = 2
+# Never an event from the device at all, or only from its other channels.
+_NEVER_HEARD_SECONDS = 180.0
+_SILENT_CHANNEL_SECONDS = 1800.0
+_QUICK_RETRY_SECONDS = 5.0
+_RETRY_SECONDS = 30.0
+_MAX_RETRY_SECONDS = 1800.0
 _UNMATCHED_LOG_COOLDOWN_SECONDS = 30.0
 
 _SUPPORTED_MOTION_TOPICS: tuple[str, ...] = (
@@ -75,6 +86,9 @@ _PATH_CHANNEL_RES: tuple[re.Pattern[str], ...] = (
     re.compile(r"/ch(\d+)(?:/|\?|$)", re.IGNORECASE),
 )
 
+_TOPIC_TAG = "{http://docs.oasis-open.org/wsn/b-2}Topic"
+_TOPIC_ATTRIBUTE = "tns_text"
+
 _TOKEN_PREFIX_CHANNEL_RE = re.compile(
     r"(?:channel|chan|ch|video_?source|source|vsc|vs|cam|input)[ _-]*0*(\d+)",
     re.IGNORECASE,
@@ -97,6 +111,21 @@ _UNSUPPORTED_MARKERS: tuple[str, ...] = (
     "bad request",
     "not found",
 )
+
+
+class TopicTextPlugin(ZeepPlugin):  # type: ignore[misc]
+    """Keep the text of event topics, which tells what an event is about.
+
+    The schema allows both text and elements in a topic, and zeep only keeps the
+    elements. Attributes survive, so the text travels as one.
+    """
+
+    def ingress(self, envelope: Any, http_headers: Any, _operation: Any) -> Any:
+        """Copy the text of all topics in an answer."""
+        for topic in envelope.iter(_TOPIC_TAG):
+            if topic.text and topic.text.strip():
+                topic.set(_TOPIC_ATTRIBUTE, topic.text.strip())
+        return envelope, http_headers
 
 
 class _SuppressCurrentThreadFilter(logging.Filter):
@@ -162,6 +191,9 @@ def _normalize_topic(raw_topic: Any) -> str:
         text = raw_topic.text or ""
     elif not isinstance(raw_topic, str):
         val = _attr_or_key(raw_topic, "_value_1")
+        attributes = _attr_or_key(raw_topic, "_attr_1")
+        if isinstance(attributes, dict) and _TOPIC_ATTRIBUTE in attributes:
+            val = attributes[_TOPIC_ATTRIBUTE]
         if val is None:
             val = _attr_or_key(raw_topic, "text")
         text = val if isinstance(val, str) else str(raw_topic)
@@ -251,6 +283,8 @@ def _extract_notification_fields(
         return topic, [], None
 
     payload = _attr_or_key(msg_wrapper, "_value_1", msg_wrapper)
+    if isinstance(payload, (list, tuple)):
+        payload = next((item for item in payload if _is_xml_element(item)), None)
     if payload is None:
         payload = msg_wrapper
 
@@ -305,45 +339,35 @@ def extract_channel_index_from_rtsp_path(rtsp_path: str | None) -> int | None:
         match = pattern.search(rtsp_path)
         if match:
             num = int(match.group(1))
-            if 1 <= num <= _MAX_NVR_CHANNELS:
+            if 1 <= num <= MAX_CHANNEL_NUMBER:
                 return num
     return None
+
+
+def channel_candidates_from_token(token: str | None) -> list[int]:
+    """Return the channel numbers a token may mean, the most likely one first.
+
+    ``VideoSource_3`` is channel 3, but in ``00300`` or ``301`` the last two digits
+    count streams. With more than 100 channels only the other tokens and cameras of
+    the recorder tell which one is meant.
+    """
+    cleaned = (token or "").strip()
+    match = _TOKEN_PREFIX_CHANNEL_RE.search(cleaned) or _TRAILING_DIGITS_RE.search(
+        cleaned
+    )
+    if match is None:
+        return []
+    digits = match.group(1)
+    numbers = [int(digits)]
+    if len(digits) >= _MIN_CHANNEL_TOKEN_DIGITS_HUNDREDS:
+        hundreds = int(digits[:-2])
+        numbers.insert(0 if digits.endswith("00") else 1, hundreds)
+    return [num for num in numbers if 1 <= num <= MAX_CHANNEL_NUMBER]
 
 
 def extract_channel_index_from_token(token: str | None) -> int | None:
     """Extract 1-based channel number from an ONVIF source/configuration token."""
-    if not token:
-        return None
-    cleaned = token.strip()
-    if not cleaned:
-        return None
-
-    prefix_match = _TOKEN_PREFIX_CHANNEL_RE.search(cleaned)
-    if prefix_match:
-        digits = prefix_match.group(1)
-        if len(digits) >= _MIN_CHANNEL_TOKEN_DIGITS_HUNDREDS and digits.endswith("00"):
-            num = int(digits[:-2])
-        else:
-            num = int(digits)
-        if 1 <= num <= _MAX_NVR_CHANNELS:
-            return num
-
-    digits_match = _TRAILING_DIGITS_RE.search(cleaned)
-    if digits_match:
-        digits = digits_match.group(1)
-        if len(digits) >= _MIN_CHANNEL_TOKEN_DIGITS_HUNDREDS and digits.endswith("00"):
-            num = int(digits[:-2])
-            if 1 <= num <= _MAX_NVR_CHANNELS:
-                return num
-        if len(digits) >= _MIN_CHANNEL_TOKEN_DIGITS_HUNDREDS:
-            candidate = int(digits[:-2])
-            if 1 <= candidate <= _MAX_NVR_CHANNELS:
-                return candidate
-        num = int(digits)
-        if 1 <= num <= _MAX_NVR_CHANNELS:
-            return num
-
-    return None
+    return next(iter(channel_candidates_from_token(token)), None)
 
 
 def _format_error_reason(err: BaseException) -> str:
@@ -381,6 +405,9 @@ class _CameraEventTarget:
     channel_token: str | None = None
     source_tokens: set[str] = field(default_factory=set)
     channel_index: int | None = None
+    registered_at: float = field(default_factory=time.monotonic)
+    heard: bool = False
+    pc_analyses: bool = False
 
 
 class HostPullPointSubscriber:
@@ -417,7 +444,11 @@ class HostPullPointSubscriber:
         self._subscription: Any = None
         self._events_supported: bool | None = None
         self._unsupported_reason: str | None = None
-        self._notified_unsupported: set[str] = set()
+        self._listening_since: float | None = None
+        self._last_event_at: float | None = None
+        self._greetings = 0
+        self._silent_renewals = 0
+        self._plain_numbers = False
 
     @property
     def host_key(self) -> tuple[str, int, str, str]:
@@ -465,7 +496,7 @@ class HostPullPointSubscriber:
 
         notify_reason: str | None = None
         with self._lock:
-            self._targets[camera_identifier] = _CameraEventTarget(
+            target = _CameraEventTarget(
                 camera_identifier=camera_identifier,
                 callback=callback,
                 on_unsupported=on_unsupported,
@@ -473,11 +504,9 @@ class HostPullPointSubscriber:
                 source_tokens=tokens,
                 channel_index=resolved_index,
             )
-            if (
-                self._events_supported is False
-                and camera_identifier not in self._notified_unsupported
-            ):
-                self._notified_unsupported.add(camera_identifier)
+            self._targets[camera_identifier] = target
+            if self._events_supported is False:
+                target.pc_analyses = True
                 notify_reason = (
                     self._unsupported_reason or "ONVIF PullPoint unsupported"
                 )
@@ -517,14 +546,11 @@ class HostPullPointSubscriber:
         """Unregister a camera channel; return True if no channels remain."""
         with self._lock:
             self._targets.pop(camera_identifier, None)
-            self._notified_unsupported.discard(camera_identifier)
             return len(self._targets) == 0
 
     def start(self) -> None:
         """Start background PullPoint worker thread if not already running."""
         with self._lock:
-            if self._events_supported is False:
-                return
             if self._thread is not None and self._thread.is_alive():
                 return
             self._stop_event.clear()
@@ -584,20 +610,15 @@ class HostPullPointSubscriber:
         unsub_thread.start()
         unsub_thread.join(timeout=self._unsubscribe_timeout_seconds)
 
-    def _mark_unsupported(self, reason: str) -> None:
-        """Mark host as lacking PullPoint motion support and notify all cameras."""
-        pending_callbacks: list[Callable[[str], None]] = []
+    def _let_pc_analyse(self, targets: list[_CameraEventTarget], reason: str) -> None:
+        """Tell cameras once that the PC has to look for motion for now."""
         with self._lock:
-            self._events_supported = False
-            self._unsupported_reason = reason
-            for cam_id, target in self._targets.items():
-                if cam_id not in self._notified_unsupported:
-                    self._notified_unsupported.add(cam_id)
-                    pending_callbacks.append(target.on_unsupported)
-
-        for notify in pending_callbacks:
+            pending = [target for target in targets if not target.pc_analyses]
+            for target in pending:
+                target.pc_analyses = True
+        for target in pending:
             try:
-                notify(reason)
+                target.on_unsupported(reason)
             except Exception as err:  # pylint: disable=broad-exception-caught
                 LOGGER.debug(
                     "Error invoking ONVIF unsupported callback on %s:%s: %s",
@@ -676,111 +697,101 @@ class HostPullPointSubscriber:
         return sub_ref, pullpoint, subscription
 
     def _run_loop(self) -> None:
-        """Background PullMessages loop shared by all cameras on this host."""
-        client: ONVIFClient | None = None
-        pullpoint: Any = None
-        subscription: Any = None
-        renew_supported = True
-        last_renew_at = 0.0
+        """Keep one subscription open for all cameras on this host.
 
-        with _suppress_onvif_probe_logs():
+        Whatever goes wrong, listening goes on. The PC only stands in for a camera
+        until its next event arrives.
+        """
+        failures = 0
+        while not self._stop_event.is_set():
+            started = time.monotonic()
+            error: Exception | None = None
             try:
-                client = self._client_factory()
-                _, pullpoint, subscription = self._create_subscription(client)
+                with _suppress_onvif_probe_logs():
+                    client = self._client_factory()
+                    _, pullpoint, subscription = self._create_subscription(client)
             except Exception as err:  # pylint: disable=broad-exception-caught
-                if not self._stop_event.is_set():
-                    self._mark_unsupported(_format_error_reason(err))
-                return
+                error = err
+            else:
+                if not self._subscribed(pullpoint, subscription):
+                    return
+                error = self._listen(pullpoint, subscription)
+                if (
+                    error is None
+                    or time.monotonic() - started >= _QUICK_RETRY_SECONDS
+                ):
+                    # Too old, or expired because the device cannot renew
+                    failures = 0
+                    continue
 
-        with self._lock:
             if self._stop_event.is_set():
-                self._unsubscribe_best_effort(pullpoint, subscription)
                 return
-            self._events_supported = True
-            self._pullpoint = pullpoint
-            self._subscription = subscription
+            failures += 1
+            if failures == 1 and self._last_event_at is not None:
+                self._stop_event.wait(_QUICK_RETRY_SECONDS)
+                continue
+            reason = _format_error_reason(error)
+            with self._lock:
+                self._events_supported = False
+                self._unsupported_reason = reason
+                silent = list(self._targets.values())
+            self._let_pc_analyse(silent, reason)
+            self._stop_event.wait(
+                min(
+                    _RETRY_SECONDS * 2 ** min(failures - 1, 10),
+                    _MAX_RETRY_SECONDS,
+                )
+            )
+
+    def _subscribed(self, pullpoint: Any, subscription: Any) -> bool:
+        """Remember the open subscription; False when stopped in the meantime."""
+        with self._lock:
+            stopped = self._stop_event.is_set()
+            first = not self._events_supported
+            if not stopped:
+                self._events_supported = True
+                self._unsupported_reason = None
+                self._pullpoint = pullpoint
+                self._subscription = subscription
+                if self._listening_since is None:
+                    self._listening_since = time.monotonic()
             target_count = len(self._targets)
-        last_renew_at = time.monotonic()
-        last_message_at = time.monotonic()
-        stale_resubscribes = 0
-        LOGGER.info(
+        if stopped:
+            self._unsubscribe_best_effort(pullpoint, subscription)
+            return False
+        LOGGER.log(
+            logging.INFO if first else logging.DEBUG,
             "ONVIF PullPoint subscribed on %s:%s (%d camera(s))",
             self.host,
             self.port,
             target_count,
         )
+        return True
 
-        timeout_iso = f"PT{self._poll_timeout_seconds}S"
+    def _listen(self, pullpoint: Any, subscription: Any) -> Exception | None:
+        """Pass on events until the subscription fails or has been silent for long."""
+        subscribed_at = last_renew_at = time.monotonic()
+        last_message_at: float | None = None
+        greeted = False
+        renew = getattr(subscription, "Renew", None)
         while not self._stop_event.is_set():
             now = time.monotonic()
-            with self._lock:
-                has_targets = bool(self._targets)
-            if (
-                has_targets
-                and now - last_message_at >= _STALE_SUBSCRIPTION_SECONDS
-            ):
-                stale_resubscribes += 1
-                # After repeated silent PullPoints, fall back to MOG2 (config
-                # fallback_to_mog2) — NVR is not delivering NotificationMessages.
-                if stale_resubscribes >= 2:
-                    reason = (
-                        f"PullPoint silent for {int(now - last_message_at)}s "
-                        f"after {stale_resubscribes} re-subscribes"
-                    )
-                    LOGGER.warning(
-                        "ONVIF PullPoint on %s:%s still silent (%s); "
-                        "marking unsupported so cameras can use MOG2 fallback",
-                        self.host,
-                        self.port,
-                        reason,
-                    )
-                    self._unsubscribe_best_effort(pullpoint, subscription)
-                    if not self._stop_event.is_set():
-                        self._mark_unsupported(reason)
-                    break
-
-                LOGGER.warning(
-                    "ONVIF PullPoint on %s:%s received no notifications for %.0fs; "
-                    "re-subscribing (stale/orphaned subscription after restart is "
-                    "a common cause)",
-                    self.host,
-                    self.port,
-                    now - last_message_at,
-                )
+            if now - (last_message_at or subscribed_at) >= _STALE_SUBSCRIPTION_SECONDS:
+                # Quiet is normal, but a recorder may also have dropped the
+                # subscription without saying so. A new one costs nothing.
+                self._note_silence(greeted=greeted)
                 self._unsubscribe_best_effort(pullpoint, subscription)
-                try:
-                    with _suppress_onvif_probe_logs():
-                        _, pullpoint, subscription = self._create_subscription(client)
-                    with self._lock:
-                        self._pullpoint = pullpoint
-                        self._subscription = subscription
-                    last_renew_at = time.monotonic()
-                    last_message_at = time.monotonic()
-                    renew_supported = True
-                    LOGGER.info(
-                        "ONVIF PullPoint re-subscribed on %s:%s",
-                        self.host,
-                        self.port,
-                    )
-                    continue
-                except Exception as resub_err:  # pylint: disable=broad-exception-caught
-                    if not self._stop_event.is_set():
-                        self._mark_unsupported(_format_error_reason(resub_err))
-                    break
+                return None
+            self._find_silent_cameras(now)
 
-            if (
-                renew_supported
-                and subscription is not None
-                and callable(getattr(subscription, "Renew", None))
-                and now - last_renew_at >= self._renew_interval_seconds
-            ):
+            if callable(renew) and now - last_renew_at >= self._renew_interval_seconds:
+                last_renew_at = now
                 try:
                     with _suppress_onvif_probe_logs():
-                        subscription.Renew(TerminationTime="PT60S")
-                    last_renew_at = time.monotonic()
+                        renew(TerminationTime="PT60S")
                 except Exception as err:  # pylint: disable=broad-exception-caught
                     if _is_unsupported_error(err):
-                        renew_supported = False
+                        renew = None
                     LOGGER.debug(
                         "ONVIF PullPoint Renew skipped for %s:%s: %s",
                         self.host,
@@ -791,33 +802,14 @@ class HostPullPointSubscriber:
             try:
                 with _suppress_onvif_probe_logs():
                     response = pullpoint.PullMessages(
-                        Timeout=timeout_iso,
+                        Timeout=f"PT{self._poll_timeout_seconds}S",
                         MessageLimit=self._message_limit,
                     )
             except Exception as err:  # pylint: disable=broad-exception-caught
-                if self._stop_event.is_set():
-                    break
-                # Attempt one clean re-subscribe in case the PullPoint expired.
-                LOGGER.warning(
-                    "ONVIF PullMessages error for %s:%s (%s); attempting re-subscribe",
-                    self.host,
-                    self.port,
-                    err,
+                LOGGER.debug(
+                    "ONVIF PullMessages error for %s:%s: %s", self.host, self.port, err
                 )
-                try:
-                    with _suppress_onvif_probe_logs():
-                        _, pullpoint, subscription = self._create_subscription(client)
-                    with self._lock:
-                        self._pullpoint = pullpoint
-                        self._subscription = subscription
-                    last_renew_at = time.monotonic()
-                    last_message_at = time.monotonic()
-                    continue
-                except Exception as resub_err:  # pylint: disable=broad-exception-caught
-                    if not self._stop_event.is_set():
-                        self._mark_unsupported(_format_error_reason(resub_err))
-                    break
-
+                return err
             if self._stop_event.is_set():
                 break
 
@@ -825,9 +817,45 @@ class HostPullPointSubscriber:
             if raw_messages:
                 if not isinstance(raw_messages, (list, tuple)):
                     raw_messages = [raw_messages]
-                dispatched = self.process_messages(raw_messages)
-                if dispatched > 0 or raw_messages:
-                    last_message_at = time.monotonic()
+                last_message_at = time.monotonic()
+                if last_message_at - subscribed_at < _GREETING_SECONDS:
+                    greeted = True
+                self.process_messages(raw_messages)
+        return None
+
+    def _note_silence(self, *, greeted: bool) -> None:
+        """Notice a device that no longer greets a new subscription as it used to."""
+        if greeted:
+            self._greetings += 1
+            self._silent_renewals = 0
+            return
+        if self._greetings < _GREETINGS_EXPECTED:
+            # An event may also have come by chance
+            self._greetings = 0
+            return
+        self._silent_renewals += 1
+        if self._silent_renewals < _MAX_SILENT_RENEWALS:
+            return
+        with self._lock:
+            silent = list(self._targets.values())
+        self._let_pc_analyse(silent, "the device stopped sending events")
+
+    def _find_silent_cameras(self, now: float) -> None:
+        """Let the PC analyse cameras that have never sent an event."""
+        with self._lock:
+            since = self._listening_since or now
+            patience = (
+                _NEVER_HEARD_SECONDS
+                if self._last_event_at is None
+                else _SILENT_CHANNEL_SECONDS
+            )
+            silent = [
+                target
+                for target in self._targets.values()
+                if not target.heard
+                and now - max(since, target.registered_at) >= patience
+            ]
+        self._let_pc_analyse(silent, "no motion event received so far")
 
     def _resolve_targets(self, source_tokens: list[str]) -> list[_CameraEventTarget]:
         """Resolve which registered cameras match an event's Source tokens."""
@@ -866,20 +894,17 @@ class HostPullPointSubscriber:
                 return ci_matches
 
             # 2. Numeric channel index match (e.g. "00300" -> 3, "VideoSource_3" -> 3)
-            event_indices: set[int] = set()
+            known = {t.channel_index for t in targets if t.channel_index is not None}
             for tok in source_tokens:
-                idx = extract_channel_index_from_token(tok)
-                if idx is not None:
-                    event_indices.add(idx)
-
-            if event_indices:
-                idx_matches = [
-                    t
-                    for t in targets
-                    if t.channel_index is not None and t.channel_index in event_indices
-                ]
-                if idx_matches:
-                    return idx_matches
+                candidates = channel_candidates_from_token(tok)
+                if len(candidates) == 1 and not re.search(r"0\d+$", tok):
+                    # This recorder counts its channels one by one
+                    self._plain_numbers = True
+                if self._plain_numbers:
+                    candidates.sort(reverse=True)
+                for number in candidates:
+                    if number in known:
+                        return [t for t in targets if t.channel_index == number]
 
         return []
 
@@ -909,7 +934,10 @@ class HostPullPointSubscriber:
                     )
                 continue
 
+            self._last_event_at = time.monotonic()
             for target in targets:
+                target.heard = True
+                target.pc_analyses = False
                 try:
                     target.callback(motion_state)
                     dispatched += 1

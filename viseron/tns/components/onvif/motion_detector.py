@@ -119,7 +119,7 @@ class ONVIFMotionDetector(AbstractMotionDetectorExternal):
 
         self._active_motion_backend: str = "onvif"
         self._unloaded: bool = False
-        self._fallback_handled: bool = False
+        self._stands_in: bool = False
         self._fallback_lock = threading.Lock()
         self._fallback_unsub: Callable[[], None] | None = None
         self._bgsmog: cv2.BackgroundSubtractorMOG2 | None = None
@@ -176,9 +176,31 @@ class ONVIFMotionDetector(AbstractMotionDetectorExternal):
 
     def _on_onvif_motion(self, detected: bool) -> None:
         """Receive parsed motion state from HostPullPointSubscriber."""
-        if self._unloaded or self._active_motion_backend != "onvif":
+        if self._unloaded:
             return
+        self._leave_fallback()
         self.set_motion_detected(detected)
+
+    def _leave_fallback(self) -> None:
+        """Rely on the camera's events again, now that one has arrived."""
+        with self._fallback_lock:
+            if self._unloaded or not self._stands_in:
+                return
+            self._stands_in = False
+            unsub = self._fallback_unsub
+            self._fallback_unsub = None
+            self._bgsmog = None
+            self._active_motion_backend = "onvif"
+
+        LOGGER.info(
+            "Camera %s reports motion itself, local MOG2 motion detection stopped",
+            self._camera_identifier,
+        )
+        if callable(unsub):
+            unsub()
+            release = getattr(self._camera, "release_frame_reader", None)
+            if callable(release):
+                release(_MOG2_LEASE_OWNER)
 
     def _resolve_host_label(self) -> str:
         """Return readable host label for logging."""
@@ -188,50 +210,55 @@ class ONVIFMotionDetector(AbstractMotionDetectorExternal):
         return "unknown"
 
     def _on_onvif_unsupported(self, reason: str) -> None:
-        """Handle ONVIF PullPoint rejection by switching to MOG2 fallback if enabled."""
+        """Look for motion on this PC until the camera sends its next event."""
         with self._fallback_lock:
-            if self._unloaded or self._fallback_handled:
+            if self._unloaded or self._stands_in:
                 return
-            self._fallback_handled = True
+            self._stands_in = True
 
             host_label = self._resolve_host_label()
             if not self._fallback_to_mog2:
                 self._active_motion_backend = "onvif_unsupported"
                 LOGGER.warning(
-                    "Camera %s host %s does not expose ONVIF PullPoint motion (%s); "
+                    "Camera %s on %s sends no motion events (%s); "
                     "fallback_to_mog2 is disabled",
                     self._camera_identifier,
                     host_label,
                     reason,
                 )
-                return
+            else:
+                self._start_mog2(host_label, reason)
 
-            LOGGER.info(
-                "Camera %s host %s does not expose ONVIF PullPoint motion (%s); "
-                "auto-falling back to local MOG2 motion detection",
-                self._camera_identifier,
-                host_label,
-                reason,
-            )
-            self._bgsmog = cv2.createBackgroundSubtractorMOG2(
-                DEFAULT_HISTORY,
-                DEFAULT_THRESHOLD,
-                DEFAULT_DETECT_SHADOWS,
-            )
-            self._fallback_first_frame = True
-            self._last_fallback_ts = 0.0
-            self._fallback_unsub = self._vis.listen_event(
-                self._camera.frame_bytes_topic,
-                self._on_fallback_frame,
-            )
+        # The event that ends a motion may never come
+        self.set_motion_detected(False)
+        if not self._fallback_to_mog2:
+            return
 
         acquire = getattr(self._camera, "acquire_frame_reader", None)
         if callable(acquire):
             acquire(_MOG2_LEASE_OWNER)
 
-        with self._fallback_lock:
-            if not self._unloaded:
-                self._active_motion_backend = "mog2_fallback"
+    def _start_mog2(self, host_label: str, reason: str) -> None:
+        """Prepare the local motion detection; the caller holds the lock."""
+        LOGGER.info(
+            "Camera %s on %s sends no motion events (%s); "
+            "this PC looks for motion until it does",
+            self._camera_identifier,
+            host_label,
+            reason,
+        )
+        self._bgsmog = cv2.createBackgroundSubtractorMOG2(
+            DEFAULT_HISTORY,
+            DEFAULT_THRESHOLD,
+            DEFAULT_DETECT_SHADOWS,
+        )
+        self._fallback_first_frame = True
+        self._last_fallback_ts = 0.0
+        self._fallback_unsub = self._vis.listen_event(
+            self._camera.frame_bytes_topic,
+            self._on_fallback_frame,
+        )
+        self._active_motion_backend = "mog2_fallback"
 
     def _on_fallback_frame(self, event_data: Event[EventFrameBytesData]) -> None:
         """Run rate-limited in-process MOG2 on camera frames during fallback."""
@@ -286,6 +313,8 @@ class ONVIFMotionDetector(AbstractMotionDetectorExternal):
                 )[0]
                 contours = Contours(raw_contours, self._fallback_resolution)
 
+        if not self._stands_in:
+            return
         detected = bool(contours.max_area > self._area)
         self.set_motion_detected(
             detected,

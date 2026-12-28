@@ -238,8 +238,8 @@ export function MigrateToDirectDialog({
     channels.find((channel) => channel.identifier === identifier)?.name ??
     identifier;
   const busy = migrate.isPending || undo.isPending;
-  const lostMotion = (migrate.data?.migrated ?? []).filter(
-    (camera) => camera.onvif_motion_removed,
+  const analysedHere = (migrate.data?.migrated ?? []).filter(
+    (camera) => camera.motion_on_this_pc,
   );
 
   return (
@@ -515,9 +515,9 @@ export function MigrateToDirectDialog({
                   : "No cameras were moved."}
               </Alert>
             )}
-            {!undo.data && lostMotion.length > 0 ? (
+            {!undo.data && analysedHere.length > 0 ? (
               <Alert severity="warning">
-                {`Motion detection is now off for ${lostMotion.map(({ name }) => name).join(", ")}, because it relied on ONVIF. Choose another motion detector in Settings → Recording.`}
+                {`This PC now detects motion for ${namedCameras(analysedHere.map(({ name }) => name))}, because without ONVIF the camera can't report it.`}
               </Alert>
             ) : null}
             {!undo.data ? (

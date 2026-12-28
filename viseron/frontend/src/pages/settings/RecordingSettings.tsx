@@ -61,11 +61,11 @@ import { Link } from "react-router-dom";
 
 import { ErrorMessage } from "components/error/ErrorMessage";
 import { Loading } from "components/loading/Loading";
+import { AlertSettingsCard } from "components/recording/AlertSettingsCard";
 import AnalyticsConfigCard from "components/recording/AnalyticsConfigCard";
 import ComputeAcceleratorsPanel from "components/recording/ComputeAcceleratorsPanel";
 import { DirectoryPickerDialog } from "components/recording/DirectoryPickerDialog";
 import { RecordingScheduleSection } from "components/recording/RecordingScheduleSection";
-import { AlertSettingsCard } from "components/recording/AlertSettingsCard";
 import { SlowNetworkCard } from "components/recording/SlowNetworkCard";
 import { ViseronContext } from "context/ViseronContext";
 import { useTitle } from "hooks/UseTitle";
@@ -103,6 +103,13 @@ import {
   useYoloWarmupStatus,
 } from "lib/api/recording";
 import { commandErrorMessage, restartTns } from "lib/commands";
+import {
+  MotionConnection,
+  motionInUseLabel,
+  motionSourceLabel,
+  noOwnDetectionReason,
+  toMotionConnection,
+} from "lib/motionSource";
 
 const FALLBACK_MODES: RecordingModeOption[] = [
   {
@@ -186,23 +193,12 @@ const COMMON_YOLO_LABELS = [
   "bird",
 ];
 
-const MOTION_ENGINE_OPTIONS: Array<{
+const PC_METHOD_OPTIONS: Array<{
   value: MotionDetectorEngine;
   label: string;
 }> = [
-  {
-    value: "onvif",
-    label: "ONVIF Camera / NVR Hardware Events (Ultra-Low CPU)",
-  },
-  {
-    value: "mog2",
-    label: "MOG2 (Local Hardware-Accelerated Video Analysis)",
-  },
-  {
-    value: "background_subtractor",
-    label: "Background Subtractor (Local Video Analysis)",
-  },
-  { value: "none", label: "None (Disabled)" },
+  { value: "mog2", label: "MOG2 (Recommended)" },
+  { value: "background_subtractor", label: "Simple comparison of pictures" },
 ];
 
 const PLAYBACK_SPEED_OPTIONS: Array<{ value: PlaybackSpeed; label: string }> = [
@@ -755,46 +751,47 @@ function YoloLabelsEditor({
 interface MotionDetectorCardProps {
   motion: MotionDetectorConfig;
   onChange: (next: MotionDetectorConfig) => void;
-  edgeAvailable?: boolean;
-  scope?: "global" | "camera";
+  connection: MotionConnection;
+  /** The camera or NVR can report motion, because ONVIF is on. */
+  ownDetection?: boolean;
+  /** What detects motion right now; not known for a setting of all cameras. */
+  inUse?: string;
 }
 
-const DETECTION_SOURCE_OPTIONS: Array<{
-  value: DetectionSource;
-  label: string;
-  edge: boolean;
-}> = [
-  {
-    value: "camera_first",
-    label: "Camera first, TNS fallback (Recommended)",
-    edge: true,
-  },
-  { value: "camera_only", label: "Camera only", edge: true },
-  { value: "tns", label: "TNS only (analyse video on this PC)", edge: false },
-];
+const MOTION_OFF = "off";
 
-function detectionSourceHelp(
-  scope: "global" | "camera",
-  edgeAvailable: boolean,
-): string {
-  if (scope === "camera" && !edgeAvailable) {
-    return "This camera has no ONVIF events configured, so TNS analyses its video. Enable ONVIF for this camera to use its own motion detection.";
+function motionSourceHelp(
+  source: DetectionSource | null,
+  connection: MotionConnection,
+  ownDetection: boolean,
+): string | undefined {
+  if (!ownDetection) {
+    return noOwnDetectionReason(connection);
   }
-  if (scope === "global") {
-    return "Applies to cameras that use the default. Cameras without ONVIF events automatically use TNS.";
+  if (connection === "any") {
+    return "For cameras without settings of their own. Where ONVIF is off, this PC looks for motion.";
   }
-  return "Camera-side detection uses almost no PC CPU. TNS steps in automatically if the camera stops sending events.";
+  if (source === "camera_first") {
+    return "Uses almost no processor time.";
+  }
+  return source === "tns"
+    ? "Works with every camera, but needs processor time."
+    : undefined;
 }
 
 function MotionDetectorCard({
   motion,
   onChange,
-  edgeAvailable = true,
-  scope = "global",
+  connection,
+  ownDetection = true,
+  inUse,
 }: MotionDetectorCardProps) {
   const isDisabled = motion.engine === "none";
-  const source = deriveDetectionSource(motion);
-  const cameraLocked = scope === "camera" && !edgeAvailable;
+  const chosen = deriveDetectionSource(motion);
+  const source = chosen && !ownDetection ? "tns" : chosen;
+  const sources: DetectionSource[] = ownDetection
+    ? ["camera_first", "camera_only", "tns"]
+    : ["tns"];
 
   return (
     <Card variant="outlined" sx={{ borderRadius: 2, height: "100%" }}>
@@ -815,64 +812,72 @@ function MotionDetectorCard({
               size="small"
               color={isDisabled ? "default" : "info"}
               variant={isDisabled ? "outlined" : "filled"}
-              label={isDisabled ? "Disabled" : motion.engine}
+              label={isDisabled ? "Off" : "On"}
             />
           </Stack>
-
-          {!isDisabled ? (
-            <TextField
-              select
-              fullWidth
-              size="small"
-              label="Detection Source"
-              data-testid="detection-source-select"
-              value={cameraLocked ? "tns" : (source ?? "camera_first")}
-              helperText={detectionSourceHelp(scope, edgeAvailable)}
-              onChange={(event) =>
-                onChange(
-                  applyDetectionSource(
-                    motion,
-                    event.target.value as DetectionSource,
-                  ),
-                )
-              }
-            >
-              {DETECTION_SOURCE_OPTIONS.map((opt) => (
-                <MenuItem
-                  key={opt.value}
-                  value={opt.value}
-                  disabled={cameraLocked && opt.edge}
-                >
-                  {opt.label}
-                </MenuItem>
-              ))}
-            </TextField>
-          ) : null}
 
           <TextField
             select
             fullWidth
             size="small"
-            label="Motion Engine (advanced)"
-            value={motion.engine}
-            onChange={(event) => {
-              const nextEngine = event.target.value as MotionDetectorEngine;
-              onChange({
-                ...motion,
-                engine: nextEngine,
-                trigger_event_recording:
-                  nextEngine === "none"
-                    ? false
-                    : motion.trigger_event_recording,
-              });
-            }}
+            label="Motion detected by"
+            data-testid="detection-source-select"
+            value={source ?? MOTION_OFF}
+            helperText={
+              isDisabled
+                ? undefined
+                : motionSourceHelp(source, connection, ownDetection)
+            }
+            onChange={(event) =>
+              onChange(
+                event.target.value === MOTION_OFF
+                  ? {
+                      ...motion,
+                      engine: "none",
+                      trigger_event_recording: false,
+                    }
+                  : applyDetectionSource(
+                      motion,
+                      event.target.value as DetectionSource,
+                    ),
+              )
+            }
           >
-            {MOTION_ENGINE_OPTIONS.map((opt) => (
-              <MenuItem key={opt.value} value={opt.value}>
-                {opt.label}
+            {sources.map((option) => (
+              <MenuItem key={option} value={option}>
+                {motionSourceLabel(option, connection)}
               </MenuItem>
             ))}
+            <MenuItem value={MOTION_OFF}>Nothing (off)</MenuItem>
           </TextField>
+
+          {inUse && !isDisabled ? (
+            <Typography variant="body2" color="text.secondary">
+              {`Right now: ${motionInUseLabel(inUse, connection)}`}
+            </Typography>
+          ) : null}
+
+          {source === "tns" ? (
+            <TextField
+              select
+              fullWidth
+              size="small"
+              label="Method on this PC (advanced)"
+              value={motion.engine === "onvif" ? "mog2" : motion.engine}
+              onChange={(event) =>
+                onChange({
+                  ...motion,
+                  engine: event.target.value as MotionDetectorEngine,
+                })
+              }
+            >
+              {PC_METHOD_OPTIONS.map((option) => (
+                <MenuItem key={option.value} value={option.value}>
+                  {option.label}
+                </MenuItem>
+              ))}
+            </TextField>
+          ) : null}
 
           <FormControlLabel
             control={
@@ -2096,6 +2101,7 @@ export default function RecordingSettings() {
             <Grid container spacing={3}>
               <Grid size={{ xs: 12, md: 6 }}>
                 <MotionDetectorCard
+                  connection="any"
                   motion={activeProfile.motion_detector}
                   onChange={(nextMotion) =>
                     setProfileDraft({
@@ -2927,12 +2933,15 @@ export default function RecordingSettings() {
                               sx={{ fontWeight: 600 }}
                             />
                           )}
-                          {selectedServerCamera.nvr_enabled && (
+                          {selectedServerCamera.source_type && (
                             <Chip
                               size="small"
                               variant="outlined"
-                              color="success"
-                              label="NVR Active"
+                              label={
+                                selectedServerCamera.source_type === "nvr"
+                                  ? "Via NVR"
+                                  : "Direct"
+                              }
                             />
                           )}
                         </Stack>
@@ -3005,10 +3014,13 @@ export default function RecordingSettings() {
                 <Grid container spacing={3}>
                   <Grid size={{ xs: 12, md: 6 }}>
                     <MotionDetectorCard
-                      scope="camera"
-                      edgeAvailable={
+                      connection={toMotionConnection(
+                        selectedServerCamera.source_type,
+                      )}
+                      ownDetection={
                         selectedServerCamera.detection_source_available ?? true
                       }
+                      inUse={selectedServerCamera.motion_in_use}
                       motion={activeCameraProfile.motion_detector}
                       onChange={(nextMotion) =>
                         setCameraDrafts((prev) => ({

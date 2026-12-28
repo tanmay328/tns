@@ -412,8 +412,6 @@ describe("Health Monitoring Dashboard, Settings, and Header Offline Counter", ()
           buildHealthPayload({
             hardware: {
               hwaccel_backend: "d3d11va",
-              global_hwaccel_fallback: false,
-              global_hwaccel_fallback_reason: null,
               ai_accelerator: "cuda",
               cuda_available: true,
               openvino_available: false,
@@ -472,21 +470,23 @@ describe("Health Monitoring Dashboard, Settings, and Header Offline Counter", ()
     expect(hwChips).toHaveTextContent("Active Frame Decoders: 1 / 2");
 
     expect(screen.getByText("HW: D3D11VA")).toBeInTheDocument();
-    expect(screen.getByText("Motion: ONVIF")).toBeInTheDocument();
+    expect(
+      screen.getByText(/^Motion: .*motion detection/i),
+    ).toBeInTheDocument();
     expect(screen.getAllByText("Times: camera")).toHaveLength(1);
     expect(screen.getByText("Idle")).toBeInTheDocument();
-    expect(screen.getByText("Motion: MOG2 Fallback")).toBeInTheDocument();
+    expect(
+      screen.getByText(/^Motion: This PC, because the .* sends no events$/),
+    ).toBeInTheDocument();
   });
 
-  test("renders Video Decode CPU Fallback, Bounded CPU AI Runtime, and Recording Only badges when global fallback is active", async () => {
+  test("renders Video Decode CPU Fallback, Bounded CPU AI Runtime, and Recording Only badges, and names the camera that falls back", async () => {
     server.use(
       http.get(`${API_BASE_URL}/system/health`, () =>
         HttpResponse.json(
           buildHealthPayload({
             hardware: {
               hwaccel_backend: "cpu",
-              global_hwaccel_fallback: true,
-              global_hwaccel_fallback_reason: "DXVA init failed",
               ai_accelerator: "cpu",
               cuda_available: false,
               openvino_available: false,
@@ -502,6 +502,7 @@ describe("Health Monitoring Dashboard, Settings, and Header Offline Counter", ()
                 active_consumers: 1,
                 source_type: "rtsp",
                 decode_mode: "cpu_fallback",
+                decode_fault: "The decoder did not start",
                 motion_backend: "mog2",
                 codec: "H264",
                 width: 1920,
@@ -539,14 +540,21 @@ describe("Health Monitoring Dashboard, Settings, and Header Offline Counter", ()
     renderWithContext(<Health />, { user: adminUser });
 
     const hwChips = await screen.findByTestId("hardware-telemetry-chips");
-    expect(hwChips).toHaveTextContent("Video Decode: CPU Fallback");
+    expect(hwChips).toHaveTextContent("Video Decode: CPU");
+    expect(
+      screen.getByText(
+        /1 camera \(Side Door\): decoded by the processor\. The decoder did not start\./,
+      ),
+    ).toBeInTheDocument();
     expect(hwChips).toHaveTextContent("AI Runtime: CPU (Bounded)");
     expect(hwChips).toHaveTextContent("Active Frame Decoders: 1 / 2");
 
     expect(screen.getByText("CPU Fallback")).toBeInTheDocument();
-    expect(screen.getByText("Motion: MOG2")).toBeInTheDocument();
+    expect(screen.getByText("Motion: This PC")).toBeInTheDocument();
     expect(screen.getByText("Recording Only")).toBeInTheDocument();
-    expect(screen.getByText("Motion: ONVIF")).toBeInTheDocument();
+    expect(
+      screen.getByText(/^Motion: .*motion detection/i),
+    ).toBeInTheDocument();
   });
 
   test("shows saved frames, received data and the reason for lost video", async () => {

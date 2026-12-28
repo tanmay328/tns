@@ -51,7 +51,6 @@ import {
   extractOnvifErrorMessage,
   useDiscoverOnvif,
 } from "lib/api/onvif";
-import { useRecordingSettings } from "lib/api/recording";
 import { uniqueCameraId } from "lib/cameraIds";
 import {
   ConnectedStream,
@@ -513,7 +512,6 @@ export function AddDirectCamerasDialog({
   activated?: ActivatedCameras | null;
 }) {
   const devices = useCameraDevices();
-  const settings = useRecordingSettings(true);
   const addCameras = useAddCamerasBulk();
 
   const [step, setStep] = useState(activated ? 1 : 0);
@@ -529,7 +527,7 @@ export function AddDirectCamerasDialog({
     motionDetector: "none",
     enableYolo: false,
     triggerMotionRecording: false,
-    continuousRecording: false,
+    continuousRecording: true,
   });
 
   const chosen = useMemo(
@@ -697,11 +695,13 @@ export function AddDirectCamerasDialog({
                 }
                 expanded={optionsOpen}
                 onExpandedChange={setOptionsOpen}
-                showStorageHint={
-                  options.continuousRecording &&
-                  settings.data !== undefined &&
-                  !settings.data.storage.continuous.enabled
-                }
+                connection="camera"
+                ownDetection={toAdd.some(({ camera }) => camera.enable_onvif)}
+                bitrates={toAdd.map(
+                  ({ camera, profiles }) =>
+                    profiles.find(({ rtsp_path }) => rtsp_path === camera.path)
+                      ?.bitrate ?? null,
+                )}
               />
             </Box>
           </Stack>

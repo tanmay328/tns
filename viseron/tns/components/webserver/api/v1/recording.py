@@ -46,6 +46,7 @@ from tns.helpers.recording_config import (
     update_camera_recording_override,
     update_recording_settings,
 )
+from tns.helpers.recording_space import recording_space
 from tns.helpers.schema_serializer import json_safe
 from tns.reload import reload_config
 
@@ -299,6 +300,12 @@ class RecordingAPIHandler(BaseAPIHandler):
             "method": "put_playback_endpoint",
             "requires_role": [Role.ADMIN],
             "json_body_schema": PLAYBACK_SETTINGS_SCHEMA,
+        },
+        {
+            "path_pattern": r"/recording/space",
+            "supported_methods": ["GET"],
+            "method": "get_space_endpoint",
+            "requires_role": [Role.ADMIN],
         },
         {
             "path_pattern": r"/recording/slow_network",
@@ -735,8 +742,13 @@ class RecordingAPIHandler(BaseAPIHandler):
             return
         await self.response_success(response=self._slow_network_response(settings))
 
+    async def get_space_endpoint(self) -> None:
+        """Return what an estimate of the space for 24/7 recordings needs."""
+        space = await self.run_in_executor(recording_space, self._vis, CONFIG_PATH)
+        await self.response_success(response=space)
+
     def _start_yolo_warmup(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Resolve configured model/device defaults and trigger background YOLO warmup."""
+        """Resolve model/device defaults and trigger background YOLO warmup."""
         settings = get_recording_settings(self._vis, CONFIG_PATH)
         yolo_cfg = settings.get("yolo") or {}
         raw_model = payload.get("model_path")

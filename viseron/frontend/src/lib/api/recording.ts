@@ -328,6 +328,9 @@ export interface CameraRecordingConfig {
   recording_format?: RecordingFormat;
   continuous_recording: boolean;
   effective_continuous_recording: boolean;
+  source_type?: "camera" | "nvr";
+  /** What detects motion right now, "none" if nothing does. */
+  motion_in_use?: string;
   lookback: number;
   idle_timeout: number;
   max_recording_time: number;
@@ -589,6 +592,27 @@ export const useRecordingSettings = (enabled = true) =>
       return response.data;
     },
     enabled,
+  });
+
+/** What an estimate of the space for more 24/7 recordings needs. */
+export interface RecordingSpace {
+  path: string;
+  usable_bytes: number;
+  /** Cameras that record 24/7, null for one that was not measured yet. */
+  bytes_per_day: Record<string, number | null>;
+  typical_bytes_per_day: number | null;
+  keep_days: number;
+  size_limit_bytes: number | null;
+  deletes_oldest: boolean;
+}
+
+export const useRecordingSpace = () =>
+  useQuery<RecordingSpace, types.APIErrorResponse>({
+    queryKey: ["recording", "space"],
+    queryFn: async () => {
+      const response = await viseronAPI.get<RecordingSpace>("/recording/space");
+      return response.data;
+    },
   });
 
 export const useRecordingPlayback = (enabled = true) =>

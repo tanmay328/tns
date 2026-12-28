@@ -192,6 +192,7 @@ from .const import (
 )
 from .events import (
     HostPullPointSubscriber,
+    TopicTextPlugin,
     extract_channel_index_from_rtsp_path,
     extract_channel_index_from_token,
 )
@@ -803,6 +804,7 @@ class ONVIF:
                     CONFIG_ONVIF_VERIFY_SSL, DEFAULT_ONVIF_VERIFY_SSL
                 ),
                 wsdl_dir=config.get(CONFIG_ONVIF_WSDL_DIR),
+                plugins=[TopicTextPlugin()],
             )
             self._bind_cached_wsdl_proxies(client_key, client)
             with self._shared_client_lock:

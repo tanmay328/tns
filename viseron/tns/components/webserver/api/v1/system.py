@@ -22,8 +22,7 @@ from tns.components.ffmpeg.const import (
     HWACCEL_PROFILES,
 )
 from tns.components.ffmpeg.hwaccel_probe import (
-    get_global_hwaccel_fallback_reason,
-    is_global_hwaccel_disabled,
+    hwaccel_failure,
     probe_host_hwaccel_backend,
 )
 from tns.components.go2rtc.const import COMPONENT as GO2RTC_COMPONENT, GO2RTC_API_PORT
@@ -41,9 +40,9 @@ from tns.const import CONFIG_DIR, DEFAULT_PORT, FAILED, LOADED, LOADING
 from tns.domain_registry import DomainState
 from tns.domains.camera.const import DOMAIN as CAMERA_DOMAIN
 from tns.domains.camera.stream_health import DATA_STREAM_HEALTH, StreamHealthMonitor
-from tns.domains.motion_detector.const import DOMAIN as MOTION_DETECTOR_DOMAIN
 from tns.exceptions import DomainNotRegisteredError
 from tns.helpers.go2rtc_streams import make_substream_id, strip_substream_suffix
+from tns.helpers.motion_in_use import motion_in_use
 from tns.helpers.platform import find_ffmpeg_binary, is_windows
 
 if TYPE_CHECKING:
@@ -688,55 +687,6 @@ def _build_tns_camera_record(
     }
 
 
-def _resolve_camera_motion_backend(vis: TNS | None, identifier: str) -> str:
-    """Resolve active motion detector backend for a camera."""
-    if vis is None:
-        return "none"
-
-    registry = getattr(vis, "domain_registry", None)
-    if registry is not None:
-        try:
-            entry = registry.get(MOTION_DETECTOR_DOMAIN, identifier)
-        except Exception:  # pylint: disable=broad-except
-            entry = None
-        if entry is not None:
-            state_val = (
-                entry.state.value
-                if isinstance(entry.state, DomainState)
-                else str(entry.state)
-            )
-            instance = entry.instance if state_val == DomainState.LOADED.value else None
-            active = _read_field(instance, "active_motion_backend", None)
-            if isinstance(active, str) and active.strip():
-                normalized = active.strip()
-                return "none" if normalized == "onvif_unsupported" else normalized
-            comp_name = getattr(entry, "component_name", None)
-            if (
-                state_val in {DomainState.LOADED.value, DomainState.LOADING.value}
-                and isinstance(comp_name, str)
-                and comp_name.strip()
-            ):
-                return comp_name.strip()
-
-    try:
-        md_obj = vis.get_registered_domain(MOTION_DETECTOR_DOMAIN, identifier)
-    except (DomainNotRegisteredError, AttributeError):
-        md_obj = None
-
-    if md_obj is not None:
-        active = _read_field(md_obj, "active_motion_backend", None)
-        if isinstance(active, str) and active.strip():
-            normalized = active.strip()
-            return "none" if normalized == "onvif_unsupported" else normalized
-        comp_name = _read_field(md_obj, "_component", None) or _read_field(
-            md_obj, "component_name", None
-        )
-        if isinstance(comp_name, str) and comp_name.strip():
-            return comp_name.strip()
-
-    return "none"
-
-
 def _collect_tns_cameras(vis: TNS | None) -> dict[str, dict[str, Any]]:
     """Collect all configured, loaded, and failed cameras from TNS."""
     cameras: dict[str, dict[str, Any]] = {}
@@ -967,7 +917,7 @@ def _collect_camera_health(
             tns_cam["live_stream_available"] if tns_cam else False
         )
         decode_mode = tns_cam["decode_mode"] if tns_cam else "idle"
-        motion_backend = _resolve_camera_motion_backend(vis, identifier)
+        motion_backend = motion_in_use(vis, identifier)
 
         cameras.append(
             {
@@ -988,6 +938,7 @@ def _collect_camera_health(
                 "view_first_idle": tns_cam["view_first_idle"] if tns_cam else False,
                 "live_stream_available": live_stream_available,
                 "decode_mode": decode_mode,
+                "decode_fault": hwaccel_failure(identifier),
                 "records_camera_times": bool(
                     tns_cam and tns_cam["records_camera_times"]
                 ),
@@ -1018,9 +969,6 @@ def _collect_camera_health(
 
 def _resolve_hwaccel_backend(vis: TNS | None) -> str:
     """Resolve active or cached FFmpeg hwaccel backend without blocking."""
-    if is_global_hwaccel_disabled():
-        return "cpu"
-
     for cam in _collect_tns_cameras(vis).values():
         mode = cam.get("decode_mode")
         if isinstance(mode, str) and mode.startswith("hw:"):
@@ -1074,8 +1022,6 @@ def _collect_hardware_telemetry(vis: TNS | None) -> dict[str, Any]:
     yolo_info = get_yolo_accelerator_info()
     return {
         "hwaccel_backend": _resolve_hwaccel_backend(vis),
-        "global_hwaccel_fallback": is_global_hwaccel_disabled(),
-        "global_hwaccel_fallback_reason": get_global_hwaccel_fallback_reason(),
         "ai_accelerator": yolo_info["ai_accelerator"],
         "cuda_available": bool(yolo_info["cuda_available"]),
         "openvino_available": bool(yolo_info["openvino_available"]),

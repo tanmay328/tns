@@ -23,6 +23,7 @@ from tns.helpers.go2rtc_streams import (
 )
 from tns.helpers.nvr_presets import (
     MAX_BULK_CAMERAS,
+    MAX_CHANNEL_NUMBER,
     NVR_BRAND_PRESETS,
     NVR_PRESETS_BY_ID,
     make_channel_identifier,
@@ -37,6 +38,7 @@ from tns.helpers.onvif_discovery import (
 from tns.helpers.recording_config import (
     VALID_RECORDING_FORMATS,
     apply_recording_defaults_to_camera,
+    ensure_continuous_storage,
 )
 from tns.reload import reload_config
 
@@ -46,7 +48,6 @@ if TYPE_CHECKING:
 LOGGER = logging.getLogger(__name__)
 
 _CAMERA_ID_RE = re.compile(r"^[a-z0-9_]+$")
-_MAX_NVR_CHANNELS = MAX_BULK_CAMERAS
 
 PROBE_NVR_SCHEMA = vol.Schema(
     {
@@ -64,8 +65,8 @@ PROBE_NVR_SCHEMA = vol.Schema(
         vol.Optional("username", default=""): str,
         vol.Optional("password", default=""): str,
         vol.Required("channels"): vol.All(
-            [vol.All(vol.Coerce(int), vol.Range(min=1, max=_MAX_NVR_CHANNELS))],
-            vol.Length(min=1, max=_MAX_NVR_CHANNELS),
+            [vol.All(vol.Coerce(int), vol.Range(min=1, max=MAX_CHANNEL_NUMBER))],
+            vol.Length(min=1, max=MAX_BULK_CAMERAS),
         ),
         vol.Optional("timeout_seconds", default=5.0): vol.All(
             vol.Coerce(float), vol.Range(min=1.0, max=15.0)
@@ -76,7 +77,7 @@ PROBE_NVR_SCHEMA = vol.Schema(
 BULK_NVR_CHANNEL_SCHEMA = vol.Schema(
     {
         vol.Required("channel"): vol.All(
-            vol.Coerce(int), vol.Range(min=1, max=_MAX_NVR_CHANNELS)
+            vol.Coerce(int), vol.Range(min=1, max=MAX_CHANNEL_NUMBER)
         ),
         vol.Optional("name", default=""): str,
         vol.Optional("identifier", default=""): str,
@@ -107,7 +108,7 @@ BULK_NVR_SCHEMA = vol.Schema(
         vol.Optional("password", default=""): str,
         vol.Required("channels"): vol.All(
             [BULK_NVR_CHANNEL_SCHEMA],
-            vol.Length(min=1, max=_MAX_NVR_CHANNELS),
+            vol.Length(min=1, max=MAX_BULK_CAMERAS),
         ),
         vol.Optional("enable_go2rtc", default=True): bool,
         vol.Optional("motion_detector", default="none"): vol.In(
@@ -338,6 +339,7 @@ def _add_nvr_channels_to_config(
                 cam_entry["recorder"] = rec_cfg
             if "continuous_recording" not in rec_cfg:
                 rec_cfg["continuous_recording"] = False
+        ensure_continuous_storage(vis, data, cam_entry)
 
         if streams_cfg is not None:
             streams_cfg[identifier] = [
@@ -475,11 +477,12 @@ class NvrAPIHandler(BaseAPIHandler):
                     reason=f"Invalid channel number in channel_paths: {raw_key!r}",
                 )
                 return
-            if ch_num < 1 or ch_num > _MAX_NVR_CHANNELS:
+            if ch_num < 1 or ch_num > MAX_CHANNEL_NUMBER:
                 self.response_error(
                     HTTPStatus.BAD_REQUEST,
                     reason=(
-                        f"Channel number out of range (1-{_MAX_NVR_CHANNELS}): {ch_num}"
+                        "Channel number out of range "
+                        f"(1-{MAX_CHANNEL_NUMBER}): {ch_num}"
                     ),
                 )
                 return

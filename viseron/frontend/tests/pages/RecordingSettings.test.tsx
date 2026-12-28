@@ -177,7 +177,9 @@ describe("RecordingSettings page", () => {
     // 4. Switching back to Motion Only reactivates onvif by default
     fireEvent.click(screen.getByRole("button", { name: /Motion Only/i }));
     expect(screen.getByText("Active Mode: Motion Only")).toBeInTheDocument();
-    expect(screen.getByText("onvif")).toBeInTheDocument();
+    expect(screen.getByLabelText("Motion detected by")).toHaveTextContent(
+      /Motion detection of the camera or NVR/,
+    );
 
     // 5. Switching to Motion + AI Hybrid defaults scan_on_motion_only=true
     fireEvent.click(
@@ -620,22 +622,15 @@ describe("RecordingSettings page", () => {
         .checked,
     ).toBe(true);
 
-    // Selecting ONVIF in Motion Engine and saving Motion + AI Hybrid submits engine="onvif" & scan_on_motion_only=true
+    // Selecting the cameras' own events and saving Motion + AI Hybrid submits engine="onvif" & scan_on_motion_only=true
     const putSpy = vi.spyOn(viseronAPI, "put");
-    fireEvent.mouseDown(screen.getByLabelText("Motion Engine (advanced)"));
+    fireEvent.mouseDown(screen.getByLabelText("Motion detected by"));
     fireEvent.click(
       within(screen.getByRole("listbox")).getByText(
-        /ONVIF Camera \/ NVR Hardware Events/i,
+        "Only the camera or NVR, never this PC",
       ),
     );
-    // The detection-source view follows the engine and can narrow it.
-    expect(screen.getByLabelText("Detection Source")).toHaveTextContent(
-      /Camera first, TNS fallback/i,
-    );
-    fireEvent.mouseDown(screen.getByLabelText("Detection Source"));
-    fireEvent.click(
-      within(screen.getByRole("listbox")).getByText(/^Camera only$/i),
-    );
+    expect(screen.queryByLabelText(/Method on this PC/)).toBeNull();
     fireEvent.click(
       screen.getByRole("button", { name: "Save Recording Settings" }),
     );
