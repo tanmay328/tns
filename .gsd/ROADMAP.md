@@ -213,6 +213,7 @@
 **Plans:**
 - [ ] Plan 6.1: Electron shell, system tray & cross-platform backend supervisor + offline runtime bundle builder (Python 3.12 + CUDA PyTorch + `yolov8n.pt` + PG 16 + FFmpeg + `go2rtc` + `frontend/dist`)
 - [ ] Plan 6.2: Windows offline Electron installer (`installers/windows/` / `electron-builder` NSIS `.exe`) + fresh-machine verification
+  - **Killer Wi-Fi software (decided by the user, 28 December):** the installer looks for the service `Killer Network Service`. If the PC has it, it stops it and sets its start to disabled, like on the development laptop. Its part `KAPS.exe` asks for a Wi-Fi scan every 5 minutes, and live view pauses (LAPTOP-JUMPS-BETWEEN-ACCESS-POINTS in the bug log). The Wi-Fi driver is separate and stays. The installer has the administrator rights this needs. It says that it did this, remembers the start type that was set before, and removing TNS puts it back. A PC without the service: nothing happens, no error. An update of the Killer software can switch it on again, so an update of TNS checks again.
 - [ ] Plan 6.3: Ubuntu Linux offline Electron installer (`installers/ubuntu/` / `electron-builder` `.deb` & `.AppImage`) + fresh-machine verification
 
 ---
