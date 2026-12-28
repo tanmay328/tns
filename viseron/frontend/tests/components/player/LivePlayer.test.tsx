@@ -371,49 +371,35 @@ describe("LivePlayer fullscreen and View-First snapshot upload", () => {
     );
   });
 
-  it("uses the sub stream in a grid while the camera loses video, but not when large or HD is chosen", async () => {
+  it("keeps its stream while the camera loses video", async () => {
+    let asked = 0;
     server.use(
-      http.get(`${API_BASE_URL}/system/recording_quality`, () =>
-        HttpResponse.json({
-          judged: 3,
-          poor: ["camera1", "camera3"],
-          not_saved: ["camera3"],
-          on_sub_stream: ["camera4"],
+      http.get(`${API_BASE_URL}/system/recording_quality`, () => {
+        asked += 1;
+        return HttpResponse.json({
+          judged: 1,
+          poor: ["camera1"],
+          on_sub_stream: ["camera1"],
           cause: "network",
-        }),
-      ),
+        });
+      }),
     );
-    const tile = (
-      tiles: number,
-      mode: "auto" | "main",
-      shown: types.Camera = camera,
-    ) => (
+    const { container } = renderWithContext(
       <LivePlayer
-        camera={shown}
+        camera={camera}
         src="main"
         subSrc="sub"
         preferredTier="main"
-        streamQualityMode={mode}
-        totalTiles={tiles}
-      />
+        totalTiles={4}
+      />,
     );
-    const { container } = renderWithContext(
-      <>
-        {tile(4, "auto")}
-        {tile(1, "auto")}
-        {tile(4, "main")}
-        {tile(4, "auto", { ...camera, identifier: "camera2" })}
-        {tile(4, "auto", { ...camera, identifier: "camera3" })}
-        {tile(4, "auto", { ...camera, identifier: "camera4" })}
-      </>,
-    );
-    const sources = () =>
-      Array.from(container.querySelectorAll("video-stream")).map(
-        (element) => (element as HTMLElement & { src: string }).src,
-      );
-    expect(sources()).toEqual(Array(6).fill("main"));
-    await waitFor(() =>
-      expect(sources()).toEqual(["sub", "main", "main", "main", "main", "sub"]),
+    await waitFor(() => expect(asked).toBeGreaterThan(0));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(container.querySelector("video-stream")).toHaveProperty(
+      "src",
+      "main",
     );
   });
 
@@ -607,7 +593,7 @@ describe("LivePlayer fullscreen and View-First snapshot upload", () => {
     expect(isLocalOrPrivateHost("cameras.example.com")).toBe(false);
   });
 
-  it("ignores synthetic empty-src video error when switching HD/SD/AUTO tiers", () => {
+  it("ignores synthetic empty-src video error when switching between HD and AUTO", () => {
     const { container, rerender } = renderWithContext(
       <LivePlayer
         camera={camera}

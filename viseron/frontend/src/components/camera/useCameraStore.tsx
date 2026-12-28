@@ -7,6 +7,7 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
 import { useCameras, useCamerasFailed } from "lib/api/cameras";
+import { isRestarting, lastSeenCamera } from "lib/lastSeenCameras";
 import * as types from "lib/types";
 
 type Cameras = {
@@ -176,13 +177,20 @@ export const useFilteredCameras = () => {
   }, [camerasQuery.data, failedCamerasQuery.data]);
 
   const { selectedCameras, selectionOrder } = useCameraStore();
+  const answeredAt = camerasQuery.dataUpdatedAt;
+  const restarting = selectionOrder
+    .filter((id) => !cameraData[id] && isRestarting(id, answeredAt))
+    .join();
   return useMemo(() => {
+    const restartingIds = restarting.split(",");
     // Return cameras ordered by selection order and matching the active source filter
     const orderedCameras: types.CamerasOrFailedCameras = {};
 
     // Add cameras in selection order
     selectionOrder.forEach((cameraId) => {
-      const camera = cameraData[cameraId];
+      const camera =
+        cameraData[cameraId] ??
+        (restartingIds.includes(cameraId) ? lastSeenCamera(cameraId) : null);
       if (
         selectedCameras.includes(cameraId) &&
         camera &&
@@ -193,5 +201,5 @@ export const useFilteredCameras = () => {
     });
 
     return orderedCameras;
-  }, [cameraData, selectedCameras, selectionOrder, sourceFilter]);
+  }, [cameraData, restarting, selectedCameras, selectionOrder, sourceFilter]);
 };

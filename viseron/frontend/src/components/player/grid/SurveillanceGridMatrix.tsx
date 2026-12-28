@@ -280,7 +280,8 @@ export const SurveillanceGridMatrix = memo(
         >
           {slots.map((item, index) => (
             <MatrixSlotItem
-              key={`slot-${item.slotIndex}`}
+              // A camera that moves to another place keeps its video
+              key={item.camera?.identifier ?? `slot-${item.slotIndex}`}
               slotIndex={item.slotIndex}
               span={index === 0 ? (spec.largeSpan ?? 1) : 1}
               camera={item.camera}

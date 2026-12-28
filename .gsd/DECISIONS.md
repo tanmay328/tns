@@ -428,3 +428,21 @@ A new camera recorded nothing until somebody turned it on. Omnicast records cont
 - The drive fills sooner. TNS warns or deletes the oldest, as set in the alerts.
 
 ---
+
+## [DECISION-023] AUTO Has One Quality for All Cameras, and SD Is Not a Choice
+**Date**: 2026-12-28
+**Status**: Accepted (decided by the user)
+
+### Context
+Milestone chooses the stream by the size of the tile, Genetec too. TNS did the same since stage 5 of 28 December, within what the browser can decode. But every change of stream is a new connection, so a tile connected again because another one had changed.
+
+### Decision
+1. AUTO: 1 to 4 selected cameras in HD, 5 or more in SD, all alike. Counted are the selected cameras, also on other pages and also offline ones.
+2. HD: all cameras in HD, however many, with the note "High impact on system, live view can buffer".
+3. SD is no choice any more. An enlarged or zoomed tile always shows HD.
+
+### Consequences
+- Replaces the share of HD in large grids. The large tile of a layout is SD in AUTO from 5 cameras.
+- AUTO does not save bandwidth for a camera that loses video. Recording still can (slow network setting).
+
+---

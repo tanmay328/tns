@@ -4,6 +4,24 @@
 >
 > Form: `# Debug Session: SHORT-NAME (YYYY-MM-DD)`, then Symptom, Cause, Resolution, and "Still open" if something is.
 
+# Debug Session: ONE-CAMERA-RECONNECTS-OTHERS-TOO (2026-12-28)
+
+## Symptom
+- When one camera connected again, by itself or by the button, some others did too. Repaired several times, and it came back.
+
+## Cause
+- The server has two lists, running and failed cameras (from Viseron). While a camera starts, it is in neither. In the browser it vanished, and all cameras behind it moved up one place. The matrix tied each tile to its place, so every one of them opened a new stream. Other grids only changed their order.
+- The number of cameras decided about streams, and it changed for that moment too.
+- Since stage 5, tiles shared HD. One that went offline gave its share to another, which changed from SD to HD.
+- The server itself is fine: a retry starts only the camera asked for.
+
+## Resolution
+- `lib/lastSeenCameras.ts` keeps the place for up to 2 minutes. Tiles have the camera as key. `lib/hdBudget.ts` is deleted, all tiles of a view have the same quality.
+- Guards: "keeps its place" in `LiveGrid.test.tsx`, `test_only_the_failed_one_of_16_cameras_starts_again`.
+- If the recorder or the network drops several channels at once, several really connect again.
+
+---
+
 # Debug Session: LAPTOP-JUMPS-BETWEEN-ACCESS-POINTS (2026-12-28)
 
 ## Symptom
@@ -18,7 +36,7 @@
 - In two rounds (12:17:10 and 12:25:06) the recorder and all three direct cameras answered 1.0 to 2.1 s late together, without a scan or a change of access point in the log just before.
 
 ## Still open
-- **The probable cause of the scans** (28 December, 30 minutes with 16 tiles, 0.9 % pauses): Windows' log names who asks for each scan. All 36 came from `KAPS.exe`, the "Smart AP Selection" of the Killer Wi-Fi software, about every 5 minutes, and pauses follow within seconds (13:37, 13:42, 13:47, 13:52, 14:04). The mode for video streams (`helpers/wifi.py`) does not stop scans that a program asks for. It may also explain the changes of access point. Still to prove: the same 30 minutes with that software stopped.
+- **The probable cause of the scans** (28 December, 30 minutes with 16 tiles, 0.9 % pauses): Windows' log names who asks for each scan. All 36 came from `KAPS.exe`, the "Smart AP Selection" of the Killer Wi-Fi software, about every 5 minutes, and pauses follow within seconds (13:37, 13:42, 13:47, 13:52, 14:04). The mode for video streams (`helpers/wifi.py`) does not stop scans that a program asks for. It may also explain the changes of access point. **Proven:** with that software stopped, the same 30 minutes had no scan at all, 0.4 % pauses, at worst 3.1 s instead of 8.0.
 - At 13:45:13, 13:50:28 and 13:51:44 nearly all tiles stopped for 1 to 2 s without a scan, while all cameras answered within 0.1 s. So the PC itself was held up. Cause unknown.
 - The virtual Wi-Fi Direct adapters are probably not the cause: 6 rounds without them had 5 short pauses, 6 rounds with them had none.
 - TNS names one camera that loses video, not the change of access point. `helpers/wifi.py` could read it (BSSID of the connection) and say so.
@@ -208,25 +226,6 @@
 - A recorder that accepts connections and sends nothing: once 3 channels have no answer, the others step back once for 5 s. Only once, so that empty channels never keep a working one from its turn.
 - Retries run in a loop. Before, each one started a thread that lived until the camera was back.
 - The message about a long start names the cameras; a deadlock is suspected only if no camera explains it, or after 150 s.
-
----
-
-# Debug Session: GO2RTC-OPEN-TO-THE-NETWORK (2026-12-27)
-
-## Symptom
-- go2rtc has no login, and its ports `1984` (control and video) and `8554` (video) answered on the network address of the PC. Any computer on the network could watch every camera without a TNS login and read the camera addresses with their passwords. The Windows firewall has an "allow" rule for TNS's `go2rtc.exe`, so it did not help.
-- Second gap, found while planning the fix: `/live?src=A&src=B` checked the right to see B, and go2rtc delivered A. A user limited to some cameras could see all of them.
-
-## Cause
-- go2rtc listens on all addresses unless told otherwise. In the Docker version only Nginx could be reached. Phase 2, plan 2.3 (3-4 December) started go2rtc natively without a limit; PostgreSQL got one in plan 2.4.
-- Found on 22 December (session "Production-grade TNS VM software", item "go2rtc lockdown") and put on the list for later.
-- `/live` read `src` with `get_argument` (the last value, also from the request body) and passed the whole query on; go2rtc takes the first.
-- `TNS_GO2RTC_PORT` and `TNS_GO2RTC_RTSP_PORT` changed only where TNS looks, not where go2rtc listens.
-
-## Resolution
-- `Go2RTC._config_for_go2rtc` writes `127.0.0.1` and the port into `api.listen` and `rtsp.listen` where the user set nothing. A value of the user is kept, with a warning in the log if it is open. `8555` (WebRTC) stays open: browsers on other computers need it.
-- `live_proxy_handler.py` accepts one `src`, from the address only, and passes on the checked camera.
-- Checked with the real `go2rtc.exe` (start, hot-add, removal, restart, 0 cameras) and with a separate TNS with login and fake cameras, opened over the PC's network address.
 
 ---
 

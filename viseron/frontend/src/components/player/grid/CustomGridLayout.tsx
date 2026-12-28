@@ -88,14 +88,6 @@ export const CUSTOM_LAYOUT_SPECS: Record<
   },
 };
 
-/** Return how many cameras a layout shows at once, null if there is no limit. */
-export function getCustomLayoutSlotCount(
-  layout: GridLayoutType,
-): number | null {
-  const spec = CUSTOM_LAYOUT_SPECS[layout as keyof typeof CUSTOM_LAYOUT_SPECS];
-  return spec ? spec.sides.length + 1 : null;
-}
-
 const tracks = (sizes: number[]) =>
   sizes.map((size) => `minmax(0, ${size}fr)`).join(" ");
 

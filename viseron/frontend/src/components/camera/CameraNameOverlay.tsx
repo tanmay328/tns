@@ -1,6 +1,5 @@
 import { CircleFill, VideoOff } from "@carbon/icons-react";
 import Box from "@mui/material/Box";
-import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
 import { SxProps, Theme } from "@mui/material/styles";
 
@@ -19,8 +18,6 @@ import * as types from "lib/types";
 type CameraNameOverlayProps = {
   camera_identifier: string;
   extraStatusText?: string;
-  /** Shown when pointing at that text, which gets a dotted line then. */
-  extraStatusHint?: string | null;
   notificationsPause?: boolean;
   /** When true, omit Recording label and red rec dot (Live grid). */
   hideRecordingStatus?: boolean;
@@ -81,7 +78,6 @@ function StatusIcon({
 export function CameraNameOverlay({
   camera_identifier,
   extraStatusText,
-  extraStatusHint,
   notificationsPause = false,
   hideRecordingStatus = false,
 }: CameraNameOverlayProps) {
@@ -107,13 +103,7 @@ export function CameraNameOverlay({
   }
 
   return (
-    <Box
-      sx={{
-        ...overlayStyles,
-        // Above the controls, or nobody can point at the text
-        ...(extraStatusHint ? { zIndex: 901 } : null),
-      }}
-    >
+    <Box sx={overlayStyles}>
       <Box
         sx={{
           display: "flex",
@@ -178,22 +168,7 @@ export function CameraNameOverlay({
           variant="body2"
           sx={{ ...cameraNameStyles, fontSize: "0.7rem", textAlign: "right" }}
         >
-          {extraStatusHint ? (
-            <Tooltip title={extraStatusHint} describeChild>
-              <Box
-                component="span"
-                sx={{
-                  pointerEvents: "auto",
-                  cursor: "help",
-                  borderBottom: "1px dotted",
-                }}
-              >
-                {extraStatusText}
-              </Box>
-            </Tooltip>
-          ) : (
-            extraStatusText
-          )}
+          {extraStatusText}
         </Typography>
       )}
     </Box>

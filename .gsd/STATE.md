@@ -22,7 +22,7 @@ Real cameras: start such a test only when the user says the PC is connected to t
 - HD on all 16 tiles, where YOLO uses the same graphics chip. Then raise the fps of channel 14 from 1 to 5.
 - Motion from the NVR: it lists `VideoSource/MotionAlarm`, but sent nothing in 75 s while people moved. Look at its own page whether motion detection is on for the channels. The direct cameras send theirs.
 - **Credentials / IP** on the NVR panel, by hand. Ask first.
-- Live view for 30 minutes with the Killer Wi-Fi software stopped (`KAPS.exe`, see LAPTOP-JUMPS-BETWEEN-ACCESS-POINTS in the bug log), and on TNSPL_1.
+- Live view for 30 minutes on TNSPL_1.
 - The banner names the right reason when Windows searches for Wi-Fi networks or devices.
 
 **Direct cameras (5.20):** channel addresses from the real recorder and whether its cameras can be reached; adding over ONVIF; first setup of one factory-new camera per brand (stays Beta until then); change of password, IP and clock.

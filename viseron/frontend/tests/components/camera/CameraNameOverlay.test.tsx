@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { API_BASE_URL } from "tests/mocks/handlers";
 import { server } from "tests/mocks/server";
@@ -51,19 +51,6 @@ function mockCamera(overrides: Partial<types.Camera> = {}) {
     ),
   );
 }
-
-test("explains the status when pointing at it", async () => {
-  mockCamera();
-  renderWithContext(
-    <CameraNameOverlay
-      camera_identifier="camera1"
-      extraStatusText="RTC · HD"
-      extraStatusHint="No sub stream"
-    />,
-  );
-  fireEvent.mouseOver(await screen.findByText("RTC · HD"));
-  expect(await screen.findByRole("tooltip")).toHaveTextContent("No sub stream");
-});
 
 describe("CameraNameOverlay notifications", () => {
   test("shows the pause toggle when asked to", async () => {

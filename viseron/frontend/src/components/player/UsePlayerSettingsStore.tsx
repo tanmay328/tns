@@ -34,6 +34,20 @@ interface PlayerSettingsState {
   setTripwirePopup: (cameraId: string, value: boolean) => void;
 }
 
+/** SD could be chosen until version 1. AUTO takes its place. */
+function withoutSdMode(saved: PlayerSettingsState): PlayerSettingsState {
+  const isHd = (mode: string | undefined) => mode === "main";
+  return {
+    ...saved,
+    globalStreamQuality: isHd(saved.globalStreamQuality) ? "main" : "auto",
+    streamQualityMap: Object.fromEntries(
+      Object.entries(saved.streamQualityMap ?? {}).filter(([, mode]) =>
+        isHd(mode),
+      ),
+    ),
+  };
+}
+
 export const usePlayerSettingsStore = create<PlayerSettingsState>()(
   persist(
     (set) => ({
@@ -108,6 +122,10 @@ export const usePlayerSettingsStore = create<PlayerSettingsState>()(
           tripwirePopupMap: { ...state.tripwirePopupMap, [cameraId]: value },
         })),
     }),
-    { name: "player-settings-store", version: 1 },
+    {
+      name: "player-settings-store",
+      version: 2,
+      migrate: (saved) => withoutSdMode(saved as PlayerSettingsState),
+    },
   ),
 );

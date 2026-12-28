@@ -4,6 +4,7 @@ import { useMemo } from "react";
 import { useToast } from "hooks/UseToast";
 import queryClient, { viseronAPI } from "lib/api/client";
 import { useInvalidateQueryOnEvent } from "lib/api/utils";
+import { forgetCameras, rememberCameras } from "lib/lastSeenCameras";
 import * as types from "lib/types";
 
 type CamerasVariables = {
@@ -16,6 +17,7 @@ const CAMERA_STATUS_REFRESH_MS = 15_000;
 
 async function cameras() {
   const response = await viseronAPI.get<types.Cameras>("cameras");
+  rememberCameras(response.data);
   return response.data;
 }
 
@@ -50,6 +52,7 @@ type CamerasFailedVariables = {
 };
 async function camerasFailed() {
   const response = await viseronAPI.get<types.FailedCameras>("cameras/failed");
+  rememberCameras(response.data);
   return response.data;
 }
 
@@ -491,6 +494,7 @@ export const useRemoveCameras = () => {
       return response.data;
     },
     onSuccess: async (_data, identifiers) => {
+      forgetCameras(identifiers);
       toast.success(
         identifiers.length === 1
           ? `Removed '${identifiers[0]}'`

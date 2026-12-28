@@ -166,6 +166,14 @@ def print_recordings(since: float, until: float) -> None:
             if times or os.path.exists(path)
         ]
         joined = len(files) - len(all_times)
+        if joined:
+            # What was joined is missing here, so only the newest pieces tell something
+            newest = max(
+                index
+                for index, path in enumerate(files)
+                if not read[index] and not os.path.exists(path)
+            )
+            all_times = read[newest + 1 :]
         steps: list[float] = []
         previous: float | None = None
         for times in filter(None, all_times):

@@ -1,3 +1,4 @@
+import { QueryClient } from "@tanstack/react-query";
 import {
   act,
   fireEvent,
@@ -16,6 +17,7 @@ import { useCameraStore } from "components/camera/useCameraStore";
 import { usePlayerSettingsStore } from "components/player/UsePlayerSettingsStore";
 import { GridLayoutSelectorDialog } from "components/player/grid/GridLayoutSelectorDialog";
 import { SurveillanceGridMatrix } from "components/player/grid/SurveillanceGridMatrix";
+import { RESTART_TIME_MS } from "lib/lastSeenCameras";
 import * as types from "lib/types";
 import Live from "pages/Live";
 
@@ -288,57 +290,165 @@ describe("SurveillanceGridMatrix & Live Grid Layout", () => {
     expect(screen.queryByTestId("surveillance-grid-matrix")).toBeNull();
   });
 
-  test("counts the cameras that are shown, and the large tile gets HD", async () => {
-    const cameras = createMockCameras(13);
-    server.use(http.get("/api/v1/cameras", () => HttpResponse.json(cameras)));
-    const ids = Object.keys(cameras);
-    useCameraStore.getState().setSelectedCameras(ids);
-    useCameraStore.getState().setSelectionOrder(ids);
-    vi.stubGlobal("matchMedia", (query: string) => ({
-      matches: query.includes("min-width"),
-      media: query,
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-    }));
-    try {
-      renderWithContext(<Live />);
-      const streamGroup = await screen.findByRole("group", {
-        name: "Live stream quality mode",
-      });
-      const tiers = () =>
-        [...document.querySelectorAll("video-stream")].map((stream) =>
-          stream.getAttribute("data-stream-tier"),
-        );
-      const show = (layout: "3plus1" | "lshape" | "8" | "16", mode: string) => {
-        act(() => useGridLayoutStore.getState().setLayout(layout));
-        fireEvent.click(
-          within(streamGroup).getByRole("button", { name: mode }),
-        );
-        return tiers();
-      };
-      const sub = (count: number) => Array(count).fill("sub");
-      const inHd = (shown: Array<string | null>) =>
-        shown.filter((tier) => tier === "main").length;
+  test.each([
+    [1, "main"],
+    [4, "main"],
+    [5, "sub"],
+    [16, "sub"],
+  ])(
+    "AUTO shows all of %i selected cameras in the same stream, HD all in HD",
+    async (count, tier) => {
+      // One of them is offline: that must not change anything for the others
+      const cameras = createMockCameras(count);
+      cameras.camera1.connected = false;
+      server.use(http.get("/api/v1/cameras", () => HttpResponse.json(cameras)));
+      const ids = Object.keys(cameras);
+      useCameraStore.getState().setSelectedCameras(ids);
+      useCameraStore.getState().setSelectionOrder(ids);
+      vi.stubGlobal("matchMedia", (query: string) => ({
+        matches: query.includes("min-width"),
+        media: query,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }));
+      try {
+        renderWithContext(<Live />);
+        const streamGroup = await screen.findByRole("group", {
+          name: "Live stream quality mode",
+        });
+        const tiers = () =>
+          new Set(
+            [...document.querySelectorAll("video-stream")].map((stream) =>
+              stream.getAttribute("data-stream-tier"),
+            ),
+          );
+        // Whatever the layout, how large a tile is, or how many a page shows
+        for (const layout of ["16", "4", "8", "3plus1", "auto"] as const) {
+          act(() => useGridLayoutStore.getState().setLayout(layout));
+          fireEvent.click(
+            within(streamGroup).getByRole("button", { name: "AUTO" }),
+          );
+          expect(tiers()).toEqual(new Set([tier]));
+          fireEvent.click(
+            within(streamGroup).getByRole("button", { name: "HD" }),
+          );
+          expect(tiers()).toEqual(new Set(["main"]));
+        }
+        expect(
+          await screen.findByText(
+            "High impact on system, live view can buffer",
+          ),
+        ).toBeInTheDocument();
+        expect(
+          within(streamGroup).queryByRole("button", { name: "SD" }),
+        ).toBeNull();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
 
-      show("16", "SD");
-      expect(show("3plus1", "HD")).toEqual(Array(4).fill("main"));
-      expect(show("3plus1", "AUTO")).toEqual(["main", ...sub(3)]);
-      // The large tile, and as many others as every computer can play
-      expect(show("lshape", "HD")[0]).toBe("main");
-      expect(inHd(tiers())).toBe(1 + 4);
-      expect(show("8", "AUTO")).toEqual(["main", ...sub(7)]);
-      expect(show("8", "HD")[0]).toBe("main");
-      expect(inHd(tiers())).toBe(1 + 4);
-      expect(show("8", "SD")).toEqual(sub(8));
-      expect(inHd(show("16", "HD"))).toBe(4);
-    } finally {
-      vi.unstubAllGlobals();
-    }
+  test.each(["16", "lshape", "auto"] as const)(
+    "in layout %s a camera that restarts keeps its place, and no other tile connects again",
+    async (layout) => {
+      const all = createMockCameras(6);
+      const failed: Record<string, unknown> = {};
+      let answer: Record<string, unknown> = all;
+      server.use(
+        http.get("/api/v1/cameras", () => HttpResponse.json(answer)),
+        http.get("/api/v1/cameras/failed", () => HttpResponse.json(failed)),
+      );
+      const ids = Object.keys(all);
+      useCameraStore.getState().setSelectedCameras(ids);
+      useCameraStore.getState().setSelectionOrder(ids);
+      vi.stubGlobal("matchMedia", (query: string) => ({
+        matches: query.includes("min-width"),
+        media: query,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }));
+      const queryClient = new QueryClient();
+      const now = vi.spyOn(Date, "now");
+      const start = new Date().getTime();
+      now.mockReturnValue(start);
+      try {
+        useGridLayoutStore.getState().setLayout(layout);
+        renderWithContext(<Live />, { queryClient });
+        const tiles = () =>
+          [...document.querySelectorAll("[data-camera-player]")].map((tile) =>
+            tile.getAttribute("data-camera-player"),
+          );
+        await waitFor(() => expect(tiles()).toHaveLength(ids.length));
+        const players = () => [...document.querySelectorAll("video-stream")];
+        const before = players();
+        const sources = () =>
+          players().map((player) => (player as unknown as { src: string }).src);
+        const sourcesBefore = sources();
+
+        const ask = async (cameras: Record<string, unknown>) => {
+          answer = cameras;
+          await act(async () => {
+            await queryClient.refetchQueries({ queryKey: ["cameras"] });
+          });
+        };
+        const { camera2: _restarting, ...others } = all;
+        await ask(others);
+        expect(tiles()).toEqual(ids);
+        expect(players()).toEqual(before);
+        expect(sources()).toEqual(sourcesBefore);
+        await waitFor(() =>
+          expect(screen.getAllByText("Camera Disconnected")).toHaveLength(1),
+        );
+
+        await ask(all);
+        await waitFor(() =>
+          expect(screen.queryByText("Camera Disconnected")).toBeNull(),
+        );
+        expect(players()).toEqual(before);
+
+        // Gone for longer than a restart takes: then it was removed
+        await ask(others);
+        now.mockReturnValue(start + RESTART_TIME_MS + 1);
+        await ask({ ...others });
+        await waitFor(() =>
+          expect(tiles()).toEqual(ids.filter((id) => id !== "camera2")),
+        );
+        // The others move up without starting again
+        expect(players()).toEqual(
+          before.filter((_player, index) => index !== 1),
+        );
+      } finally {
+        now.mockRestore();
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
+  test("who had chosen SD gets AUTO", async () => {
+    localStorage.setItem(
+      "player-settings-store",
+      JSON.stringify({
+        version: 1,
+        state: {
+          globalStreamQuality: "sub",
+          streamQualityMap: { camera1: "sub", camera2: "main" },
+          muteMap: { camera1: true },
+        },
+      }),
+    );
+    await usePlayerSettingsStore.persist.rehydrate();
+    const { globalStreamQuality, streamQualityMap, muteMap } =
+      usePlayerSettingsStore.getState();
+    expect(globalStreamQuality).toBe("auto");
+    expect(streamQualityMap).toEqual({ camera2: "main" });
+    expect(muteMap).toEqual({ camera1: true });
   });
 
-  test("defaults to AUTO stream mode: HD main in <=4 grid, SD __sub in 8-64 grid, HD on fullscreen, and manual HD/SD override", async () => {
+  test("defaults to AUTO stream mode: SD with 8 cameras, HD on fullscreen, and manual HD override", async () => {
     const cameras = createMockCameras(8);
     server.use(http.get("/api/v1/cameras", () => HttpResponse.json(cameras)));
 
@@ -368,15 +478,12 @@ describe("SurveillanceGridMatrix & Live Grid Layout", () => {
       within(streamGroup).getByRole("button", { name: "AUTO" }),
     ).toHaveAttribute("aria-pressed", "true");
 
-    // 4-grid in AUTO -> Main stream (HD)
+    // Eight cameras are selected, so a page of four shows SD too
     fireEvent.click(within(presetGroup).getByRole("button", { name: "4" }));
     let videoStreams = document.querySelectorAll("video-stream");
     expect((videoStreams[0] as HTMLElement & { src: string }).src).toContain(
-      "/live?src=camera1",
+      "/live?src=camera1__sub",
     );
-    expect(
-      (videoStreams[0] as HTMLElement & { src: string }).src,
-    ).not.toContain("__sub");
 
     // 16-grid in AUTO -> Substream (SD)
     fireEvent.click(within(presetGroup).getByRole("button", { name: "16" }));
@@ -411,7 +518,7 @@ describe("SurveillanceGridMatrix & Live Grid Layout", () => {
       "/live?src=camera1__sub",
     );
 
-    // HD in a 16-grid starts with a few tiles, the others follow in steps
+    // HD in a 16-grid is for every camera
     const hdButton = within(streamGroup).getByRole("button", { name: "HD" });
     expect(hdButton).toBeEnabled();
     fireEvent.click(hdButton);
@@ -420,9 +527,8 @@ describe("SurveillanceGridMatrix & Live Grid Layout", () => {
       Array.from(videoStreams, (stream) =>
         stream.getAttribute("data-stream-tier"),
       ).filter((tier) => tier === "main"),
-    ).toHaveLength(4);
+    ).toHaveLength(8);
 
-    // ...while the 4-grid honours HD on every tile
     fireEvent.click(within(presetGroup).getByRole("button", { name: "4" }));
     videoStreams = document.querySelectorAll("video-stream");
     expect((videoStreams[0] as HTMLElement & { src: string }).src).toBe(
@@ -438,14 +544,6 @@ describe("SurveillanceGridMatrix & Live Grid Layout", () => {
         within(streamGroup).getByRole("button", { name: "HD" }),
       ).toBeEnabled();
     }
-
-    // Manual SD override forces Substream even in 4-grid
-    fireEvent.click(within(presetGroup).getByRole("button", { name: "4" }));
-    fireEvent.click(within(streamGroup).getByRole("button", { name: "SD" }));
-    videoStreams = document.querySelectorAll("video-stream");
-    expect((videoStreams[0] as HTMLElement & { src: string }).src).toBe(
-      "/live?src=camera1__sub",
-    );
   });
 
   test("renders Retry buttons on all Live camera cards and calls backend retry for disconnected cameras", async () => {

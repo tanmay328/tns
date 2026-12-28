@@ -1,5 +1,24 @@
 # Archived debug sessions
 
+# Debug Session: GO2RTC-OPEN-TO-THE-NETWORK (2026-12-27)
+
+## Symptom
+- go2rtc has no login, and its ports `1984` (control and video) and `8554` (video) answered on the network address of the PC. Any computer on the network could watch every camera without a TNS login and read the camera addresses with their passwords. The Windows firewall has an "allow" rule for TNS's `go2rtc.exe`, so it did not help.
+- Second gap, found while planning the fix: `/live?src=A&src=B` checked the right to see B, and go2rtc delivered A. A user limited to some cameras could see all of them.
+
+## Cause
+- go2rtc listens on all addresses unless told otherwise. In the Docker version only Nginx could be reached. Phase 2, plan 2.3 (3-4 December) started go2rtc natively without a limit; PostgreSQL got one in plan 2.4.
+- Found on 22 December (session "Production-grade TNS VM software", item "go2rtc lockdown") and put on the list for later.
+- `/live` read `src` with `get_argument` (the last value, also from the request body) and passed the whole query on; go2rtc takes the first.
+- `TNS_GO2RTC_PORT` and `TNS_GO2RTC_RTSP_PORT` changed only where TNS looks, not where go2rtc listens.
+
+## Resolution
+- `Go2RTC._config_for_go2rtc` writes `127.0.0.1` and the port into `api.listen` and `rtsp.listen` where the user set nothing. A value of the user is kept, with a warning in the log if it is open. `8555` (WebRTC) stays open: browsers on other computers need it.
+- `live_proxy_handler.py` accepts one `src`, from the address only, and passes on the checked camera.
+- Checked with the real `go2rtc.exe` (start, hot-add, removal, restart, 0 cameras) and with a separate TNS with login and fake cameras, opened over the PC's network address.
+
+---
+
 # Debug Session: RECORDING-WITHOUT-A-PICTURE (2026-12-26)
 
 ## Symptom

@@ -68,6 +68,60 @@ def test_retry_camera_domains_restarts_stopped_healthy_camera() -> None:
     cam.start_camera.assert_called_once()
 
 
+@pytest.mark.parametrize("asked_for", [["camera_3"], None])
+def test_only_the_failed_one_of_16_cameras_starts_again(vis, asked_for) -> None:
+    """Whoever asks: the page, the button of a camera, or "Retry all"."""
+    identifiers = [f"camera_{number}" for number in range(1, 17)]
+    config = {
+        "ffmpeg": {"camera": {identifier: {} for identifier in identifiers}},
+        "nvr": {identifier: {} for identifier in identifiers},
+    }
+    registry = vis.domain_registry
+    cameras = {}
+
+    def register_all(*_args, **_kwargs) -> None:
+        for component, domain in (("ffmpeg", "camera"), ("nvr", "nvr")):
+            for identifier in identifiers:
+                registry.register(component, "path", domain, identifier, {})
+
+    register_all()
+    for identifier in identifiers:
+        failed = identifier == "camera_3"
+        cameras[identifier] = MagicMock(is_on=True, connected=True)
+        for domain in ("camera", "nvr"):
+            entry = registry.get_by_identifier(domain, identifier)
+            entry.state = DomainState.FAILED if failed else DomainState.LOADED
+            entry.instance = None if failed else cameras[identifier]
+    vis.initialized_event.set()
+
+    started = []
+
+    def unload(_vis, domain, identifier) -> set[str]:
+        assert identifier == "camera_3"
+        registry.unregister(domain, identifier)
+        return set()
+
+    with (
+        patch("tns.reload.load_config", return_value=config),
+        patch("tns.reload.unload_domain_chain", side_effect=unload),
+        patch("tns.reload.setup_components", side_effect=register_all),
+        patch(
+            "tns.reload.setup_domains",
+            side_effect=lambda _vis: started.extend(registry.get_pending()),
+        ),
+    ):
+        result = retry_camera_domains(vis, asked_for)
+
+    assert result == {"retried": ["camera_3"], "missing": []}
+    assert {entry.identifier for entry in started} == {"camera_3"}
+    for identifier, camera in cameras.items():
+        camera.stop_camera.assert_not_called()
+        camera.start_camera.assert_not_called()
+        if identifier != "camera_3":
+            entry = registry.get_by_identifier("camera", identifier)
+            assert entry.instance is camera
+
+
 @pytest.mark.parametrize("is_on", [True, False])
 def test_page_does_not_interrupt_a_running_camera(is_on: bool) -> None:
     """A page with an old status asks for a retry although the camera records."""

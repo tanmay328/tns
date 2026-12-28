@@ -21,14 +21,11 @@ import "components/player/liveplayer/video-stream.js";
 import { usePermissions } from "hooks/usePermissions";
 import { useSavePicture } from "lib/api/camera";
 import { viseronAPI } from "lib/api/client";
-import { useRecordingProblem } from "lib/api/recordingQuality";
 import { useCanHover } from "lib/hooks/useCanHover";
-import { useHdTile } from "lib/hooks/useHdTile";
 import { PERMISSIONS } from "lib/permissions";
 import {
   type LiveStreamQualityMode,
   type LiveStreamTier,
-  SAFE_HD_TILES,
   isCodecMismatchError,
   isLiveSrcIncompatible,
   markLiveSrcIncompatible,
@@ -313,10 +310,8 @@ interface LivePlayerProps extends React.HTMLAttributes<HTMLElement> {
   subSrc?: string;
   preferredTier?: LiveStreamTier;
   streamQualityMode?: LiveStreamQualityMode;
-  /** Visible tiles; above SAFE_HD_TILES they share what can be decoded in HD. */
+  /** Cameras in this live view. */
   totalTiles?: number;
-  /** The one large tile of a layout, which may show HD beside many SD tiles. */
-  isMainTile?: boolean;
   showTierBadge?: boolean;
   /** Show this camera's tripwire snapshot pop-ups on the tile (live grid). */
   tripwirePopups?: boolean;
@@ -359,7 +354,6 @@ export function LivePlayer({
   preferredTier = "main",
   streamQualityMode = "auto",
   totalTiles = 1,
-  isMainTile = false,
   showTierBadge = false,
   tripwirePopups = false,
   connectDelayMs = 0,
@@ -413,54 +407,11 @@ export function LivePlayer({
     currentSubKey && failedSubKey === currentSubKey,
   );
 
-  // The sub stream needs far less of a connection that already loses video. The
-  // server waits minutes before it changes its judgement, so tiles do not flip.
-  const recordingProblem = useRecordingProblem(camera.identifier);
-  const forcePoorConnectionSub =
-    (recordingProblem === "losing" || recordingProblem === "sub_stream") &&
-    streamQualityMode === "auto" &&
-    totalTiles > 1;
-
   // The browser cannot decode the main stream's codec (e.g. H.265): the
   // substream is the only playable source, whatever the tier rules prefer.
   const mainCodecBlocked =
     codecBlockedSrc === src || isLiveSrcIncompatible(src);
   const mainUnplayable = Boolean(subSrc && subSrc !== src && mainCodecBlocked);
-
-  // In a large grid the tiles share what this computer can decode. A tile that is
-  // enlarged, zoomed or the large one of its layout always gets HD.
-  const sharesHd =
-    totalTiles > SAFE_HD_TILES &&
-    !isMainTile &&
-    !isFullscreen &&
-    !zoomUpgraded &&
-    !mainUnplayable &&
-    streamQualityMode !== "sub" &&
-    Boolean(subSrc);
-  const playedFrames = useCallback(() => {
-    const quality = findLiveVideoElement(
-      containerRef.current,
-    )?.getVideoPlaybackQuality?.();
-    return quality?.totalVideoFrames
-      ? { total: quality.totalVideoFrames, dropped: quality.droppedVideoFrames }
-      : null;
-  }, []);
-  const {
-    granted: hdGranted,
-    exhausted: hdExhausted,
-    rememberSubStream,
-  } = useHdTile({
-    cameraIdentifier: camera.identifier,
-    containerRef,
-    competing:
-      sharesHd &&
-      !forcePoorConnectionSub &&
-      !camera.failed &&
-      (camera as types.Camera).connected,
-    always: streamQualityMode === "main",
-    mainStream: camera.mainstream,
-    frames: playedFrames,
-  });
 
   let activeTier: LiveStreamTier = "main";
   if (mainUnplayable) {
@@ -468,38 +419,11 @@ export function LivePlayer({
   } else if (subSrc && !substreamFailed) {
     // Fullscreen (and digital-zoom) always show HD main, regardless of the
     // selected quality mode — a single large view has the decoder headroom and
-    // the operator wants full resolution. This overrides explicit SD too.
-    if (isFullscreen || zoomUpgraded) {
-      activeTier = "main";
-    } else if (forcePoorConnectionSub) {
-      activeTier = "sub";
-    } else if (sharesHd) {
-      activeTier = hdGranted ? "main" : "sub";
-    } else if (streamQualityMode === "main") {
-      activeTier = "main";
-    } else if (streamQualityMode === "sub") {
-      activeTier = "sub";
-    } else {
-      activeTier = preferredTier;
-    }
-  }
-
-  let tierHint: string | null = null;
-  if (streamQualityMode === "sub" && !isFullscreen && !zoomUpgraded) {
-    if (!subSrc) {
-      tierHint = "This camera has no sub stream, so it stays on HD.";
-    } else if (substreamFailed) {
-      tierHint = "The sub stream of this camera does not work, so it shows HD.";
-    }
-  } else if (
-    streamQualityMode === "main" &&
-    sharesHd &&
-    !hdGranted &&
-    !substreamFailed
-  ) {
-    tierHint = hdExhausted
-      ? "This computer can not show more tiles in HD at the same time. Open the tile or zoom in for HD."
-      : "Changes to HD in a moment, if this computer can show more tiles in HD.";
+    // the operator wants full resolution.
+    activeTier =
+      isFullscreen || zoomUpgraded || streamQualityMode === "main"
+        ? "main"
+        : preferredTier;
   }
 
   const effectiveSrc = activeTier === "sub" && subSrc ? subSrc : src;
@@ -534,7 +458,7 @@ export function LivePlayer({
   const handleAutoStreamRetry = () => {
     streamRetryCycleRef.current += 1;
     clearError();
-    // Periodically clear failed substream fallback so AUTO/SD returns to substream
+    // Periodically clear failed substream fallback so AUTO returns to substream
     if (
       subSrc &&
       streamQualityMode !== "main" &&
@@ -713,13 +637,6 @@ export function LivePlayer({
       return undefined;
     }
     hasRenderedPlaybackRef.current = true;
-    if (activeTier === "sub") {
-      const video = findLiveVideoElement(containerRef.current);
-      rememberSubStream({
-        width: video?.videoWidth ?? 0,
-        height: video?.videoHeight ?? 0,
-      });
-    }
     let cancelled = false;
     const timer = setTimeout(() => {
       if (cancelled) {
@@ -748,13 +665,7 @@ export function LivePlayer({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [
-    activeTier,
-    camera.identifier,
-    canCaptureSnapshot,
-    effectiveSrc,
-    rememberSubStream,
-  ]);
+  }, [camera.identifier, canCaptureSnapshot, effectiveSrc]);
 
   useEffect(() => {
     const containerEl = containerRef.current;
@@ -955,7 +866,6 @@ export function LivePlayer({
       <CameraNameOverlay
         camera_identifier={camera.identifier}
         hideRecordingStatus
-        extraStatusHint={showTierBadge ? tierHint : null}
         extraStatusText={
           isPictureInPicture
             ? "Picture-in-Picture Mode"

@@ -37,7 +37,6 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
 } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useGridLayoutStore } from "stores/GridLayoutStore";
@@ -68,7 +67,6 @@ import { PlayerMenu, PlayerMenuItems } from "components/player/PlayerMenu";
 import { usePlayerSettingsStore } from "components/player/UsePlayerSettingsStore";
 import CustomGridLayout, {
   type CustomGridPlayerSlotMeta,
-  getCustomLayoutSlotCount,
 } from "components/player/grid/CustomGridLayout";
 import { GridLayoutSelectorDialog } from "components/player/grid/GridLayoutSelectorDialog";
 import { PlayerGrid } from "components/player/grid/PlayerGrid";
@@ -84,7 +82,6 @@ import { useTitle } from "hooks/UseTitle";
 import { useToast } from "hooks/UseToast";
 import { useCameras, useRetryCamera } from "lib/api/cameras";
 import { BASE_PATH } from "lib/api/client";
-import { hdBudget } from "lib/hdBudget";
 import { objHasValues, removeURLParameter } from "lib/helpers";
 import {
   type LiveStreamQualityMode,
@@ -708,7 +705,6 @@ const CameraPlayer = memo(
     playerRef,
     preferredTier = "main",
     totalTiles = 1,
-    isMainTile = false,
     connectDelayMs = 0,
     streamMode,
   }: {
@@ -716,7 +712,6 @@ const CameraPlayer = memo(
     playerRef: React.RefObject<VideoRTC | null>;
     preferredTier?: LiveStreamTier;
     totalTiles?: number;
-    isMainTile?: boolean;
     connectDelayMs?: number;
     streamMode?: string;
   }) => {
@@ -893,7 +888,6 @@ const CameraPlayer = memo(
           preferredTier={preferredTier}
           streamQualityMode={streamQualityMode}
           totalTiles={totalTiles}
-          isMainTile={isMainTile}
           showTierBadge
           tripwirePopups
           connectDelayMs={connectDelayMs}
@@ -916,19 +910,6 @@ const CameraPlayer = memo(
   },
 );
 
-/** Return how many cameras Live shows at once, which can be fewer than selected. */
-function useShownTileCount(): number {
-  const { currentLayout } = useGridLayoutStore();
-  const theme = useTheme();
-  const isMobileOrSmall = useMediaQuery(theme.breakpoints.down("md"));
-  const selected = Object.keys(useFilteredCameras()).length;
-  // Small windows show the custom layouts as the auto layout
-  const slots =
-    getNumericGridSlotCount(currentLayout) ??
-    (isMobileOrSmall ? null : getCustomLayoutSlotCount(currentLayout));
-  return Math.min(slots ?? selected, selected);
-}
-
 export function PlayerCard({
   onOpenCameraPicker,
 }: {
@@ -941,12 +922,8 @@ export function PlayerCard({
   const [cameraDialogOpen, setCameraDialogOpen] = useState(false);
 
   const filteredCameras = useFilteredCameras();
-  const visibleCameraCount = useMemo(
-    () => Object.keys(filteredCameras).length,
-    [filteredCameras],
-  );
+  const totalTiles = Object.keys(filteredCameras).length;
   const numericSlotCount = getNumericGridSlotCount(currentLayout);
-  const totalTiles = useShownTileCount();
   const isMatrixLayout = numericSlotCount !== null;
 
   const renderPlayer = useCallback(
@@ -956,12 +933,7 @@ export function PlayerCard({
       slotMeta?: CustomGridPlayerSlotMeta,
     ) => {
       const slotIndex = slotMeta?.slotIndex ?? 0;
-      const preferredTier = resolveAutoLiveStreamTier({
-        slotCount: numericSlotCount,
-        visibleCameraCount,
-        isMainSlot: slotMeta?.isMainSlot ?? false,
-        isSideSlot: slotMeta?.isSideSlot ?? false,
-      });
+      const preferredTier = resolveAutoLiveStreamTier(totalTiles);
       const connectDelayMs = computeGridConnectDelayMs(slotIndex, totalTiles);
       const streamMode = resolveLiveStreamMode({
         totalTiles,
@@ -974,13 +946,12 @@ export function PlayerCard({
           playerRef={playerRef}
           preferredTier={preferredTier}
           totalTiles={totalTiles}
-          isMainTile={slotMeta?.isMainSlot}
           connectDelayMs={connectDelayMs}
           streamMode={streamMode}
         />
       );
     },
-    [numericSlotCount, totalTiles, visibleCameraCount],
+    [totalTiles],
   );
 
   const handleEmptySlotClick = useCallback(() => {
@@ -1090,6 +1061,8 @@ const QUICK_LAYOUT_PRESETS: ReadonlyArray<{
   ...NUMERIC_GRID_LAYOUT_TYPES.map((value) => ({ value, label: value })),
 ];
 
+const HD_WARNING = "High impact on system, live view can buffer";
+
 const STREAM_QUALITY_PRESETS: ReadonlyArray<{
   value: LiveStreamQualityMode;
   label: string;
@@ -1099,18 +1072,12 @@ const STREAM_QUALITY_PRESETS: ReadonlyArray<{
     value: "auto",
     label: "AUTO",
     tooltip:
-      "Auto (Default): HD in 1–4 view, Fullscreen, Digital Zoom and on every tile that is larger than its SD picture, as far as this computer can play it; SD on the others. Cameras that are losing video change to SD until the connection is good again",
+      "Auto (Default): HD with 1 to 4 cameras selected, SD with 5 or more. Fullscreen and Digital Zoom always show HD",
   },
   {
     value: "main",
     label: "HD",
-    tooltip:
-      "Main Stream (HD): Full resolution on as many tiles as this computer can play, the largest first. That takes a moment, because TNS adds them in steps. Fullscreen or Digital Zoom always gives HD",
-  },
-  {
-    value: "sub",
-    label: "SD",
-    tooltip: "Sub Stream (SD): Low-bandwidth substream on all tiles",
+    tooltip: `HD: Full resolution for all cameras. ${HD_WARNING}`,
   },
 ];
 
@@ -1143,20 +1110,7 @@ function Live() {
     () => filterCamerasBySource(cameras.data, sourceFilter),
     [cameras.data, sourceFilter],
   );
-  const activeTileCount = useShownTileCount();
-  const hdExhausted = useSyncExternalStore(
-    hdBudget.subscribe,
-    hdBudget.isExhausted,
-  );
-
-  useEffect(() => {
-    if (globalStreamQuality === "main" && hdExhausted) {
-      toast.info(
-        "This computer can not show all tiles in HD, so the smallest ones show SD. Open a tile or zoom in for HD.",
-        { toastId: "live-hd-exhausted" },
-      );
-    }
-  }, [globalStreamQuality, hdExhausted, toast]);
+  const liveCameraCount = Object.keys(useFilteredCameras()).length;
 
   const containerRef = useRef<HTMLDivElement>(null);
   const [cameraDialogOpen, setCameraDialogOpen] = useState(false);
@@ -1230,7 +1184,7 @@ function Live() {
         {!isFullscreen && (
           <VideoLossBanner
             hint={
-              globalStreamQuality === "main" && activeTileCount > 1
+              globalStreamQuality === "main" && liveCameraCount > 1
                 ? "Set Stream to AUTO for a smoother picture."
                 : undefined
             }
@@ -1322,6 +1276,9 @@ function Live() {
                     return;
                   }
                   setGlobalStreamQuality(nextQuality);
+                  if (nextQuality === "main") {
+                    toast.info(HD_WARNING, { toastId: "live-hd-impact" });
+                  }
                 }}
                 aria-label="Live stream quality mode"
               >

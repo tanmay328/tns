@@ -1,6 +1,6 @@
 export const SUBSTREAM_SUFFIX = "__sub";
 
-export type LiveStreamQualityMode = "auto" | "main" | "sub";
+export type LiveStreamQualityMode = "auto" | "main";
 export type LiveStreamTier = "main" | "sub";
 
 export function makeSubstreamId(cameraIdentifier: string): string {
@@ -80,47 +80,16 @@ export function inferSubstreamPath(mainPath: string): string {
   return "";
 }
 
-export interface AutoStreamTierContext {
-  slotCount: number | null;
-  visibleCameraCount: number;
-  isMainSlot?: boolean;
-  isSideSlot?: boolean;
-  isPlayerFullscreen?: boolean;
-  isZoomed?: boolean;
-}
+/** From this many cameras in one live view, AUTO shows all of them in SD. */
+export const AUTO_SD_FROM_CAMERAS = 5;
 
 /**
- * Up to this many tiles always show HD. In a larger grid it depends on the size of the
- * tile and on what this computer can decode, see hdBudget.ts.
+ * The stream AUTO shows. It is the same for all cameras of a live view and only depends
+ * on how many the user selected. A tile that depends on other tiles, on its size or on
+ * the state of a camera connects again whenever one of them changes.
  */
-export const SAFE_HD_TILES = 4;
-
-/**
- * CP Plus / SmartPSS / iVMS adaptive dual-stream tier selection:
- * - Fullscreen, zoomed (>1.25x), or asymmetric hero main slot -> `"main"` (HD)
- * - Asymmetric small side slots -> `"sub"` (SD)
- * - 1-4 matrix/visible cameras -> `"main"` (HD)
- * - >4 matrix slots or >4 visible cameras -> `"sub"` (SD), unless a tile gets HD
- *   from hdBudget.ts
- */
-export function resolveAutoLiveStreamTier({
-  slotCount,
-  visibleCameraCount,
-  isMainSlot = false,
-  isSideSlot = false,
-  isPlayerFullscreen = false,
-  isZoomed = false,
-}: AutoStreamTierContext): LiveStreamTier {
-  if (isPlayerFullscreen || isZoomed || isMainSlot) {
-    return "main";
-  }
-  if (isSideSlot) {
-    return "sub";
-  }
-  if (slotCount !== null) {
-    return slotCount <= SAFE_HD_TILES ? "main" : "sub";
-  }
-  return visibleCameraCount <= SAFE_HD_TILES ? "main" : "sub";
+export function resolveAutoLiveStreamTier(cameraCount: number): LiveStreamTier {
+  return cameraCount < AUTO_SD_FROM_CAMERAS ? "main" : "sub";
 }
 
 export const GRID_CONNECT_BATCH_SIZE = 4;
@@ -174,7 +143,9 @@ export function resolveLiveStreamMedia({
   totalTiles: number;
   isFullscreen?: boolean;
 }): string {
-  return totalTiles > 4 && !isFullscreen ? "video" : "video,audio";
+  return totalTiles >= AUTO_SD_FROM_CAMERAS && !isFullscreen
+    ? "video"
+    : "video,audio";
 }
 
 /**

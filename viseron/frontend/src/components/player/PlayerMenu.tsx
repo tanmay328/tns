@@ -73,18 +73,14 @@ const STREAM_QUALITY_OPTIONS: ReadonlyArray<{
 }> = [
   {
     value: "auto",
-    label: "Stream: Auto (HD / SD)",
-    secondary: "SD in multi-grid, HD on 1–4 / fullscreen / zoom",
+    label: "Stream: Auto",
+    secondary:
+      "HD with 1–4 cameras, in fullscreen and zoomed in; SD with 5 or more",
   },
   {
     value: "main",
-    label: "Stream: HD (Main)",
-    secondary: "Full resolution — heavy load with more than 4 channels",
-  },
-  {
-    value: "sub",
-    label: "Stream: SD (Sub)",
-    secondary: "Low bandwidth substream",
+    label: "Stream: HD",
+    secondary: "Full resolution, high impact on system with many cameras",
   },
 ];
 
@@ -151,7 +147,9 @@ export function PlayerMenuItems({ camera }: PlayerMenuItemsProps) {
             return (
               <MenuItem
                 key={option.value}
-                onClick={() => setStreamQuality(camera.identifier, option.value)}
+                onClick={() =>
+                  setStreamQuality(camera.identifier, option.value)
+                }
                 sx={{
                   backgroundColor: selected ? "action.selected" : "transparent",
                   minHeight: "auto",
