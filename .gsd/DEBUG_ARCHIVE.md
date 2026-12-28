@@ -1,5 +1,18 @@
 # Archived debug sessions
 
+# Debug Session: ENCODER-IGNORES-SAVED-ONVIF-LOGIN (2026-12-26)
+
+## Symptoms
+- The encoder screen (bitrate etc.) used the RTSP login and a guessed port even when a camera had its own saved ONVIF port/login; that fails on direct cameras with separate ONVIF users or non-default ports.
+
+## Cause
+- `onvif_encoder.py` lookups read `onvif.camera`; TNS writes and the ONVIF component reads `onvif.cameras`. Saved entries carry no host, but the resolver matched by host. The test fixture used the same wrong key.
+
+## Resolution
+- Merged per-camera view, `login="device"|"onvif"` (default keeps old behaviour for vendor APIs; ONVIF encoder endpoints use `onvif`). 103 tests pass; real config read-only check shows port 80 found.
+
+---
+
 # Debug Session: OLD-CAMERA-STATUS-RESTARTS-CAMERAS (2026-12-25)
 
 ## Symptom

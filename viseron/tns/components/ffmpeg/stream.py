@@ -118,6 +118,13 @@ _DETECTION_SCALE_TARGET_WIDTH = 640
 # Frame spacing in copied recordings, see Stream.timestamp_smoothing_args().
 _SMOOTHING_GAIN = 0.03
 _SMOOTHING_MAX_GAP = 4
+# Cameras may send fewer frames than they claim. Up to this many seconds per frame, the
+# recording still follows them instead of running ahead and jumping back in line.
+_SMOOTHING_SLOWEST = 0.1
+# Without a rate from the camera, FFprobe guesses it from the shortest step between two
+# frames. An uneven camera with 20 frames per second gets 100 that way.
+_MAX_BELIEVABLE_FPS = 60
+_USUAL_FPS = 25
 # FFmpeg starts with what it received while it analysed the stream, so the clock of the
 # camera may run this far ahead of the PC.
 _CAMERA_CLOCK_LEAD_SECONDS = 3
@@ -226,7 +233,7 @@ def _smoothing(fps: float, ts: str, previous_out: str) -> str:
     frame = f"(1/({fps}*TB))"
     step = (
         f"{frame}+clip(({ts}-{previous_out}-{frame})*{_SMOOTHING_GAIN}"
-        f",-0.75*{frame},1.5*{frame})"
+        f",-0.75*{frame},max(1.5*{frame},{_SMOOTHING_SLOWEST}/TB-{frame}))"
     )
     expression = (
         f"if(eq(N,0),{ts},if(gt(abs({ts}-{previous_out}),{_SMOOTHING_MAX_GAP}/TB)"
@@ -1553,6 +1560,8 @@ class FFprobe:
             # Some IP cameras / NVRs report avg_frame_rate="0/1" on VFR RTSP streams
             # while providing the real nominal rate in r_frame_rate (e.g. "25/1").
             fps = self._parse_frame_rate(video_stream.get("r_frame_rate"))
+            if fps > _MAX_BELIEVABLE_FPS:
+                fps = _USUAL_FPS
 
         width = video_stream.get("width", 0)
         height = video_stream.get("height", 0)

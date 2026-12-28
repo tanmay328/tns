@@ -57,6 +57,7 @@ from tns.components.ffmpeg.stream import (
     FFprobe,
     Stream,
     _camera_clock,
+    _smoothing,
     ffmpeg_supports_setts,
 )
 from tns.const import (
@@ -466,8 +467,11 @@ class TestStream:
                 "test_stream_url", ANY
             )
 
-    def test_ffprobe_stream_information_r_frame_rate_fallback(self):
-        """Fall back to r_frame_rate when FFprobe reports avg_frame_rate='0/1'."""
+    @pytest.mark.parametrize(
+        ("guessed", "expected"), [("25/1", 25), ("60/1", 60), ("100/1", 25)]
+    )
+    def test_ffprobe_stream_information_r_frame_rate_fallback(self, guessed, expected):
+        """Without an average there is only a guess, and it can be far too high."""
         ffprobe = FFprobe(CONFIG, "test_camera_identifier", attempt=1)
         mock_output = {
             "streams": [
@@ -477,7 +481,7 @@ class TestStream:
                     "width": 1280,
                     "height": 720,
                     "avg_frame_rate": "0/1",
-                    "r_frame_rate": "25/1",
+                    "r_frame_rate": guessed,
                 }
             ]
         }
@@ -491,7 +495,7 @@ class TestStream:
         assert (width, height, fps, codec, audio_codec) == (
             1280,
             720,
-            25,
+            expected,
             "h264",
             None,
         )
@@ -859,6 +863,30 @@ class TestStream:
         smoothed = gaps(output)
         assert smoothed[-2] < 0.15
         assert 18 < smoothed[-1] < 22
+
+
+@pytest.mark.parametrize("claimed", [10, 25, 60, 100])
+def test_smoothing_follows_a_camera_that_claims_too_much(claimed: int) -> None:
+    """A recorder channel sends 20 frames per second unevenly and claims 100."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg or not ffmpeg_supports_setts(ffmpeg):
+        pytest.skip("FFmpeg with setts is not installed")
+    # Steps of 80, 40, 40 and 40 ms, as measured
+    arrival = "(floor(N/4)*0.2+if(eq(mod(N,4),0),0,0.04+mod(N,4)*0.04))/TB"
+    times = _filtered_times(
+        ffmpeg,
+        [
+            "setts=ts=" + arrival.replace(",", "\\,"),
+            f"setts=ts={_smoothing(claimed, 'DTS', 'PREV_OUTDTS')}",
+        ],
+        24,
+    )
+    steps = [later - earlier for earlier, later in pairwise(times)]
+    assert max(steps) < 0.12
+    # No faster and no slower than the camera, apart from getting in step
+    assert times[-1] - times[len(times) // 2] == pytest.approx(
+        (len(times) - 1 - len(times) // 2) / 20, rel=0.1
+    )
 
 
 def _filtered_times(ffmpeg: str, filters: list[str], seconds: float) -> list[float]:

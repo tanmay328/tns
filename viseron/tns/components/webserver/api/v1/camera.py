@@ -363,8 +363,9 @@ class CameraAPIHandler(BaseAPIHandler):
                 jpg = await self.run_in_executor(self._snapshot_from_url, camera)
             else:
                 jpg = await self.run_in_executor(self._snapshot_from_memory, camera)
-                if jpg is None and getattr(camera, "is_recording_only", False) is True:
-                    await self._update_recorded_picture(camera)
+                if jpg is None:
+                    if getattr(camera, "is_recording_only", False) is True:
+                        await self._update_recorded_picture(camera)
                     no_cache_headers = await self._cached_picture_headers(camera)
                     jpg = await self.run_in_executor(
                         self._load_cached_snapshot, camera, camera_identifier
