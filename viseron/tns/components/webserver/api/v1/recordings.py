@@ -32,7 +32,7 @@ from tns.components.webserver.permissions import (
     PLAYBACK_VIEW,
 )
 from tns.components.webserver.static_file_handler import send_file
-from tns.domains.camera.const import CONFIG_RECORDER, EVENT_RECORDINGS_PURGED
+from tns.domains.camera.const import CONFIG_RECORDER
 from tns.domains.events.registry import get_event_type_registry
 from tns.domains.camera.hourly_compactor import (
     ContinuousDownloadArtifact,
@@ -53,12 +53,12 @@ from tns.domains.camera.recorder import (
     retry_pending_file_removals,
     wipe_camera_media_directories,
 )
-from tns.events import EventEmptyData
+from tns.domains.camera.recordings_changed import announce_recordings_changed
 from tns.exceptions import DomainNotRegisteredError, TNSError
 from tns.const import TEMP_DIR
 from tns.helpers import utc_from_timestamp
 from tns.helpers.export_proof import ZIP_TYPE, Export, write_with_proof
-from tns.helpers.platform import list_names, to_files_url
+from tns.helpers.platform import list_names, to_picture_url
 from tns.helpers.recording_config import (
     DEFAULT_DOWNLOAD_CONTAINER,
     DEFAULT_RECORDING_FORMAT,
@@ -774,7 +774,7 @@ class RecordingsAPIHandler(BaseAPIHandler):
                                 parsed_direction = raw_parsed_dir.lower()
                     entry: dict[str, object] = {
                         "path": path,
-                        "url": to_files_url(subpath, path),
+                        "url": to_picture_url(subpath, path),
                         "mtime": snap_ts,
                         "captured_at": captured_at,
                         "size": st.st_size,
@@ -1241,14 +1241,7 @@ class RecordingsAPIHandler(BaseAPIHandler):
         UI's last refresh can land before the rows are gone and stay stale.
         """
         for camera_id in camera_identifiers:
-            try:
-                self._vis.dispatch_event(
-                    EVENT_RECORDINGS_PURGED.format(camera_identifier=camera_id),
-                    EventEmptyData(),
-                    store=False,
-                )
-            except Exception:  # pylint: disable=broad-except
-                LOGGER.debug("Purge notice failed for %s", camera_id, exc_info=True)
+            announce_recordings_changed(self._vis, camera_id, "purged")
 
     def _sweep_camera_media_dirs(
         self, camera_identifiers: list[str], before: float | None = None

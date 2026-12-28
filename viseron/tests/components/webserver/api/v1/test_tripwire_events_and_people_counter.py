@@ -377,8 +377,8 @@ async def test_purge_notifies_ui_once_rows_are_gone() -> None:
     assert order == [
         "delete",
         "reset",
-        "cam_n1/recordings/purged",
-        "cam_n2/recordings/purged",
+        "cam_n1/recordings/changed",
+        "cam_n2/recordings/changed",
     ]
     for call in fake_vis.dispatch_event.call_args_list:
         assert call.kwargs == {"store": False}

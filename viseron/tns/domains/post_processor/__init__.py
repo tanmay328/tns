@@ -268,6 +268,14 @@ class AbstractPostProcessor(AbstractDomain):
             frame, self.snapshot_domain, filename=LATEST_SNAPSHOT_FILENAME
         )
         self._latest_snapshot_entity.update_snapshot(frame, snapshot_path)
+        self._camera.improve_snapshot(
+            snapshot_path,
+            shared_frame,
+            zoom_coordinates=zoom_coordinates,
+            detected_object=detected_object,
+            bbox=bbox,
+            text=text,
+        )
         return snapshot_path
 
     def _insert_result(

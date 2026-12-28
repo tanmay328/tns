@@ -238,8 +238,11 @@ def test_saved_crossing_notifies_ui_without_storing_event(tmp_path) -> None:
     vis = MagicMock()
     writer = TripwireCaptureWriter(_camera(tmp_path), None, vis=vis)
     writer.process([_capture(direction="out")])
-    vis.dispatch_event.assert_called_once()
-    args, kwargs = vis.dispatch_event.call_args
+    # The lists of the Recordings page, then the pop-up
+    changed, crossing = vis.dispatch_event.call_args_list
+    assert changed.args[0] == "cam_synthetic/recordings/changed"
+    assert changed.kwargs == {"store": False}
+    args, kwargs = crossing
     assert args[0] == "cam_synthetic/tripwire/crossing"
     (saved,) = os.listdir(tmp_path / "trespass")
     payload = args[1].as_dict()
@@ -273,4 +276,4 @@ def test_notice_failure_never_breaks_capture(tmp_path) -> None:
     writer = TripwireCaptureWriter(_camera(tmp_path), None, vis=vis)
     writer.process([_capture()])
     assert len(os.listdir(tmp_path / "trespass")) == 1
-    vis.dispatch_event.assert_called_once()
+    assert vis.dispatch_event.call_count == 2

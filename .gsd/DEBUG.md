@@ -4,6 +4,21 @@
 >
 > Form: `# Debug Session: SHORT-NAME (YYYY-MM-DD)`, then Symptom, Cause, Resolution, and "Still open" if something is.
 
+# Debug Session: RECORDINGS-PAGE-STAYS-OLD-AND-SMALL (2026-12-28)
+
+## Symptom
+- New tripwire snapshots and clips appeared only after a click on a switch. All tripwire pictures and some thumbnails were SD. Both were repaired before, and came back with the next kind of picture.
+
+## Cause
+- Every list had its own events (from Viseron: only "started" and "stopped"). `recorder/complete`, sent when clip and thumbnail are ready, had no listener. Object and other analytics snapshots were never announced, but the trespass view shows them too.
+- Pictures are drawn on the frame of the detection (from Viseron). Since detection uses the sub stream, that is 704x576 or 352x288. Only thumbnails were replaced later, from the finished clip: a long recording kept the small one, and one without a clip for ever.
+
+## Resolution
+- One announcement and one function for HD pictures, see `ARCHITECTURE.md` §4, and a rule in `CLAUDE.md`.
+- Guards: two checks in `npm run selftest`, `test_hd_picture.py`.
+
+---
+
 # Debug Session: ONE-CAMERA-RECONNECTS-OTHERS-TOO (2026-12-28)
 
 ## Symptom
@@ -208,24 +223,6 @@
 
 ## Good to know for tests
 - Without `continuous: max_age` in the storage settings, TNS deletes all pieces that belong to no event within a minute. That looks like lost recordings.
-
----
-
-# Debug Session: OFFLINE-RECORDER-HOLDS-UP-THE-START (2026-12-28)
-
-## Symptom
-- With no camera within reach (PC on another Wi-Fi, 16 cameras, 13 on one recorder) TNS needed 97 s to finish starting. Until then no alerts, no activity log, and adding, changing or retrying cameras waited. The log said "likely a deadlock". Cameras also came back late after an outage.
-
-## Cause
-- `setup_domains` waits until every camera has failed once. An unanswered check took about 20 s (go2rtc, then 15 s directly), and `acquire_host_slot` lets only 3 per host run: 5 rounds.
-- Each attempt had a longer time limit (15, 30, 45 s ...) and a longer pause (up to 5 min), although an absent device says nothing about its streams.
-- "TNS initialized" was missing in the log only because `config.yaml` sets `tns.core: warning`.
-
-## Resolution
-- `helpers/device_reachability.py`: `FFprobe.run_ffprobe` first asks the address and port (5 s at most, one question for all channels, without taking a place). No answer raises `DeviceUnreachable`; `_wait_until_device_is_back` repeats only this question every 10 s, without a new setup, log line or longer limit.
-- A recorder that accepts connections and sends nothing: once 3 channels have no answer, the others step back once for 5 s. Only once, so that empty channels never keep a working one from its turn.
-- Retries run in a loop. Before, each one started a thread that lived until the camera was back.
-- The message about a long start names the cameras; a deadlock is suspected only if no camera explains it, or after 150 s.
 
 ---
 

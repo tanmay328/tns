@@ -12,16 +12,35 @@ import { useInvalidateQueryOnEvent } from "lib/api/utils";
 import { namedCameras } from "lib/helpers/cameraNames";
 import * as types from "lib/types";
 
-// Crossings can burst; the server debounces the notice (seconds).
-const TRIPWIRE_EVENT_DEBOUNCE = 1;
+/** Saving can come in bursts; the server sends one notice per this many seconds. */
+const CHANGE_DEBOUNCE = 1;
+/** In case a notice got lost. Browsers do not ask while the page is hidden. */
+const REFRESH_MS = 30000;
 
-const tripwireRefreshEvents = (
+/**
+ * Keeps a list of the Recordings page up to date. The server sends the same notice for
+ * everything it saves or deletes, whatever kind it is, see recordings_changed.py. So a
+ * new kind of recording needs nothing here, and no list may have its own events.
+ */
+const useRefreshOnChange = (
   cameraIdentifier: string | null,
-  queryKey: readonly unknown[],
-) => [
-  { event: `${cameraIdentifier}/tripwire/crossing`, queryKey },
-  { event: `${cameraIdentifier}/recordings/purged`, queryKey },
-];
+  list:
+    | "recordings"
+    | "continuous_recordings"
+    | "analytics_snapshots"
+    | "people_counter",
+) =>
+  useInvalidateQueryOnEvent(
+    cameraIdentifier === null
+      ? []
+      : [
+          {
+            event: `${cameraIdentifier}/recordings/changed`,
+            queryKey: [list, cameraIdentifier],
+          },
+        ],
+    CHANGE_DEBOUNCE,
+  );
 
 async function invalidateRecordingCaches(
   activeClient: ReturnType<typeof useQueryClient>,
@@ -80,20 +99,7 @@ export const useRecordings = ({
   failed,
   configOptions,
 }: RecordingsVariables) => {
-  useInvalidateQueryOnEvent([
-    {
-      event: `${camera_identifier}/recorder/start`,
-      queryKey: ["recordings", camera_identifier],
-    },
-    {
-      event: `${camera_identifier}/recorder/stop`,
-      queryKey: ["recordings", camera_identifier],
-    },
-    {
-      event: `${camera_identifier}/recordings/purged`,
-      queryKey: ["recordings", camera_identifier],
-    },
-  ]);
+  useRefreshOnChange(camera_identifier, "recordings");
 
   if (camera_identifier === null && configOptions?.enabled) {
     throw new Error(
@@ -105,6 +111,7 @@ export const useRecordings = ({
     queryKey: ["recordings", camera_identifier, date, latest, daily, failed],
     queryFn: async () =>
       recordings({ camera_identifier, date, latest, daily, failed }),
+    refetchInterval: REFRESH_MS,
     ...configOptions,
   });
 };
@@ -177,16 +184,7 @@ export const useContinuousRecordingsCamera = ({
   failed,
   configOptions,
 }: ContinuousRecordingsCameraVariables) => {
-  useInvalidateQueryOnEvent([
-    {
-      event: `${camera_identifier}/recorder/start`,
-      queryKey: ["continuous_recordings", camera_identifier],
-    },
-    {
-      event: `${camera_identifier}/recorder/stop`,
-      queryKey: ["continuous_recordings", camera_identifier],
-    },
-  ]);
+  useRefreshOnChange(camera_identifier, "continuous_recordings");
 
   if (camera_identifier === null && configOptions?.enabled) {
     throw new Error(
@@ -198,6 +196,7 @@ export const useContinuousRecordingsCamera = ({
     queryKey: ["continuous_recordings", camera_identifier, date, failed],
     queryFn: async () =>
       continuousRecordingsCamera({ camera_identifier, date, failed }),
+    refetchInterval: REFRESH_MS,
     ...configOptions,
   });
 };
@@ -509,13 +508,7 @@ export const usePeopleCounter = ({
   failed,
   configOptions,
 }: PeopleCounterVariables) => {
-  useInvalidateQueryOnEvent(
-    tripwireRefreshEvents(camera_identifier, [
-      "people_counter",
-      camera_identifier,
-    ]),
-    TRIPWIRE_EVENT_DEBOUNCE,
-  );
+  useRefreshOnChange(camera_identifier, "people_counter");
 
   if (camera_identifier === null && configOptions?.enabled) {
     throw new Error(
@@ -540,6 +533,7 @@ export const usePeopleCounter = ({
         failed,
       }),
     enabled: Boolean(camera_identifier) && (configOptions?.enabled ?? true),
+    refetchInterval: REFRESH_MS,
     ...configOptions,
   });
 };
@@ -610,13 +604,7 @@ export const useAnalyticsSnapshots = ({
   include_all_detections,
   configOptions,
 }: AnalyticsSnapshotsVariables) => {
-  useInvalidateQueryOnEvent(
-    tripwireRefreshEvents(camera_identifier, [
-      "analytics_snapshots",
-      camera_identifier,
-    ]),
-    TRIPWIRE_EVENT_DEBOUNCE,
-  );
+  useRefreshOnChange(camera_identifier, "analytics_snapshots");
 
   if (camera_identifier === null && configOptions?.enabled) {
     throw new Error(
@@ -641,6 +629,7 @@ export const useAnalyticsSnapshots = ({
         limit,
         include_all_detections,
       }),
+    refetchInterval: REFRESH_MS,
     ...configOptions,
   });
 };

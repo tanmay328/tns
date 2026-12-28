@@ -1,4 +1,7 @@
 // usage: browser.mjs <address of TNS>, with SELFTEST_LOGIN. Prints "ok <check>" or "no <check>".
+import fs from "node:fs";
+import path from "node:path";
+
 import { openBrowser } from "./edge.mjs";
 
 const url = process.argv[2];
@@ -89,4 +92,55 @@ say(
   "a camera that is started again disturbs no other",
   `button ${pressed}, places ${moved || "kept"}, new connections ${again}, ${JSON.stringify(last)}`,
 );
+// Nobody touches the page from here on, and what is saved has to appear by itself
+const showRecordings = async (filter) => {
+  await page.evaluate((recordingTypeFilter) => {
+    const state = { recordingTypeFilter, trespassFilterMode: "trespass_only", trespassDirectionFilter: "both" };
+    localStorage.setItem("recording-type-filter-store", JSON.stringify({ state, version: 4 }));
+  }, filter);
+  await page.goto(`${url}/#/recordings/site_ch1`);
+  await page.reload();
+  await page.waitForTimeout(4000);
+};
+/** Seconds until something is there, null after half of the time after which lists ask anyway. */
+const appears = async (there) => {
+  const since = Date.now();
+  while (Date.now() - since < 12000) {
+    if (await there()) return (Date.now() - since) / 1000;
+    await page.waitForTimeout(100);
+  }
+  return null;
+};
+await showRecordings("trespass");
+await page.getByRole("button", { name: /snapshots/i }).first().click();
+const folder = fs
+  .readdirSync(process.env.SELFTEST_DATA, { recursive: true })
+  .map(String)
+  .find((name) => /snapshots[\\/]trespass[\\/]site_ch1$/.test(name));
+const waits = [];
+if (folder) {
+  const pictures = () => page.locator('img[src*="tw_"]').count();
+  for (const direction of ["in", "out"]) {
+    const had = await pictures();
+    const name = `tw_${Date.now()}_${waits.length + 1}_${direction}.jpg`;
+    fs.writeFileSync(path.join(process.env.SELFTEST_DATA, folder, name), await page.screenshot({ type: "jpeg" }));
+    waits.push(await appears(async () => (await pictures()) > had));
+  }
+}
+say(waits.length === 2 && waits.every((wait) => wait !== null && wait < 5), "new tripwire pictures appear by themselves", `after ${waits.join(" and ")} s`);
+
+const record = (action) =>
+  fetch(`${url}/api/v1/camera/site_ch1/manual_recording`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${process.env.SELFTEST_TOKEN}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ action }),
+  }).then((answer) => answer.status);
+await showRecordings("all");
+const recordings = async () => page.getByTestId("recording-type-filter-all").innerText();
+const had = await recordings();
+const started = await record("start");
+const wait = await appears(async () => (await recordings()) !== had);
+await page.waitForTimeout(4000);
+await record("stop");
+say(wait !== null && wait < 5, "a new recording appears by itself", `status ${started}, after ${wait} s`);
 await browser.close();

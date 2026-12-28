@@ -182,6 +182,18 @@ def to_files_url(subpath: str, file_path: str) -> str:
     return f"{subpath}/files{normalized}"
 
 
+def to_picture_url(subpath: str, path: str) -> str:
+    """Return the /files URL of a picture that can be replaced by a better one.
+
+    Browsers go on showing what they have as long as the address is the same.
+    """
+    url = to_files_url(subpath, path)
+    try:
+        return f"{url}?v={os.path.getsize(path)}"
+    except (OSError, TypeError):
+        return url
+
+
 def attach_windows_job_object() -> bool:
     """Bind the current process tree to a Windows Job Object with KILL_ON_JOB_CLOSE.
 

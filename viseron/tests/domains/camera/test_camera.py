@@ -146,6 +146,7 @@ def _build_snapshot_frame(
 ) -> npt.NDArray[np.uint8]:
     """Run AbstractCamera.build_snapshot_frame against a lightweight stub."""
     stub = SimpleNamespace(
+        _annotate_snapshot=AbstractCamera._annotate_snapshot,
         shared_frames=SimpleNamespace(
             get_decoded_frame_rgb=lambda _shared_frame: frame
         ),
@@ -195,7 +196,7 @@ class TestBuildSnapshotFrame:
             result = _build_snapshot_frame(frame, detected_object=detected_object)
 
         mock_draw_objects.assert_called_once_with(
-            frame, [detected_object], show_filter=False
+            frame, [detected_object], resolution=(1920, 1080), show_filter=False
         )
         assert result is frame
 

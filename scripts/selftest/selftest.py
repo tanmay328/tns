@@ -372,11 +372,16 @@ def check_roles(rig: Rig, admin: Client, report: Report) -> None:
     report.check("and may do nothing else", set(codes.values()) == {403}, codes)
 
 
-def check_browser(rig: Rig, report: Report) -> None:
+def check_browser(rig: Rig, admin: Client, report: Report) -> None:
     """The main pages open without errors, also after a refresh, and live view plays."""
     result = sp.run(
         ["node", os.path.join(HERE, "browser.mjs"), rig.url],
-        env={**os.environ, "SELFTEST_LOGIN": json.dumps(rig.login)},
+        env={
+            **os.environ,
+            "SELFTEST_LOGIN": json.dumps(rig.login),
+            "SELFTEST_TOKEN": admin.token,
+            "SELFTEST_DATA": rig.path("data"),
+        },
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -424,7 +429,7 @@ def main() -> int:
         check_download(rig, admin, report)
         check_roles(rig, admin, report)
         if shutil.which("node"):
-            check_browser(rig, report)
+            check_browser(rig, admin, report)
         check_removal(rig, admin, report)
         if report.failed:
             log = rig.path("config", "tns.log")

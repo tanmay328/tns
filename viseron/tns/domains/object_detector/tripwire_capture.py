@@ -27,6 +27,7 @@ import os
 import threading
 from typing import TYPE_CHECKING, Any
 
+from tns.domains.camera.recordings_changed import announce_recordings_changed
 from tns.domains.object_detector.const import EVENT_TRIPWIRE_CROSSING
 from tns.domains.object_detector.tripwire import (
     LINE_MODE_EXTENDED,
@@ -266,6 +267,8 @@ class TripwireCaptureWriter:
     ) -> None:
         if self._vis is None:
             return
+        # The counter changes also if no picture could be saved
+        announce_recordings_changed(self._vis, camera_id, "tripwire")
         try:
             self._vis.dispatch_event(
                 EVENT_TRIPWIRE_CROSSING.format(camera_identifier=camera_id),
@@ -315,4 +318,24 @@ class TripwireCaptureWriter:
                 self._logger.warning(
                     "Tripwire snapshot write failed: %s", path, exc_info=True
                 )
+        if saved_path:
+            self._improve_snapshot(capture, folders, filename)
         return saved_path
+
+    def _improve_snapshot(
+        self, capture: PendingCrossingCapture, folders: list[str], filename: str
+    ) -> None:
+        """Replace the proof with the same moment in HD, once it is recorded."""
+        from tns.domains.camera.hd_picture import (  # noqa: PLC0415
+            replace_picture,
+            save_in_hd_later,
+        )
+
+        def write(frame: Any) -> None:
+            render_crossing_snapshot(frame, capture)
+            for folder in folders:
+                replace_picture(os.path.join(folder, filename), frame, self._logger)
+
+        save_in_hd_later(
+            self._camera, capture.shared_frame, write, bbox=capture.crosser_bbox
+        )

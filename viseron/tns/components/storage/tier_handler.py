@@ -85,6 +85,7 @@ from tns.domains.camera.const import (
     CONFIG_SCHEDULE_CONTINUOUS,
 )
 from tns.domains.camera.hourly_compactor import migrate_legacy_chunks_to_hidden_dir
+from tns.domains.camera.recordings_changed import announce_recordings_changed
 from tns.domains.camera.schedule import resolve_timezone
 from tns.events import Event, EventEmptyData
 from tns.helpers import utcnow
@@ -704,8 +705,16 @@ class TierHandler(FileSystemEventHandler):
             ),
             store=False,
         )
+        self._announce_change()
 
         self.check_tier()
+
+    def _announce_change(self) -> None:
+        """Tell the Recordings page about everything but the pieces of 24/7 video."""
+        if self._subcategory != TIER_SUBCATEGORY_SEGMENTS:
+            announce_recordings_changed(
+                self._vis, self._camera.identifier, self._subcategory
+            )
 
     def _on_modified(self, event: FileModifiedEvent) -> None:
         """Update database when file is moved."""
@@ -769,6 +778,7 @@ class TierHandler(FileSystemEventHandler):
             ),
             store=False,
         )
+        self._announce_change()
 
     def _shutdown(self) -> None:
         """Shutdown the observer and event handler."""

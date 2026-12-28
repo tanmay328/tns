@@ -557,6 +557,12 @@ class AbstractObjectDetector(AbstractDomain):
             frame, SnapshotDomain.OBJECT_DETECTOR, filename=LATEST_SNAPSHOT_FILENAME
         )
         self._latest_snapshot_entity.update_snapshot(frame, snapshot_path)
+        self._camera.improve_snapshot(
+            snapshot_path,
+            shared_frame,
+            zoom_coordinates=(obj.rel_x1, obj.rel_y1, obj.rel_x2, obj.rel_y2),
+            detected_object=obj,
+        )
         return snapshot_path
 
     def _objects_in_fov_setter(

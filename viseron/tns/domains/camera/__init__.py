@@ -50,6 +50,7 @@ from tns.domains.camera.entity.sensor import (
     CameraNotificationsPausedSensor,
 )
 from tns.domains.camera.fragmenter import Fragmenter
+from tns.domains.camera.hd_picture import replace_picture, save_in_hd_later
 from tns.domains.camera.recorder import FailedCameraRecorder
 from tns.events import EventData, EventEmptyData
 from tns.helpers import (
@@ -98,6 +99,8 @@ from .shared_frames import SharedFrames
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+    from sqlalchemy.orm import Session
 
     from apscheduler.job import Job
 
@@ -955,6 +958,10 @@ class AbstractCamera(AbstractDomain):
             return self.snapshots_license_plate_analytics_folder
         assert_never(domain)
 
+    def get_session(self) -> Session:
+        """Return a new session of the database."""
+        return self._storage.get_session()
+
     def build_snapshot_frame(
         self,
         shared_frame: SharedFrame,
@@ -964,27 +971,72 @@ class AbstractCamera(AbstractDomain):
         text: str | None = None,
     ) -> np.ndarray:
         """Build an annotated snapshot frame without writing it to disk."""
-        decoded_frame = self.shared_frames.get_decoded_frame_rgb(shared_frame)
-        snapshot_frame = decoded_frame
+        return self._annotate_snapshot(
+            self.shared_frames.get_decoded_frame_rgb(shared_frame),
+            zoom_coordinates=zoom_coordinates,
+            detected_object=detected_object,
+            bbox=bbox,
+            text=text,
+        )
 
+    @staticmethod
+    def _annotate_snapshot(
+        frame: np.ndarray,
+        *,
+        zoom_coordinates: tuple[float, float, float, float] | None = None,
+        detected_object: DetectedObject | None = None,
+        bbox: tuple[float, float, float, float] | None = None,
+        text: str | None = None,
+    ) -> np.ndarray:
+        """Draw on a frame of any size, and cut out what matters."""
+        resolution = frame.shape[1], frame.shape[0]
         if detected_object:
             # User-facing snapshot — omit the internal "Filter: <name>" line.
-            draw_objects(snapshot_frame, [detected_object], show_filter=False)
+            draw_objects(
+                frame, [detected_object], resolution=resolution, show_filter=False
+            )
         if bbox:
             annotate_frame(
-                snapshot_frame,
-                calculate_absolute_coords(bbox, self.resolution),
-                text or None,
+                frame, calculate_absolute_coords(bbox, resolution), text or None
             )
-
         if zoom_coordinates:
-            snapshot_frame = zoom_boundingbox(
-                decoded_frame,
-                calculate_absolute_coords(zoom_coordinates, self.resolution),
+            return zoom_boundingbox(
+                frame,
+                calculate_absolute_coords(zoom_coordinates, resolution),
                 crop_correction_factor=1.2,
             )
+        return frame
 
-        return snapshot_frame
+    def improve_snapshot(
+        self,
+        path: str,
+        shared_frame: SharedFrame,
+        *,
+        zoom_coordinates: tuple[float, float, float, float] | None = None,
+        detected_object: DetectedObject | None = None,
+        bbox: tuple[float, float, float, float] | None = None,
+        text: str | None = None,
+    ) -> None:
+        """Replace a saved snapshot with the same one in HD, once it is recorded.
+
+        Everything that saves the frame of a detection calls this, see hd_picture.py.
+        """
+        save_in_hd_later(
+            self,
+            shared_frame,
+            lambda frame: replace_picture(
+                path,
+                self._annotate_snapshot(
+                    frame,
+                    zoom_coordinates=zoom_coordinates,
+                    detected_object=detected_object,
+                    bbox=bbox,
+                    text=text,
+                ),
+                self._logger,
+            ),
+            bbox=zoom_coordinates or bbox,
+        )
 
     @staticmethod
     def _decode_jpeg_bytes(data: bytes) -> np.ndarray | None:
@@ -1175,9 +1227,18 @@ class AbstractCamera(AbstractDomain):
             bbox=bbox,
             text=text,
         )
-        return self.write_snapshot(
+        path = self.write_snapshot(
             snapshot_frame, domain, subfolder=subfolder, filename=filename
         )
+        self.improve_snapshot(
+            path,
+            shared_frame,
+            zoom_coordinates=zoom_coordinates,
+            detected_object=detected_object,
+            bbox=bbox,
+            text=text,
+        )
+        return path
 
     def unload(self) -> None:
         """Unload camera."""
