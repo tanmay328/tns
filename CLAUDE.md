@@ -53,6 +53,15 @@ Every task, feature, bug fix, API, config schema, migration, UI screen, test, an
 - **No comments unless the "why" is non-obvious.**
 - **No new `.md` planning or analysis files unless asked.** GSD plan and verification files are only for a phase the user asked for.
 
+## How the user wants to work
+
+- **Real cameras** — test on them only after the user says the PC is connected to the camera network. Until then use fake cameras.
+- **Phone alerts wait** — do not set up or connect Telegram, Discord, Gotify, Webhook or MQTT messages until the user asks. Alerts inside TNS (the bell) are wanted.
+- **Warnings name the cameras** — "1 camera (Gate)", never only a number. Use `namedCameras` (`lib/helpers/cameraNames.ts`) and `describe` (`helpers/alerts.py`).
+- **Finish an approved plan in one go** and test it yourself; do not stop to ask the user to test.
+- **Live view freezes** — do not blame the camera Wi-Fi. Look for the cause in TNS or the PC.
+- **Whole phase numbers** — new work gets the next whole number, no new 5.x sub-phases. Follow the order in `.gsd/ROADMAP.md`.
+
 ## Cross-platform native invariants (Windows + Ubuntu)
 
 - **No Docker / s6 / Nginx assumptions** — never assume `/config`, `/tmp/viseron`, `/segments`, `s6-setuidgid`, or an external Nginx container.
