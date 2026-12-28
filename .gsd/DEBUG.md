@@ -18,7 +18,7 @@
 - In two rounds (12:17:10 and 12:25:06) the recorder and all three direct cameras answered 1.0 to 2.1 s late together, without a scan or a change of access point in the log just before.
 
 ## Still open
-- Why the connection of this laptop paused in those two rounds. Comparing with a network cable would show whether it is the Wi-Fi of the laptop.
+- Why the connection of this laptop paused in those two rounds. The virtual Wi-Fi Direct adapters are probably not the cause: 6 rounds without them had 5 short pauses, 6 rounds with them on again right after had none. From about 12:50 on the pauses were almost gone; the power plan was changed around then.
 - TNS names one camera that loses video, not the change of access point. `helpers/wifi.py` could read it (BSSID of the connection) and say so.
 - Whether the PC was carried around at that time. A network cable avoids both problems.
 
