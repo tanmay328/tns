@@ -1,5 +1,35 @@
 # Archived debug sessions
 
+# Debug Session: RECORDING-WITHOUT-A-PICTURE (2026-12-26)
+
+## Symptom
+- After the network was away for a moment (PC asleep 11:58, other Wi-Fi 12:00), one of 16 real cameras saved only sound from 12:00:19 on. Health showed 100 %, no alert. go2rtc delivered its picture all the time.
+
+## Cause
+- FFmpeg takes the streams it finds when it opens the input, and nothing asked for a picture. That it opened while only the sound was known is the likely start; it was not reproduced.
+- `_count_frames` returned `None` ("could not be counted") for a file without a video track, and that counts as fine.
+
+## Resolution
+- `Stream.recorder_map_args`, `has_only_sound`, `StreamHealthMonitor._note_no_picture`, `_kind_of_file` in `hourly_compactor.py`. FFmpeg with these arguments ends with an error on a stream with only sound, without them it goes on.
+
+## In the same hours: "losing video" that was not true
+- "Car Parking 3" stayed "losing video" for hours on a good network. It sends 20 frames per second evenly, with time stamps 40, 40, 40, 80 ms: TNS took the median step (25 per second) for its rate. `_rhythm_rate` recognises a fixed rhythm; randomly lost frames are still found (`tests/helpers/test_stream_health.py`).
+
+---
+
+# Debug Session: LIVE-TILES-WITH-BARS (2026-12-26)
+
+## Symptom
+- Black bars beside every picture in SD, for the third time: `contain` (bars) → `cover`, 21 December (cut off) → `contain` unless nearly equal, 23 December (bars).
+
+## Cause
+- The shape of the stream was taken for the shape of the picture. Cameras squeeze 16:9 into 704x576 for the sub stream. And some layouts had tiles of a shape no camera has (4x2 on a wide screen: 0.9:1).
+
+## Resolution
+- Tiles get the shape of a camera picture, and the picture always fills them (`fill`). Do not go back to `contain` or `cover`: change the grid instead. `videoFit.test.ts` checks every layout. LIVE-GRID-PRESETS-CROP below is replaced by this.
+
+---
+
 # Debug Session: DOWNLOADS-NAMED-AFTER-SERVER-PATH (2026-12-26)
 
 ## Symptom

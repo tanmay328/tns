@@ -309,6 +309,7 @@ def test_restart_http_success_and_subprocess_fallback(tmp_path: Path) -> None:
             return_value=Mock(status_code=HTTPStatus.OK),
         ) as mock_get,
         patch("tns.components.go2rtc.requests.post") as mock_post,
+        patch("tns.components.go2rtc.is_windows", return_value=False) as windows,
     ):
         go2rtc = Go2RTC(vis, {COMPONENT: {}})
         try:
@@ -318,6 +319,15 @@ def test_restart_http_success_and_subprocess_fallback(tmp_path: Path) -> None:
                 f"{GO2RTC_API_URL}/api/restart", timeout=5
             )
             mock_proc.restart.assert_not_called()
+
+            # On Windows it says OK too, but keeps the addresses it started with
+            windows.return_value = True
+            mock_post.reset_mock()
+            go2rtc.restart()
+            mock_post.assert_not_called()
+            mock_proc.restart.assert_called_once()
+            mock_proc.restart.reset_mock()
+            windows.return_value = False
 
             mock_post.reset_mock()
             mock_get.reset_mock()

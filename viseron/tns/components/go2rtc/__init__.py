@@ -701,6 +701,13 @@ class Go2RTC:
             return
 
         LOGGER.debug("Restarting go2rtc")
+        if is_windows():
+            # go2rtc answers "OK" there and goes on as before: a program can not
+            # replace itself on Windows
+            proc.restart()
+            if self._wait_for_ready(proc):
+                self._refresh_streams_cache()
+            return
         try:
             response = requests.post(f"{GO2RTC_API_URL}/api/restart", timeout=5)
         except requests.RequestException as err:

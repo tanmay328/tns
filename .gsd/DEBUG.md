@@ -4,6 +4,34 @@
 >
 > Form: `# Debug Session: SHORT-NAME (YYYY-MM-DD)`, then Symptom, Cause, Resolution, and "Still open" if something is.
 
+# Debug Session: LAPTOP-JUMPS-BETWEEN-ACCESS-POINTS (2026-12-28)
+
+## Symptom
+- Real cameras on ceoitbox: from 11:43 to 11:49 all tiles stood still for 16–21 % of the time and recordings lost up to 14 s per camera. Before and after it was perfect. Web server, go2rtc and drive answered quickly all the time; the recorder and three direct cameras answered 3 s late, all at the same moment.
+
+## Cause
+- The network has several access points. The laptop changed between them 7 times in 6 minutes (`DOT11_ASSOC_STATUS_ROAMING_BETTER_AP_FOUND` in Windows' `Wifi.etl`), and each change matches a freeze to the second. The network itself is fine.
+- On 26 December there was no such change, but about 20 searches for Wi-Fi Direct devices per minute until 15:41:41 (WIFI-DEVICE-SEARCH-STALLS-CAMERAS).
+
+## Still open
+- TNS names one camera that loses video, not the change of access point. `helpers/wifi.py` could read it (BSSID of the connection) and say so.
+- Whether the PC was carried around at that time. A network cable avoids both problems.
+
+---
+
+# Debug Session: GO2RTC-KEEPS-OLD-ADDRESSES (2026-12-28)
+
+## Symptom
+- Live view on a second device buffered and kept loading. go2rtc listened on 10.11.159.13, an address the PC no longer had, and not on its present one. The log said three times that go2rtc was restarted.
+
+## Cause
+- `POST /api/restart` of go2rtc replaces the running program with itself. Windows cannot do that: the answer is 200, and nothing happens.
+
+## Resolution
+- On Windows, `Go2RTC.restart()` ends and starts the process.
+
+---
+
 # Debug Session: SHORT-PAUSES-RESTART-LIVE-TILES (2026-12-28)
 
 ## Symptom
@@ -192,36 +220,6 @@
 - `Go2RTC._config_for_go2rtc` writes `127.0.0.1` and the port into `api.listen` and `rtsp.listen` where the user set nothing. A value of the user is kept, with a warning in the log if it is open. `8555` (WebRTC) stays open: browsers on other computers need it.
 - `live_proxy_handler.py` accepts one `src`, from the address only, and passes on the checked camera.
 - Checked with the real `go2rtc.exe` (start, hot-add, removal, restart, 0 cameras) and with a separate TNS with login and fake cameras, opened over the PC's network address.
-
----
-
-# Debug Session: RECORDING-WITHOUT-A-PICTURE (2026-12-26)
-
-## Symptom
-- After the network was away for a moment (PC asleep 11:58, other Wi-Fi 12:00), one of 16 real cameras saved only sound from 12:00:19 on. Health showed 100 %, no alert. go2rtc delivered its picture all the time.
-
-## Cause
-- FFmpeg takes the streams it finds when it opens the input, and nothing asked for a picture. That it opened while only the sound was known is the likely start; it was not reproduced.
-- `_count_frames` returned `None` ("could not be counted") for a file without a video track, and that counts as fine.
-
-## Resolution
-- `Stream.recorder_map_args`, `has_only_sound`, `StreamHealthMonitor._note_no_picture`, `_kind_of_file` in `hourly_compactor.py`. FFmpeg with these arguments ends with an error on a stream with only sound, without them it goes on.
-
-## In the same hours: "losing video" that was not true
-- "Car Parking 3" stayed "losing video" for hours on a good network. It sends 20 frames per second evenly, with time stamps 40, 40, 40, 80 ms: TNS took the median step (25 per second) for its rate. `_rhythm_rate` recognises a fixed rhythm; randomly lost frames are still found (`tests/helpers/test_stream_health.py`).
-
----
-
-# Debug Session: LIVE-TILES-WITH-BARS (2026-12-26)
-
-## Symptom
-- Black bars beside every picture in SD, for the third time: `contain` (bars) → `cover`, 21 December (cut off) → `contain` unless nearly equal, 23 December (bars).
-
-## Cause
-- The shape of the stream was taken for the shape of the picture. Cameras squeeze 16:9 into 704x576 for the sub stream. And some layouts had tiles of a shape no camera has (4x2 on a wide screen: 0.9:1).
-
-## Resolution
-- Tiles get the shape of a camera picture, and the picture always fills them (`fill`). Do not go back to `contain` or `cover`: change the grid instead. `videoFit.test.ts` checks every layout. LIVE-GRID-PRESETS-CROP below is replaced by this.
 
 ---
 
