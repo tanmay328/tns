@@ -25,8 +25,14 @@ import { alpha, useTheme } from "@mui/material/styles";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { CustomFab } from "components/player/CustomControls";
-import { type PtzMove, useOperatorPtz, useOperatorPtzPresets } from "lib/api/ptz";
+import {
+  type PtzMove,
+  useOperatorPtz,
+  useOperatorPtzPresets,
+} from "lib/api/ptz";
 import { useDraggable } from "lib/helpers/draggable";
+
+import { ZoomOnlyNote } from "./ZoomOnlyNote";
 
 // Matches MAX_MOVE_SECONDS on the server: a held button moves for at most this
 // long even if the release (stop) never arrives.
@@ -54,34 +60,41 @@ function HoldButton({
   icon,
   handlers,
   bordered = false,
+  disabled = false,
 }: {
   label: string;
   icon: React.ReactNode;
   handlers: HoldHandlers;
   bordered?: boolean;
+  disabled?: boolean;
 }) {
   return (
     <Tooltip title={label}>
-      <IconButton
-        aria-label={label}
-        onPointerDown={handlers.onPointerDown}
-        onPointerUp={handlers.onPointerUp}
-        onPointerLeave={handlers.onPointerLeave}
-        onPointerCancel={handlers.onPointerCancel}
-        sx={bordered ? { border: 1, borderColor: "divider" } : undefined}
-      >
-        {icon}
-      </IconButton>
+      <span>
+        <IconButton
+          aria-label={label}
+          disabled={disabled}
+          onPointerDown={handlers.onPointerDown}
+          onPointerUp={handlers.onPointerUp}
+          onPointerLeave={handlers.onPointerLeave}
+          onPointerCancel={handlers.onPointerCancel}
+          sx={bordered ? { border: 1, borderColor: "divider" } : undefined}
+        >
+          {icon}
+        </IconButton>
+      </span>
     </Tooltip>
   );
 }
 
 interface OperatorPtzControllerProps {
   cameraIdentifier: string;
+  zoomOnly?: boolean;
 }
 
 export function OperatorPtzController({
   cameraIdentifier,
+  zoomOnly = false,
 }: OperatorPtzControllerProps) {
   const theme = useTheme();
   const [isOpen, setIsOpen] = useState(false);
@@ -188,7 +201,11 @@ export function OperatorPtzController({
                 <Draggable size={16} />
                 <Typography variant="body2">PTZ</Typography>
               </Stack>
-              <IconButton size="small" onClick={handleClose} aria-label="Close PTZ">
+              <IconButton
+                size="small"
+                onClick={handleClose}
+                aria-label="Close PTZ"
+              >
                 <Close size={16} />
               </IconButton>
             </Box>
@@ -208,6 +225,7 @@ export function OperatorPtzController({
                   icon={DIRECTIONS[0].icon}
                   handlers={holdProps(DIRECTIONS[0].move)}
                   bordered
+                  disabled={zoomOnly}
                 />
                 <Box />
                 <HoldButton
@@ -215,6 +233,7 @@ export function OperatorPtzController({
                   icon={DIRECTIONS[1].icon}
                   handlers={holdProps(DIRECTIONS[1].move)}
                   bordered
+                  disabled={zoomOnly}
                 />
                 <Tooltip title="Home">
                   <IconButton
@@ -230,6 +249,7 @@ export function OperatorPtzController({
                   icon={DIRECTIONS[2].icon}
                   handlers={holdProps(DIRECTIONS[2].move)}
                   bordered
+                  disabled={zoomOnly}
                 />
                 <Box />
                 <HoldButton
@@ -237,10 +257,16 @@ export function OperatorPtzController({
                   icon={DIRECTIONS[3].icon}
                   handlers={holdProps(DIRECTIONS[3].move)}
                   bordered
+                  disabled={zoomOnly}
                 />
                 <Box />
               </Box>
-              <Stack direction="row" spacing={1} justifyContent="center" sx={{ mt: 1 }}>
+              <Stack
+                direction="row"
+                spacing={1}
+                justifyContent="center"
+                sx={{ mt: 1 }}
+              >
                 <HoldButton
                   label="Zoom out"
                   icon={<ZoomOut size={18} />}
@@ -252,6 +278,7 @@ export function OperatorPtzController({
                   handlers={holdProps({ zoom: SPEED })}
                 />
               </Stack>
+              {zoomOnly && <ZoomOnlyNote />}
               {presetList.length > 0 && (
                 <TextField
                   select
@@ -270,8 +297,13 @@ export function OperatorPtzController({
                 </TextField>
               )}
               {error ? (
-                <Typography variant="caption" color="error" sx={{ display: "block", mt: 1 }}>
-                  {error.response?.data?.error || "The camera rejected the PTZ command."}
+                <Typography
+                  variant="caption"
+                  color="error"
+                  sx={{ display: "block", mt: 1 }}
+                >
+                  {error.response?.data?.error ||
+                    "The camera rejected the PTZ command."}
                 </Typography>
               ) : null}
             </Box>

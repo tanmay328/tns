@@ -35,7 +35,10 @@ export function PlayerMenu({ onMenuOpen, camera }: PlayerMenuProps) {
     if (camera.ptz_support.startsWith("onvif")) {
       if (!isAdmin) {
         return can(PERMISSIONS.livePtz) ? (
-          <OperatorPtzController cameraIdentifier={camera.identifier} />
+          <OperatorPtzController
+            cameraIdentifier={camera.identifier}
+            zoomOnly={camera.ptz_support.includes("zoom_only")}
+          />
         ) : null;
       }
       return (

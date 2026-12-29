@@ -120,7 +120,7 @@ def test_onvif_initialize_attaches_existing_isolates_errors_and_unloads(
             raise ConnectionError("camera offline")
         return MagicMock()
 
-    ptz_instance = MagicMock()
+    ptz_instance = MagicMock(zoom_only=False)
     ptz_instance.initialize = AsyncMock()
     device_instance = MagicMock()
     device_instance.initialize = AsyncMock()
@@ -252,7 +252,7 @@ def test_onvif_shares_client_and_wsdl_proxies_and_rotates_on_password_change(
         created_clients.append(client)
         return client
 
-    ptz_instance = MagicMock()
+    ptz_instance = MagicMock(zoom_only=False)
     ptz_instance.initialize = AsyncMock()
     device_instance = MagicMock()
     device_instance.initialize = AsyncMock()
@@ -393,7 +393,7 @@ def test_onvif_run_and_initialize_inside_running_loop_clears_ptz_on_unload(
         CONFIG_SCHEMA,
         {"onvif": {"cameras": {"nvr_ch11": {"port": 80}}}},
     )
-    ptz_instance = MagicMock()
+    ptz_instance = MagicMock(zoom_only=False)
     ptz_instance.initialize = AsyncMock()
     device_instance = MagicMock()
     device_instance.initialize = AsyncMock()

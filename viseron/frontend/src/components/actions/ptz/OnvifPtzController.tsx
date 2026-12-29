@@ -56,6 +56,7 @@ import {
 } from "lib/api/actions/onvif/ptz";
 import { useDraggable } from "lib/helpers/draggable";
 
+import { ZoomOnlyNote } from "./ZoomOnlyNote";
 import { useOnvifPtzHandlers } from "./useOnvifPtzHandlers";
 
 interface OnvifPtzControllerProps {
@@ -141,6 +142,7 @@ export function OnvifPtzController({
 
   // Determine if this is manual mode (auto-config is disabled) (requires user_config)
   const isManualMode = ptzSupport.includes("manual");
+  const zoomOnly = ptzSupport.includes("zoom_only");
   const { data: configData } = useGetPtzConfig(cameraIdentifier, isManualMode);
 
   const [reversePan, setReversePan] = useState<boolean>(
@@ -318,20 +320,23 @@ export function OnvifPtzController({
                     },
                   }}
                 >
-                  <IconButton
-                    size="small"
-                    onMouseDown={() => handleMoveStart(0, 1)}
-                    onMouseUp={handleStop}
-                    onTouchStart={() => handleMoveStart(0, 1)}
-                    onTouchEnd={handleStop}
-                    sx={{
-                      bgcolor: "action.hover",
-                      width: PTZ_CONTROL_SIZE,
-                      height: PTZ_CONTROL_SIZE,
-                    }}
-                  >
-                    <ArrowUp size={24} />
-                  </IconButton>
+                  <span>
+                    <IconButton
+                      size="small"
+                      disabled={zoomOnly}
+                      onMouseDown={() => handleMoveStart(0, 1)}
+                      onMouseUp={handleStop}
+                      onTouchStart={() => handleMoveStart(0, 1)}
+                      onTouchEnd={handleStop}
+                      sx={{
+                        bgcolor: "action.hover",
+                        width: PTZ_CONTROL_SIZE,
+                        height: PTZ_CONTROL_SIZE,
+                      }}
+                    >
+                      <ArrowUp size={24} />
+                    </IconButton>
+                  </span>
                 </Tooltip>
                 <Tooltip
                   title="Zoom In"
@@ -371,20 +376,23 @@ export function OnvifPtzController({
                     },
                   }}
                 >
-                  <IconButton
-                    size="small"
-                    onMouseDown={() => handleMoveStart(-1, 0)}
-                    onMouseUp={handleStop}
-                    onTouchStart={() => handleMoveStart(-1, 0)}
-                    onTouchEnd={handleStop}
-                    sx={{
-                      bgcolor: "action.hover",
-                      width: PTZ_CONTROL_SIZE,
-                      height: PTZ_CONTROL_SIZE,
-                    }}
-                  >
-                    <ArrowLeft size={24} />
-                  </IconButton>
+                  <span>
+                    <IconButton
+                      size="small"
+                      disabled={zoomOnly}
+                      onMouseDown={() => handleMoveStart(-1, 0)}
+                      onMouseUp={handleStop}
+                      onTouchStart={() => handleMoveStart(-1, 0)}
+                      onTouchEnd={handleStop}
+                      sx={{
+                        bgcolor: "action.hover",
+                        width: PTZ_CONTROL_SIZE,
+                        height: PTZ_CONTROL_SIZE,
+                      }}
+                    >
+                      <ArrowLeft size={24} />
+                    </IconButton>
+                  </span>
                 </Tooltip>
                 <Tooltip
                   title="Stop"
@@ -416,20 +424,23 @@ export function OnvifPtzController({
                     },
                   }}
                 >
-                  <IconButton
-                    size="small"
-                    onMouseDown={() => handleMoveStart(1, 0)}
-                    onMouseUp={handleStop}
-                    onTouchStart={() => handleMoveStart(1, 0)}
-                    onTouchEnd={handleStop}
-                    sx={{
-                      bgcolor: "action.hover",
-                      width: PTZ_CONTROL_SIZE,
-                      height: PTZ_CONTROL_SIZE,
-                    }}
-                  >
-                    <ArrowRight size={24} />
-                  </IconButton>
+                  <span>
+                    <IconButton
+                      size="small"
+                      disabled={zoomOnly}
+                      onMouseDown={() => handleMoveStart(1, 0)}
+                      onMouseUp={handleStop}
+                      onTouchStart={() => handleMoveStart(1, 0)}
+                      onTouchEnd={handleStop}
+                      sx={{
+                        bgcolor: "action.hover",
+                        width: PTZ_CONTROL_SIZE,
+                        height: PTZ_CONTROL_SIZE,
+                      }}
+                    >
+                      <ArrowRight size={24} />
+                    </IconButton>
+                  </span>
                 </Tooltip>
 
                 {/* Bottom Row */}
@@ -443,20 +454,23 @@ export function OnvifPtzController({
                     },
                   }}
                 >
-                  <IconButton
-                    size="small"
-                    onMouseDown={() => handleMoveStart(0, -1)}
-                    onMouseUp={handleStop}
-                    onTouchStart={() => handleMoveStart(0, -1)}
-                    onTouchEnd={handleStop}
-                    sx={{
-                      bgcolor: "action.hover",
-                      width: PTZ_CONTROL_SIZE,
-                      height: PTZ_CONTROL_SIZE,
-                    }}
-                  >
-                    <ArrowDown size={24} />
-                  </IconButton>
+                  <span>
+                    <IconButton
+                      size="small"
+                      disabled={zoomOnly}
+                      onMouseDown={() => handleMoveStart(0, -1)}
+                      onMouseUp={handleStop}
+                      onTouchStart={() => handleMoveStart(0, -1)}
+                      onTouchEnd={handleStop}
+                      sx={{
+                        bgcolor: "action.hover",
+                        width: PTZ_CONTROL_SIZE,
+                        height: PTZ_CONTROL_SIZE,
+                      }}
+                    >
+                      <ArrowDown size={24} />
+                    </IconButton>
+                  </span>
                 </Tooltip>
                 <Tooltip
                   title="Zoom Out"
@@ -486,6 +500,8 @@ export function OnvifPtzController({
                   </span>
                 </Tooltip>
               </Box>
+
+              {zoomOnly && <ZoomOnlyNote />}
 
               {/* Speed Slider */}
               <Box sx={{ px: 0.5, mb: 0 }}>

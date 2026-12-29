@@ -55,6 +55,19 @@ def _node_has_ptz_capabilities(node: Any) -> bool:
     return bool(spaces) or has_presets or home_supported
 
 
+def can_turn(ptz_config: Any) -> bool:
+    """Return False if a camera only has a motor for its zoom.
+
+    The abilities of a recorder are those of its protocol, the same for all cameras.
+    What the camera can do is in the limits of its own configuration.
+    """
+    area = getattr(getattr(ptz_config, "PanTiltLimits", None), "Range", None)
+    ways = [getattr(area, axis, None) for axis in ("XRange", "YRange")]
+    if None in ways:
+        return True
+    return any(way.Min != way.Max for way in ways)
+
+
 class PTZ:
     """Class for managing PTZ operations for an ONVIF camera."""
 
@@ -76,6 +89,7 @@ class PTZ:
         self._ptz_capabilities: Any = None  # to store PTZ capabilities
         self._ptz_config: Any = None  # to determine PTZ behaviour
         self._ptz_config_options: Any = None  # to determine PTZ options
+        self.zoom_only = False
         self._stop_patrol_event: asyncio.Event = asyncio.Event()
 
     async def initialize(self) -> None:
@@ -95,6 +109,7 @@ class PTZ:
                 f"{self._camera.identifier}"
             )
 
+        self.zoom_only = not can_turn(ptz_cfg)
         self._ptz_config = await self.get_configurations()
         self._ptz_config_options = await self.get_configuration_options()
         ptz_nodes = await self.get_nodes()
@@ -192,7 +207,9 @@ class PTZ:
         clamped_x, clamped_y = self._clamp_position(adjusted_x, adjusted_y)
         clamped_zoom = self._clamp_zoom(zoom_velocity)
 
-        velocity = {"PanTilt": {"x": clamped_x, "y": clamped_y}}
+        velocity: dict[str, Any] = {}
+        if not self.zoom_only:
+            velocity["PanTilt"] = {"x": clamped_x, "y": clamped_y}
 
         # Only add zoom param if supported
         if self._ptz_config_options.Spaces.ContinuousZoomVelocitySpace:

@@ -65,4 +65,17 @@ describe("OperatorPtzController", () => {
       await screen.findByText(/rejected the PTZ command/),
     ).toBeInTheDocument();
   });
+
+  it("offers only zoom for a camera without a motor to turn", async () => {
+    recordCalls();
+    renderWithContext(
+      <OperatorPtzController cameraIdentifier={CAMERA} zoomOnly />,
+    );
+    fireEvent.click(screen.getByTestId("operator-ptz-button"));
+    for (const name of ["Up", "Down", "Left", "Right"]) {
+      expect(screen.getByRole("button", { name })).toBeDisabled();
+    }
+    expect(screen.getByRole("button", { name: "Zoom in" })).toBeEnabled();
+    expect(screen.getByText(/can only zoom/)).toBeInTheDocument();
+  });
 });

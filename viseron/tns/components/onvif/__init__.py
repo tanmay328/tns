@@ -1118,7 +1118,9 @@ class ONVIF:
                 await ptz_service.initialize()
                 self._ptz_services[camera.identifier] = ptz_service
                 camera.ptz_support = (
-                    COMPONENT + "+auto" if auto_config else COMPONENT + "+manual"
+                    COMPONENT
+                    + ("+auto" if auto_config else "+manual")
+                    + ("+zoom_only" if ptz_service.zoom_only else "")
                 )
                 LOGGER.debug(f"Initialized PTZ service for {camera.identifier}")
             except PTZNotSupportedError as error:
