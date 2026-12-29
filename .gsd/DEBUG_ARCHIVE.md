@@ -1,5 +1,18 @@
 # Archived debug sessions
 
+# Debug Session: STILLS-FROM-RECORDINGS-EMPTY (2026-12-28)
+
+## Symptom
+- The new card pictures stayed empty although recordings were there. The same call makes the HD stills of tripwire events, which had been taking the slower way over go2rtc unnoticed.
+
+## Cause
+- `-sseof -1` means "end minus 1 s". Pieces carry the time since the recorder started, and the length FFmpeg reads from them is already their end. FFmpeg adds the start once more and looks far behind the end: no picture, no error.
+
+## Resolution
+- `-seek_timestamp 1 -sseof -1` in `_ffmpeg_still_from_source()`; right for files that start at 0 too. Test with a piece made by FFmpeg: `test_still_of_a_piece_that_does_not_start_at_zero`.
+
+---
+
 # Debug Session: PAGES-FOLDERS-AND-LEFTOVERS (2026-12-28)
 
 ## Symptom
