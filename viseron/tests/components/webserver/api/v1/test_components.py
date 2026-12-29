@@ -158,7 +158,7 @@ class TestComponentsAPIHandler(TestAppBaseAuth):
         assert resp.code == 200
         data = json.loads(resp.body)
         components = data["components"]
-        assert len(components) == 24
+        assert len(components) == 25
         names = {item["name"] for item in components}
         assert "data_stream" not in names
         assert all(item["internal"] is False for item in components)
@@ -171,7 +171,7 @@ class TestComponentsAPIHandler(TestAppBaseAuth):
         )
         assert resp_all.code == 200
         all_components = json.loads(resp_all.body)["components"]
-        assert len(all_components) == 25
+        assert len(all_components) == 26
         internal_items = [c for c in all_components if c["name"] == "data_stream"]
         assert len(internal_items) == 1
         assert internal_items[0]["internal"] is True

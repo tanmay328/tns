@@ -70,7 +70,7 @@ function makePlaybackPayload(
     },
     summary: {
       mode: "continuous_ai",
-      mode_label: "24/7 Continuous + AI (YOLO)",
+      mode_label: "24/7 Continuous + AI",
       continuous_enabled: true,
       events_enabled: true,
       events_retention_days: 7,
@@ -128,7 +128,7 @@ describe("Events page playback defaults & mode strip", () => {
     expect(useFilterStore.getState().filters.groupCameras.checked).toBe(true);
 
     const banner = await screen.findByTestId("recording-mode-banner");
-    expect(banner).toHaveTextContent("24/7 Continuous + AI (YOLO)");
+    expect(banner).toHaveTextContent("24/7 Continuous + AI");
     expect(banner).toHaveTextContent("Events: 7d");
     expect(banner).not.toHaveTextContent("24/7: 14d");
 

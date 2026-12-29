@@ -672,7 +672,7 @@ describe("Cameras Add Camera button and dialog", () => {
     fireEvent.click(within(motionListbox).getByText("This PC"));
     fireEvent.click(within(accordion).getByLabelText(/record on motion/i));
     fireEvent.click(
-      within(accordion).getByLabelText(/enable ai detection \(yolo\)/i),
+      within(accordion).getByLabelText(/enable ai detection/i),
     );
     fireEvent.click(within(dialog).getByLabelText(/record 24\/7/i));
 

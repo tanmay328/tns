@@ -211,7 +211,7 @@ def test_all_7_recording_modes_e2e_pipeline_matrix(
     assert "motion_detector" not in parsed_off.get("onvif", {})
     assert "mog2" not in parsed_off
     assert "background_subtractor" not in parsed_off
-    assert "yolo" not in parsed_off
+    assert "detr" not in parsed_off
     assert "onvif_nvr_ch1" in parsed_off["onvif"]["cameras"]
 
     _sync_registry_from_yaml(vis, parsed_off)
@@ -320,7 +320,7 @@ def test_all_7_recording_modes_e2e_pipeline_matrix(
     parsed_cont = YAML(typ="safe").load(cfg_path.read_text(encoding="utf-8"))
     assert "motion_detector" not in parsed_cont.get("onvif", {})
     assert "mog2" not in parsed_cont
-    assert "yolo" not in parsed_cont
+    assert "detr" not in parsed_cont
 
     _sync_registry_from_yaml(vis, parsed_cont)
     onvif_cont_cfg = validate_config(
@@ -405,11 +405,11 @@ def test_all_7_recording_modes_e2e_pipeline_matrix(
         assert "background_subtractor" not in parsed_md
 
         if motion_mode == "motion_ai_hybrid":
-            yolo_cams = parsed_md["yolo"]["object_detector"]["cameras"]
+            yolo_cams = parsed_md["detr"]["object_detector"]["cameras"]
             assert yolo_cams["onvif_nvr_ch1"]["scan_on_motion_only"] is True
             assert yolo_cams["manual_rtsp_cam"]["scan_on_motion_only"] is True
         else:
-            assert "yolo" not in parsed_md
+            assert "detr" not in parsed_md
 
         _sync_registry_from_yaml(vis, parsed_md)
         onvif_cfg = validate_config(
@@ -438,7 +438,7 @@ def test_all_7_recording_modes_e2e_pipeline_matrix(
         assert "motion_detector" not in parsed_ai.get("onvif", {})
         assert "mog2" not in parsed_ai
         assert "background_subtractor" not in parsed_ai
-        yolo_cams = parsed_ai["yolo"]["object_detector"]["cameras"]
+        yolo_cams = parsed_ai["detr"]["object_detector"]["cameras"]
         assert yolo_cams["onvif_nvr_ch1"]["scan_on_motion_only"] is False
         assert yolo_cams["manual_rtsp_cam"]["scan_on_motion_only"] is False
 
@@ -457,7 +457,7 @@ def test_all_7_recording_modes_e2e_pipeline_matrix(
     # 5. Switch back to off -> zero stale domain blocks, credentials intact.
     update_recording_settings(vis, str(cfg_path), {"mode": "off"})
     parsed_final = YAML(typ="safe").load(cfg_path.read_text(encoding="utf-8"))
-    assert "yolo" not in parsed_final
+    assert "detr" not in parsed_final
     assert "mog2" not in parsed_final
     assert "background_subtractor" not in parsed_final
     assert "motion_detector" not in parsed_final.get("onvif", {})

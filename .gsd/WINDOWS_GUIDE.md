@@ -60,7 +60,7 @@ Set-Location .\viseron
 Open `http://localhost:8888`. First run creates empty config under `%LOCALAPPDATA%\TNS\config` — add cameras and choose a storage path in the UI (do not copy another machine’s `config.yaml`).
 
 ### 1.5 Analytics (trespass / people counter / LPR) — keep off on CPU/iGPU
-Defaults are **Live View Only**. Enable **Settings → Recording & Storage → Analytics** (global and/or **Per-Camera Overrides**) only on a few entry cameras. Draw tripwires on the **per-camera** Analytics card (clean HD still via `?hd=1` — never YOLO boxes). On Intel Iris Xe / CPU hosts, keep YOLO `scan_on_motion_only` and avoid arming all 16 channels. Event clips land under:
+Defaults are **Live View Only**. Enable **Settings → Recording & Storage → Analytics** (global and/or **Per-Camera Overrides**) only on a few entry cameras. Draw tripwires on the **per-camera** Analytics card (clean HD still via `?hd=1` — never YOLO boxes). On Intel Iris Xe / CPU hosts, keep the AI on `scan_on_motion_only` and avoid arming all 16 channels. Event clips land under:
 
 - `<storage>\event_clips\trespass\<camera>\`
 - `<storage>\event_clips\people_counter\<camera>\`
@@ -86,7 +86,8 @@ Recordings UI: **Trespassing** / **People Counter** / **License Plate** filters 
 | `go2rtc.exe` executable | `<venv>\Scripts`, `tns\bin`, `native\bin`, `<CONFIG_DIR>\bin`, `PATH` | `TNS_GO2RTC_BIN` |
 | `ffmpeg.exe` / `ffprobe.exe` | Auto-discovered in `bin\` dirs or `PATH` | `TNS_FFMPEG_PATH`, `TNS_FFPROBE_PATH` |
 | FFmpeg hardware decode backend | Auto-probed once (`cuda` → `d3d11va` → `cpu`), global CPU fallback on failure | `TNS_HWACCEL_BACKEND` (`auto`, `cuda`, `d3d11va`, `cpu`) |
-| Offline YOLO model directory | `<CONFIG_DIR>\models\yolo`, `<repo/app>\models\yolo`, ultralytics cache | `TNS_MODELS_DIR` (checked first for `yolov8n.pt`) |
+| Free AI models (`scripts\fetch_ai_models.py`, part of the setup, 280 MB) | `<CONFIG_DIR>\models\detr`, `<repo/app>\models\detr` | `TNS_MODELS_DIR` (checked first) |
+| Offline YOLO model directory (only with `requirements_yolo.txt`) | `<CONFIG_DIR>\models\yolo`, `<repo/app>\models\yolo`, ultralytics cache | `TNS_MODELS_DIR` (checked first for `yolov8n.pt`) |
 | External PostgreSQL DB (bypasses managed PG) | *(unset — uses managed PG on `55432`)* | `POSTGRES_DATABASE_URL` |
 | Managed PostgreSQL port | `55432` (avoids host PG `5432` collision) | `TNS_PG_PORT` |
 | Upstream `go2rtc` WS proxy URL | `ws://127.0.0.1:1984/api/ws` | `TNS_GO2RTC_WS_URL` |
@@ -153,10 +154,11 @@ All of the following were empirically hit and fixed on Windows — **never regre
 | **Protocol / Live** | `go2rtc` | Full native support via `go2rtc.exe` in `<CONFIG_DIR>\bin\go2rtc.exe` (or `PATH` / `TNS_GO2RTC_BIN`). |
 | **Protocol** | `onvif`, `mqtt` | Full native support (`onvif-python` + `zeep`; `paho-mqtt` + external/local MQTT broker). |
 | **Motion** | `background_subtractor`, `mog2` | Full native support (`opencv-python` + `opencv-contrib-python`). |
-| **Local AI (Default)** | `yolo` | Full native support (`ultralytics` + `torch` with Windows `AMD64`/`ARM64` markers). Tiered `CUDA -> OpenVINO -> bounded CPU` runtime; checks `TNS_MODELS_DIR` / `<CONFIG_DIR>\models\yolo\yolov8n.pt` before auto-download (`[DECISION-007]`). |
+| **Local AI (Default)** | `detr` | Four free models. OpenVINO on Intel graphics and any processor, DirectML on NVIDIA and AMD (untested). `[DECISION-025]` |
+| **Local AI (Locked)** | `yolo` | Licence needed; libraries only with `requirements_yolo.txt`. Tiered `CUDA -> OpenVINO -> bounded CPU` runtime; checks `TNS_MODELS_DIR` / `<CONFIG_DIR>\models\yolo\yolov8n.pt` before auto-download (`[DECISION-007]`). |
 | **Local AI** | `fastalpr` | Full native support (`fast-alpr[onnx]`, in-process ONNX). |
 | **Local AI** | `dlib` | Supported on Windows if `dlib` wheel (or Visual Studio C++ Build Tools + CMake) + `face-recognition` are installed. |
-| **Local AI (Legacy)** | `darknet` | Supported only if manual `.weights` & `.cfg` are provided (prefer `yolo`). |
+| **Local AI (Legacy)** | `darknet` | Supported only if manual `.weights` & `.cfg` are provided (prefer `detr`). |
 | **Hardware AI** | `edgetpu` | Requires Coral USB Windows runtime driver + compatible `tflite-runtime` / `pycoral` wheel. |
 | **Hardware AI** | `hailo` | **Unsupported on Windows** (`platforms=("linux",)` in `registry.py`; guarded cleanly so imports never crash). |
 | **External AI Server** | `codeprojectai`, `deepstack`, `compreface` | Supported when pointing at a running server (`:32168`, `:5000`, `:8000`). Do not enable if server is not running. |

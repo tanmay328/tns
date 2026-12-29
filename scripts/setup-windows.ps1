@@ -36,6 +36,9 @@ $Pip = Join-Path $Root ".venv\Scripts\pip.exe"
 & $Pip install -r (Join-Path $Root "viseron\requirements.txt")
 & $Pip install -r (Join-Path $Root "viseron\requirements_native.txt")
 
+Write-Host "==> Downloading the free AI models (280 MB, once)"
+& $VenvPython (Join-Path $Root "scripts\fetch_ai_models.py")
+
 $ConfigBin = Join-Path $env:LOCALAPPDATA "TNS\config\bin"
 $Go2rtc = Join-Path $ConfigBin "go2rtc.exe"
 if (-not (Test-Path $Go2rtc)) {

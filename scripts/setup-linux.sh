@@ -30,6 +30,9 @@ python -m pip install --upgrade pip wheel
 python -m pip install -r viseron/requirements.txt
 python -m pip install -r viseron/requirements_native.txt
 
+echo "==> Downloading the free AI models (280 MB, once)"
+python scripts/fetch_ai_models.py || echo "Some are missing. Run this script again later."
+
 GO2RTC_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/tns/bin"
 GO2RTC_BIN="$GO2RTC_DIR/go2rtc"
 if [[ ! -x "$GO2RTC_BIN" ]]; then

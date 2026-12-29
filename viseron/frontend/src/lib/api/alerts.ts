@@ -11,6 +11,8 @@ export type AlertKind =
   | "recorder_failing"
   | "detection_failing"
   | "detection_slow"
+  | "ai_not_running"
+  | "ai_on_processor"
   | "decoded_by_cpu"
   | "disk_low"
   | "disk_full"

@@ -35,12 +35,12 @@ from tns.components.webserver.api.handlers import BaseAPIHandler
 from tns.components.webserver.auth import Role
 from tns.components.webserver.permissions import LIVE_VIEW
 from tns.components.webserver.const import COMPONENT as WEBSERVER_COMPONENT
-from tns.components.yolo.object_detector import get_yolo_accelerator_info
 from tns.const import CONFIG_DIR, DEFAULT_PORT, FAILED, LOADED, LOADING
 from tns.domain_registry import DomainState
 from tns.domains.camera.const import DOMAIN as CAMERA_DOMAIN
 from tns.domains.camera.stream_health import DATA_STREAM_HEALTH, StreamHealthMonitor
 from tns.exceptions import DomainNotRegisteredError
+from tns.helpers.ai_info import ai_accelerator_info
 from tns.helpers.go2rtc_streams import make_substream_id, strip_substream_suffix
 from tns.helpers.motion_in_use import motion_in_use
 from tns.helpers.platform import find_ffmpeg_binary, is_windows
@@ -1019,7 +1019,7 @@ def _collect_hardware_telemetry(vis: TNS | None) -> dict[str, Any]:
         for cam in tns_cameras.values()
         if cam.get("decode_mode", "idle") not in ("idle", "recording_only")
     )
-    yolo_info = get_yolo_accelerator_info()
+    yolo_info = ai_accelerator_info()
     return {
         "hwaccel_backend": _resolve_hwaccel_backend(vis),
         "ai_accelerator": yolo_info["ai_accelerator"],

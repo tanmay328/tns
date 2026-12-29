@@ -10,7 +10,21 @@ Milestone v1.0-native. The stages of the plan "Close the gaps between TNS and pr
 
 **29 December, on ceoitbox:** a real hour with AI in HD and the new crossing logic: 61 crossings, all real, all pictures in HD, live view paused 0.1 % of 30 minutes (at worst 2.7 s), no gap in the recordings. Crossings that were missed only live are fixed; after that 47 of 48 of the video were counted live. Load of the AI on one camera: 30 instead of 21 % of the processor. PTZ: only channel 11 has a motor, for zoom only, and the recorder does not hand the command on. Clock of channel 15 set. The people counter still contains false crossings from 28 December; the user may reset it.
 
+**Paused by the user on 29 December, 15:15. Go on with "Resume here".** TNS was switched off for measuring at 15:12, so nothing is recorded until somebody starts it.
+
 Real cameras: start such a test only when the user says the PC is connected to the camera network. The user changes networks and settings.
+
+## Resume here: four free AI models instead of YOLO (DECISION-025)
+
+Plan, approved: `can-you-make-a-swift-squirrel-of-….md` in `C:\Users\ACER\.claude\plans\`. **Steps 1 to 4 are built**, with tests, self-test and documents. **Open: steps 5 (points 2 and 3), 6 and 7**, in this order:
+
+1. Start TNS. The real system never ran with this code. Channel 14 must go on with YOLO and all its settings, and the page must say so. If not, `410f7d2` is the last commit before.
+2. Finish the comparison of the D-FINE small file with `ustc-community/dfine-small-coco`: 95 % of the weights are explained, 5 % not yet (probably turned, or only used for training). If they really differ, convert the official file.
+3. Tell the user, stop TNS for about 45 minutes, charger plugged in. Recorded hours through the finished detector: at least 57 of 61 found, at most 1 false; second hour: 74 crossings. Also with uneven arrival times.
+4. Load with 1, 4, 8 and 16 fake cameras, each model, graphics chip and processor. The numbers replace the estimates (`reference_ms` and texts in `helpers/ai_models.py`, `_USABLE_SHARE` in `components/detr/measure.py`). RF-DETR nano once took 416 ms instead of 60 while TNS ran: look at it.
+5. Balloons decide: D-FINE nano or small as default. Try "Measure on this PC". **Show the user the results first**, then change channel 14, watch one real hour, go back to YOLO if it is worse.
+
+Test material, with a README: `%LOCALAPPDATA%\TNS-tests\ai-models\`.
 
 ## Blockers
 
@@ -33,14 +47,13 @@ Real cameras: start such a test only when the user says the PC is connected to t
 
 ## Open questions for the user
 
-- Licence of the AI: Ultralytics YOLO is AGPL-3.0, also if the installer only downloads it. Compared on a recorded hour with 61 real crossings (found, false, time per picture here): yolov8n 58, 0, 16 ms; D-FINE nano 59, 1, 25 ms; D-FINE small 58, 0, 47 ms; RF-DETR nano 60, 0, 60 ms. The last three are Apache 2.0. Proposed: D-FINE as first step of phase 6. The user has not decided.
 - Other licences before the first sale: one face model of `dlib` excludes commercial use; FFmpeg is a GPL build; the footer says TNS itself is MIT; models of `fast-alpr` without a stated licence; do not ship CodeProject.AI (SSPL) or YOLOv7 (GPL).
 
 ## Known open problems
 
 - The drive of this PC has less free space than the reserve of 50 GB, so TNS keeps only about one hour of 24/7 recordings.
 - Live view pauses for 1 to 3 s now and then on ceoitbox, because the connection of this laptop pauses: LAPTOP-JUMPS-BETWEEN-ACCESS-POINTS in the bug log.
-- The first call of `/system/health` takes about 7 s, because it loads the AI library.
+- The first call of `/system/health` takes about 7 s, because it loads the library of YOLO. Not measured with the free models.
 - Rare pauses without CPU time: [`DEBUG.md`](DEBUG.md), MEMORY-CLEAN-UPS-STOP-ALL-THREADS.
 - Cameras with Dahua firmware need their first password set on their own page.
 
@@ -48,5 +61,5 @@ Real cameras: start such a test only when the user says the PC is connected to t
 
 The user set this order on 28 December:
 
-1. The owed checks above.
+1. "Resume here", then the owed checks above.
 2. Then what remains: phases 6 to 10 of the roadmap. Do not start or ask about them before.

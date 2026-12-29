@@ -445,6 +445,26 @@ _REGISTRY_ITEMS: tuple[ComponentMetadata, ...] = (
         yaml_template="webserver:\n  port: 8888\n",
     ),
     ComponentMetadata(
+        name="detr",
+        title="AI Object Detection",
+        description=(
+            "Finds people, cars, animals and more with the free models D-FINE and "
+            "RF-DETR. Choose the model in the recording settings."
+        ),
+        tags=("object_detector",),
+        category=None,
+        domains=("object_detector",),
+        required_packages=("openvino",),
+        yaml_template=(
+            "detr:\n"
+            "  object_detector:\n"
+            "    model_path: dfine_nano\n"
+            "    cameras:\n"
+            "      camera_1:\n"
+            "        fps: 5\n"
+        ),
+    ),
+    ComponentMetadata(
         name="yolo",
         title="Ultralytics YOLO",
         description=(

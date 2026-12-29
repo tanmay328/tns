@@ -70,7 +70,7 @@ Every task, feature, bug fix, API, config schema, migration, UI screen, test, an
 - **Bundled `go2rtc`** must be auto-discoverable (`<venv>/Scripts`, `tns/bin`, `<CONFIG_DIR>/bin`, `PATH`) or set `TNS_GO2RTC_BIN`; stale ones are ended. No login: `1984`/`8554` stay on `127.0.0.1`.
 - **Windows path escaping in Tornado routes** — convert `\`→`/` and `re.escape(...)` any filesystem path in a URL regex/redirect; build `/files` URLs with `to_files_url()` (`helpers/platform.py`).
 - **FFmpeg** — pass full `<segments>/init.mp4` to `-hls_fmp4_init_filename` on Windows, relative `"init.mp4"` on POSIX; never pass the removed `-vsync` flag (breaks FFmpeg 8/9+). Avoid `psutil.Process.open_files()` on Windows FFmpeg pipes.
-- **Default object detector** is `yolo` (Ultralytics, auto-downloading), not `darknet`. Percent-encode reserved chars in `go2rtc` RTSP creds (`@`→`%40`).
+- **Default object detector** is `detr` (four free models, D-FINE nano first). `yolo` is locked and its libraries are never in `requirements.txt` or an installer (DECISION-025). TNS never downloads a model by itself. Percent-encode reserved chars in `go2rtc` RTSP creds (`@`→`%40`).
 
 ## Layout
 
@@ -109,7 +109,7 @@ Backend tests. Run from `viseron/` so the `tns` package resolves. Every test pro
 
 ## Gotchas learned
 
-- **YOLO** — `helpers/accelerators.py` picks the best device. On the processor it can stall live view (`ARCHITECTURE.md` §4). Do **not** auto-bump YOLO fps; the saved fps is honored as-is.
+- **AI** — `helpers/accelerators.py` picks the best device; a device that does not find the drawn stop sign is not used, DirectML can be wrong without an error. On the processor the AI can stall live view (`ARCHITECTURE.md` §4). Do **not** auto-bump its fps; the saved fps is honored as-is.
 - **Long-running endpoints must be fire-and-forget.** `delete_all_recordings` and `reset_people_counter_api` respond immediately and run the purge on `_PURGE_EXECUTOR` (single-worker, serialized) so the UI never freezes. `wait_pending_background_purges()` exists for tests.
 - **Came back several times:** (1) One camera never restarts another: no tile or stream depends on other cameras. (2) A saved picture is the picture the AI looked at, so the AI looks at the main stream; never search the HD picture afterwards (DECISION-024). (3) Everything saved for the Recordings page is announced by `announce_recordings_changed`; no list has own events. `npm run selftest` checks 1 and 3.
 - **Snapshots/tripwire** — evidence (`tw_<epoch_ms>_<seq>_<in|out>.jpg`) is written at the crossing by `tripwire_capture.py`, **never** by the recorder and never dependent on a clip (`ARCHITECTURE.md` §4). Saved frames are BGR. The direction filter is strict (IN shows only IN).

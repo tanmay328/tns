@@ -190,7 +190,7 @@ export const TimelineTable = memo(({ parentRef, date }: TimelineTableProps) => {
   if (isTimelineEmpty && summary) {
     if (summary.mode === "off") {
       timelineGuidance =
-        "Recording is currently Off (24/7 Continuous and event triggers are disabled). Enable Motion, 24/7 Continuous, or AI (YOLO) in Recording & Storage to populate the timeline.";
+        "Recording is currently Off (24/7 Continuous and event triggers are disabled). Enable Motion, 24/7 Continuous, or AI in Recording & Storage to populate the timeline.";
     } else if (!summary.continuous_enabled) {
       timelineGuidance =
         "24/7 Continuous recording is currently disabled — Timeline shows event clips only. Enable 24/7 Continuous mode in Recording & Storage for full-day scrubbing.";

@@ -12,6 +12,8 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from tns.helpers.ai_models import is_free_model
+
 LOGGER = logging.getLogger(__name__)
 
 INHERIT = "inherit"
@@ -53,6 +55,12 @@ class ComputeComponentSpec:
 
 
 COMPUTE_CAPABLE_COMPONENTS: tuple[ComputeComponentSpec, ...] = (
+    ComputeComponentSpec(
+        name="detr",
+        title="AI object detection",
+        domains=("object_detector",),
+        options=None,
+    ),
     ComputeComponentSpec(
         name="yolo",
         title="YOLO",
@@ -311,6 +319,14 @@ def resolve_component_device(
     )
     out: dict[str, str | None] = {}
 
+    if spec.name == "detr":
+        raw = str(component_prefs.get("device") or INHERIT).strip()
+        if raw.lower() in (INHERIT, ""):
+            raw = (global_ai_device or AUTO).strip()
+        # The best chip is found when the AI starts, so it may change with the PC
+        out["device"] = None if raw.lower() in (AUTO, "") else raw
+        return out
+
     if spec.name == "yolo":
         raw = str(component_prefs.get("device") or INHERIT).strip()
         if raw.lower() in (INHERIT, AUTO, ""):
@@ -445,7 +461,7 @@ def _feature_labels_for_spec(
     yolo = _as_dict(rec.get("yolo"))
     analytics = _as_dict(rec.get("analytics"))
 
-    if spec.name == "yolo":
+    if spec.name == _ai_component(yolo):
         if yolo.get("enabled"):
             labels.append("Used by Recording")
         trespass = _as_dict(analytics.get("trespass"))
@@ -461,6 +477,11 @@ def _feature_labels_for_spec(
     if spec.name == "ffmpeg":
         labels.append("Video decode")
     return labels
+
+
+def _ai_component(yolo: dict[str, Any]) -> str:
+    """Return the component that runs the chosen AI model."""
+    return "detr" if is_free_model(yolo.get("model_path")) else "yolo"
 
 
 def _runtime_summary(info: dict[str, Any] | None) -> str | None:
@@ -501,11 +522,8 @@ def _recording_enabled_but_off_warning(
     rec = recording_settings or {}
     yolo = _as_dict(rec.get("yolo"))
     analytics = _as_dict(rec.get("analytics"))
-    if spec.name == "yolo" and yolo.get("enabled"):
-        return (
-            "Enabled in Recording but component not loaded — "
-            "configure / enable YOLO on Components"
-        )
+    if spec.name == _ai_component(yolo) and yolo.get("enabled"):
+        return "Enabled in Recording but not running, see the log"
     if spec.name == "fastalpr" and _as_dict(analytics.get("lpr")).get("enabled"):
         return (
             "LPR enabled in Recording but fastALPR is not loaded — "
@@ -525,7 +543,7 @@ def build_compute_row(
     badge = _badge_from_component_info(component_info, remote=spec.remote)
     hw = _as_dict(health)
     if (
-        spec.name == "yolo"
+        spec.name in ("yolo", "detr")
         and hw.get("yolo_warmup_status") == "warming_up"
         and badge not in ("failed", "missing_deps")
     ):
@@ -542,6 +560,14 @@ def build_compute_row(
                 if opt == INHERIT:
                     continue
                 device_options.append({"value": opt, "label": opt})
+        elif spec.name == "detr":
+            device_options.extend(
+                [
+                    {"value": "cpu", "label": "Processor"},
+                    {"value": "openvino", "label": "Intel graphics"},
+                    {"value": "cuda:0", "label": "NVIDIA or AMD (not tested yet)"},
+                ]
+            )
         elif spec.name == "yolo":
             device_options.extend(
                 [
@@ -649,6 +675,22 @@ def apply_compute_to_config_data(
 
     global_ai = str(compute_prefs.get("global_ai_device") or AUTO)
     comps = _as_dict(compute_prefs.get("components"))
+
+    if isinstance(data.get("detr"), dict):
+        resolved = resolve_component_device(
+            _CATALOG_BY_NAME["detr"],
+            _as_dict(comps.get("detr")),
+            global_ai,
+            cuda_available=cuda_available,
+            openvino_available=openvino_available,
+        )
+        od = data["detr"].setdefault("object_detector", {})
+        if isinstance(od, dict) and od.get("device") != resolved["device"]:
+            changed = True
+            if resolved["device"]:
+                od["device"] = resolved["device"]
+            else:
+                od.pop("device", None)
 
     # YOLO
     if isinstance(data.get("yolo"), dict):
@@ -770,7 +812,7 @@ def inject_compute_prefs_into_component_config(
         openvino_available=openvino_available,
     )
 
-    if component_name == "yolo":
+    if component_name in ("yolo", "detr"):
         od = result.setdefault("object_detector", {})
         if isinstance(od, dict) and resolved.get("device"):
             od["device"] = resolved["device"]

@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import logging
 import os
+import shutil
 import tempfile
 from typing import TYPE_CHECKING, Any
 
@@ -34,6 +35,7 @@ from tns.components.storage.const import (
     COMPONENT as STORAGE_COMPONENT,
     DEFAULT_TIER_PATH,
 )
+from tns.components.detr import CONFIG_SCHEMA as DETR_CONFIG_SCHEMA
 from tns.components.yolo import CONFIG_SCHEMA as YOLO_CONFIG_SCHEMA
 from tns.components.yolo.const import (
     DEFAULT_CPU_THREADS,
@@ -51,6 +53,8 @@ from tns.domains.camera.const import (
     DEFAULT_MAX_RECORDING_TIME,
     DEFAULT_SAVE_TO_DISK,
 )
+from tns.helpers import utcnow
+from tns.helpers.ai_models import DEFAULT_MODEL, YOLO_UNLOCKED, is_free_model
 from tns.domains.object_detector.tripwire import (
     DEFAULT_TRIPWIRE_JITTER_SENSITIVITY,
     DEFAULT_TRIPWIRE_LINE_MODE,
@@ -104,7 +108,11 @@ DEFAULT_DETECTION_SOURCE = "camera_first"
 # "sub_stream" records the sub stream until the network has recovered.
 SLOW_NETWORK_ACTIONS = ("warn", "sub_stream")
 DEFAULT_SLOW_NETWORK_ACTION = "warn"
-DEFAULT_YOLO_MODEL_PATH = "yolov8n.pt"
+DEFAULT_YOLO_MODEL_PATH = DEFAULT_MODEL
+# The free models first, YOLO only for whoever has it from before
+AI_COMPONENTS = ("detr", "yolo")
+_AI_SCHEMAS = {"detr": DETR_CONFIG_SCHEMA, "yolo": YOLO_CONFIG_SCHEMA}
+_ONLY_FOR_YOLO = ("iou", "inference_concurrency", "half_precision")
 DEFAULT_RETENTION_DAYS = 7
 ALLOWED_PLAYBACK_TABS = ("events", "timeline")
 ALLOWED_PLAYBACK_SPEEDS = (0.5, 1, 2, 5, 10)
@@ -268,7 +276,7 @@ RECORDING_MODES: tuple[dict[str, Any], ...] = (
     },
     {
         "id": "ai_yolo",
-        "label": "AI Object Detection (YOLO)",
+        "label": "AI Object Detection",
         "description": (
             "Record events only when tracked AI objects (e.g. person) are detected."
         ),
@@ -278,7 +286,7 @@ RECORDING_MODES: tuple[dict[str, Any], ...] = (
     },
     {
         "id": "continuous_ai",
-        "label": "24/7 Continuous + AI (YOLO)",
+        "label": "24/7 Continuous + AI",
         "description": "Record 24/7 footage and tag AI object events.",
         "continuous_recording": True,
         "motion_trigger": False,
@@ -1062,7 +1070,7 @@ def _read_camera_recording(
         ),
     }
 
-    yolo_domain = _as_dict(_as_dict(data.get("yolo")).get("object_detector"))
+    yolo_domain = _ai_domain(data)
     yolo_cams = _as_dict(yolo_domain.get("cameras"))
     yolo_enabled = camera_id in yolo_cams
     yolo_cam_cfg = _as_dict(yolo_cams.get(camera_id))
@@ -1405,17 +1413,17 @@ def _normalize_yolo_labels(raw_labels: Any) -> list[dict[str, Any]]:
     cleaned_labels: list[dict[str, Any]] = []
     for item in raw_labels:
         if not isinstance(item, dict):
-            raise TypeError("Each YOLO label entry must be an object")
+            raise TypeError("Each AI label entry must be an object")
         label_name = str(item.get("label") or "").strip()
         if not label_name:
-            raise ValueError("YOLO label name cannot be empty")
+            raise ValueError("AI label name cannot be empty")
         conf = item.get("confidence", DEFAULT_YOLO_LABEL_CONFIDENCE)
         if (
             isinstance(conf, bool)
             or not _is_number(conf)
             or not (0.0 <= float(conf) <= 1.0)
         ):
-            raise ValueError("YOLO label confidence must be between 0 and 1")
+            raise ValueError("AI label confidence must be between 0 and 1")
         cleaned_labels.append(
             {
                 "label": label_name,
@@ -1586,6 +1594,15 @@ def _normalize_yolo_fields(payload: dict[str, Any], profile: dict[str, Any]) -> 
             model_path = str(yolo_in["model_path"]).strip()
             if not model_path:
                 raise ValueError("yolo.model_path cannot be empty")
+            if (
+                model_path != yolo.get("model_path")
+                and not is_free_model(model_path)
+                and not YOLO_UNLOCKED
+            ):
+                raise ValueError(
+                    "YOLO is locked, because it needs a licence. Choose one of the"
+                    " free models."
+                )
             yolo["model_path"] = model_path
         if "device" in yolo_in:
             raw_dev = yolo_in["device"]
@@ -2062,29 +2079,137 @@ def _prune_empty_motion_root(data: CommentedMap, engine: str) -> None:
             data.pop(engine, None)
 
 
+def _ai_component_of(model: str | None) -> str:
+    """Return the component that runs a model."""
+    return "detr" if is_free_model(model) else "yolo"
+
+
+def _ai_domain(data: Any) -> dict[str, Any]:
+    """Return the settings of the AI that is in use, or nothing."""
+    domains = [
+        _as_dict(_as_dict(data.get(name)).get("object_detector"))
+        for name in AI_COMPONENTS
+    ]
+    return next((one for one in domains if one.get("cameras")), {})
+
+
+def ai_model_in_use(data: Any) -> str | None:
+    """Return the AI model of this PC, None if no camera uses AI."""
+    domain = _ai_domain(data)
+    return str(domain.get("model_path") or DEFAULT_MODEL) if domain else None
+
+
+def ai_domain_for_new_cameras(
+    vis: TNS | None, data: CommentedMap
+) -> tuple[CommentedMap, CommentedMap]:
+    """Return the settings of the AI and its cameras, to add a camera to them."""
+    model = ai_model_in_use(data)
+    if model is None:
+        saved = _as_dict(_load_recording_store(vis).get("defaults"))
+        model = str(_as_dict(saved.get("yolo")).get("model_path") or DEFAULT_MODEL)
+        if not is_free_model(model) and not YOLO_UNLOCKED:
+            model = DEFAULT_MODEL
+    root = _ensure_map(data, _ai_component_of(model))
+    domain = _ensure_map(root, "object_detector")
+    domain.setdefault("model_path", model)
+    return domain, _ensure_map(domain, "cameras")
+
+
+def _wanted_ai_device(vis: TNS | None, data: Any) -> str | None:
+    """Return the chip that the user chose for the AI, None for the best one."""
+    if device := _ai_domain(data).get("device"):
+        return str(device)
+    compute = _as_dict(_load_recording_store(vis).get("compute"))
+    for name in AI_COMPONENTS:
+        own = _as_dict(_as_dict(compute.get("components")).get(name)).get("device")
+        if own and own not in ("inherit", "auto"):
+            return str(own)
+    chosen = compute.get("global_ai_device")
+    return str(chosen) if chosen and chosen != "auto" else None
+
+
+def ai_models_for_page(vis: TNS | None, config_path: str) -> dict[str, Any]:
+    """Return the AI models with what the user has to know to choose one."""
+    from tns.components.detr.measure import overview  # noqa: PLC0415
+
+    _, data, _ = _load_yaml_rt(config_path)
+    cameras = _as_dict(_ai_domain(data).get("cameras"))
+    needed = sum(
+        _to_float(_as_dict(camera).get("fps"), 1.0) for camera in cameras.values()
+    )
+    page = overview(
+        _wanted_ai_device(vis, data),
+        _as_dict(_load_recording_store(vis).get("ai_speed")),
+        needed,
+    )
+    return {**page, "in_use": ai_model_in_use(data)}
+
+
+def measure_ai_models(vis: TNS | None, config_path: str) -> bool:
+    """Measure the AI models in the background and remember the result."""
+    from tns.components.detr.measure import start_measuring  # noqa: PLC0415
+
+    _, data, _ = _load_yaml_rt(config_path)
+
+    def save(speed: dict[str, Any]) -> None:
+        store = _load_recording_store(vis)
+        _save_recording_store(vis, {**store, "ai_speed": speed})
+
+    return start_measuring(_wanted_ai_device(vis, data), save)
+
+
+def _use_ai_model(data: CommentedMap, model: str) -> None:
+    """Change the AI model of this PC. All cameras keep everything else."""
+    target = _ai_component_of(model)
+    for name in AI_COMPONENTS:
+        domain = _as_dict(_as_dict(data.get(name)).get("object_detector"))
+        if not domain.get("cameras"):
+            continue
+        if name != target:
+            new = _ensure_map(_ensure_map(data, target), "object_detector")
+            for key, value in domain.items():
+                if key == "cameras":
+                    _ensure_map(new, "cameras").update(value)
+                elif key not in _ONLY_FOR_YOLO:
+                    new[key] = value
+            data.pop(name)
+            domain = new
+        domain["model_path"] = model
+        return
+
+
+def _keep_settings_before_ai_change(
+    config_path: str, before: CommentedMap, after: CommentedMap
+) -> None:
+    """Save a copy of the settings when the cameras move to another kind of AI."""
+    used = [
+        next((name for name in AI_COMPONENTS if name in data), None)
+        for data in (before, after)
+    ]
+    if None in used or used[0] == used[1]:
+        return
+    stamp = utcnow().strftime("%Y%m%d-%H%M%S")
+    try:
+        shutil.copyfile(config_path, f"{config_path}.before-{used[1]}-{stamp}")
+    except OSError as error:
+        raise ValueError(
+            f"The settings could not be copied first, so nothing was changed: {error}"
+        ) from error
+
+
 def _prune_empty_yolo_root(data: CommentedMap) -> None:
-    """Remove empty yolo object_detector/root from config.yaml."""
-    comp = data.get("yolo")
-    if not isinstance(comp, dict):
-        return
-    domain = comp.get("object_detector")
-    if not isinstance(domain, dict):
-        data.pop("yolo", None)
-        return
-    cams = domain.get("cameras")
-    if not isinstance(cams, dict) or len(cams) == 0:
-        data.pop("yolo", None)
+    """Remove the AI from config.yaml if no camera uses it."""
+    for name in AI_COMPONENTS:
+        if name not in data:
+            continue
+        domain = _as_dict(_as_dict(data.get(name)).get("object_detector"))
+        if not domain.get("cameras"):
+            data.pop(name, None)
 
 
 def _camera_has_tripwire_analytics(data: CommentedMap, camera_id: str) -> bool:
     """Return True when camera has active per-camera tripwire analytics in YAML."""
-    yolo_comp = data.get("yolo")
-    if not isinstance(yolo_comp, dict):
-        return False
-    yolo_dom = yolo_comp.get("object_detector")
-    if not isinstance(yolo_dom, dict):
-        return False
-    cams = yolo_dom.get("cameras")
+    cams = _ai_domain(data).get("cameras")
     if not isinstance(cams, dict):
         return False
     cam_cfg = cams.get(camera_id)
@@ -2295,18 +2420,24 @@ def _apply_profile_to_camera_in_data(
         yolo["enabled"] = True
 
     if yolo["enabled"]:
-        yolo_root = _ensure_map(data, "yolo")
+        model = str(yolo.get("model_path") or DEFAULT_YOLO_MODEL_PATH)
+        _use_ai_model(data, model)
+        component = _ai_component_of(model)
+        yolo_root = _ensure_map(data, component)
         yolo_dom = _ensure_map(yolo_root, "object_detector")
-        yolo_dom["model_path"] = str(yolo.get("model_path") or DEFAULT_YOLO_MODEL_PATH)
+        yolo_dom["model_path"] = model
         yolo_dom["min_confidence"] = float(yolo.get("min_confidence", 0.25))
-        yolo_dom["iou"] = float(yolo.get("iou", 0.7))
+        if component == "yolo":
+            yolo_dom["iou"] = float(yolo.get("iou", 0.7))
         if yolo.get("device"):
             yolo_dom["device"] = str(yolo["device"])
         else:
             yolo_dom.pop("device", None)
 
         conc_val = yolo.get("inference_concurrency")
-        if (
+        if component != "yolo":
+            pass
+        elif (
             isinstance(conc_val, int)
             and not isinstance(conc_val, bool)
             and conc_val > DEFAULT_INFERENCE_CONCURRENCY
@@ -2400,27 +2531,21 @@ def _apply_profile_to_camera_in_data(
 
         resolved_yolo = _resolve_secrets_for_validation(yolo_root, secrets)
         try:
-            YOLO_CONFIG_SCHEMA({"yolo": resolved_yolo})
+            _AI_SCHEMAS[component]({component: resolved_yolo})
         except vol.Invalid as error:
-            raise ValueError(f"Invalid YOLO configuration: {error}") from error
+            raise ValueError(f"Invalid AI settings: {error}") from error
     elif existing_tripwire_active:
         # Global profile disabled YOLO (e.g., switching motion engine across all
         # cameras), but this camera has an active per-camera tripwire override.
         # Keep its YOLO camera entry and tripwire intact.
-        yolo_comp = data.get("yolo")
-        if isinstance(yolo_comp, dict):
-            yolo_dom = yolo_comp.get("object_detector")
-            if isinstance(yolo_dom, dict) and isinstance(yolo_dom.get("cameras"), dict):
-                existing_yolo_cam = yolo_dom["cameras"].get(camera_id)
-                if isinstance(existing_yolo_cam, dict):
-                    existing_yolo_cam["scan_on_motion_only"] = False
+        existing_yolo_cam = _as_dict(_ai_domain(data).get("cameras")).get(camera_id)
+        if isinstance(existing_yolo_cam, dict):
+            existing_yolo_cam["scan_on_motion_only"] = False
     else:
-        yolo_comp = data.get("yolo")
-        if isinstance(yolo_comp, dict):
-            yolo_dom = yolo_comp.get("object_detector")
-            if isinstance(yolo_dom, dict) and isinstance(yolo_dom.get("cameras"), dict):
-                yolo_dom["cameras"].pop(camera_id, None)
-            _prune_empty_yolo_root(data)
+        for name in AI_COMPONENTS:
+            domain = _as_dict(_as_dict(data.get(name)).get("object_detector"))
+            _as_dict(domain.get("cameras")).pop(camera_id, None)
+        _prune_empty_yolo_root(data)
 
     _apply_lpr_to_camera_in_data(data, camera_id, lpr, keep=existing_lpr_active)
 
@@ -2508,6 +2633,12 @@ def get_recording_settings(vis: TNS | None, config_path: str) -> dict[str, Any]:
         global_profile.get("analytics"), dict
     ):
         global_profile["analytics"] = _default_analytics()
+    ai = global_profile["yolo"]
+    # There is one model for the whole PC
+    if in_use := ai_model_in_use(data):
+        ai["model_path"] = in_use
+    elif not is_free_model(ai.get("model_path")) and not YOLO_UNLOCKED:
+        ai["model_path"] = DEFAULT_MODEL
 
     stored_for_compute = _load_recording_store(vis)
     compute_prefs = _as_dict(stored_for_compute.get("compute"))
@@ -2565,11 +2696,9 @@ def get_recording_settings(vis: TNS | None, config_path: str) -> dict[str, Any]:
     )
     result["compute"] = compute_inventory
     try:
-        from tns.components.yolo.object_detector import (  # noqa: PLC0415
-            get_yolo_warmup_status,
-        )
+        from tns.helpers.ai_info import ai_status  # noqa: PLC0415
 
-        result["yolo_status"] = get_yolo_warmup_status(vis)
+        result["yolo_status"] = ai_status(vis)
     except Exception:  # noqa: BLE001
         result["yolo_status"] = {"status": "idle", "active_models": []}
     return result
@@ -2597,11 +2726,9 @@ def _probe_compute_health_bits(vis: TNS | None) -> dict[str, Any]:
         "ffmpeg_hwaccel_candidates": [],
     }
     try:
-        from tns.components.yolo.object_detector import (  # noqa: PLC0415
-            get_yolo_accelerator_info,
-        )
+        from tns.helpers.ai_info import ai_accelerator_info  # noqa: PLC0415
 
-        info = get_yolo_accelerator_info()
+        info = ai_accelerator_info()
         health["cuda_available"] = bool(info.get("cuda_available"))
         health["openvino_available"] = bool(info.get("openvino_available"))
         health["ai_accelerator"] = info.get("ai_accelerator")
@@ -2609,7 +2736,7 @@ def _probe_compute_health_bits(vis: TNS | None) -> dict[str, Any]:
         health["cuda_device_count"] = info.get("cuda_device_count")
         health["yolo_warmup_status"] = info.get("warmup_status", "idle")
     except Exception:  # noqa: BLE001
-        LOGGER.debug("YOLO accelerator probe unavailable", exc_info=True)
+        LOGGER.debug("The chips for AI are not known", exc_info=True)
 
     try:
         from tns.components.ffmpeg.const import HWACCEL_PROFILES  # noqa: PLC0415
@@ -2836,6 +2963,11 @@ def update_recording_settings(
                 ) from error
         config_modified = True
 
+    model = str(new_profile["yolo"].get("model_path") or DEFAULT_MODEL)
+    if ai_model_in_use(working_data) not in (None, model):
+        _use_ai_model(working_data, model)
+        config_modified = True
+
     if compute_to_save is not None:
         health_bits = _probe_compute_health_bits(vis)
         apply_compute_to_config_data(
@@ -2846,14 +2978,13 @@ def update_recording_settings(
         )
         _apply_ffmpeg_hwaccel_env(compute_to_save.get("ffmpeg_hwaccel"))
         # Sync YOLO device into recording store defaults for UI consistency
-        yolo_dom = _as_dict(
-            _as_dict(working_data.get("yolo")).get("object_detector")
-        )
+        yolo_dom = _ai_domain(working_data)
         if isinstance(new_profile.get("yolo"), dict):
             new_profile["yolo"]["device"] = yolo_dom.get("device")
         config_modified = True
 
     if config_modified:
+        _keep_settings_before_ai_change(config_path, data, working_data)
         _atomic_dump_yaml(yaml_rt, working_data, config_path)
 
     stored = _load_recording_store(vis)
@@ -2935,6 +3066,7 @@ def update_camera_recording_override(
         secrets,
         explicit_recording_format=explicit_recording_format,
     )
+    _keep_settings_before_ai_change(config_path, data, working_data)
     _atomic_dump_yaml(yaml_rt, working_data, config_path)
 
     updated_settings = get_recording_settings(vis, config_path)
@@ -3129,6 +3261,7 @@ def _apply_yolo_defaults(
             and _is_number(saved_yolo.get("iou"))
             and float(saved_yolo["iou"]) != DEFAULT_IOU
             and "iou" not in yolo_domain
+            and not is_free_model(yolo_domain.get("model_path"))
         ):
             yolo_domain["iou"] = float(saved_yolo["iou"])
         if (

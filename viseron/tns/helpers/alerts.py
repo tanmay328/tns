@@ -40,6 +40,8 @@ class AlertKind(str, Enum):
     RECORDER_FAILING = "recorder_failing"
     DETECTION_FAILING = "detection_failing"
     DETECTION_SLOW = "detection_slow"
+    AI_NOT_RUNNING = "ai_not_running"
+    AI_ON_PROCESSOR = "ai_on_processor"
     DECODED_BY_CPU = "decoded_by_cpu"
     DISK_LOW = "disk_low"
     DISK_FULL = "disk_full"
@@ -54,6 +56,8 @@ CAMERA_KINDS: Final = frozenset(
         AlertKind.RECORDER_FAILING,
         AlertKind.DETECTION_FAILING,
         AlertKind.DETECTION_SLOW,
+        AlertKind.AI_NOT_RUNNING,
+        AlertKind.AI_ON_PROCESSOR,
         AlertKind.DECODED_BY_CPU,
     }
 )
@@ -411,6 +415,30 @@ def describe(alert: Alert, *, over: bool = False) -> tuple[str, str]:
         )
     if alert.kind is AlertKind.DETECTION_SLOW:
         return _describe_slow(which, count, details, over=over)
+    if alert.kind is AlertKind.AI_NOT_RUNNING:
+        if over:
+            return f"{count}: AI works again", f"Objects are found again at {which}."
+        return (
+            f"{count}: AI does not work",
+            (
+                f"Nothing is detected at {which}, but recording goes on."
+                f" {details.get('reason') or 'See Settings > Logs.'}"
+            ),
+        )
+    if alert.kind is AlertKind.AI_ON_PROCESSOR:
+        if over:
+            return (
+                f"{count}: AI runs on the graphics card again",
+                f"The processor has less to do for {which} now.",
+            )
+        return (
+            f"{count}: AI runs on the processor",
+            (
+                f"The graphics card {details.get('card', '')} does not work with the"
+                f" AI model. The processor does it for {which}, which is slower."
+                " Choose a faster model, or use AI on fewer cameras."
+            ),
+        )
     if alert.kind is AlertKind.DECODED_BY_CPU:
         if over:
             return (

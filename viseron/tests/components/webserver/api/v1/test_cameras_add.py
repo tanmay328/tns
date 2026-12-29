@@ -104,7 +104,7 @@ def test_add_camera_to_config_writes_ffmpeg_nvr_motion_yolo_go2rtc(tmp_path) -> 
         loaded["background_subtractor"]["motion_detector"]["cameras"]["camera_2"]
         == {"fps": 1}
     )
-    assert loaded["yolo"]["object_detector"]["model_path"] == "yolov8n.pt"
+    assert loaded["detr"]["object_detector"]["model_path"] == "dfine_nano"
     assert loaded["go2rtc"]["streams"]["camera_2"] == [
         "rtsp://admin:Example%40123@192.168.11.24:554/video/live?channel=2&subtype=0"
     ]
@@ -348,7 +348,7 @@ def test_post_cameras_everything_off_defaults_and_credentials_substream(
     loaded = YAML(typ="safe").load(cfg_path.read_text(encoding="utf-8"))
     assert "background_subtractor" not in loaded
     assert "mog2" not in loaded
-    assert "yolo" not in loaded
+    assert "detr" not in loaded
     assert loaded["ffmpeg"]["camera"]["idle_cam_1"]["recorder"] == {
         "continuous_recording": False
     }
@@ -405,7 +405,7 @@ class TestCamerasEverythingOffAndCredentialsAPI(TestAppBaseAuth):
                     loaded = YAML(typ="safe").load(cfg_handle.read())
                 assert "background_subtractor" not in loaded
                 assert "mog2" not in loaded
-                assert "yolo" not in loaded
+                assert "detr" not in loaded
                 assert loaded["ffmpeg"]["camera"]["front_view_only"]["recorder"] == {
                     "continuous_recording": False
                 }

@@ -117,7 +117,7 @@ export const EventTable = memo(({ parentRef, date }: EventTableProps) => {
     if (summary) {
       if (summary.mode === "off") {
         guidanceMessage =
-          "Recording is currently Off. Enable Motion, 24/7 Continuous, or AI (YOLO) recording to capture events.";
+          "Recording is currently Off. Enable Motion, 24/7 Continuous, or AI recording to capture events.";
       } else if (
         summary.mode === "continuous_only" ||
         (summary.continuous_enabled && !summary.events_enabled)

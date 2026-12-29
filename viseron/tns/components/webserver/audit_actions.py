@@ -306,6 +306,8 @@ API_ACTIONS: Final[dict[tuple[str, str], Audited | None]] = {
         SETTINGS, "Changed what happens on a slow network", _changed
     ),
     ("Recording", "post_yolo_warmup_endpoint"): _NOT_BY_A_PERSON,
+    # Only measures, and changes nothing
+    ("Recording", "post_ai_measure_endpoint"): _NOT_BY_A_PERSON,
     ("Recordings", "delete_all_recordings"): Audited(
         DELETE, "Deleted all recordings", _all_or_some
     ),

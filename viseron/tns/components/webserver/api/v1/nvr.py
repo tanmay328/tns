@@ -37,6 +37,7 @@ from tns.helpers.onvif_discovery import (
 )
 from tns.helpers.recording_config import (
     VALID_RECORDING_FORMATS,
+    ai_domain_for_new_cameras,
     apply_recording_defaults_to_camera,
     ensure_continuous_storage,
 )
@@ -236,9 +237,7 @@ def _add_nvr_channels_to_config(
     yolo_domain = None
     yolo_cams = None
     if enable_yolo:
-        yolo_root = _ensure_map(data, "yolo")
-        yolo_domain = _ensure_map(yolo_root, "object_detector")
-        yolo_cams = _ensure_map(yolo_domain, "cameras")
+        yolo_domain, yolo_cams = ai_domain_for_new_cameras(vis, data)
 
     streams_cfg = None
     if enable_go2rtc:

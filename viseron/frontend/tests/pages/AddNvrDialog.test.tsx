@@ -158,7 +158,7 @@ describe("Cameras Add NVR / DVR button and dialog", () => {
     });
     expect(advancedSummary).toHaveAttribute("aria-expanded", "false");
     expect(
-      screen.queryByLabelText(/enable ai detection \(yolo\)/i),
+      screen.queryByLabelText(/enable ai detection/i),
     ).not.toBeInTheDocument();
     expect(screen.getByLabelText(/record 24\/7/i)).toBeChecked();
 
@@ -768,7 +768,7 @@ describe("Cameras Add NVR / DVR button and dialog", () => {
         within(accordion).getByLabelText(/use substream for detection/i),
       ).toBeInTheDocument();
       expect(
-        within(accordion).getByLabelText(/enable ai detection \(yolo\)/i),
+        within(accordion).getByLabelText(/enable ai detection/i),
       ).toBeInTheDocument();
     });
 
@@ -794,7 +794,7 @@ describe("Cameras Add NVR / DVR button and dialog", () => {
     fireEvent.click(within(motionListbox).getByText("This PC"));
     fireEvent.click(within(accordion).getByLabelText(/record on motion/i));
     fireEvent.click(
-      within(accordion).getByLabelText(/enable ai detection \(yolo\)/i),
+      within(accordion).getByLabelText(/enable ai detection/i),
     );
     fireEvent.click(within(dialog).getByLabelText(/record 24\/7/i));
 

@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { useToast } from "hooks/UseToast";
 import queryClient, { viseronAPI } from "lib/api/client";
@@ -206,6 +206,36 @@ export interface YoloConfig {
   stream?: "main" | "sub";
   scan_on_motion_only: boolean;
   labels: YoloLabelConfig[];
+}
+
+/** An AI model, and what this PC can do with it. */
+export interface AiModel {
+  id: string;
+  title: string;
+  summary: string;
+  accuracy: string;
+  speed: string;
+  /** Its file is on this PC. */
+  installed: boolean;
+  /** Needs a licence that TNS does not have. */
+  locked: boolean;
+  suggested: boolean;
+  /** Time for one picture, null if nobody knows it for this PC. */
+  ms: number | null;
+  /** Cameras at 5 pictures per second, which is enough to count people. */
+  cameras_counting: number | null;
+  cameras_smooth: number | null;
+}
+
+export interface AiModels {
+  models: AiModel[];
+  /** What the AI runs on. */
+  chip: string;
+  chip_untested: boolean;
+  /** The numbers were measured here, and are not only estimates. */
+  measured: boolean;
+  measuring: boolean;
+  in_use: string | null;
 }
 
 export type YoloWarmupState = "idle" | "warming_up" | "ready" | "failed";
@@ -642,6 +672,25 @@ export const useYoloWarmupStatus = (enabled = true) =>
     refetchInterval: (query) =>
       query.state.data?.status === "warming_up" ? 1000 : false,
   });
+
+const AI_MODELS_KEY = ["recording", "ai", "models"];
+
+export const useAiModels = () =>
+  useQuery<AiModels, types.APIErrorResponse>({
+    queryKey: AI_MODELS_KEY,
+    queryFn: async () =>
+      (await viseronAPI.get<AiModels>("/recording/ai/models")).data,
+    refetchInterval: (query) => (query.state.data?.measuring ? 3000 : false),
+  });
+
+export const useMeasureAiModels = () => {
+  const client = useQueryClient();
+  return useMutation<AiModels, types.APIErrorResponse, void>({
+    mutationFn: async () =>
+      (await viseronAPI.post<AiModels>("/recording/ai/measure", {})).data,
+    onSuccess: (data) => client.setQueryData(AI_MODELS_KEY, data),
+  });
+};
 
 export const useTriggerYoloWarmup = () =>
   useMutation<

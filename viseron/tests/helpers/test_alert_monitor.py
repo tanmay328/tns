@@ -67,7 +67,10 @@ class _Site:
 
         self.vis = MagicMock()
         self.vis.shutdown_event.is_set.return_value = False
-        self.vis.domain_registry.get_failed.side_effect = lambda _domain: self.failed
+        self.failed_ai: dict[str, Any] = {}
+        self.vis.domain_registry.get_failed.side_effect = lambda domain: (
+            self.failed_ai if domain == "object_detector" else self.failed
+        )
         self.vis.domain_registry.get.return_value = None
         self.detectors: dict[str, Any] = {}
         self.vis.domain_registry.get_instance.side_effect = lambda _domain, name: (
@@ -201,6 +204,14 @@ def test_offline_camera(site: _Site) -> None:
         EVENT_ALERT_OPENED,
         EVENT_ALERT_CLOSED,
     ]
+
+
+def _texts(site: _Site) -> str:
+    return " ".join(
+        as_dict(alert)["message"]
+        for alert in site.monitor.recent(9)
+        if not alert.closed_at
+    )
 
 
 def _open(site: _Site) -> list[str]:
@@ -407,6 +418,30 @@ def test_detection_that_is_too_slow(site: _Site) -> None:
     assert site.wait(60) == ["1 camera (Gate a): detection is too slow"]
     detector.slow_detection = None
     assert site.wait(60) == ["1 camera (Gate a): detection is fast again"]
+
+
+def test_ai_that_can_not_be_started(site: _Site) -> None:
+    """The reason is told, and YOLO without its library asks for a free model."""
+    site.add("a", "b")
+    site.wait(60)
+    site.failed_ai["a"] = SimpleNamespace(component_name="detr", error="No file.")
+    assert site.wait(60) == ["1 camera (Gate a): AI does not work"]
+    assert "No file." in _texts(site)
+    site.failed_ai.clear()
+    assert site.wait(60) == ["1 camera (Gate a): AI works again"]
+    site.failed_ai["b"] = SimpleNamespace(component_name="yolo", error="import")
+    assert site.wait(60) == ["1 camera (Gate b): AI does not work"]
+    assert "Choose one of the free AI models" in _texts(site)
+
+
+def test_graphics_card_that_does_not_work(site: _Site) -> None:
+    """The processor does its work, and all cameras of the PC share one alert."""
+    site.add("a", "b")
+    site.wait(60)
+    for name in ("a", "b"):
+        site.detectors[name] = SimpleNamespace(fell_back="GeForce")
+    assert site.wait(60) == ["2 cameras (Gate a and Gate b): AI runs on the processor"]
+    assert "GeForce" in _texts(site)
 
 
 def test_lost_video(site: _Site) -> None:

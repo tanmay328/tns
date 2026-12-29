@@ -1,0 +1,5 @@
+# Only for development, and never part of an installer: the licence of Ultralytics (AGPL-3.0)
+# does not allow to sell TNS with it. See DECISION-025.
+ultralytics==8.4.185
+torch==2.14.1
+torchvision==0.29.1

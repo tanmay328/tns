@@ -604,7 +604,7 @@ class TestRecordingAPI(TestAppBaseAuth):
                         "lookback": 9,
                         "idle_timeout": 18,
                         "yolo": {
-                            "model_path": "yolov8s.pt",
+                            "model_path": "dfine_small",
                             "scan_on_motion_only": False,
                             "labels": [
                                 {
@@ -695,8 +695,8 @@ class TestRecordingAPI(TestAppBaseAuth):
 
         # YOLO camera pulls saved model_path, labels, confidence, scan_on_motion_only.
         assert md_cams["cam_yolo_new"]["trigger_event_recording"] is False
-        assert loaded["yolo"]["object_detector"]["model_path"] == "yolov8s.pt"
-        yolo_cam_cfg = loaded["yolo"]["object_detector"]["cameras"]["cam_yolo_new"]
+        assert loaded["detr"]["object_detector"]["model_path"] == "dfine_small"
+        yolo_cam_cfg = loaded["detr"]["object_detector"]["cameras"]["cam_yolo_new"]
         assert yolo_cam_cfg["scan_on_motion_only"] is False
         assert yolo_cam_cfg["labels"][0]["label"] == "car"
         assert yolo_cam_cfg["labels"][0]["confidence"] == 0.65
@@ -1086,7 +1086,7 @@ class TestRecordingAPI(TestAppBaseAuth):
                 )
             assert "background_subtractor" not in loaded
             assert "mog2" not in loaded
-            assert "yolo" not in loaded
+            assert "detr" not in loaded
 
             # Switching from motion_only to a non-motion preset clears motion engine.
             self.fetch_with_auth(
@@ -1125,10 +1125,10 @@ class TestRecordingAPI(TestAppBaseAuth):
             assert tuned_data["yolo"]["cpu_threads"] == 6
 
             with patch(
-                "tns.components.webserver.api.v1.recording.trigger_yolo_warmup",
+                "tns.components.webserver.api.v1.recording.trigger_warmup",
                 return_value={
                     "status": "warming_up",
-                    "model_path": "yolov8n.pt",
+                    "model_path": "dfine_nano",
                     "device": "cpu",
                     "accelerator_tier": "cpu",
                     "half_precision": False,
@@ -1136,10 +1136,10 @@ class TestRecordingAPI(TestAppBaseAuth):
                     "active_models": [],
                 },
             ) as mock_warmup, patch(
-                "tns.components.webserver.api.v1.recording.get_yolo_warmup_status",
+                "tns.components.webserver.api.v1.recording.ai_status",
                 return_value={
                     "status": "ready",
-                    "model_path": "yolov8n.pt",
+                    "model_path": "dfine_nano",
                     "device": "cpu",
                     "accelerator_tier": "cpu",
                     "half_precision": False,
@@ -1150,13 +1150,12 @@ class TestRecordingAPI(TestAppBaseAuth):
                 warmup_resp = self.fetch_with_auth(
                     "/api/v1/recording/yolo/warmup",
                     method="POST",
-                    body=json.dumps({"model_path": "yolov8n.pt"}),
+                    body=json.dumps({"model_path": "dfine_nano"}),
                 )
                 assert warmup_resp.code == HTTPStatus.OK
                 assert json.loads(warmup_resp.body)["status"] == "warming_up"
                 assert mock_warmup.call_count == 1
-                assert mock_warmup.call_args.kwargs["inference_concurrency"] == 2
-                assert mock_warmup.call_args.kwargs["cpu_threads"] == 6
+                assert mock_warmup.call_args.args == ("dfine_nano", "auto", 6)
 
                 status_resp = self.fetch_with_auth("/api/v1/recording/yolo/status")
                 assert status_resp.code == HTTPStatus.OK

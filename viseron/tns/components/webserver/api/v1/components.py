@@ -24,6 +24,7 @@ from tns.components.registry import (
 from tns.components.webserver.api.handlers import BaseAPIHandler
 from tns.components.webserver.auth import Role
 from tns.const import CONFIG_PATH, DEFAULT_COMPONENTS
+from tns.helpers.ai_models import YOLO_UNLOCKED
 from tns.helpers.config_validation import ConfigValidationError, validate_config
 from tns.helpers.schema_serializer import json_safe
 from tns.helpers.validators import request_argument_bool
@@ -206,6 +207,17 @@ def _validate_component_payload(
                     validate_config(camera_schema, {camera_id: camera_cfg})
 
 
+def _is_locked(component_name: str) -> bool:
+    """Return True for YOLO without a licence. Whoever used it before may go on."""
+    if component_name != "yolo" or YOLO_UNLOCKED:
+        return False
+    try:
+        with open(CONFIG_PATH, encoding="utf-8") as config_file:
+            return "yolo" not in (_new_rt_yaml().load(config_file) or {})
+    except OSError:
+        return True
+
+
 class ComponentsAPIHandler(BaseAPIHandler):
     """Handler for API calls inspecting and configuring TNS components."""
 
@@ -369,6 +381,15 @@ class ComponentsAPIHandler(BaseAPIHandler):
             return
 
         enabled = bool(self.json_body.get("enabled", True))
+        if enabled and await self.run_in_executor(_is_locked, component_name):
+            self.response_error(
+                HTTPStatus.FORBIDDEN,
+                reason=(
+                    "YOLO is locked, because it needs a licence. Choose one of the"
+                    " free models in the recording settings."
+                ),
+            )
+            return
         reload_after = bool(self.json_body.get("reload", False))
         has_yaml = "yaml" in self.json_body
         has_config = "config" in self.json_body
@@ -418,8 +439,8 @@ class ComponentsAPIHandler(BaseAPIHandler):
                     from tns.helpers.recording_config import (  # noqa: PLC0415
                         _load_recording_store,
                     )
-                    from tns.components.yolo.object_detector import (  # noqa: PLC0415
-                        get_yolo_accelerator_info,
+                    from tns.helpers.ai_info import (  # noqa: PLC0415
+                        ai_accelerator_info,
                     )
 
                     store_compute = (_load_recording_store(self._vis) or {}).get(
@@ -438,7 +459,7 @@ class ComponentsAPIHandler(BaseAPIHandler):
                                 if isinstance(loaded_doc, dict):
                                     full_doc = loaded_doc
                         compute_prefs = read_compute_from_data(full_doc)
-                    yolo_info = get_yolo_accelerator_info()
+                    yolo_info = ai_accelerator_info()
                     plain_section = _sanitize_yaml_with_secrets(section_for_disk)
                     if isinstance(plain_section, dict):
                         injected = inject_compute_prefs_into_component_config(

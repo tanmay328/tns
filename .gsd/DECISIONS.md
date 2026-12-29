@@ -122,6 +122,7 @@ Installers move to Phase 6 so they package the complete feature set.
 **Date**: 2026-12-04
 **Status**: Accepted
 **Note (2026-12-27)**: The rules are now in `CLAUDE.md`; `.gemini/rules/viseron-native.md` is only a pointer.
+**Note (2026-12-29)**: `yolo` as default detector is superseded by [DECISION-025].
 
 ### Context
 Live Windows native testing (`python -m tns` with a real RTSP camera) exposed four practical native deployment pitfalls that do not appear inside Docker:
@@ -460,5 +461,40 @@ Cameras with AI are analysed in HD, also those added later. Per camera: "AI Watc
 ### Consequences
 - More people are found: 3.1 instead of 2.1 per picture on one real camera (12 pictures, a small sample).
 - Measured on the development PC with 10 pictures per second asked for: 1 and 4 cameras get 9.8, 8 get 5.1, 16 get 1.6. With the small stream 8 cameras get 4.7: the AI is the limit, not HD. So the alert advises fewer cameras or a lower fps, not the small stream.
+
+---
+
+## [DECISION-025] Four Free AI Models, YOLO Locked
+**Date**: 2026-12-29
+**Status**: Accepted (decided by the user). The default is confirmed only after the tests named in `STATE.md`
+
+### Context
+YOLO of Ultralytics is AGPL-3.0: selling TNS as closed software needs a paid licence, also if the installer only downloads it. Compared on a recorded hour of one door with 61 real crossings, on an Intel Iris Xe:
+
+| Model | Found | False | Time per picture |
+|---|---|---|---|
+| yolov8n / yolov8s | 58 / 60 | 0 / 0 | 16 / 30 ms |
+| yolo26n / yolo26s | 57 / 59 | 0 / 0 | 17 / 28 ms |
+| D-FINE nano | 59 | 1 | 25 ms |
+| D-FINE small | 58 | 0 | 47 ms |
+| RF-DETR nano | 60 | 0 | 60 ms |
+| RF-DETR small | 59 | 0 | 114 ms |
+
+Frigate leaves the choice of the model to the user, who has to find the files. Milestone names the graphics chip as the usual limit. Genetec and i2V: not documented. Viseron: one YOLO file, by its path.
+
+### Decision
+- **Offered:** D-FINE nano and small, RF-DETR nano and small. All are Apache 2.0. Not RF-DETR medium or larger, and not the D-FINE versions trained on Objects365, whose data does not clearly allow selling.
+- **Default: D-FINE nano.** All four count about equally well, so speed decides, and it is about twice as fast as the next one. Its weakness: it took balloons for a person in 1.3 % of the pictures. If that shows again in the tests, D-FINE small becomes the default, after telling the user.
+- **The user chooses, TNS only suggests** and never changes the model by itself. One model for all cameras of a PC.
+- **YOLO stays in the code, locked** by one switch, `YOLO_UNLOCKED` in `helpers/ai_models.py`. The server refuses it too. A PC that already uses it goes on. Its libraries are only in `requirements_yolo.txt`, never in an installer.
+- **Files:** fixed address, version and checksum of each model in the code. TNS never downloads by itself; setup and installer bring the files.
+- **Confidence:** each model means something else by "50 %". TNS translates the value, so labels, tripwires and counters keep their settings.
+- **NVIDIA and AMD** are built in and marked as untested, because there was no such PC.
+
+### Consequences
+- Fewer cameras than with yolov8n: about 5 instead of 8 at 5 pictures per second on this PC. This is an estimate until the load test.
+- DirectML gave wrong results without any error on the Intel chip. So every device first has to find a drawn stop sign; otherwise TNS uses the processor and raises an alert.
+- One hour and one camera are a small sample.
+- **Open before the first sale:** the page of the D-FINE small file names no licence itself, only the model it was made from. RF-DETR does not say whether data besides COCO was used before. A lawyer should look at both once.
 
 ---

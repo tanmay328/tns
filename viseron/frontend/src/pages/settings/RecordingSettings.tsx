@@ -61,6 +61,7 @@ import { Link } from "react-router-dom";
 
 import { ErrorMessage } from "components/error/ErrorMessage";
 import { Loading } from "components/loading/Loading";
+import { AiModelSelect } from "components/recording/AiModelSelect";
 import { AlertSettingsCard } from "components/recording/AlertSettingsCard";
 import AnalyticsConfigCard from "components/recording/AnalyticsConfigCard";
 import ComputeAcceleratorsPanel from "components/recording/ComputeAcceleratorsPanel";
@@ -148,7 +149,7 @@ const FALLBACK_MODES: RecordingModeOption[] = [
   },
   {
     id: "ai_yolo",
-    label: "AI Object Detection (YOLO)",
+    label: "AI Object Detection",
     description:
       "Record events only when tracked AI objects (e.g. person) are detected.",
     continuous_recording: false,
@@ -157,7 +158,7 @@ const FALLBACK_MODES: RecordingModeOption[] = [
   },
   {
     id: "continuous_ai",
-    label: "24/7 Continuous + AI (YOLO)",
+    label: "24/7 Continuous + AI",
     description: "Record 24/7 footage and tag AI object events.",
     continuous_recording: true,
     motion_trigger: false,
@@ -172,13 +173,6 @@ const FALLBACK_MODES: RecordingModeOption[] = [
     motion_trigger: true,
     yolo_enabled: true,
   },
-];
-
-const YOLO_MODEL_PRESETS = [
-  "yolov8n.pt",
-  "yolov8s.pt",
-  "yolov8m.pt",
-  "yolo11n.pt",
 ];
 
 const COMMON_YOLO_LABELS = [
@@ -722,7 +716,7 @@ function YoloLabelsEditor({
           size="small"
           fullWidth
           disabled={disabled}
-          label="Add Custom YOLO Label"
+          label="Add Another Label"
           placeholder="e.g. package, bicycle, motorcycle"
           value={newLabelName}
           onChange={(event) => setNewLabelName(event.target.value)}
@@ -1165,14 +1159,6 @@ function YoloConfigCard({
   showModelAndDevice = true,
   onChange,
 }: YoloConfigCardProps) {
-  const [customModelOpen, setCustomModelOpen] = useState(false);
-
-  const isPresetModel = YOLO_MODEL_PRESETS.includes(yolo.model_path);
-  const showCustomModelInput = customModelOpen || !isPresetModel;
-  const modelSelectValue = showCustomModelInput
-    ? "__custom__"
-    : yolo.model_path;
-
   return (
     <Card variant="outlined" sx={{ borderRadius: 2 }}>
       <CardContent sx={{ p: 2.5 }}>
@@ -1192,7 +1178,7 @@ function YoloConfigCard({
             >
               <MachineLearning size={20} />
               <Typography variant="h6" sx={{ fontWeight: 700 }}>
-                AI Object Detection (YOLO)
+                AI Object Detection
               </Typography>
             </Stack>
             <FormControlLabel
@@ -1207,58 +1193,22 @@ function YoloConfigCard({
                   }
                 />
               }
-              label={yolo.enabled ? "YOLO Enabled" : "YOLO Disabled"}
+              label={yolo.enabled ? "AI On" : "AI Off"}
             />
           </Stack>
 
           <Grid container spacing={2}>
             {showModelAndDevice && (
               <>
-                <Grid size={{ xs: 12, sm: 6, md: 3 }}>
-                  <TextField
-                    select
-                    fullWidth
-                    size="small"
-                    label="Model Path"
+                <Grid size={{ xs: 12, md: 6 }}>
+                  <AiModelSelect
+                    value={yolo.model_path}
                     disabled={!yolo.enabled}
-                    value={modelSelectValue}
-                    onChange={(event) => {
-                      const val = event.target.value;
-                      if (val === "__custom__") {
-                        setCustomModelOpen(true);
-                      } else {
-                        setCustomModelOpen(false);
-                        onChange({ ...yolo, model_path: val });
-                      }
-                    }}
-                  >
-                    {YOLO_MODEL_PRESETS.map((preset) => (
-                      <MenuItem key={preset} value={preset}>
-                        {preset}
-                      </MenuItem>
-                    ))}
-                    <MenuItem value="__custom__">Custom Model Path...</MenuItem>
-                  </TextField>
+                    onChange={(model) =>
+                      onChange({ ...yolo, model_path: model })
+                    }
+                  />
                 </Grid>
-
-                {showCustomModelInput && (
-                  <Grid size={{ xs: 12, sm: 6, md: 3 }}>
-                    <TextField
-                      fullWidth
-                      size="small"
-                      label="Custom YOLO Model Path"
-                      placeholder="yolov8n.pt or C:\\models\\custom.pt"
-                      disabled={!yolo.enabled}
-                      value={yolo.model_path}
-                      onChange={(event) =>
-                        onChange({
-                          ...yolo,
-                          model_path: event.target.value,
-                        })
-                      }
-                    />
-                  </Grid>
-                )}
 
                 <Grid size={{ xs: 12 }}>
                   <Typography variant="caption" color="text.secondary">
@@ -1340,7 +1290,7 @@ function YoloConfigCard({
                   size="small"
                   color="warning"
                   variant="outlined"
-                  label="Motion Engine is None — YOLO will scan continuously"
+                  label="Motion Engine is None — AI will scan continuously"
                 />
               )}
           </Stack>
@@ -1415,13 +1365,13 @@ export default function RecordingSettings() {
     prevYoloWarmupStatusRef.current = nextStatus;
 
     if (nextStatus === "warming_up" && prevStatus !== "warming_up") {
-      toast.info("Warming up YOLO model...", {
+      toast.info("Loading the AI model...", {
         toastId: toastIds.yoloWarmup,
         autoClose: false,
       });
     } else if (prevStatus === "warming_up" && nextStatus === "ready") {
       toast.dismiss(toastIds.yoloWarmup);
-      toast.success("YOLO model ready.", {
+      toast.success("The AI model is ready.", {
         toastId: `${toastIds.yoloWarmup}-ready`,
         autoClose: 4000,
       });
@@ -1429,8 +1379,8 @@ export default function RecordingSettings() {
       toast.dismiss(toastIds.yoloWarmup);
       toast.error(
         yoloWarmupStatus.error
-          ? `YOLO warmup failed: ${yoloWarmupStatus.error}`
-          : "YOLO warmup failed.",
+          ? `The AI model could not be loaded: ${yoloWarmupStatus.error}`
+          : "The AI model could not be loaded.",
         {
           toastId: `${toastIds.yoloWarmup}-failed`,
           autoClose: 6000,
@@ -1453,7 +1403,7 @@ export default function RecordingSettings() {
       nextYolo.model_path.trim() !== prevModelPath.trim();
     if (!turnedOn && !modelChangedWhileOn) return;
     prevYoloWarmupStatusRef.current = "warming_up";
-    toast.info("Warming up YOLO model...", {
+    toast.info("Loading the AI model...", {
       toastId: toastIds.yoloWarmup,
       autoClose: false,
     });
@@ -1576,7 +1526,7 @@ export default function RecordingSettings() {
 
   const handleSaveRecordingProfile = async () => {
     if (activeProfile.yolo.enabled && !activeProfile.yolo.model_path.trim()) {
-      toast.error("YOLO Model Path cannot be empty when YOLO is enabled.");
+      toast.error("Choose an AI model first.");
       return;
     }
     try {
@@ -1773,9 +1723,8 @@ export default function RecordingSettings() {
             </Typography>
           </Stack>
           <Typography variant="body2" color="text.secondary">
-            Configure recording modes (24/7, Motion, YOLO AI), storage
-            directory, retention quotas, per-camera overrides, and playback
-            defaults.
+            Configure recording modes (24/7, Motion, AI), storage directory,
+            retention quotas, per-camera overrides, and playback defaults.
           </Typography>
         </Box>
 
@@ -1939,7 +1888,7 @@ export default function RecordingSettings() {
                   </Typography>
                   <Typography variant="body2" color="text.secondary">
                     Choose a preset to configure 24/7 continuous recording,
-                    motion triggers, and YOLO AI object detection together.
+                    motion triggers, and AI object detection together.
                   </Typography>
                 </Box>
                 <Stack direction="row" spacing={1} alignItems="center">
@@ -2063,7 +2012,7 @@ export default function RecordingSettings() {
                                 <Chip
                                   size="small"
                                   variant="outlined"
-                                  label="YOLO AI"
+                                  label="AI"
                                 />
                               )}
                               {!preset.continuous_recording &&
@@ -2113,9 +2062,9 @@ export default function RecordingSettings() {
                 <AlertTitle sx={{ fontWeight: 700 }}>
                   CPU / iGPU AI Capacity Guardrail ({cameraList.length} Cameras)
                 </AlertTitle>
-                No NVIDIA CUDA GPU was detected on this host. Running nonstop
-                un-gated YOLO across more than 4 cameras can saturate CPU cores
-                and degrade Live View. Select{" "}
+                No NVIDIA CUDA GPU was detected on this host. Running nonstop AI
+                without a pause across more than 4 cameras can saturate CPU
+                cores and degrade Live View. Select{" "}
                 <strong>Motion + AI Hybrid</strong> (
                 <code>scan_on_motion_only: true</code>) with ONVIF hardware
                 motion events for smooth 24/7 Live View on CPU/iGPU systems.
@@ -2149,7 +2098,7 @@ export default function RecordingSettings() {
               </Grid>
             </Grid>
 
-            {/* AI Object Detection (YOLO) Card */}
+            {/* AI Object Detection Card */}
             <YoloConfigCard
               yolo={activeProfile.yolo}
               motionEngine={activeProfile.motion_detector.engine}
@@ -2214,7 +2163,7 @@ export default function RecordingSettings() {
                       sx={{ display: "block", ml: 4 }}
                     >
                       Warning: Saving will overwrite per-camera mode, motion,
-                      and YOLO settings on every camera. Existing per-camera
+                      and AI settings on every camera. Existing per-camera
                       analytics (tripwire / trespass / people counter / LPR)
                       overrides are preserved.
                     </Typography>
@@ -2224,7 +2173,7 @@ export default function RecordingSettings() {
                       color="text.secondary"
                       sx={{ display: "block", ml: 4 }}
                     >
-                      Only updates Global defaults. Existing per-camera YOLO and
+                      Only updates Global defaults. Existing per-camera AI and
                       analytics overrides remain unchanged.
                     </Typography>
                   )}
@@ -3024,8 +2973,8 @@ export default function RecordingSettings() {
                             {cameraList.length} Cameras)
                           </AlertTitle>
                           No NVIDIA CUDA GPU was detected on this host. Running
-                          nonstop un-gated YOLO across more than 4 cameras can
-                          saturate CPU cores. Switch to{" "}
+                          nonstop AI without a pause across more than 4 cameras
+                          can saturate CPU cores. Switch to{" "}
                           <strong>Motion + AI Hybrid</strong> (
                           <code>scan_on_motion_only: true</code>) for smooth
                           24/7 Live View on CPU/iGPU systems.
@@ -3074,7 +3023,7 @@ export default function RecordingSettings() {
                   </Grid>
                 </Grid>
 
-                {/* Camera YOLO Override */}
+                {/* Camera AI Override */}
                 <YoloConfigCard
                   yolo={activeCameraProfile.yolo}
                   motionEngine={activeCameraProfile.motion_detector.engine}

@@ -79,22 +79,16 @@ def _fake_openvino_gpu(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def test_requirements_txt_includes_windows_amd64_markers() -> None:
-    """Ensure ultralytics, torch, and torchvision markers include Windows AMD64."""
-    req_path = os.path.abspath(
-        os.path.join(
-            os.path.dirname(__file__), "..", "..", "..", "requirements.txt"
-        )
-    )
-    with open(req_path, encoding="utf-8") as fh:
-        lines = [line.strip() for line in fh]
-
-    for pkg in ("ultralytics==", "torch==", "torchvision=="):
-        matching = [line for line in lines if line.startswith(pkg)]
-        assert len(matching) == 1
-        assert 'platform_machine == "AMD64"' in matching[0]
-        assert 'platform_machine == "x86_64"' in matching[0]
-        assert 'platform_machine == "aarch64"' in matching[0]
+def test_yolo_is_not_installed_with_tns() -> None:
+    """Its licence does not allow to sell TNS with it (DECISION-025)."""
+    folder = os.path.join(os.path.dirname(__file__), "..", "..", "..")
+    for name in os.listdir(folder):
+        if not name.startswith("requirements") or name == "requirements_yolo.txt":
+            continue
+        with open(os.path.join(folder, name), encoding="utf-8") as file:
+            packages = [line.strip().lower() for line in file]
+        for unwanted in ("ultralytics", "torch"):
+            assert not [one for one in packages if one.startswith(unwanted)], name
 
 
 def test_resolve_yolo_model_path_priority_order(

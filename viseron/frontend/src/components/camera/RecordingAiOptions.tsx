@@ -116,7 +116,7 @@ export function RecordingAiOptions({
                         size="small"
                       />
                     }
-                    label="Enable AI Detection (YOLO)"
+                    label="Enable AI Detection"
                   />
                   <FormControlLabel
                     control={

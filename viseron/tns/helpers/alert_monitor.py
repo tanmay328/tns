@@ -114,8 +114,16 @@ class EventAlertData(EventData):
 
 
 def _details(
-    kind: AlertKind, slow: SlowDetection | None, quality: dict[str, Any]
+    kind: AlertKind,
+    slow: SlowDetection | None,
+    quality: dict[str, Any],
+    card: str | None,
+    ai_error: str | None,
 ) -> dict[str, Any]:
+    if kind is AlertKind.AI_NOT_RUNNING:
+        return {"reason": ai_error}
+    if kind is AlertKind.AI_ON_PROCESSOR:
+        return {"card": card}
     if kind is AlertKind.VIDEO_LOSS:
         return {"cause": quality.get("cause")}
     if kind is AlertKind.DETECTION_SLOW and slow:
@@ -379,7 +387,9 @@ class AlertMonitor:
             )
             receives = arrival.receives and not nothing_for
             blind_for = self._blind_for(identifier, camera, now)
-            slow = self._slow_detection(identifier)
+            slow = self._of_detector(identifier, "slow_detection")
+            card = self._of_detector(identifier, "fell_back")
+            ai_error = self._ai_error(identifier)
             for conditions, delay in zip(found, delays, strict=True):
                 lost = nothing_for >= max(delay, NOTHING_FOR_SECONDS) or (
                     not receives and not_seen_for >= max(delay, SILENT_AFTER_SECONDS)
@@ -400,6 +410,8 @@ class AlertMonitor:
                         slow is not None
                         and not (lost or unsaved or nothing_for or blind_for),
                     ),
+                    (AlertKind.AI_NOT_RUNNING, ai_error is not None and not lost),
+                    (AlertKind.AI_ON_PROCESSOR, isinstance(card, str)),
                     (
                         AlertKind.VIDEO_LOSS,
                         identifier in poor and not (lost or unsaved),
@@ -423,7 +435,9 @@ class AlertMonitor:
                     conditions[kind][identifier] = (
                         condition,
                         name,
-                        _details(kind, slow, quality) if failing else {},
+                        _details(kind, slow, quality, card, ai_error)
+                        if failing
+                        else {},
                     )
 
         # Cameras that were not there when TNS started have never been set up
@@ -463,14 +477,25 @@ class AlertMonitor:
         # The moment it stops counts too
         return max(now - max(since, self._awake_since), 0.001)
 
-    def _slow_detection(self, identifier: str) -> SlowDetection | None:
+    def _ai_error(self, identifier: str) -> str | None:
+        """Return why the AI of a camera could not be started, for people."""
+        entry = self._vis.domain_registry.get_failed(OBJECT_DETECTOR_DOMAIN).get(
+            identifier
+        )
+        if entry is None:
+            return None
+        if entry.component_name == "yolo":
+            return "Choose one of the free AI models in Settings > Recording."
+        return str(entry.error or "See Settings > Logs.")
+
+    def _of_detector(self, identifier: str, name: str) -> Any:
         try:
             detector = self._vis.domain_registry.get_instance(
                 OBJECT_DETECTOR_DOMAIN, identifier
             )
         except DomainNotRegisteredError:
             return None
-        return getattr(detector, "slow_detection", None)
+        return getattr(detector, name, None)
 
     def _is_starting(self, identifier: str) -> bool:
         entry = self._vis.domain_registry.get(CAMERA_DOMAIN, identifier)

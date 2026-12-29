@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 import voluptuous as vol
 
 from tns.components.storage.const import TIER_SUBCATEGORY_SEGMENTS
+from tns.components.detr.object_detector import trigger_warmup
 from tns.components.webserver.api.handlers import BaseAPIHandler
 from tns.components.webserver.auth import Role
 from tns.components.webserver.permissions import PLAYBACK_VIEW
@@ -20,13 +21,12 @@ from tns.components.yolo.const import (
     DEFAULT_CPU_THREADS,
     DEFAULT_INFERENCE_CONCURRENCY,
 )
-from tns.components.yolo.object_detector import (
-    get_yolo_warmup_status,
-    trigger_yolo_warmup,
-)
+from tns.components.yolo.object_detector import trigger_yolo_warmup
 from tns.const import CONFIG_PATH
 from tns.domains.camera.const import DOMAIN as CAMERA_DOMAIN
 from tns.exceptions import DomainNotRegisteredError
+from tns.helpers.ai_info import ai_status
+from tns.helpers.ai_models import is_free_model
 from tns.helpers.filesystem_browser import (
     browse_directory,
     create_directory_safe,
@@ -38,9 +38,11 @@ from tns.helpers.recording_config import (
     ALLOWED_PLAYBACK_SPEEDS,
     ALLOWED_PLAYBACK_TABS,
     SLOW_NETWORK_ACTIONS,
+    ai_models_for_page,
     get_playback_summary,
     get_recording_settings,
     get_slow_network_settings,
+    measure_ai_models,
     save_playback_settings,
     save_slow_network_settings,
     update_camera_recording_override,
@@ -331,6 +333,18 @@ class RecordingAPIHandler(BaseAPIHandler):
             "path_pattern": r"/recording/yolo/status",
             "supported_methods": ["GET"],
             "method": "get_yolo_status_endpoint",
+            "requires_role": [Role.ADMIN],
+        },
+        {
+            "path_pattern": r"/recording/ai/models",
+            "supported_methods": ["GET"],
+            "method": "get_ai_models_endpoint",
+            "requires_role": [Role.ADMIN],
+        },
+        {
+            "path_pattern": r"/recording/ai/measure",
+            "supported_methods": ["POST"],
+            "method": "post_ai_measure_endpoint",
             "requires_role": [Role.ADMIN],
         },
     ]
@@ -772,6 +786,8 @@ class RecordingAPIHandler(BaseAPIHandler):
             elif isinstance(compute_prefs.get("global_ai_device"), str):
                 device = compute_prefs["global_ai_device"].strip() or None
 
+        if is_free_model(model_path):
+            return trigger_warmup(model_path, device, yolo_cfg.get("cpu_threads"))
         return trigger_yolo_warmup(
             self._vis,
             model_path=model_path,
@@ -791,5 +807,16 @@ class RecordingAPIHandler(BaseAPIHandler):
 
     async def get_yolo_status_endpoint(self) -> None:
         """Return live YOLO model warmup and active pool state."""
-        status_payload = await self.run_in_executor(get_yolo_warmup_status, self._vis)
+        status_payload = await self.run_in_executor(ai_status, self._vis)
         await self.response_success(response=status_payload)
+
+    async def get_ai_models_endpoint(self) -> None:
+        """Return the AI models, and how many cameras each can handle on this PC."""
+        models = await self.run_in_executor(ai_models_for_page, self._vis, CONFIG_PATH)
+        await self.response_success(response=models)
+
+    async def post_ai_measure_endpoint(self) -> None:
+        """Try all AI models on this PC in the background."""
+        await self.run_in_executor(measure_ai_models, self._vis, CONFIG_PATH)
+        models = await self.run_in_executor(ai_models_for_page, self._vis, CONFIG_PATH)
+        await self.response_success(response=models, status=HTTPStatus.ACCEPTED)

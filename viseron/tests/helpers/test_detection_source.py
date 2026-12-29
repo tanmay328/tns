@@ -247,12 +247,12 @@ def test_camera_only_source_keeps_tripwire_yolo_scanning(vis, cfg_path) -> None:
     )
     with open(cfg_path, encoding="utf-8") as handle:
         data = YAML(typ="safe").load(handle)
-    yolo_cam = data["yolo"]["object_detector"]["cameras"]["edge_cam"]
+    yolo_cam = data["detr"]["object_detector"]["cameras"]["edge_cam"]
     assert yolo_cam["scan_on_motion_only"] is False
     assert yolo_cam["tripwire"]["trespass"]["enabled"] is True
     assert yolo_cam["tripwire"]["line_mode"] == "extended"
     assert yolo_cam["tripwire"]["jitter_sensitivity"] == 70
-    plain_cams = data["yolo"]["object_detector"]["cameras"]
+    plain_cams = data["detr"]["object_detector"]["cameras"]
     assert "plain_cam" not in plain_cams
 
     edge = get_recording_settings(vis, cfg_path)["cameras"]["edge_cam"]

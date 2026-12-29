@@ -213,7 +213,7 @@ function Recordings() {
           }
         >
           Recording is currently disabled (Off — Live View Only). Enable Motion
-          Only, 24/7 Continuous, or AI Object Detection (YOLO) to start saving
+          Only, 24/7 Continuous, or AI Object Detection to start saving
           recordings.
         </Alert>
       ) : null}

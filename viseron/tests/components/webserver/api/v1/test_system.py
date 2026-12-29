@@ -85,7 +85,7 @@ def mock_storage_for_webserver() -> Iterator[None]:
         # Loading the libraries for the first time can outlast a request
         patch.object(
             system,
-            "get_yolo_accelerator_info",
+            "ai_accelerator_info",
             return_value={
                 "ai_accelerator": "cpu",
                 "cuda_available": False,
@@ -586,7 +586,7 @@ class TestSystemApiHandler(TestAppBaseAuth):
                     return_value=fake_usage,
                 ),
                 patch(
-                    "tns.components.webserver.api.v1.system.get_yolo_accelerator_info",
+                    "tns.components.webserver.api.v1.system.ai_accelerator_info",
                     return_value=fake_yolo_info,
                 ),
             ):
@@ -700,7 +700,7 @@ class TestSystemApiHandler(TestAppBaseAuth):
                     return_value=fake_usage,
                 ),
                 patch(
-                    "tns.components.webserver.api.v1.system.get_yolo_accelerator_info",
+                    "tns.components.webserver.api.v1.system.ai_accelerator_info",
                     return_value=fake_openvino,
                 ),
             ):

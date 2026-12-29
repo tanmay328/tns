@@ -329,7 +329,7 @@ def test_all_seven_recording_modes_and_engine_switching(
         parsed = _load_yaml_allowing_secret(
             (tmp_path / "config.yaml").read_text(encoding="utf-8")
         )
-        assert parsed["yolo"]["object_detector"]["model_path"] == "yolov8n.pt"
+        assert parsed["detr"]["object_detector"]["model_path"] == "dfine_nano"
 
 
 def test_engine_switching_cleans_inactive_motion_and_yolo_roots(
@@ -347,7 +347,7 @@ def test_engine_switching_cleans_inactive_motion_and_yolo_roots(
             "motion_detector": {"engine": "mog2", "trigger_event_recording": True},
             "yolo": {
                 "enabled": True,
-                "model_path": "yolov8s.pt",
+                "model_path": "dfine_small",
                 "labels": [
                     {
                         "label": "car",
@@ -363,7 +363,7 @@ def test_engine_switching_cleans_inactive_motion_and_yolo_roots(
     )
     assert "background_subtractor" not in parsed_mog2
     assert "cam_1" in parsed_mog2["mog2"]["motion_detector"]["cameras"]
-    assert parsed_mog2["yolo"]["object_detector"]["model_path"] == "yolov8s.pt"
+    assert parsed_mog2["detr"]["object_detector"]["model_path"] == "dfine_small"
 
     # Switch motion to none & disable YOLO -> both mog2 and yolo pruned cleanly.
     update_recording_settings(
@@ -380,7 +380,7 @@ def test_engine_switching_cleans_inactive_motion_and_yolo_roots(
     )
     assert "background_subtractor" not in parsed_none
     assert "mog2" not in parsed_none
-    assert "yolo" not in parsed_none
+    assert "detr" not in parsed_none
 
 
 def test_per_camera_overrides_and_validation_rollbacks(tmp_path, fake_vis) -> None:
@@ -598,7 +598,7 @@ def test_apply_recording_defaults_to_camera_compatibility(tmp_path, fake_vis) ->
         yolo_cam=yolo_cam,
     )
     assert md_cam == {"fps": 1}
-    assert yolo_domain["model_path"] == "yolov8n.pt"
+    assert yolo_domain["model_path"] == "dfine_nano"
     assert "recorder" not in cam_entry
 
     # Case 2: enable_yolo=False, no saved defaults -> trigger_event_recording=True.
@@ -626,7 +626,7 @@ def test_apply_recording_defaults_to_camera_compatibility(tmp_path, fake_vis) ->
             "create_event_clip": True,
             "yolo": {
                 "enabled": True,
-                "model_path": "yolov8m.pt",
+                "model_path": "dfine_small",
                 "labels": [
                     {
                         "label": "car",
@@ -652,7 +652,7 @@ def test_apply_recording_defaults_to_camera_compatibility(tmp_path, fake_vis) ->
         yolo_cam=yolo_cam_3,
     )
     assert md_cam_3["trigger_event_recording"] is True
-    assert yolo_dom_3["model_path"] == "yolov8m.pt"
+    assert yolo_dom_3["model_path"] == "dfine_small"
     assert yolo_cam_3["labels"][0]["label"] == "car"
     assert cam_entry_3["recorder"]["lookback"] == 12
     assert cam_entry_3["recorder"]["idle_timeout"] == 20
@@ -1266,7 +1266,7 @@ storage: {}
     )
 
     raw_after = _load_yaml_allowing_secret(cfg_path.read_text(encoding="utf-8"))
-    yolo_cams = raw_after["yolo"]["object_detector"]["cameras"]
+    yolo_cams = raw_after["detr"]["object_detector"]["cameras"]
     assert "cam_a" in yolo_cams
     tripwire = yolo_cams["cam_a"]["tripwire"]
     assert tripwire["trespass"]["enabled"] is True
@@ -1375,7 +1375,7 @@ storage: {}
         "cam_b",
     }
     # cam_a kept its YOLO, tripwire line, trespass, people_counter, and LPR.
-    yolo_cams = after_mog2["yolo"]["object_detector"]["cameras"]
+    yolo_cams = after_mog2["detr"]["object_detector"]["cameras"]
     assert "cam_a" in yolo_cams
     assert "cam_b" not in yolo_cams
     trip = yolo_cams["cam_a"]["tripwire"]
@@ -1399,7 +1399,7 @@ storage: {}
     after_none = _load_yaml_allowing_secret(cfg_path.read_text(encoding="utf-8"))
     assert "mog2" not in after_none
     assert (
-        after_none["yolo"]["object_detector"]["cameras"]["cam_a"]["scan_on_motion_only"]
+        after_none["detr"]["object_detector"]["cameras"]["cam_a"]["scan_on_motion_only"]
         is False
     )
 
@@ -1416,7 +1416,7 @@ storage: {}
         },
     )
     after_wipe = _load_yaml_allowing_secret(cfg_path.read_text(encoding="utf-8"))
-    assert "yolo" not in after_wipe
+    assert "detr" not in after_wipe
     assert "fastalpr" not in after_wipe
 
 

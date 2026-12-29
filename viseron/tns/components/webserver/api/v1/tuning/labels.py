@@ -27,10 +27,12 @@ from tns.components.hailo.const import (
     CONFIG_LABEL_PATH as HAILO_CONFIG_LABEL_PATH,
     DEFAULT_LABEL_PATH as HAILO_LABEL_PATH,
 )
+from tns.components.detr.const import COMPONENT as DETR_COMPONENT
 from tns.components.yolo.const import (
     COMPONENT as YOLO_COMPONENT,
     CONFIG_MODEL_PATH as YOLO_CONFIG_MODEL_PATH,
 )
+from tns.helpers.ai_models import LABELS
 from tns.helpers.ultralytics_settings import set_ultralytics_settings
 
 LOGGER = logging.getLogger(__name__)
@@ -150,6 +152,9 @@ def get_available_labels(
         if domain_config and CODEPROJECTAI_CONFIG_CUSTOM_MODEL in domain_config:
             selected_model = domain_config[CODEPROJECTAI_CONFIG_CUSTOM_MODEL]
         return CODEPROJECTAI_MODELS.get(selected_model, [])
+
+    if component_name == DETR_COMPONENT:
+        return list(LABELS)
 
     if component_name == YOLO_COMPONENT:
         # YOLO requires model_path to be configured (no default model)

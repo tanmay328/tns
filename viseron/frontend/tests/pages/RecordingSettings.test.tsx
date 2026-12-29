@@ -54,7 +54,7 @@ describe("RecordingSettings page", () => {
       "Trigger Event Recording on Motion",
     ) as HTMLInputElement;
     const yoloSwitch = screen.getByLabelText(
-      /YOLO (Enabled|Disabled)/i,
+      /^AI (On|Off)$/,
     ) as HTMLInputElement;
 
     // Initial state from MSW mock is "Motion Only"
@@ -62,16 +62,16 @@ describe("RecordingSettings page", () => {
     expect(motionTriggerSwitch.checked).toBe(true);
     expect(yoloSwitch.checked).toBe(false);
 
-    // Switch to "24/7 Continuous + AI (YOLO)" preset card
+    // Switch to "24/7 Continuous + AI" preset card
     fireEvent.click(
-      screen.getByRole("button", { name: /24\/7 Continuous \+ AI \(YOLO\)/i }),
+      screen.getByRole("button", { name: /24\/7 Continuous \+ AI/i }),
     );
 
     expect(continuousSwitch.checked).toBe(true);
     expect(motionTriggerSwitch.checked).toBe(false);
     expect(yoloSwitch.checked).toBe(true);
     expect(
-      screen.getByText("Active Mode: 24/7 Continuous + AI (YOLO)"),
+      screen.getByText("Active Mode: 24/7 Continuous + AI"),
     ).toBeInTheDocument();
 
     // Switch back to "Motion Only" preset card
@@ -81,9 +81,9 @@ describe("RecordingSettings page", () => {
     expect(motionTriggerSwitch.checked).toBe(true);
     expect(yoloSwitch.checked).toBe(false);
 
-    // Select "24/7 Continuous + AI (YOLO)" again, opt into applying to all cameras, and save
+    // Select "24/7 Continuous + AI" again, opt into applying to all cameras, and save
     fireEvent.click(
-      screen.getByRole("button", { name: /24\/7 Continuous \+ AI \(YOLO\)/i }),
+      screen.getByRole("button", { name: /24\/7 Continuous \+ AI/i }),
     );
     const applyAllCheckbox = screen.getByLabelText(
       /Apply mode & triggers to all existing cameras/i,
@@ -148,9 +148,9 @@ describe("RecordingSettings page", () => {
     );
     expect(scanMotionSwitch.checked).toBe(false);
 
-    // 3. Switch to AI Object Detection (YOLO) and save -> verify engine="none" and scan_on_motion_only=false
+    // 3. Switch to AI Object Detection and save -> verify engine="none" and scan_on_motion_only=false
     fireEvent.click(
-      screen.getByRole("button", { name: /AI Object Detection \(YOLO\)/i }),
+      screen.getByRole("button", { name: /^AI Object Detection/i }),
     );
     expect(scanMotionSwitch.checked).toBe(false);
 
@@ -429,12 +429,10 @@ describe("RecordingSettings page", () => {
     expect(await screen.findByText("(camera1)")).toBeInTheDocument();
     expect(screen.getByText("Zero-restart hot reload")).toBeInTheDocument();
 
-    // Pick "AI Object Detection (YOLO)" from the camera's mode preset select
+    // Pick "AI Object Detection" from the camera's mode preset select
     fireEvent.mouseDown(screen.getByLabelText("Recording Mode Preset"));
     fireEvent.click(
-      within(screen.getByRole("listbox")).getByText(
-        "AI Object Detection (YOLO)",
-      ),
+      within(screen.getByRole("listbox")).getByText("AI Object Detection"),
     );
     fireEvent.click(
       screen.getByRole("button", { name: "Save Camera Override" }),
@@ -456,7 +454,7 @@ describe("RecordingSettings page", () => {
 
     await waitFor(() => {
       expect(screen.getByLabelText("Select Camera")).toHaveTextContent(
-        "Camera 1 (AI Object Detection (YOLO))",
+        "Camera 1 (AI Object Detection)",
       );
     });
 
@@ -526,7 +524,7 @@ describe("RecordingSettings page", () => {
     });
   });
 
-  test("shows CPU-only >4-camera nonstop-YOLO capacity guardrail and resolves on Motion + AI Hybrid", async () => {
+  test("shows CPU-only >4-camera nonstop-AI capacity guardrail and resolves on Motion + AI Hybrid", async () => {
     const baseResponse = await (
       await fetch(`${API_BASE_URL}/recording/settings`)
     ).json();
@@ -600,9 +598,9 @@ describe("RecordingSettings page", () => {
       await screen.findByRole("heading", { name: /Recording & Storage/i }),
     ).toBeInTheDocument();
 
-    // Selecting nonstop AI (YOLO) on >4 cameras without CUDA shows the warning
+    // Selecting nonstop AI on >4 cameras without CUDA shows the warning
     fireEvent.click(
-      screen.getByRole("button", { name: /AI Object Detection \(YOLO\)/i }),
+      screen.getByRole("button", { name: /^AI Object Detection/i }),
     );
     const guardrail = await screen.findByTestId("cpu-yolo-capacity-guardrail");
     expect(guardrail).toHaveTextContent(/5 Cameras/i);
@@ -727,15 +725,15 @@ describe("RecordingSettings page", () => {
     ).toBeInTheDocument();
 
     fireEvent.click(
-      screen.getByRole("button", { name: /AI Object Detection \(YOLO\)/i }),
+      screen.getByRole("button", { name: /^AI Object Detection/i }),
     );
     expect(
-      screen.getByText("Active Mode: AI Object Detection (YOLO)"),
+      screen.getByText("Active Mode: AI Object Detection"),
     ).toBeInTheDocument();
     expect(screen.queryByTestId("cpu-yolo-capacity-guardrail")).toBeNull();
   });
 
-  test("triggers immediate YOLO warmup and shows bottom-left toast when YOLO is toggled on", async () => {
+  test("loads the AI model at once and says so when the AI is switched on", async () => {
     const postSpy = vi.spyOn(viseronAPI, "post");
 
     renderWithContext(<RecordingSettings />, {
@@ -748,7 +746,7 @@ describe("RecordingSettings page", () => {
     ).toBeInTheDocument();
 
     const yoloSwitch = screen.getByLabelText(
-      /YOLO (Enabled|Disabled)/i,
+      /^AI (On|Off)$/,
     ) as HTMLInputElement;
     expect(yoloSwitch.checked).toBe(false);
 
@@ -759,14 +757,14 @@ describe("RecordingSettings page", () => {
       expect(postSpy).toHaveBeenCalledWith(
         "/recording/yolo/warmup",
         expect.objectContaining({
-          model_path: "yolov8n.pt",
+          model_path: "dfine_nano",
         }),
       );
     });
 
     expect(screen.queryByTestId("yolo-warmup-status-chip")).toBeNull();
     expect(
-      await screen.findByText(/Warming up YOLO model/i),
+      await screen.findByText(/Loading the AI model/i),
     ).toBeInTheDocument();
   });
 });

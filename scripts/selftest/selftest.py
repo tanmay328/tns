@@ -104,6 +104,9 @@ class Rig:
 
     def start_cameras(self) -> None:
         """Start a fake recorder: two channels with a main and a sub stream."""
+        import cv2  # noqa: PLC0415
+
+        from tns.components.detr.runtime import test_picture  # noqa: PLC0415
         from tns.components.go2rtc import find_go2rtc_binary  # noqa: PLC0415
         from tns.helpers.platform import find_ffmpeg_binary  # noqa: PLC0415
 
@@ -129,6 +132,8 @@ class Rig:
             lambda: requests.get(f"http://127.0.0.1:{self.camera_api}/api", timeout=2),
             15,
         )
+        sign = self.path("sign.png")
+        cv2.imwrite(sign, test_picture()[:, :, ::-1])
         send = ["-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency"]
         send += ["-pix_fmt", "yuv420p", "-g", "25"]
         for size, names in (("1280x720", streams[::2]), ("640x360", streams[1::2])):
@@ -136,9 +141,14 @@ class Rig:
                 f"[f=rtsp:rtsp_transport=tcp]{address}/{name}" for name in names
             )
             source = ["-re", "-f", "lavfi", "-i", f"testsrc2=s={size}:r=25"]
+            source += ["-loop", "1", "-framerate", "25", "-i", sign]
+            # Something moves around it, and the AI has to find it
+            height = int(size.split("x")[1]) * 8 // 9
+            layers = f"[1:v]scale=-2:{height}[s];[0:v][s]overlay=(W-w)/2:(H-h)/2[v]"
+            source += ["-filter_complex", layers]
             self.start(
                 f"picture-{size}",
-                [ffmpeg, "-v", "error", *source, *send, "-b:v", "1M", "-map", "0:v"]
+                [ffmpeg, "-v", "error", *source, *send, "-b:v", "1M", "-map", "[v]"]
                 + ["-flags", "+global_header", "-f", "tee", outputs],
             )
 
@@ -159,9 +169,17 @@ class Rig:
             "TNS_GO2RTC_PORT": str(self.api),
             "TNS_GO2RTC_RTSP_PORT": str(self.rtsp),
             "TNS_GO2RTC_BIN": self.go2rtc,
+            # The AI must not need the internet, so nothing outside can be reached
+            "HTTP_PROXY": "http://127.0.0.1:9",
+            "HTTPS_PROXY": "http://127.0.0.1:9",
+            "NO_PROXY": "127.0.0.1,localhost",
             "TNS_NO_SUPERVISOR": "1",
             "TNS_INSTANCE_NAME": "selftest",
         }
+        from tns.helpers.ai_models import MODELS, find_model  # noqa: PLC0415
+
+        if model := find_model(MODELS[0]):
+            environment["TNS_MODELS_DIR"] = os.path.dirname(os.path.dirname(model))
         with open(self.path("config", "config.yaml"), "w", encoding="utf-8") as file:
             yaml.safe_dump(
                 {"go2rtc": {"webrtc": {"listen": f"127.0.0.1:{self.webrtc}"}}}, file
@@ -323,6 +341,62 @@ def check_cameras(rig: Rig, admin: Client, report: Report) -> None:
     report.check("TNS still answers quickly", time.monotonic() - quick < 3)
 
 
+def check_ai(rig: Rig, admin: Client, report: Report) -> None:
+    """A free AI model finds something, without YOLO and without the internet."""
+    offered = admin.get("/recording/ai/models")
+    names = {model["id"]: model for model in offered["models"]}
+    locked = [name for name, model in names.items() if model["locked"]]
+    report.check("four free AI models, YOLO is locked", locked == ["yolov8n.pt"])
+    if not names["dfine_nano"]["installed"]:
+        report.check(
+            "the files of the AI models are there",
+            False,
+            "run python scripts/fetch_ai_models.py",
+        )
+        return
+    wanted = {
+        "yolo": {
+            "enabled": True,
+            "model_path": "dfine_nano",
+            "fps": 5,
+            "scan_on_motion_only": False,
+            "labels": [{"label": "stop sign", "confidence": 0.5, "store": True}],
+        }
+    }
+    other = {"yolo": {**wanted["yolo"], "model_path": "yolov8s.pt"}}
+    refused = admin.ask("PUT", "/recording/cameras/site_ch2", json=other)
+    report.check("YOLO is refused", refused.status_code == 400, refused.status_code)
+    saved = admin.ask("PUT", "/recording/cameras/site_ch2", json=wanted)
+    report.check("AI is switched on for one camera", saved.ok, saved.status_code)
+    folder = rig.path("data", "snapshots", "object_detector", "site_ch2")
+    found = wait_for(
+        lambda: [
+            name
+            for name in (os.listdir(folder) if os.path.isdir(folder) else [])
+            if name.endswith(".jpg") and "latest" not in name
+        ],
+        90,
+    )
+    status = admin.get("/recording/yolo/status")
+    detail = f"on {status.get('device')}, {len(found or [])} pictures"
+    report.check("it finds the stop sign in the picture", found, detail)
+    loaded = {
+        os.path.basename(library.path).lower()
+        for process in rig.programs()
+        for library in _libraries(process)
+    }
+    report.check(
+        "nothing of YOLO is loaded", not [n for n in loaded if n.startswith("torch")]
+    )
+
+
+def _libraries(process: psutil.Process) -> list[Any]:
+    try:
+        return process.memory_maps() if "python" in process.name().lower() else []
+    except psutil.Error:
+        return []
+
+
 def check_download(rig: Rig, admin: Client, report: Report) -> None:
     """A download is a video of the wanted length."""
     from tns.helpers.platform import find_ffprobe_binary  # noqa: PLC0415
@@ -426,6 +500,7 @@ def main() -> int:
         rig.start_tns()
         admin = check_first_start(rig, report)
         check_cameras(rig, admin, report)
+        check_ai(rig, admin, report)
         check_download(rig, admin, report)
         check_roles(rig, admin, report)
         if shutil.which("node"):

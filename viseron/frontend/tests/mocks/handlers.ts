@@ -88,7 +88,7 @@ const MOCK_RECORDING_MODES: RecordingModeOption[] = [
   },
   {
     id: "ai_yolo",
-    label: "AI Object Detection (YOLO)",
+    label: "AI Object Detection",
     description:
       "Record events only when tracked AI objects (e.g. person) are detected.",
     continuous_recording: false,
@@ -97,7 +97,7 @@ const MOCK_RECORDING_MODES: RecordingModeOption[] = [
   },
   {
     id: "continuous_ai",
-    label: "24/7 Continuous + AI (YOLO)",
+    label: "24/7 Continuous + AI",
     description: "Record 24/7 footage and tag AI object events.",
     continuous_recording: true,
     motion_trigger: false,
@@ -200,7 +200,7 @@ function createMockRecordingState() {
     },
     yolo: {
       enabled: false,
-      model_path: "yolov8n.pt",
+      model_path: "dfine_nano",
       min_confidence: 0.25,
       iou: 0.7,
       device: null,
@@ -279,7 +279,7 @@ function createMockRecordingState() {
     },
     yolo: {
       enabled: false,
-      model_path: "yolov8n.pt",
+      model_path: "dfine_nano",
       min_confidence: 0.25,
       iou: 0.7,
       device: null,
