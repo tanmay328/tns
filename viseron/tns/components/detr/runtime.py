@@ -34,10 +34,18 @@ LOGGER = logging.getLogger(__name__)
 _MEAN: Final = np.array([0.485, 0.456, 0.406], np.float32)
 _DEVIATION: Final = np.array([0.229, 0.224, 0.225], np.float32)
 _BOX_VALUES: Final = 4
+# Two boxes with this much in common are one object. So is a box that lies this far
+# inside a surer one. Chosen with two recorded hours and 136 people who cross a line.
+_SAME_AREA: Final = 0.7
+_INSIDE: Final = 0.9
 # Weaker than this is never used, whatever the settings are
 _LEAST_RAW: Final = 0.05
 _WARM_UP_ROUNDS: Final = 2
 UI_HOLDER: Final = "ui"
+
+_Box = tuple[float, float, float, float]
+# Number of the object, confidence, relative box
+_Found = tuple[int, float, _Box]
 
 
 # Where the stop sign of the test picture is
@@ -179,9 +187,33 @@ def prepare(model: AiModel, frame: np.ndarray) -> np.ndarray:
     return np.ascontiguousarray(values.transpose(2, 0, 1)[None])
 
 
+def _is_double(box: _Box, surer: _Box) -> bool:
+    width = min(box[2], surer[2]) - max(box[0], surer[0])
+    height = min(box[3], surer[3]) - max(box[1], surer[1])
+    if width <= 0 or height <= 0:
+        return False
+    shared = width * height
+    one, other = ((b[2] - b[0]) * (b[3] - b[1]) for b in (box, surer))
+    return (
+        shared / (one + other - shared) > _SAME_AREA
+        or shared / min(one, other) > _INSIDE
+    )
+
+
+def without_doubles(found: list[_Found]) -> list[_Found]:
+    """Keep only the surest of several boxes for the same object."""
+    kept: list[_Found] = []
+    for number, confidence, box in sorted(found, key=lambda one: -one[1]):
+        if not any(
+            number == other and _is_double(box, surer) for other, _, surer in kept
+        ):
+            kept.append((number, confidence, box))
+    return kept
+
+
 def read_results(
     model: AiModel, scores: np.ndarray, boxes: np.ndarray, least: float
-) -> list[tuple[int, float, tuple[float, float, float, float]]]:
+) -> list[_Found]:
     """Return number, confidence and relative box of everything that was found."""
     raw = 1.0 / (1.0 + np.exp(-scores.astype(np.float32)))
     numbers = raw.argmax(axis=1)
@@ -196,7 +228,7 @@ def read_results(
             found.append(
                 (int(numbers[index]), float(confidence[index]), (x1, y1, x2, y2))
             )
-    return found
+    return without_doubles(found) if model.has_doubles else found
 
 
 @dataclass
@@ -246,7 +278,7 @@ class Runtime:
 
     def detect(
         self, frame: np.ndarray, least: float, until: float | None
-    ) -> list[tuple[int, float, tuple[float, float, float, float]]] | None:
+    ) -> list[_Found] | None:
         """Return what is in a picture, or None if other cameras took too long."""
         picture = prepare(self.model, frame)
         wait = -1.0 if until is None else max(0.05, until - time.time())

@@ -26,9 +26,9 @@ if TYPE_CHECKING:
 LOGGER = logging.getLogger(__name__)
 
 _PICTURES: Final = 25
-# Live view and recording need the graphics chip too. Measured with fake cameras: eight
-# got 41 pictures a second together, one picture alone takes 16 ms.
-_USABLE_SHARE: Final = 0.65
+# Live view and recording need the graphics chip too. With 4 and 8 fake cameras, all
+# together got 78 to 85 % of what the time for a single picture would allow.
+_USABLE_SHARE: Final = 0.8
 COUNTING_FPS: Final = 5
 SMOOTH_FPS: Final = 10
 # A model is only suggested if it can still do more than this

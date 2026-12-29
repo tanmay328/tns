@@ -102,6 +102,30 @@ def test_confidence_means_the_same_for_every_model(model) -> None:
     assert (np.diff(rising) > 0).all()
 
 
+def test_one_person_is_one_box() -> None:
+    """D-FINE draws several boxes for one object, and two people stay two."""
+    surest = (0, 0.9, (0.4, 0.2, 0.5, 0.6))
+    beside = (0, 0.8, (0.46, 0.2, 0.56, 0.6))
+    other_kind = (24, 0.5, (0.41, 0.25, 0.45, 0.35))
+    doubles = [(0, 0.6, (0.4, 0.21, 0.5, 0.62)), (0, 0.4, (0.41, 0.2, 0.49, 0.4))]
+    found = runtime.without_doubles([*doubles, beside, other_kind, surest])
+    assert found == [surest, beside, other_kind]
+    assert runtime.without_doubles([]) == []
+    draws_doubles = [one.id for one in MODELS if one.has_doubles]
+    assert draws_doubles == ["dfine_nano", "dfine_small"]
+
+
+@pytest.mark.parametrize("name", ["dfine_nano", "rfdetr_nano"])
+def test_doubles_are_removed_where_a_model_draws_them(name) -> None:
+    """RF-DETR draws hardly any, and removing them would only lose people."""
+    model = get_model(name)
+    scores = np.full((2, 91 if model.coco_ids else 80), -9.0, np.float32)
+    scores[:, _number_of(model, "person")] = (3.0, 2.0)
+    boxes = np.array([[0.5, 0.5, 0.2, 0.6], [0.5, 0.4, 0.18, 0.3]], np.float32)
+    found = runtime.read_results(model, scores, boxes, 0.25)
+    assert len(found) == (1 if model.has_doubles else 2)
+
+
 def test_names_of_the_objects() -> None:
     """All models use the names that are in the settings of people."""
     assert len(LABELS) == len(set(LABELS)) == 80
@@ -257,7 +281,7 @@ def test_the_test_picture_is_always_the_same() -> None:
     ("times", "needed", "best"),
     [
         # This laptop
-        ({"dfine_nano": 25, "dfine_small": 47, "rfdetr_nano": 60}, 10, "dfine_nano"),
+        ({"dfine_nano": 21, "dfine_small": 37, "rfdetr_nano": 47}, 10, "dfine_nano"),
         # A strong card
         ({"dfine_nano": 3, "rfdetr_nano": 5, "rfdetr_small": 8}, 40, "rfdetr_small"),
         # The same with many cameras
@@ -282,5 +306,5 @@ def test_page_shows_the_lock_and_real_numbers(monkeypatch) -> None:
     speed = {"chip": CARD.key, "ms": {"dfine_nano": 10.0}}
     page = measure.overview(None, speed, 10)
     assert page["measured"]
-    assert page["models"][0]["cameras_counting"] == 13
+    assert page["models"][0]["cameras_counting"] == 16
     assert page["models"][0]["suggested"]

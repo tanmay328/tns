@@ -11,6 +11,7 @@ import os
 import secrets
 import shutil
 import socket
+import stat
 import subprocess as sp
 import sys
 import tempfile
@@ -216,6 +217,13 @@ class Rig:
             except psutil.NoSuchProcess:
                 continue
         psutil.wait_procs(list(victims.values()), 10)
+        # The cache of the AI is read-only, and Windows does not delete such files
+        for folder, _folders, names in os.walk(self.folder):
+            for name in names:
+                try:
+                    os.chmod(os.path.join(folder, name), stat.S_IWRITE | stat.S_IREAD)
+                except OSError:
+                    continue
         shutil.rmtree(self.folder, ignore_errors=True)
 
 

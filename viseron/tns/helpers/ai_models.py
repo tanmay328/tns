@@ -47,6 +47,8 @@ class AiModel:
     normalize: bool
     # The numbers of the objects are those of the COCO dataset, with gaps
     coco_ids: bool
+    # It often draws two boxes for one object, and somebody would count twice
+    has_doubles: bool
     # Measured on an Intel Iris Xe (13th generation Core i5)
     reference_ms: float
 
@@ -85,7 +87,8 @@ MODELS: Final[tuple[AiModel, ...]] = (
         limit=0.45,
         normalize=False,
         coco_ids=False,
-        reference_ms=25.0,
+        has_doubles=True,
+        reference_ms=21.0,
     ),
     AiModel(
         id="dfine_small",
@@ -103,13 +106,17 @@ MODELS: Final[tuple[AiModel, ...]] = (
         limit=0.55,
         normalize=False,
         coco_ids=False,
-        reference_ms=47.0,
+        has_doubles=True,
+        reference_ms=37.0,
     ),
     AiModel(
         id="rfdetr_nano",
         title="RF-DETR nano",
-        summary="Finds the most people. For few cameras or a good graphics card.",
-        accuracy="Excellent",
+        summary=(
+            "Hardly ever takes an object for a person. For few cameras or a good"
+            " graphics card."
+        ),
+        accuracy="Very good",
         speed="Slow",
         url=(
             f"{_HUB}/rfdetr_nano-ONNX/resolve/"
@@ -121,12 +128,13 @@ MODELS: Final[tuple[AiModel, ...]] = (
         limit=0.55,
         normalize=True,
         coco_ids=True,
-        reference_ms=60.0,
+        has_doubles=False,
+        reference_ms=47.0,
     ),
     AiModel(
         id="rfdetr_small",
         title="RF-DETR small",
-        summary="Also sees small people far away. Needs a strong graphics card.",
+        summary="The most accurate, says its maker. Needs a strong graphics card.",
         accuracy="Excellent",
         speed="Very slow",
         url=(
@@ -139,7 +147,8 @@ MODELS: Final[tuple[AiModel, ...]] = (
         limit=0.55,
         normalize=True,
         coco_ids=True,
-        reference_ms=114.0,
+        has_doubles=False,
+        reference_ms=90.0,
     ),
 )
 _BY_ID: Final = {model.id: model for model in MODELS}

@@ -16,17 +16,14 @@ Real cameras: start such a test only when the user says the PC is connected to t
 
 ## Resume here: four free AI models instead of YOLO (DECISION-025)
 
-Plan, approved: `can-you-make-a-swift-squirrel-of-….md` in `C:\Users\ACER\.claude\plans\`. **Steps 1 to 4 are built**, with tests, self-test and documents. **Open: steps 5 (points 2 and 3), 6 and 7.**
+Plan, approved: `can-you-make-a-swift-squirrel-of-….md` in `C:\Users\ACER\.claude\plans\`. **Steps 1 to 5 are done, on 30 December, all without the real cameras.** Results: DECISION-025. Suggested default: D-FINE nano. The user has not confirmed it yet.
 
-**Done in the evening of 29 December, without cameras:** the real system starts with this code, channel 14 is set up with YOLO and its settings. "Measure on this PC" works (12 s): D-FINE nano 21 ms, small 37, RF-DETR nano 47, small 90. The D-FINE small file gives the same answers as the official one, so nothing has to be converted. Changing YOLO to a free model while cameras run keeps line, zones, masks, labels and counters; the AI pauses for about 30 s, the counters go on.
+**Only this is left, on the camera network:**
 
-**Stopped at 22:14, because the charger gave no power.** Go on in this order, with the programs in the test folder (`README.txt` there), run from `viseron/`:
-
-1. The program "prepare_cams yesterday", then `today` (3 minutes each).
-2. `direct yesterday dfine_nano=10 dfine_small=10 rfdetr_nano=5 rfdetr_small=5`, the same with `today yolov8n=10 ...` (about 1.5 hours together, goes on after a stop), then the program "score". Goal: at least 57 of 61, at most 1 false. The video of 28 December is 33 minutes long, not an hour.
-3. `live dfine_nano`: both videos as live cameras in a separate TNS (70 minutes). Compare every crossing with the video, check HD pictures, counter, alerts and live view. Also `dfine_small` if nano fails or takes the balloons for a person.
-4. The program "change" again. `load2 <model> 1,4,8,16 gpu`, then `cpu`. The numbers replace the estimates (`reference_ms` and texts in `helpers/ai_models.py`, `_USABLE_SHARE` in `components/detr/measure.py`).
-5. **Show the user one table with the suggested default.** Channel 14 is changed only on the camera network, then one real hour; back to YOLO if it is worse.
+1. Show the user the result table again if asked, and get the OK for the model of channel 14 (suggested: D-FINE nano).
+2. Start TNS. Channel 14 still has YOLO and goes on with it. Change the model in Settings > Recording; TNS saves a copy of `config.yaml` first. Check that line, label and counter are the same.
+3. One real hour: compare every crossing with the video, look at live view and load. If it is worse than on 29 December (61 crossings, all real), go back: put the copy of `config.yaml` back and start TNS again, because the page refuses YOLO.
+4. Then finish step 7 of the plan (documents) and remind the user to delete the access token.
 
 Test material, with a README: `%LOCALAPPDATA%\TNS-tests\ai-models\`.
 

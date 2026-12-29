@@ -466,10 +466,10 @@ Cameras with AI are analysed in HD, also those added later. Per camera: "AI Watc
 
 ## [DECISION-025] Four Free AI Models, YOLO Locked
 **Date**: 2026-12-29
-**Status**: Accepted (decided by the user). The default is confirmed only after the tests named in `STATE.md`
+**Status**: Accepted (decided by the user). The default passed its tests on 30 December; still to come is one hour on the real camera
 
 ### Context
-YOLO of Ultralytics is AGPL-3.0: selling TNS as closed software needs a paid licence, also if the installer only downloads it. Compared on a recorded hour of one door with 61 real crossings, on an Intel Iris Xe:
+YOLO of Ultralytics is AGPL-3.0: selling TNS as closed software needs a paid licence, also if the installer only downloads it. First comparison, on a recorded hour of one door with 61 real crossings, on an Intel Iris Xe:
 
 | Model | Found | False | Time per picture |
 |---|---|---|---|
@@ -484,17 +484,30 @@ Frigate leaves the choice of the model to the user, who has to find the files. M
 
 ### Decision
 - **Offered:** D-FINE nano and small, RF-DETR nano and small. All are Apache 2.0. Not RF-DETR medium or larger, and not the D-FINE versions trained on Objects365, whose data does not clearly allow selling.
-- **Default: D-FINE nano.** All four count about equally well, so speed decides, and it is about twice as fast as the next one. Its weakness: it took balloons for a person in 1.3 % of the pictures. If that shows again in the tests, D-FINE small becomes the default, after telling the user.
+- **Default: D-FINE nano.** All four count about equally well, so speed decides, and it is about twice as fast as the next one. Its weakness, balloons taken for a person, did no harm in the tests below.
 - **The user chooses, TNS only suggests** and never changes the model by itself. One model for all cameras of a PC.
+- **Double boxes:** D-FINE draws 3 to 6 double boxes per picture, so one person could count twice. They are removed for D-FINE only; for RF-DETR, which draws hardly any, it only lost people.
 - **YOLO stays in the code, locked** by one switch, `YOLO_UNLOCKED` in `helpers/ai_models.py`. The server refuses it too. A PC that already uses it goes on. Its libraries are only in `requirements_yolo.txt`, never in an installer.
 - **Files:** fixed address, version and checksum of each model in the code. TNS never downloads by itself; setup and installer bring the files.
 - **Confidence:** each model means something else by "50 %". TNS translates the value, so labels, tripwires and counters keep their settings.
 - **NVIDIA and AMD** are built in and marked as untested, because there was no such PC.
 
 ### Consequences
-- Fewer cameras than with yolov8n: about 5 instead of 8 at 5 pictures per second on this PC. This is an estimate until the load test.
+- Tested on 29 and 30 December with the finished detector, two recorded hours with 136 real crossings, all differences judged by eye. Cameras: load test with 1, 4, 8 and 16 fake HD cameras.
+
+| Model | Found of 136 | Extra | Live, whole hour of 28 December: found of 122 / extra | Time per picture, graphics chip | Cameras at 5 per second, graphics chip / processor |
+|---|---|---|---|---|---|
+| D-FINE nano | 133 | 0 | 117 / 2 | 21 ms | 8 / 3 |
+| D-FINE small | 134 | 0 | 118 / 2 | 37 ms | 4 / 1 |
+| RF-DETR nano | 134 | 0 | not done | 47 ms | 3 / 1 |
+| RF-DETR small | 134 | 2 | not done | 90 ms | 1 / 0 |
+
+- D-FINE nano manages as many cameras as yolov8n did. With 16 cameras no model reaches 5 pictures per second on this PC.
+- Balloons were a "person" for D-FINE nano 6 times in both hours at the limit of the real camera (0.5), always next to a real person, and never crossed the line.
+- Live view paused 30 times for 1 to 2 s in 57 minutes with D-FINE small, and once with D-FINE nano. Probably because the browser uses the same graphics chip.
 - DirectML gave wrong results without any error on the Intel chip. So every device first has to find a drawn stop sign; otherwise TNS uses the processor and raises an alert.
 - One hour and one camera are a small sample.
-- **Open before the first sale:** the page of the D-FINE small file names no licence itself, only the model it was made from. RF-DETR does not say whether data besides COCO was used before. A lawyer should look at both once.
+- The D-FINE small file gives the same answers as the official one, whose page names Apache 2.0.
+- **Open before the first sale:** RF-DETR does not say whether data besides COCO was used before. A lawyer should look at that once.
 
 ---

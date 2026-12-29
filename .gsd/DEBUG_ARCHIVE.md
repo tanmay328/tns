@@ -1,5 +1,20 @@
 # Archived debug sessions
 
+# Debug Session: WRONG-FRAME-RATE-MAKES-RECORDINGS-JUMP (2026-12-28)
+
+## Symptom
+- Channel 13 on the real recorder: "losing video: 18.8 of 100.0 frames per second are saved". Its pieces had 9 gaps of about 4 s in 68 s, and the pictures in between were 25 ms apart. Live view was fine, and so was the stream itself (steps of 80, 40, 40 and 40 ms, no pause over 0.8 s).
+
+## Cause
+- The recorder sends no average frame rate. FFprobe then guesses `r_frame_rate` from the shortest step it saw: 25 in one try, 100 in the next.
+- `_smoothing()` places each picture about one frame after the last, and at most 2.5 frames. With 100 that is 25 ms, so a camera with 50 ms per picture runs away until it is 4 s ahead and jumps back in line.
+- `CameraQualityTracker` expected 100 too. It did not believe the measured 20, because that is less than half of what it expected.
+
+## Resolution
+- `_MAX_BELIEVABLE_FPS` and `_USUAL_FPS` where the guess is read, `_SMOOTHING_SLOWEST` in `_smoothing()`.
+
+---
+
 # Debug Session: STILLS-FROM-RECORDINGS-EMPTY (2026-12-28)
 
 ## Symptom

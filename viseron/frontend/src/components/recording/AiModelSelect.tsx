@@ -126,7 +126,7 @@ export function AiModelSelect({
         <Typography variant="caption" color="text.secondary">
           {data?.measured
             ? `Measured on ${data.chip}.`
-            : "The number of cameras is an estimate. Measuring takes about a minute."}
+            : "The number of cameras is an estimate. Measuring takes less than a minute."}
         </Typography>
       </Stack>
     </Stack>
