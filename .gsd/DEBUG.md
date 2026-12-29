@@ -4,6 +4,20 @@
 >
 > Form: `# Debug Session: SHORT-NAME (YYYY-MM-DD)`, then Symptom, Cause, Resolution, and "Still open" if something is.
 
+# Debug Session: FIRST-CAMERA-DOES-NOT-START (2026-12-29)
+
+## Symptom
+- `npm run selftest`: "both record at once" failed. Log: "config reload failed: Requested domain camera has not been registered".
+
+## Cause
+- `_restart_cameras_for_other_detectors` (28 December) used `get_all_instances("camera")`. That raises as long as there was never a camera, it does not return an empty dict. The unit test for 0 cameras used a mock that returned `{}`.
+- The self-test was not run before that change was pushed.
+
+## Resolution
+- `get_loaded` there, `_loaded_instances` in `reload_cameras`. The test uses the real `DomainRegistry`.
+
+---
+
 # Debug Session: CROSSINGS-MISSED-ONLY-LIVE (2026-12-29)
 
 ## Symptom

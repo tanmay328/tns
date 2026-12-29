@@ -13,6 +13,7 @@ from tests.common import MockCamera
 from tests.components.ffmpeg.test_hwaccel_and_nokey import _make_config, _make_vis
 from tns.components.ffmpeg.const import CONFIG_ANALYSIS_STREAM, CONFIG_SUBSTREAM
 from tns.components.ffmpeg.stream import Stream
+from tns.domain_registry import DomainRegistry, DomainState
 from tns.domains.camera.recorder import AbstractRecorder
 from tns.helpers import fit_coordinates
 from tns.reload import SetupPlan, _restart_cameras_for_other_detectors
@@ -115,20 +116,30 @@ def test_masks_from_before_stay_in_their_place(domains, options, drawn_on) -> No
 
 def test_only_cameras_with_other_detectors_start_again() -> None:
     """Object detection was switched on for one of 16 cameras."""
-    cameras = {
-        f"camera_{number}": SimpleNamespace(analysis_is_outdated=number == 3)
-        for number in range(1, 17)
-    }
-    vis = MagicMock()
-    vis.domain_registry.get_all_instances.return_value = cameras
-    vis.domain_registry.get_by_identifier.return_value.component_name = "ffmpeg"
+    vis = MagicMock(domain_registry=DomainRegistry(MagicMock()))
+    for number in range(1, 17):
+        name = f"camera_{number}"
+        vis.domain_registry.register("ffmpeg", "tns", "camera", name, {})
+        vis.domain_registry.set_state(
+            "camera",
+            name,
+            DomainState.LOADED,
+            instance=SimpleNamespace(analysis_is_outdated=number == 3),
+        )
     plan = SetupPlan()
     with patch("tns.reload.unload_domain_chain", return_value={"nvr"}) as unload:
         _restart_cameras_for_other_detectors(vis, plan)
     unload.assert_called_once_with(vis, "camera", "camera_3")
     assert plan.domain_components == {"ffmpeg", "nvr"}
-    vis.domain_registry.get_all_instances.return_value = {}
-    _restart_cameras_for_other_detectors(vis, SetupPlan())
+
+
+def test_the_first_camera_of_a_new_installation() -> None:
+    """Without any camera, the registry does not even know what a camera is."""
+    plan = SetupPlan()
+    _restart_cameras_for_other_detectors(
+        MagicMock(domain_registry=DomainRegistry(MagicMock())), plan
+    )
+    assert not plan.domain_components
 
 
 def test_switching_detection_on_and_off_is_noticed() -> None:

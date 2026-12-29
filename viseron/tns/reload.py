@@ -32,6 +32,7 @@ from tns.domains import (
     unload_domain,
     unload_domain_chain,
 )
+from tns.exceptions import DomainNotRegisteredError
 
 if TYPE_CHECKING:
     from tns import TNS
@@ -353,17 +354,22 @@ def _unload_dependents_of_pending_domains(vis: TNS, plan: SetupPlan) -> None:
             )
 
 
+def _loaded_instances(vis: TNS, domain: str) -> dict:
+    """Return what is loaded. Without any camera the registry raises instead."""
+    try:
+        return vis.domain_registry.get_all_instances(domain)
+    except DomainNotRegisteredError:
+        return {}
+
+
 def _restart_cameras_for_other_detectors(vis: TNS, plan: SetupPlan) -> None:
     """Unload the cameras whose detectors need another stream than before.
 
     Object detection looks at the main stream, motion alone at the sub stream. Only the
     cameras where that changed start again.
     """
-    for identifier, camera in vis.domain_registry.get_all_instances("camera").items():
-        if getattr(camera, "analysis_is_outdated", False) is not True:
-            continue
-        entry = vis.domain_registry.get_by_identifier("camera", identifier)
-        if entry is None:
+    for identifier, entry in vis.domain_registry.get_loaded("camera").items():
+        if getattr(entry.instance, "analysis_is_outdated", False) is not True:
             continue
         LOGGER.info("Camera %s starts again, to analyse another stream", identifier)
         plan.domain_components.add(entry.component_name)
@@ -603,8 +609,8 @@ def retry_camera_domains(
             go2rtc.sync_streams_live(new_config["go2rtc"])
 
         configured_ids = _configured_camera_ids(new_config)
-        loaded_cameras = vis.domain_registry.get_all_instances("camera")
-        loaded_nvrs = vis.domain_registry.get_all_instances("nvr")
+        loaded_cameras = _loaded_instances(vis, "camera")
+        loaded_nvrs = _loaded_instances(vis, "nvr")
         all_known_ids = configured_ids | set(loaded_cameras.keys())
 
         if camera_identifiers is not None:
