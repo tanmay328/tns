@@ -69,6 +69,10 @@ LOG_THROTTLE_SECONDS = 5
 BATCH_SIZE = 100
 
 TEMP_FOLDERS_INTERVAL_HOURS = 6
+# Many PCs are off at midnight, when the jobs run
+FIRST_CLEAN_UP_AFTER = datetime.timedelta(minutes=30)
+# A new file is there before its row in the database
+NEW_FILE_SECONDS = 3600
 
 
 @dataclass(frozen=True)
@@ -284,6 +288,13 @@ class BaseTableCleanupJob(BaseCleanupJob):
         )
 
 
+def _is_older(path: str, moment: float) -> bool:
+    try:
+        return os.path.getmtime(path) < moment
+    except OSError:
+        return False
+
+
 class OrphanedFilesCleanup(BaseCleanupJob):
     """Cleanup job that removes files with no corresponding database records.
 
@@ -335,10 +346,14 @@ class OrphanedFilesCleanup(BaseCleanupJob):
                         ).first()
                         if (
                             not file_exists
-                            and os.path.exists(file_path)
                             and file_path not in locked
+                            and _is_older(file_path, now - NEW_FILE_SECONDS)
                         ):
-                            os.remove(file_path)
+                            try:
+                                os.remove(file_path)
+                            except OSError as error:
+                                LOGGER.debug("%s keeps %s", runner.name, error)
+                                continue
                             LOGGER.debug("%s deleted %s", runner.name, file_path)
                             deleted_count += 1
                         runner.log_progress(
@@ -1005,6 +1020,13 @@ class CleanupManager:
                 ).start()
                 return
 
+    def run_all(self) -> None:
+        """Run one job after the other."""
+        for job in self.jobs:
+            if job.kill_event.is_set():
+                return
+            job.run()
+
     def start(self) -> None:
         """Start the cleanup scheduler."""
         for job in self.jobs:
@@ -1017,6 +1039,13 @@ class CleanupManager:
                 coalesce=True,
                 replace_existing=True,
             )
+        self._vis.background_scheduler.add_job(
+            self.run_all,
+            "date",
+            run_date=utcnow() + FIRST_CLEAN_UP_AFTER,
+            id="cleanup_after_start",
+            replace_existing=True,
+        )
         self._vis.background_scheduler.add_job(
             delete_temp_folders_of_removed_cameras,
             "interval",

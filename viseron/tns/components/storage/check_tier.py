@@ -7,6 +7,7 @@ import logging
 import os
 import shutil
 import threading
+import time
 from typing import TYPE_CHECKING, cast
 
 import numpy as np
@@ -44,6 +45,9 @@ LOGGER = logging.getLogger(__name__)
 # Upper bound on the schedule windows the fast-path gate resolves before giving
 # up and letting the full check decide.
 MAX_SCHEDULE_CHANGES = 100
+
+DELETE_ATTEMPTS = 3
+DELETE_PAUSE_SECONDS = 1.0
 
 FILES_DTYPE = np.dtype(
     [
@@ -83,6 +87,7 @@ def _get_file_end_timestamps(
     return data["orig_ctime"].astype(np.float64) + np.maximum(
         durations - float(segment_length), 0.0
     )
+
 
 RECORDINGS_DTYPE = np.dtype(
     [
@@ -866,9 +871,7 @@ def get_recordings_to_move(
         if files_data.size > 0:
             start_time_search = recording["adjusted_start_time"]
             end_time_search = recording["end_time"] + segment_length
-            end_idx = int(
-                np.searchsorted(file_starts, end_time_search, side="right")
-            )
+            end_idx = int(np.searchsorted(file_starts, end_time_search, side="right"))
             if end_idx > 0:
                 overlap_mask = file_overlap_ends[:end_idx] >= start_time_search
                 relevant_files_for_recording = files_data[:end_idx][overlap_mask]
@@ -1046,12 +1049,21 @@ def delete_file(
         session.execute(stmt)
         session.commit()
 
-    try:
-        os.remove(path)
-    except FileNotFoundError as error:
-        # Already gone on disk (manual delete, prior cleanup, or race). DB row
-        # was removed above — do not re-raise or storage_subprocess logs ERROR.
-        logger.debug("File already missing, DB row cleaned: %s (%s)", path, error)
+    for attempt in range(1, DELETE_ATTEMPTS + 1):
+        try:
+            os.remove(path)
+        except FileNotFoundError as error:
+            # Already gone on disk (manual delete, prior cleanup, or race). DB row
+            # was removed above — do not re-raise or storage_subprocess logs ERROR.
+            logger.debug("File already missing, DB row cleaned: %s (%s)", path, error)
+        except PermissionError as error:
+            # Windows does not delete what somebody reads, such as a piece that is
+            # being joined to its hour or played
+            if attempt < DELETE_ATTEMPTS:
+                time.sleep(DELETE_PAUSE_SECONDS)
+                continue
+            logger.info("%s is in use, the clean-up deletes it later: %s", path, error)
+        return
 
 
 def move_file(
