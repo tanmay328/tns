@@ -55,6 +55,7 @@ from tns.domains.camera.const import (
 )
 from tns.helpers import utcnow
 from tns.helpers.ai_models import DEFAULT_MODEL, YOLO_UNLOCKED, is_free_model
+from tns.domains.object_detector.const import CONFIG_LABEL_TRIGGER_RECORDER
 from tns.domains.object_detector.tripwire import (
     DEFAULT_TRIPWIRE_JITTER_SENSITIVITY,
     DEFAULT_TRIPWIRE_LINE_MODE,
@@ -2479,6 +2480,9 @@ def _apply_profile_to_camera_in_data(
             )
         )
         label_seq = CommentedSeq()
+        saved_labels = {
+            str(saved.get("label")): saved for saved in yolo_cam.get("labels") or []
+        }
         for lbl in yolo["labels"]:
             lbl_map = CommentedMap()
             lbl_map["label"] = str(lbl["label"])
@@ -2488,6 +2492,10 @@ def _apply_profile_to_camera_in_data(
             )
             lbl_map["require_motion"] = bool(lbl.get("require_motion", False))
             lbl_map["store"] = bool(lbl.get("store", True))
+            # Size limits and others that this page does not show
+            for key, value in _as_dict(saved_labels.get(lbl_map["label"])).items():
+                if key != CONFIG_LABEL_TRIGGER_RECORDER:
+                    lbl_map.setdefault(key, value)
             label_seq.append(lbl_map)
         yolo_cam["labels"] = label_seq
 

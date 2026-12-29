@@ -121,6 +121,20 @@ def test_change_from_yolo_keeps_everything(path, tmp_path, everywhere) -> None:
     assert settings["cameras"]["gate"]["analytics"]["people_counter"]["enabled"]
 
 
+def test_limits_that_the_page_does_not_show_stay(path) -> None:
+    """The size of an object is set on the tuning page, and saving keeps it."""
+    config = _read(path)
+    size = {"height_min": 0.05, "width_max": 0.6, "trigger_recorder": True}
+    config["yolo"]["object_detector"]["cameras"]["gate"]["labels"][1].update(size)
+    with open(path, "w", encoding="utf-8") as file:
+        yaml.safe_dump(config, file)
+    update_recording_settings(None, path, {"yolo": {"model_path": "dfine_nano"}})
+    update_camera_recording_override(None, path, "gate", {"yolo": {"fps": 7}})
+    label = _read(path)["detr"]["object_detector"]["cameras"]["gate"]["labels"][1]
+    assert (label["height_min"], label["width_max"]) == (0.05, 0.6)
+    assert "trigger_recorder" not in label
+
+
 def test_change_between_free_models(path, tmp_path) -> None:
     """No new copy, and only the name changes."""
     for model in ("dfine_nano", "rfdetr_nano", "rfdetr_small", "dfine_nano"):
