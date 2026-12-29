@@ -4,6 +4,20 @@
 >
 > Form: `# Debug Session: SHORT-NAME (YYYY-MM-DD)`, then Symptom, Cause, Resolution, and "Still open" if something is.
 
+# Debug Session: CROSSINGS-MISSED-ONLY-LIVE (2026-12-29)
+
+## Symptom
+- 12 of 74 crossings of a real hour were not counted. The same video, played through the same logic, counted all of them.
+
+## Cause
+- Recorded video has even times. Live, pictures arrive in bunches: usually 20 ms off, in the worst 5 % 65 ms, some only milliseconds apart. `_update_track` divided the movement by that time. The speed went to its upper limit, the next box was expected elsewhere, did not overlap, and a new person began at the line.
+- The older logic had the same fault. Load, AI speed (15 ms) and repeated pictures (1 %) were measured and are not the cause.
+
+## Resolution
+- `LEAST_STEP_SEC` in `tripwire.py`. Replays have to use real arrival times.
+
+---
+
 # Debug Session: DELETED-VIDEO-STAYS-ON-THE-DRIVE (2026-12-29)
 
 ## Symptom

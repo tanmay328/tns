@@ -383,6 +383,19 @@ def test_slow_and_fast_walkers_count_at_every_rate(speed, rate) -> None:
     assert [e.direction for e in events] == ["out"]
 
 
+@pytest.mark.parametrize(("rate", "bunch"), [(5, 2), (10, 2), (10, 3), (25, 5)])
+def test_pictures_that_arrive_in_bunches_do_not_lose_anybody(rate, bunch) -> None:
+    """The network hands on two pictures at once, 29 December 2026, 10:35:02."""
+    tracker, events = _tracker(), []
+    sway = [0.0, 0.01, -0.01, 0.005]
+    for number in range(rate * 3):
+        feet = 0.38 + BOX_H * number / rate + sway[number % 4]
+        arrived = 100.0 + (number // bunch) * bunch / rate + (number % bunch) * 0.002
+        events += tracker.update([_person(0.5, feet)], shared_frame=_frame(arrived))
+    assert [e.direction for e in events] == ["out"]
+    assert tracker.track_count() == 1
+
+
 def test_one_wrong_box_behind_the_line_does_not_count() -> None:
     """The next picture shows that nobody went there."""
     events, _, _ = _run(_tracker(), _walk(0.5, [0.44, 0.45, 0.55, 0.45, 0.44, 0.45]))

@@ -89,6 +89,9 @@ LOW_CONFIDENCE_RATIO = 0.5
 LOW_CONFIDENCE_FLOOR = 0.1
 _FILTER_ALPHA = 0.6
 _FILTER_BETA = 0.3
+# Pictures arrive in bunches, some only milliseconds apart. A speed calculated from that
+# is absurd, and the person is expected somewhere else and lost.
+LEAST_STEP_SEC = 0.1
 # A crossing counts only between two boxes of about the same height. A box that is
 # suddenly much shorter ends where somebody or something is in front of the person,
 # or it is somebody else, so its lower edge says nothing about the feet.
@@ -526,7 +529,7 @@ class TripwireTracker:
         )
 
     def _update_track(self, track: _Track, obs: _Observation) -> None:
-        dt = max(1e-3, obs.ts - track.last_seen)
+        dt = max(LEAST_STEP_SEC, obs.ts - track.last_seen)
         px, py = track.predict(obs.ts)
         rx, ry = obs.feet[0] - px, obs.feet[1] - py
         vx = track.vel[0] + (_FILTER_BETA / dt) * rx
