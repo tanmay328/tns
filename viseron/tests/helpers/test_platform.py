@@ -16,7 +16,9 @@ import pytest
 from tns import TNS
 from tns.domains.camera.fragmenter_process import _get_mp4_files_to_fragment
 from tns.helpers import get_free_port
+from tns.helpers import platform
 from tns.helpers.platform import (
+    find_player_bundle,
     hide_path,
     leave_out_of_search,
     list_names,
@@ -142,3 +144,40 @@ def test_a_used_port_is_not_free(address: str) -> None:
         used.listen()
         port = used.getsockname()[1]
         assert get_free_port(port) > port
+
+
+def _player(folder: Path) -> str:
+    folder.mkdir(parents=True)
+    (folder / platform.player_program_name()).write_bytes(b"program")
+    return str(folder)
+
+
+def test_player_bundle_from_the_environment(tmp_path: Path, monkeypatch) -> None:
+    """TNS_PLAYER_DIR wins, and a wrong one finds nothing instead of another."""
+    monkeypatch.setenv("TNS_CONFIG_DIR", str(tmp_path / "config"))
+    _player(tmp_path / "config" / "player")
+    chosen = _player(tmp_path / "chosen")
+    monkeypatch.setenv("TNS_PLAYER_DIR", chosen)
+    assert find_player_bundle() == chosen
+    monkeypatch.setenv("TNS_PLAYER_DIR", str(tmp_path / "empty"))
+    assert find_player_bundle() is None
+
+
+def test_player_bundle_in_the_config_folder(tmp_path: Path, monkeypatch) -> None:
+    """Without the variable, the configuration folder is looked in first."""
+    monkeypatch.delenv("TNS_PLAYER_DIR", raising=False)
+    monkeypatch.setenv("TNS_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setattr(sys, "prefix", str(tmp_path / "env"))
+    monkeypatch.setattr(os.path, "isfile", _only_under(tmp_path, os.path.isfile))
+    assert find_player_bundle() is None
+    found = _player(tmp_path / "config" / "player")
+    assert find_player_bundle() == found
+
+
+def _only_under(root: Path, isfile):
+    """Hide a player that this computer may have built in tns/bin/player."""
+
+    def check(path: str) -> bool:
+        return str(path).startswith(str(root)) and isfile(path)
+
+    return check

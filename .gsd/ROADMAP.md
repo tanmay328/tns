@@ -235,6 +235,11 @@
 **Objective:** Fetch missing video over ONVIF Profile G once the connection is healthy again. Stops after the check if the cameras do not support it.
 **Depends on:** The user's OK and a direct camera with a memory card
 
+### Phase 11: Own File Type TNS Video and TNS Player
+**Objective:** Downloads as one signed `.tnsv` file, optionally locked with a password, that plays in TNS Player, a separate program that can go into the export (DECISION-026).
+**Order:** Built before the owed checks and phases 6 to 10 (user, 29 December).
+**Plans:** `.gsd/phases/11/PLAN.md`
+
 ---
 
 ## Progress
@@ -267,3 +272,4 @@
 | 8 | ⬜ | — | — | Was 5.18 |
 | 9 | ⬜ | — | — | Was 5.19 |
 | 10 | ⬜ | — | — | Was 5.23 |
+| 11 | ✅ | 2026-12-30 | 2026-12-30 | Not built on Ubuntu yet |

@@ -14,6 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import datetime
 import itertools
+import json
 import logging
 import math
 import os
@@ -855,6 +856,48 @@ def _probe_video_codec(path: str) -> str | None:
     lines = proc.stdout.decode("utf-8", errors="ignore").strip().splitlines()
     codec = lines[0].strip().lower() if lines else ""
     return codec or None
+
+
+def probe_video_info(path: str) -> dict[str, Any]:
+    """Return codec, width, height and frame rate of the first video stream.
+
+    Values that ffprobe cannot tell are left out.
+    """
+    ffprobe_bin = find_ffprobe_binary() or "ffprobe"
+    cmd = [
+        ffprobe_bin,
+        "-v",
+        "error",
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "stream=codec_name,width,height,avg_frame_rate",
+        "-of",
+        "json",
+        path,
+    ]
+    try:
+        proc = sp.run(  # noqa: S603
+            cmd, check=False, capture_output=True, timeout=FFPROBE_CODEC_TIMEOUT
+        )
+        streams = json.loads(proc.stdout or b"{}").get("streams") or [{}]
+    except (OSError, sp.SubprocessError, ValueError):
+        return {}
+    stream = streams[0] if isinstance(streams[0], dict) else {}
+    info: dict[str, Any] = {}
+    if isinstance(stream.get("codec_name"), str):
+        info["codec"] = stream["codec_name"].lower()
+    for name in ("width", "height"):
+        if isinstance(stream.get(name), int) and stream[name] > 0:
+            info[name] = stream[name]
+    numerator, _, denominator = str(stream.get("avg_frame_rate") or "").partition("/")
+    try:
+        fps = float(numerator) / float(denominator or 1)
+    except (ValueError, ZeroDivisionError):
+        fps = 0.0
+    if fps > 0:
+        info["fps"] = round(fps, 3)
+    return info
 
 
 def _can_serve_original(

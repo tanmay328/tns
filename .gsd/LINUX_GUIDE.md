@@ -117,6 +117,15 @@ npm run build
 cd ../..
 ```
 
+### 1.5b Build TNS Player (optional, for TNS Video exports)
+TNS Player plays `.tnsv` exports. It has its own Python environment `.venv-player` (Qt for Python, `viseron/requirements-player.txt`), so the server environment stays without Qt. It must be built on Linux; the Windows build does not run here. From the repository root:
+
+```bash
+npm run player:build
+```
+
+The result is `viseron/tns/bin/player/TNS Player`, where TNS finds it for "Include TNS Player". Another folder: set `TNS_PLAYER_DIR`, or copy it to `~/.config/tns/player`. Qt needs the usual X11/Wayland libraries (`libxkbcommon-x11-0`, `libxcb-cursor0` on Ubuntu). Not built on Linux yet. Check a build: `"./viseron/tns/bin/player/TNS Player" --self-test=result.json clip.tnsv`.
+
 ### 1.6 Syncing an Existing Linux Machine After Pulling (`2026-12-08` → Latest)
 When pulling changes made after `77a9354` (`2026-12-08`) onto an existing Linux machine:
 1. **Pull latest branch & sync Python dependencies:**

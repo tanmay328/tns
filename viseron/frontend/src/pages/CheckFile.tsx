@@ -18,6 +18,7 @@ import { useTitle } from "hooks/UseTitle";
 import {
   type CheckResult,
   type ExportProof,
+  type TnsVideoManifest,
   checkFiles,
   useProofKey,
 } from "lib/api/proof";
@@ -50,7 +51,7 @@ const VERDICTS: Record<
   no_proof: {
     severity: "info",
     title: "No proof found",
-    text: "This says nothing about the video. Only downloads with “Include proof” can be checked. Select the whole ZIP file, or the video together with proof.json. A ZIP file that is cut off has no readable proof either.",
+    text: "This says nothing about the video. Only TNS Video files and downloads with “Include proof” can be checked. Select the TNS Video file (.tnsv), the whole ZIP file, or the video together with proof.json. A ZIP file that is cut off has no readable proof either.",
   },
   no_video: {
     severity: "info",
@@ -64,8 +65,35 @@ const timeOf = (time: string) => {
   return `${getDisplayDateStringFromDayjs(at)}, ${getTimeStringFromDayjs(at)}`;
 };
 
-function ProofTable({ proof, code }: { proof: ExportProof; code: string }) {
-  const rows = [
+const gapsText = (gaps: Array<{ from: string; to: string }>) =>
+  gaps.length === 0
+    ? "None"
+    : gaps.map(({ from, to }) => `${timeOf(from)} to ${timeOf(to)}`).join("; ");
+
+function tnsVideoRows(video: TnsVideoManifest, code: string) {
+  const size =
+    video.video.width && video.video.height
+      ? `, ${video.video.width}x${video.video.height}`
+      : "";
+  return [
+    ["File", "TNS Video, plays in TNS Player"],
+    ["Camera", video.camera.name],
+    ["From", timeOf(video.from)],
+    ["To", timeOf(video.to)],
+    [
+      "Exported",
+      timeOf(video.exported_at) +
+        (video.exported_by ? ` by ${video.exported_by}` : ""),
+    ],
+    ["Video", `${(video.video.codec ?? "not known").toUpperCase()}${size}`],
+    ["Locked", video.payload.encryption ? "With a password" : "No"],
+    ["Missing parts", gapsText(video.gaps ?? [])],
+    ["Key code", code],
+  ];
+}
+
+function proofRows(proof: ExportProof, code: string) {
+  return [
     ["Camera", proof.camera],
     ["From", timeOf(proof.from)],
     ["To", timeOf(proof.to)],
@@ -80,16 +108,12 @@ function ProofTable({ proof, code }: { proof: ExportProof; code: string }) {
         ? "Converted to another format"
         : "As recorded, not converted",
     ],
-    [
-      "Missing parts",
-      proof.gaps.length === 0
-        ? "None"
-        : proof.gaps
-            .map(({ from, to }) => `${timeOf(from)} to ${timeOf(to)}`)
-            .join("; "),
-    ],
+    ["Missing parts", gapsText(proof.gaps)],
     ["Key code", code],
   ];
+}
+
+function DetailsTable({ rows }: { rows: string[][] }) {
   return (
     <Paper variant="outlined" sx={{ mt: 2, overflowX: "auto" }}>
       <Table size="small" aria-label="Proof">
@@ -108,6 +132,10 @@ function ProofTable({ proof, code }: { proof: ExportProof; code: string }) {
       </Table>
     </Paper>
   );
+}
+
+function ProofTable({ proof, code }: { proof: ExportProof; code: string }) {
+  return <DetailsTable rows={proofRows(proof, code)} />;
 }
 
 /** Says if a download was changed since it was exported. */
@@ -132,9 +160,10 @@ function CheckFile() {
   return (
     <Container maxWidth="md" sx={{ paddingY: 0.5 }}>
       <Typography variant="body2" sx={{ mb: 2 }}>
-        Check if a video that was downloaded with <b>Include proof</b> was
-        changed afterwards. This covers the time since the export, not what
-        happened to the recording before. The video is not uploaded.
+        Check if a TNS Video file, or a video that was downloaded with{" "}
+        <b>Include proof</b>, was changed afterwards. This covers the time since
+        the export, not what happened to the recording before. The video is not
+        uploaded.
       </Typography>
       <Paper
         variant="outlined"
@@ -166,8 +195,8 @@ function CheckFile() {
           Select the file
         </Button>
         <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-          The ZIP file, or the video and proof.json together. You can also drop
-          them here.
+          The TNS Video file (.tnsv), the ZIP file, or the video and proof.json
+          together. You can also drop them here.
         </Typography>
       </Paper>
       <Box sx={{ mt: 2 }} aria-live="polite">
@@ -196,6 +225,9 @@ function CheckFile() {
             </Alert>
             {"proof" in result ? (
               <ProofTable proof={result.proof} code={result.key} />
+            ) : null}
+            {"tnsVideo" in result ? (
+              <DetailsTable rows={tnsVideoRows(result.tnsVideo, result.key)} />
             ) : null}
           </>
         ) : null}

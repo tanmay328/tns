@@ -216,7 +216,7 @@ export interface RecordingsCamera {
 
 export type RecordingFormatId = "copy" | "mp4" | "h265" | "h265_plus";
 
-export type DownloadContainerId = "mp4" | "mkv" | "ts" | "avi";
+export type DownloadContainerId = "mp4" | "mkv" | "ts" | "avi" | "tnsv";
 
 export interface ContinuousRecordingBlock {
   id: string;

@@ -219,9 +219,27 @@ DOWNLOAD_CONTAINER_PRESETS: dict[str, dict[str, Any]] = {
         "output_args": [],
         "supports_hevc": False,
     },
+    # Signed (and optionally locked) file for TNS Player: an MKV inside a .tnsv
+    "tnsv": {
+        "id": "tnsv",
+        "label": "TNS",
+        "muxer": "matroska",
+        "extension": "tnsv",
+        "content_type": "application/x-tns-video",
+        "output_args": [],
+        "supports_hevc": True,
+        "wrapper": "tnsv",
+        "inner": "mkv",
+    },
 }
 
-VALID_DOWNLOAD_CONTAINERS: tuple[str, ...] = tuple(DOWNLOAD_CONTAINER_PRESETS)
+TNS_VIDEO_CONTAINER = "tnsv"
+# A wrapped file type is made by its own export route, not by the plain download
+VALID_DOWNLOAD_CONTAINERS: tuple[str, ...] = tuple(
+    name
+    for name, preset in DOWNLOAD_CONTAINER_PRESETS.items()
+    if not preset.get("wrapper")
+)
 
 _MANAGED_FORMAT_CODECS = frozenset(
     {"copy", "libx264", "h264", "libx265", "hevc", "h265"}

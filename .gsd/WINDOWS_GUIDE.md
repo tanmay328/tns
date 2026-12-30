@@ -49,6 +49,15 @@ npm ci
 npm run build
 ```
 
+### 1.3b Build TNS Player (optional, for TNS Video exports)
+TNS Player plays `.tnsv` exports. It has its own Python environment `.venv-player` (Qt for Python, `viseron\requirements-player.txt`), so the server environment stays without Qt. From the repository root:
+
+```powershell
+npm run player:build
+```
+
+The result is `viseron\tns\bin\player\TNS Player.exe` (about 140 MB), where TNS finds it for "Include TNS Player". Another folder: set `TNS_PLAYER_DIR`, or copy it to `%LOCALAPPDATA%\TNS\config\player`. It plays H.265 without the HEVC extension from the Microsoft Store. Check a build: `& ".\viseron\tns\bin\player\TNS Player.exe" --self-test=result.json clip.tnsv`.
+
 ### 1.4 Launch TNS Surveillance
 ```powershell
 # From <repo-root>:

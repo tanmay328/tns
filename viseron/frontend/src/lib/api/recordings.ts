@@ -692,6 +692,32 @@ async function readBlobErrorReason(error: unknown): Promise<string | null> {
   }
 }
 
+function saveDownload(
+  response: { data: BlobPart; headers: Record<string, unknown> },
+  fallbackName: string,
+): string {
+  const filename = extractDownloadFilename(
+    response.headers["content-disposition"],
+    fallbackName,
+  );
+  const contentType = response.headers["content-type"];
+  const blob = new Blob([response.data], {
+    type:
+      typeof contentType === "string"
+        ? contentType
+        : "application/octet-stream",
+  });
+  const url = window.URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.setAttribute("download", filename);
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.URL.revokeObjectURL(url);
+  return filename;
+}
+
 export async function downloadContinuousRecording({
   camera_identifier,
   start_timestamp,
@@ -747,27 +773,10 @@ export async function downloadContinuousRecording({
     stopFollowing();
   }
 
-  const fallbackName = `${camera_identifier}_${date ?? start_timestamp}_${format}.${proof ? "zip" : container}`;
-  const filename = extractDownloadFilename(
-    response.headers["content-disposition"],
-    fallbackName,
+  return saveDownload(
+    response,
+    `${camera_identifier}_${date ?? start_timestamp}_${format}.${proof ? "zip" : container}`,
   );
-  const contentType = response.headers["content-type"];
-  const blob = new Blob([response.data], {
-    type:
-      typeof contentType === "string"
-        ? contentType
-        : "application/octet-stream",
-  });
-  const url = window.URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.setAttribute("download", filename);
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  window.URL.revokeObjectURL(url);
-  return filename;
 }
 
 export interface EventTypeInfo {
@@ -800,3 +809,75 @@ export const useEventTypes = (
     staleTime: 5 * 60 * 1000,
     ...configOptions,
   });
+
+export type ExportTnsVideoParams = {
+  camera_identifier: string;
+  start_timestamp: number;
+  end_timestamp: number;
+  format: types.RecordingFormatId;
+  /** Locks the video; at least MIN_EXPORT_PASSWORD characters. */
+  password?: string;
+  /** A ZIP file with the video and TNS Player. */
+  include_player: boolean;
+  date?: string;
+  failed?: boolean;
+  onProgress?: (progress: DownloadProgress) => void;
+};
+
+export const MIN_EXPORT_PASSWORD = 8;
+
+/** Exports a recording as a signed TNS Video file (.tnsv), which TNS Player plays. */
+export async function exportTnsVideo({
+  camera_identifier,
+  start_timestamp,
+  end_timestamp,
+  format,
+  password,
+  include_player,
+  date,
+  failed,
+  onProgress,
+}: ExportTnsVideoParams): Promise<string> {
+  const download_id = uuidv4();
+  const stopFollowing = onProgress
+    ? followConversion(camera_identifier, download_id, onProgress)
+    : () => {};
+  let response;
+  try {
+    // POST, so the password never shows in an address or a log
+    response = await viseronAPI.post(
+      `recordings/continuous/${camera_identifier}/export`,
+      {
+        start_timestamp,
+        end_timestamp,
+        format,
+        password: password || null,
+        include_player,
+        failed: Boolean(failed),
+        download_id,
+      },
+      {
+        responseType: "blob",
+        onDownloadProgress: ({ loaded, total }) => {
+          stopFollowing();
+          onProgress?.({
+            phase: "downloading",
+            percent: total ? Math.floor((100 * loaded) / total) : null,
+          });
+        },
+      },
+    );
+  } catch (error) {
+    const reason = await readBlobErrorReason(error);
+    if (reason) {
+      throw new Error(reason);
+    }
+    throw error;
+  } finally {
+    stopFollowing();
+  }
+  return saveDownload(
+    response,
+    `${camera_identifier}_${date ?? start_timestamp}.${include_player ? "zip" : "tnsv"}`,
+  );
+}

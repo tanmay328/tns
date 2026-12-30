@@ -1,0 +1,7 @@
+# TNS Player only. Kept apart from requirements.txt: the server never needs Qt.
+# Build with: npm run player:build
+PySide6-Essentials==6.12.1
+# QtMultimedia (the player and its FFmpeg backend) is in the add-ons
+PySide6-Addons==6.12.1
+cryptography==51.0.1
+pyinstaller==6.22.3

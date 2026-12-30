@@ -108,16 +108,58 @@ const DOWNLOAD = zip([
   ["How to check this video.txt", Buffer.from("text")],
 ]);
 
+const PAYLOAD = Buffer.from("locked video".repeat(3000));
+const MANIFEST = {
+  camera: { identifier: "gate", name: "Gate" },
+  from: "2026-12-26T01:00:00+00:00",
+  to: "2026-12-26T01:10:00+00:00",
+  exported_at: "2026-12-26T02:00:00+00:00",
+  exported_by: "anna",
+  gaps: [],
+  video: { codec: "hevc", width: 1920, height: 1080 },
+  payload: {
+    size: PAYLOAD.length,
+    sha256: createHash("sha256").update(PAYLOAD).digest("hex"),
+    encryption: { cipher: "AES-256-GCM" },
+  },
+};
+
+function tnsVideo(payload: Buffer) {
+  const header = Buffer.from(JSON.stringify({ manifest: MANIFEST }));
+  const prefix = Buffer.alloc(14);
+  prefix.write("TNSVIDEO");
+  prefix.writeUInt16BE(1, 8);
+  prefix.writeUInt32BE(header.length, 10);
+  return Buffer.concat([prefix, header, payload]);
+}
+
+const TNS_VIDEO = tnsVideo(PAYLOAD);
+
 let answer: Record<string, unknown>;
+let headersSent: Buffer[];
 
 beforeEach(() => {
   answer = { verdict: "own", key: "AB CD", proof: PROOF };
+  headersSent = [];
   server.use(
     http.get(`${API_BASE_URL}/proof`, () =>
       HttpResponse.json({ key: "AB CD" }),
     ),
     http.post(`${API_BASE_URL}/proof/check`, async ({ request }) => {
-      const { proof } = (await request.json()) as { proof: string };
+      const body = (await request.json()) as {
+        proof?: string;
+        tns_video_header?: string;
+      };
+      if (body.tns_video_header !== undefined) {
+        const header = Buffer.from(body.tns_video_header, "base64");
+        headersSent.push(header);
+        return HttpResponse.json(
+          header.subarray(0, 8).toString() === "TNSVIDEO"
+            ? { verdict: answer.verdict, key: "AB CD", proof: MANIFEST }
+            : { verdict: "no_proof" },
+        );
+      }
+      const { proof } = body as { proof: string };
       return HttpResponse.json(
         proof === PROOF_TEXT ? answer : { verdict: "no_proof" },
       );
@@ -188,7 +230,59 @@ describe("checkFiles", () => {
   });
 });
 
+describe("checkFiles with TNS Video", () => {
+  const check = (...files: File[]) => checkFiles(files, () => {});
+
+  test("sends only the header and checks the rest itself", async () => {
+    const result = await check(file("clip.tnsv", TNS_VIDEO));
+    expect(result.verdict).toBe("own");
+    expect("tnsVideo" in result && result.tnsVideo.camera.name).toBe("Gate");
+    expect(headersSent).toHaveLength(1);
+    expect(headersSent[0].length).toBe(TNS_VIDEO.length - PAYLOAD.length);
+  });
+
+  test("finds a changed, shorter or longer video without the password", async () => {
+    const changed = Buffer.from(TNS_VIDEO);
+    changed[changed.length - 10] ^= 1;
+    expect((await check(file("clip.tnsv", changed))).verdict).toBe("changed");
+    const shorter = TNS_VIDEO.subarray(0, TNS_VIDEO.length - 1);
+    expect((await check(file("clip.tnsv", shorter))).verdict).toBe("changed");
+    const longer = Buffer.concat([TNS_VIDEO, Buffer.from("x")]);
+    expect((await check(file("clip.tnsv", longer))).verdict).toBe("changed");
+  });
+
+  test("finds it in the ZIP file with TNS Player, also when renamed", async () => {
+    const download = zip([
+      ["clip.tnsv", TNS_VIDEO],
+      ["TNS Player/TNS Player.exe", Buffer.from("program")],
+      ["How to play this video.txt", Buffer.from("text")],
+    ]);
+    expect((await check(file("export.zip", download))).verdict).toBe("own");
+    expect((await check(file("renamed.bin", TNS_VIDEO))).verdict).toBe("own");
+  });
+
+  test("keeps the verdict about another TNS", async () => {
+    answer = { ...answer, verdict: "other" };
+    expect((await check(file("clip.tnsv", TNS_VIDEO))).verdict).toBe("other");
+  });
+});
+
 describe("CheckFile", () => {
+  test("shows what a TNS Video file says", async () => {
+    renderWithContext(<CheckFile />);
+    fireEvent.change(screen.getByTestId("check-file-input"), {
+      target: { files: [file("clip.tnsv", TNS_VIDEO)] },
+    });
+    expect(
+      await screen.findByText("Unchanged, and exported by this TNS"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("TNS Video, plays in TNS Player"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("HEVC, 1920x1080")).toBeInTheDocument();
+    expect(screen.getByText("With a password")).toBeInTheDocument();
+  });
+
   test("shows what the proof says", async () => {
     renderWithContext(<CheckFile />);
     expect(await screen.findByText("AB CD")).toBeInTheDocument();

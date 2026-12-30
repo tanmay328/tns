@@ -1,0 +1,16 @@
+TNS Player uses these libraries. They are separate files in this folder, so they can
+be replaced by other versions of the same libraries.
+
+Qt for Python (PySide6) and Qt 6
+  License: GNU Lesser General Public License version 3 (LGPL-3.0)
+  License text: https://www.gnu.org/licenses/lgpl-3.0.html
+  Source code: https://code.qt.io/
+
+FFmpeg (avcodec, avformat, avutil, swscale, swresample), used by Qt Multimedia
+  License: GNU Lesser General Public License version 2.1 or later (LGPL-2.1+)
+  License text: https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html
+  Source code: https://ffmpeg.org/download.html
+
+cryptography (pyca)
+  License: Apache License 2.0 or BSD 3-Clause
+  Source code: https://github.com/pyca/cryptography

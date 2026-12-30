@@ -21,6 +21,7 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any, Final
 
 from tns.components.storage.queries import get_time_period_fragments
+from tnsv import NotTnsv, canonical, key_code, parse_header, write_tnsv
 from tns.helpers import utc_from_timestamp, utcnow
 from tns.helpers.storage import Storage, StorageReadError
 
@@ -112,16 +113,8 @@ class ReadProof:
     key: str = ""
 
 
-def _canonical(content: dict[str, Any]) -> bytes:
-    return json.dumps(
-        content, sort_keys=True, separators=(",", ":"), ensure_ascii=False
-    ).encode()
-
-
-def key_code(public_key: bytes) -> str:
-    """Return a short code for a key, that people can compare."""
-    digest = hashlib.sha256(public_key).hexdigest()[:24].upper()
-    return " ".join(digest[place : place + 4] for place in range(0, 24, 4))
+# One definition for proofs and TNS Video files, so both are signed the same way
+_canonical = canonical
 
 
 def _public_bytes(key: Ed25519PrivateKey) -> bytes:
@@ -307,3 +300,149 @@ def read_proof(vis: TNS, text: str) -> ReadProof:
         return ReadProof(Verdict.CHANGED, {})
     own = public == _public_bytes(signing_key(vis))
     return ReadProof(Verdict.OWN if own else Verdict.OTHER, content, key_code(public))
+
+
+TNS_VIDEO_README_NAME: Final = "How to play this video.txt"
+PLAYER_FOLDER: Final = "TNS Player"
+
+TNS_VIDEO_README: Final = """\
+This download holds a TNS Video file and TNS Player, the program that plays it.
+
+  Video:     {name}
+  Camera:    {camera}
+  From:      {start}
+  To:        {end}
+  Exported:  {exported_at}{exported_by}
+  Locked:    {locked}
+  Key code:  {key}
+
+HOW TO PLAY IT
+Open the folder "{player}" and start "{program}". Choose File > Open and select
+{name}, or drop the file on the window.{password}
+
+HOW IT IS CHECKED
+TNS Player checks the signature and the fingerprints of the whole video before it
+plays it, and shows "Verified" or "Changed". Compare the key code it shows with the
+one above, and with the one that "Check a File" shows in the TNS where the video was
+exported.
+
+WHAT THE LOCK DOES AND DOES NOT DO
+{lock_note}
+The signature only covers the time after the export. It does not say that the clock
+of the camera was right, or what happened to the recording before.
+"""
+_LOCKED_NOTE: Final = (
+    "The video is locked with AES-256. Without the password nobody can watch it, also\n"
+    "not with TNS Player. Send the password another way than the file."
+)
+_OPEN_NOTE: Final = (
+    "This video is not locked. Only TNS Player plays it, but anybody who has TNS\n"
+    "Player can watch it. Choose a password when you export if only some people may\n"
+    "watch it."
+)
+
+
+def _at(timestamp: float, utc_offset_minutes: int) -> str:
+    zone = datetime.timezone(datetime.timedelta(minutes=utc_offset_minutes))
+    moment = datetime.datetime.fromtimestamp(timestamp, tz=zone)
+    return moment.strftime("%Y-%m-%d %H:%M:%S (UTC%z)")
+
+
+def write_tns_video(  # noqa: PLR0913
+    vis: TNS,
+    get_session: Callable[[], Session],
+    video_path: str,
+    destination: str,
+    export: Export,
+    *,
+    password: str | None,
+    utc_offset_minutes: int,
+    video_info: dict[str, Any],
+    progress: Callable[[int, int], None] | None = None,
+) -> dict[str, Any]:
+    """Write a video into a signed TNS Video file and return its manifest."""
+    now = utcnow().timestamp()
+    gaps = _known_gaps(get_session, export)
+    manifest = {
+        "camera": {
+            "identifier": export.camera_identifier,
+            "name": export.camera_name,
+        },
+        "from": _iso(export.start),
+        "to": _iso(export.end),
+        "utc_offset_minutes": utc_offset_minutes,
+        "exported_at": _iso(now),
+        "exported_by": export.exported_by,
+        "converted": export.converted,
+        "tns_version": os.getenv("TNS_VERSION") or None,
+        "video": {"container": "matroska", **video_info},
+        "gaps": [
+            {"from": _iso(start), "to": _iso(end)} for start, end in gaps[:_MAX_GAPS]
+        ],
+    }
+    return write_tnsv(
+        video_path, destination, manifest, signing_key(vis), password, progress=progress
+    )
+
+
+def tns_video_readme(
+    manifest: dict[str, Any], name: str, key: str, program: str, export: Export
+) -> str:
+    """Return the explanation that goes with a TNS Video file and TNS Player."""
+    minutes = int(manifest.get("utc_offset_minutes") or 0)
+    locked = manifest["payload"]["encryption"] is not None
+    exported_at = datetime.datetime.fromisoformat(manifest["exported_at"]).timestamp()
+    return TNS_VIDEO_README.format(
+        name=name,
+        camera=export.camera_name,
+        start=_at(export.start, minutes),
+        end=_at(export.end, minutes),
+        exported_at=_at(exported_at, minutes),
+        exported_by=f" by {export.exported_by}" if export.exported_by else "",
+        locked="yes, with a password" if locked else "no",
+        key=key,
+        player=PLAYER_FOLDER,
+        program=program,
+        password=(
+            "\nTNS Player asks for the password. After three wrong passwords, open the"
+            "\nfile again."
+            if locked
+            else ""
+        ),
+        lock_note=_LOCKED_NOTE if locked else _OPEN_NOTE,
+    ).replace("\n", "\r\n")
+
+
+def write_player_zip(
+    video_path: str, video_name: str, zip_path: str, player_dir: str, readme: str
+) -> None:
+    """Write a ZIP file with a TNS Video file, TNS Player and an explanation.
+
+    Nothing is compressed, so it is fast and takes little memory. Nothing is left
+    behind when this fails.
+    """
+    try:
+        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_STORED) as archive:
+            archive.write(video_path, video_name)
+            for folder, _dirs, files in os.walk(player_dir):
+                for file in sorted(files):
+                    path = os.path.join(folder, file)
+                    relative = os.path.relpath(path, player_dir).replace(os.sep, "/")
+                    archive.write(path, f"{PLAYER_FOLDER}/{relative}")
+            archive.writestr(TNS_VIDEO_README_NAME, readme)
+    except BaseException:
+        if os.path.exists(zip_path):
+            os.remove(zip_path)
+        raise
+
+
+def read_tns_video_header(vis: TNS, data: bytes) -> ReadProof:
+    """Check the header of a TNS Video file. The video itself is not looked at."""
+    try:
+        header = parse_header(data)
+    except NotTnsv:
+        return ReadProof(Verdict.NO_PROOF, {})
+    if not header.signature_ok:
+        return ReadProof(Verdict.CHANGED, {})
+    own = header.public_key == _public_bytes(signing_key(vis))
+    return ReadProof(Verdict.OWN if own else Verdict.OTHER, header.manifest, header.key)

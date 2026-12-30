@@ -163,19 +163,20 @@ describe("Continuous 24/7 recordings and delete workflows", () => {
           const body = await request.json();
           openNativeSpy(body);
           return HttpResponse.json(
-            { supported: true, opened: true, path: "D:\\TNS-Recordings\\camera3" },
+            {
+              supported: true,
+              opened: true,
+              path: "D:\\TNS-Recordings\\camera3",
+            },
             { status: 200 },
           );
         },
       ),
-      http.delete(
-        `${API_BASE_URL}/recordings/camera3`,
-        ({ request }) => {
-          const url = new URL(request.url);
-          deleteCameraSpy(url.searchParams.get("include_continuous"));
-          return HttpResponse.json({ success: true }, { status: 200 });
-        },
-      ),
+      http.delete(`${API_BASE_URL}/recordings/camera3`, ({ request }) => {
+        const url = new URL(request.url);
+        deleteCameraSpy(url.searchParams.get("include_continuous"));
+        return HttpResponse.json({ success: true }, { status: 200 });
+      }),
     );
 
     renderWithContext(<Recordings />, { user: adminUser, queryClient });
@@ -308,7 +309,11 @@ describe("Continuous 24/7 recordings and delete workflows", () => {
           const body = await request.json();
           openNativeSpy(body);
           return HttpResponse.json(
-            { supported: true, opened: true, path: "D:\\TNS-Recordings\\camera3" },
+            {
+              supported: true,
+              opened: true,
+              path: "D:\\TNS-Recordings\\camera3",
+            },
             { status: 200 },
           );
         },
@@ -348,9 +353,7 @@ describe("Continuous 24/7 recordings and delete workflows", () => {
     expect(screen.queryByTestId("recording-card-daily-2026-04-09")).toBeNull();
 
     // Newest date section appears before older date section
-    const renderedSections = screen.getAllByTestId(
-      /^recordings-date-section-/,
-    );
+    const renderedSections = screen.getAllByTestId(/^recordings-date-section-/);
     expect(renderedSections.map((el) => el.dataset.testid)).toEqual([
       "recordings-date-section-2026-04-10",
       "recordings-date-section-2026-04-09",
@@ -413,15 +416,13 @@ describe("Continuous 24/7 recordings and delete workflows", () => {
       http.get(`${API_BASE_URL}/recordings/camera3/2026-04-10`, () =>
         HttpResponse.json({}, { status: 200 }),
       ),
-      http.get(
-        `${API_BASE_URL}/recordings/continuous/camera3/2026-04-10`,
-        () =>
-          HttpResponse.json(
-            {
-              "2026-04-10": [BLOCK_14, BLOCK_15],
-            } as types.ContinuousRecordingsByDate,
-            { status: 200 },
-          ),
+      http.get(`${API_BASE_URL}/recordings/continuous/camera3/2026-04-10`, () =>
+        HttpResponse.json(
+          {
+            "2026-04-10": [BLOCK_14, BLOCK_15],
+          } as types.ContinuousRecordingsByDate,
+          { status: 200 },
+        ),
       ),
       http.delete(
         `${API_BASE_URL}/recordings/continuous/camera3/2026-04-10`,
@@ -669,7 +670,11 @@ describe("Continuous 24/7 recordings and delete workflows", () => {
   test.each([
     ["one file", { consolidated: true, in_progress: false }, "1h MP4"],
     ["several files", { consolidated: false, in_progress: false }, null],
-    ["still recording", { consolidated: false, in_progress: true }, "Live Hour"],
+    [
+      "still recording",
+      { consolidated: false, in_progress: true },
+      "Live Hour",
+    ],
   ])("an hour with the sub stream: %s", (_name, state, label) => {
     renderWithContext(
       <ContinuousRecordingCard
@@ -764,6 +769,115 @@ describe("Continuous 24/7 recordings and delete workflows", () => {
       click.mockRestore();
     }
   });
+
+  test.each([true, false])(
+    "ContinuousRecordingCard exports a TNS Video file with a password (player installed: %s)",
+    async (playerAvailable) => {
+      const bodies: Array<Record<string, unknown>> = [];
+      server.use(
+        http.get(`${API_BASE_URL}/proof`, () =>
+          HttpResponse.json({
+            key: "AB CD",
+            player_available: playerAvailable,
+          }),
+        ),
+        http.post(
+          `${API_BASE_URL}/recordings/continuous/camera3/export`,
+          async ({ request }) => {
+            bodies.push((await request.json()) as Record<string, unknown>);
+            return new HttpResponse(new Uint8Array([84, 78, 83]), {
+              status: 200,
+              headers: {
+                "Content-Type": "application/zip",
+                "Content-Disposition": 'attachment; filename="camera3.zip"',
+              },
+            });
+          },
+        ),
+      );
+      const createObjectURL = vi
+        .spyOn(window.URL, "createObjectURL")
+        .mockReturnValue("blob:x");
+      const revokeObjectURL = vi
+        .spyOn(window.URL, "revokeObjectURL")
+        .mockImplementation(() => {});
+      const click = vi
+        .spyOn(HTMLAnchorElement.prototype, "click")
+        .mockImplementation(() => {});
+      try {
+        renderWithContext(
+          <ContinuousRecordingCard
+            camera={
+              {
+                identifier: "camera3",
+                name: "Camera 3",
+                failed: false,
+                mainstream: { width: 1920, height: 1080 },
+              } as types.Camera
+            }
+            block={BLOCK_14}
+          />,
+          { user: adminUser, queryClient },
+        );
+        fireEvent.click(screen.getByTestId(`play-continuous-${BLOCK_14.id}`));
+        const button = await screen.findByTestId(
+          "continuous-download-menu-button",
+        );
+        fireEvent.click(button);
+        fireEvent.click(
+          await screen.findByTestId("download-container-option-tnsv"),
+        );
+        expect(screen.getByTestId("tns-video-options")).toBeInTheDocument();
+        expect(screen.queryByText("Include proof")).toBeNull();
+        const player = screen.getByTestId("tns-video-include-player");
+        await waitFor(() =>
+          expect(player).toHaveProperty("checked", playerAvailable),
+        );
+        expect(player).toHaveProperty("disabled", !playerAvailable);
+
+        const copy = screen.getByTestId("download-format-option-copy");
+        fireEvent.change(screen.getByTestId("tns-video-password"), {
+          target: { value: "short" },
+        });
+        expect(copy).toHaveAttribute("aria-disabled", "true");
+        expect(copy).toHaveTextContent("at least 8 characters");
+        fireEvent.change(screen.getByTestId("tns-video-password"), {
+          target: { value: "evidence-2026" },
+        });
+        fireEvent.change(screen.getByTestId("tns-video-confirm"), {
+          target: { value: "evidence-2025" },
+        });
+        expect(copy).toHaveTextContent("The passwords are not the same");
+        expect(copy).toHaveAttribute("aria-disabled", "true");
+        fireEvent.change(screen.getByTestId("tns-video-confirm"), {
+          target: { value: "evidence-2026" },
+        });
+        expect(copy).not.toHaveAttribute("aria-disabled");
+        fireEvent.click(copy);
+
+        await waitFor(() => expect(click).toHaveBeenCalledTimes(1));
+        expect(bodies).toEqual([
+          expect.objectContaining({
+            start_timestamp: BLOCK_14.start_timestamp,
+            end_timestamp: BLOCK_14.end_timestamp,
+            format: "copy",
+            password: "evidence-2026",
+            include_player: playerAvailable,
+          }),
+        ]);
+        // The password is not kept for the next export
+        fireEvent.click(button);
+        expect(await screen.findByTestId("tns-video-password")).toHaveProperty(
+          "value",
+          "",
+        );
+      } finally {
+        createObjectURL.mockRestore();
+        revokeObjectURL.mockRestore();
+        click.mockRestore();
+      }
+    },
+  );
 
   test("ContinuousRecordingCard disables playback for in-progress Live Hour and offers multi-format Download menu for completed recordings", async () => {
     const consolidatedBlock: types.ContinuousRecordingBlock = {
@@ -936,9 +1050,10 @@ describe("Continuous 24/7 recordings and delete workflows", () => {
       fireEvent.click(
         await screen.findByTestId("download-container-option-avi"),
       );
-      expect(
-        screen.getByTestId("download-format-option-h265"),
-      ).toHaveAttribute("aria-disabled", "true");
+      expect(screen.getByTestId("download-format-option-h265")).toHaveAttribute(
+        "aria-disabled",
+        "true",
+      );
       expect(
         screen.getByTestId("download-format-option-h265_plus"),
       ).toHaveAttribute("aria-disabled", "true");
@@ -988,15 +1103,13 @@ describe("Continuous 24/7 recordings and delete workflows", () => {
           { status: 200 },
         ),
       ),
-      http.get(
-        `${API_BASE_URL}/recordings/continuous/camera3/2026-04-10`,
-        () =>
-          HttpResponse.json(
-            {
-              "2026-04-10": [BLOCK_14],
-            } as types.ContinuousRecordingsByDate,
-            { status: 200 },
-          ),
+      http.get(`${API_BASE_URL}/recordings/continuous/camera3/2026-04-10`, () =>
+        HttpResponse.json(
+          {
+            "2026-04-10": [BLOCK_14],
+          } as types.ContinuousRecordingsByDate,
+          { status: 200 },
+        ),
       ),
     );
 
@@ -1108,15 +1221,13 @@ describe("Continuous 24/7 recordings and delete workflows", () => {
           { status: 200 },
         ),
       ),
-      http.get(
-        `${API_BASE_URL}/recordings/continuous/camera3/2026-04-10`,
-        () =>
-          HttpResponse.json(
-            {
-              "2026-04-10": [BLOCK_14],
-            } as types.ContinuousRecordingsByDate,
-            { status: 200 },
-          ),
+      http.get(`${API_BASE_URL}/recordings/continuous/camera3/2026-04-10`, () =>
+        HttpResponse.json(
+          {
+            "2026-04-10": [BLOCK_14],
+          } as types.ContinuousRecordingsByDate,
+          { status: 200 },
+        ),
       ),
     );
 
@@ -1163,7 +1274,9 @@ describe("Continuous 24/7 recordings and delete workflows", () => {
     expect(
       screen.queryByTestId("continuous-recordings-section-2026-04-10"),
     ).toBeNull();
-    expect(screen.queryByTestId("event-recordings-2026-04-10-trespass")).toBeNull();
+    expect(
+      screen.queryByTestId("event-recordings-2026-04-10-trespass"),
+    ).toBeNull();
 
     const motionSectionHybrid = screen.getByTestId(
       "event-recordings-2026-04-10-motion",

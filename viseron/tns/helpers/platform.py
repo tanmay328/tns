@@ -137,6 +137,42 @@ def find_executable(binary_name: str, env_var: str | None = None) -> str | None:
     return shutil.which(which_name)
 
 
+PLAYER_PROGRAM = "TNS Player"
+PLAYER_DIR_ENV = "TNS_PLAYER_DIR"
+
+
+def player_program_name() -> str:
+    """Return the file name of the TNS Player program on this system."""
+    return f"{PLAYER_PROGRAM}.exe" if is_windows() else PLAYER_PROGRAM
+
+
+def find_player_bundle() -> str | None:
+    """Return the folder of a built TNS Player, None if none is installed.
+
+    Looked for in TNS_PLAYER_DIR, then <config>/player, tns/bin/player and
+    <python environment>/tns-player. `npm run player:build` fills tns/bin/player.
+    """
+    program = player_program_name()
+    if env_dir := _dir_from_env(PLAYER_DIR_ENV):
+        if os.path.isfile(os.path.join(env_dir, program)):
+            return env_dir
+        LOGGER.warning(
+            "%s is set to '%s', but %s is not in it", PLAYER_DIR_ENV, env_dir, program
+        )
+        return None
+    import tns  # noqa: PLC0415
+
+    tns_dir = os.path.dirname(tns.__file__) if getattr(tns, "__file__", None) else ""
+    candidates = [os.path.join(get_default_config_dir(), "player")]
+    if tns_dir:
+        candidates.append(os.path.join(tns_dir, "bin", "player"))
+    candidates.append(os.path.join(sys.prefix, "tns-player"))
+    for candidate in candidates:
+        if os.path.isfile(os.path.join(candidate, program)):
+            return candidate
+    return None
+
+
 def find_ffmpeg_binary() -> str | None:
     """Locate the native ffmpeg executable."""
     return find_executable("ffmpeg", "TNS_FFMPEG_PATH")

@@ -511,3 +511,36 @@ Frigate leaves the choice of the model to the user, who has to find the files. M
 - **Open before the first sale:** RF-DETR does not say whether data besides COCO was used before. A lawyer should look at that once.
 
 ---
+
+## [DECISION-026] Own file type TNS Video (.tnsv) with TNS Player
+**Date**: 2026-12-30
+**Status**: Accepted
+
+### Context
+The user wants an own file type for downloads, like the `.dav` of Dahua, which plays only in the player of the brand.
+
+| | File | Player | Lock | Signature |
+|---|---|---|---|---|
+| Dahua `.dav` | normal H.264/H.265 in an own wrapper | Smart Player | not documented | not documented |
+| Milestone XProtect | own export format | Smart Client – Player, can go into the export | AES-256, password of at least 8 characters, optional | optional, with a button to check |
+| Genetec Security Center | `.g64x` | Genetec Video Player, free | encrypted video stays encrypted | per stream |
+| Viseron | MP4 | any | no | no |
+| i2V | not documented | not documented | not documented | not documented |
+
+Sources: Dahua Smart Player and the FFmpeg demuxer "dhav" (FFmpeg 4.2 reads `.dav`); Milestone XProtect Smart Client help, "Export settings"; Genetec Security Center help, "Video file formats" and "Genetec Video Player".
+
+FFmpeg reads `.dav`, so its "only our player" is a wrapper and no protection.
+
+### Decision
+The user chose Milestone's way (29 December):
+- **One `.tnsv` file, always signed** with the key of the installation that also signs proofs (phase 5.24). Inside is the MKV of Stream Copy, so nothing is converted and MKV keeps the exact times of cameras with an uneven frame rate.
+- **Password optional per export**, at least 8 characters like Milestone. AES-256-GCM in parts, key by scrypt. Without a password the file is only wrapped, like `.dav`; the page and the ZIP file say so.
+- **TNS Player with Qt for Python**, because its own FFmpeg plays H.265 on Windows without the paid HEVC extension and it runs on Windows and Ubuntu. It is a separate program with its own environment, so the server never needs Qt.
+- **"Include TNS Player" per export, on by default**, like Milestone.
+- Built now as phase 11, before the owed checks and phases 6 to 10 (user, 29 December).
+
+### Consequences
+- A ZIP file with the player is about 140 MB larger. The player is built for each system separately.
+- Qt and FFmpeg are under the LGPL: the player is a folder with separate libraries that can be replaced, and it carries a notice. A lawyer should confirm this before the first sale (STATE, open questions).
+- "Check a File" checks the whole `.tnsv` file without the password; only TNS Player sees the video itself.
+- Not built: a chain of signatures per part like Genetec, and several cameras in one file.

@@ -12,5 +12,5 @@ setup(
     long_description=long_description,
     author="roflcoopter",
     url="https://github.com/roflcoopter/viseron",
-    packages=["tns"],
+    packages=["tns", "tnsv"],
 )

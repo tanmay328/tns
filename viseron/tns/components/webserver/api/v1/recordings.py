@@ -39,6 +39,7 @@ from tns.domains.camera.hourly_compactor import (
     DownloadCancelled,
     _safe_unlink,
     prepare_continuous_download,
+    probe_video_info,
 )
 from tns.domains.camera.recorder import (
     delete_all_recordings,
@@ -57,11 +58,26 @@ from tns.domains.camera.recordings_changed import announce_recordings_changed
 from tns.exceptions import DomainNotRegisteredError, TNSError
 from tns.const import TEMP_DIR
 from tns.helpers import utc_from_timestamp
-from tns.helpers.export_proof import ZIP_TYPE, Export, write_with_proof
-from tns.helpers.platform import list_names, to_picture_url
+from tns.helpers.export_proof import (
+    ZIP_TYPE,
+    Export,
+    own_key_code,
+    tns_video_readme,
+    write_player_zip,
+    write_tns_video,
+    write_with_proof,
+)
+from tns.helpers.platform import (
+    find_player_bundle,
+    list_names,
+    player_program_name,
+    to_picture_url,
+)
 from tns.helpers.recording_config import (
     DEFAULT_DOWNLOAD_CONTAINER,
     DEFAULT_RECORDING_FORMAT,
+    DOWNLOAD_CONTAINER_PRESETS,
+    TNS_VIDEO_CONTAINER,
     VALID_DOWNLOAD_CONTAINERS,
     VALID_RECORDING_FORMATS,
     detect_recording_format,
@@ -69,8 +85,12 @@ from tns.helpers.recording_config import (
 )
 from tns.helpers.validators import request_argument_bool, request_argument_no_value
 from tns.tns_types import Domain
+from tnsv import CONTENT_TYPE as TNS_VIDEO_TYPE
+from tnsv import MIN_PASSWORD_LENGTH, TnsvError
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from tns.domains.camera import AbstractCamera, FailedCamera
 
 LOGGER = logging.getLogger(__name__)
@@ -89,6 +109,9 @@ _CONTINUOUS_THUMBNAIL_EXECUTOR = ThreadPoolExecutor(
 # How much of a running download is converted, by camera and the id its page made up
 _DOWNLOAD_PROGRESS: dict[tuple[str, str | None], float] = {}
 DOWNLOAD_ID_PATTERN = r"^[A-Za-z0-9-]{8,64}$"
+# Part of the progress of a TNS Video export that making the video takes
+_VIDEO_SHARE = 50.0
+MAX_EXPORT_PASSWORD = 1024
 # Tracks fire-and-forget purge coroutines created by delete_all_recordings so
 # callers (notably tests) can await their completion without reaching into
 # handler internals.
@@ -338,6 +361,32 @@ class RecordingsAPIHandler(BaseAPIHandler):
                         vol.Match(DOWNLOAD_ID_PATTERN)
                     ),
                     vol.Optional("proof", default=False): request_argument_bool,
+                },
+            ),
+        },
+        {
+            "requires_permission": [PLAYBACK_EXPORT],
+            # POST, so the password never shows in an address, a log or the history
+            "path_pattern": (
+                r"/recordings/continuous/(?P<camera_identifier>[A-Za-z0-9_]+)/export"
+            ),
+            "supported_methods": ["POST"],
+            "method": "export_tns_video",
+            "json_body_schema": vol.Schema(
+                {
+                    vol.Required("start_timestamp"): vol.Coerce(int),
+                    vol.Required("end_timestamp"): vol.Coerce(int),
+                    vol.Optional("format", default=DEFAULT_RECORDING_FORMAT): vol.In(
+                        VALID_RECORDING_FORMATS
+                    ),
+                    vol.Optional("password", default=None): vol.Maybe(
+                        vol.All(str, vol.Length(max=MAX_EXPORT_PASSWORD))
+                    ),
+                    vol.Optional("include_player", default=True): bool,
+                    vol.Optional("failed", default=False): bool,
+                    vol.Optional("download_id", default=None): vol.Maybe(
+                        vol.Match(DOWNLOAD_ID_PATTERN)
+                    ),
                 },
             ),
         },
@@ -1166,6 +1215,219 @@ class RecordingsAPIHandler(BaseAPIHandler):
         return ContinuousDownloadArtifact(
             file_path=zip_path,
             download_filename=os.path.splitext(artifact.download_filename)[0] + ".zip",
+            delete_after_send=True,
+            content_type=ZIP_TYPE,
+        )
+
+    def _export_camera(
+        self, camera_identifier: str, failed: bool
+    ) -> AbstractCamera | FailedCamera | None:
+        """Return the camera to export from, or answer why not."""
+        camera = self._get_camera(camera_identifier, failed=failed)
+        if not camera:
+            self.response_error(
+                HTTPStatus.NOT_FOUND,
+                reason=f"Camera {camera_identifier} not found",
+            )
+            return None
+        if (
+            self.current_user
+            and self.current_user.assigned_cameras is not None
+            and self.current_user.role != Role.ADMIN
+            and camera.identifier not in self.current_user.assigned_cameras
+        ):
+            self.response_error(
+                HTTPStatus.FORBIDDEN,
+                reason="Insufficient permissions for requested camera",
+            )
+            return None
+        return camera
+
+    async def export_tns_video(self, camera_identifier: str) -> None:
+        """Export a recording as a signed TNS Video file, with TNS Player if asked."""
+        body = self.json_body
+        start_timestamp = cast("int", body["start_timestamp"])
+        end_timestamp = cast("int", body["end_timestamp"])
+        password = cast("str | None", body["password"]) or None
+        if start_timestamp > end_timestamp:
+            self.response_error(
+                HTTPStatus.BAD_REQUEST,
+                reason="start_timestamp must be less than or equal to end_timestamp",
+            )
+            return
+        if password is not None and len(password) < MIN_PASSWORD_LENGTH:
+            self.response_error(
+                HTTPStatus.BAD_REQUEST,
+                reason=f"The password needs at least {MIN_PASSWORD_LENGTH} characters",
+            )
+            return
+        camera = self._export_camera(camera_identifier, cast("bool", body["failed"]))
+        if camera is None:
+            return
+        player_dir = None
+        if body["include_player"]:
+            player_dir = await self.run_in_executor(find_player_bundle)
+            if player_dir is None:
+                self.response_error(
+                    HTTPStatus.BAD_REQUEST,
+                    reason=(
+                        "TNS Player is not installed on this TNS. Export without it, "
+                        "or install it first"
+                    ),
+                )
+                return
+        self.audit_as(
+            description="Exported a recording as TNS Video"
+            + (" (locked with a password)" if password else "")
+        )
+
+        download_id = cast("str | None", body["download_id"])
+        inner = str(DOWNLOAD_CONTAINER_PRESETS[TNS_VIDEO_CONTAINER]["inner"])
+
+        def report(percent: float) -> None:
+            if self._left:
+                raise DownloadCancelled
+            if download_id:
+                _DOWNLOAD_PROGRESS[camera.identifier, download_id] = percent
+
+        try:
+            artifact = await self.run_in_executor(
+                partial(
+                    prepare_continuous_download,
+                    self._get_session,
+                    camera.identifier,
+                    start_timestamp,
+                    end_timestamp,
+                    requested_format=cast("str", body["format"]),
+                    stored_format=_camera_recording_format(camera),
+                    utc_offset=self.utc_offset,
+                    segments_folder=str(getattr(camera, "segments_folder", "") or ""),
+                    container=inner,
+                    on_progress=lambda percent: report(percent * _VIDEO_SHARE / 100),
+                )
+            )
+            if artifact is None or not os.path.isfile(artifact.file_path):
+                self.response_error(
+                    HTTPStatus.NOT_FOUND,
+                    reason="No continuous recording found for the requested time range",
+                )
+                return
+            artifact = await self.run_in_executor(
+                partial(
+                    self._make_tns_video,
+                    camera,
+                    artifact,
+                    start_timestamp,
+                    end_timestamp,
+                    password=password,
+                    player_dir=player_dir,
+                    on_progress=lambda done, total: report(
+                        _VIDEO_SHARE + (100 - _VIDEO_SHARE) * done / (total or 1)
+                    ),
+                )
+            )
+        except DownloadCancelled:
+            LOGGER.debug("Nobody waits for the export of %s", camera_identifier)
+            return
+        except ValueError as err:
+            self.response_error(HTTPStatus.BAD_REQUEST, reason=str(err))
+            return
+        except (RuntimeError, OSError, TNSError, TnsvError) as err:
+            LOGGER.error("TNS Video export failed for %s: %s", camera_identifier, err)
+            self.response_error(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                reason="The TNS Video file could not be made",
+            )
+            return
+        finally:
+            password = None
+            _DOWNLOAD_PROGRESS.pop((camera.identifier, download_id), None)
+
+        try:
+            file_size = os.path.getsize(artifact.file_path)
+            self.set_header("Content-Type", artifact.content_type)
+            self.set_header("Content-Length", str(file_size))
+            self.set_header(
+                "Content-Disposition",
+                f'attachment; filename="{artifact.download_filename}"',
+            )
+            self.set_header("Access-Control-Expose-Headers", "Content-Disposition")
+            if await send_file(self, artifact.file_path, 0, file_size):
+                self.finish()
+        except Exception as err:  # pylint: disable=broad-except
+            LOGGER.error("Sending a TNS Video export failed for %s: %s",
+                         camera_identifier, err)
+            if not self._finished:
+                self.response_error(
+                    HTTPStatus.INTERNAL_SERVER_ERROR, reason="Download failed"
+                )
+        finally:
+            await self.run_in_executor(_safe_unlink, artifact.file_path)
+
+    def _make_tns_video(  # noqa: PLR0913
+        self,
+        camera: AbstractCamera | FailedCamera,
+        artifact: ContinuousDownloadArtifact,
+        start: float,
+        end: float,
+        *,
+        password: str | None,
+        player_dir: str | None,
+        on_progress: Callable[[int, int], None],
+    ) -> ContinuousDownloadArtifact:
+        """Return the TNS Video file, or a ZIP file with it and TNS Player."""
+        user = self.current_user
+        stem = os.path.splitext(artifact.download_filename)[0]
+        name = f"{stem}.{TNS_VIDEO_CONTAINER}"
+        export = Export(
+            camera_identifier=camera.identifier,
+            camera_name=camera.name,
+            start=start,
+            end=end,
+            exported_by=user.username if user else None,
+            converted=artifact.converted,
+        )
+        os.makedirs(TEMP_DIR, exist_ok=True)
+        tnsv_path = os.path.join(TEMP_DIR, f"tns_download_{uuid.uuid4().hex}.tnsv")
+        try:
+            manifest = write_tns_video(
+                self._vis,
+                self._get_session,
+                artifact.file_path,
+                tnsv_path,
+                export,
+                password=password,
+                utc_offset_minutes=int(self.utc_offset.total_seconds() // 60),
+                video_info=probe_video_info(artifact.file_path),
+                progress=on_progress,
+            )
+        finally:
+            if artifact.delete_after_send:
+                _safe_unlink(artifact.file_path)
+        if player_dir is None:
+            return ContinuousDownloadArtifact(
+                file_path=tnsv_path,
+                download_filename=name,
+                delete_after_send=True,
+                content_type=TNS_VIDEO_TYPE,
+            )
+        zip_path = os.path.join(TEMP_DIR, f"tns_download_{uuid.uuid4().hex}.zip")
+        try:
+            write_player_zip(
+                tnsv_path,
+                name,
+                zip_path,
+                player_dir,
+                tns_video_readme(
+                    manifest, name, own_key_code(self._vis), player_program_name(),
+                    export,
+                ),
+            )
+        finally:
+            _safe_unlink(tnsv_path)
+        return ContinuousDownloadArtifact(
+            file_path=zip_path,
+            download_filename=f"{stem}.zip",
             delete_after_send=True,
             content_type=ZIP_TYPE,
         )

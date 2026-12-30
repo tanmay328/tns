@@ -38,14 +38,21 @@ import VideoPlayerPlaceholder from "components/player/videoplayer/VideoPlayerPla
 import { IncludeProof } from "components/recording/IncludeProof";
 import { LockButton, useRecordingLock } from "components/recording/LockButton";
 import {
+  EMPTY_TNS_VIDEO_CHOICE,
+  TnsVideoOptions,
+  tnsVideoProblem,
+} from "components/recording/TnsVideoOptions";
+import {
   formatBlockTimeRange,
   formatDuration,
 } from "components/recording/utils";
 import { useToast } from "hooks/UseToast";
 import { usePermissions } from "hooks/usePermissions";
+import { usePlayerAvailable } from "lib/api/proof";
 import {
   type DownloadProgress,
   downloadContinuousRecording,
+  exportTnsVideo,
   useDeleteContinuousRecording,
 } from "lib/api/recordings";
 import { formatBytes } from "lib/helpers";
@@ -99,6 +106,7 @@ const DOWNLOAD_CONTAINER_OPTIONS: Array<{
   { id: "mkv", label: "MKV", supportsHevc: true },
   { id: "ts", label: "TS", supportsHevc: true },
   { id: "avi", label: "AVI", supportsHevc: false },
+  { id: "tnsv", label: "TNS", supportsHevc: true },
 ];
 
 const HEVC_FORMATS: ReadonlySet<types.RecordingFormatId> = new Set([
@@ -158,11 +166,15 @@ export default function ContinuousRecordingCard({
   const [downloadProgress, setDownloadProgress] =
     useState<DownloadProgress | null>(null);
   const [includeProof, setIncludeProof] = useState(false);
+  const [tnsVideo, setTnsVideo] = useState(EMPTY_TNS_VIDEO_CHOICE);
+  const playerAvailable = usePlayerAvailable().data ?? false;
   const [downloadContainer, setDownloadContainer] =
     useState<types.DownloadContainerId>("mp4");
   const containerOption =
     DOWNLOAD_CONTAINER_OPTIONS.find((item) => item.id === downloadContainer) ??
     DOWNLOAD_CONTAINER_OPTIONS[0];
+  const isTnsVideo = downloadContainer === "tnsv";
+  const tnsProblem = isTnsVideo ? tnsVideoProblem(tnsVideo) : null;
 
   // The times of a block are rounded outwards, and its neighbours must stay free
   const lockStart = block.start_timestamp + 1;
@@ -224,18 +236,40 @@ export default function ContinuousRecordingCard({
     };
 
     setDownloadingFormat(format);
-    try {
-      await downloadContinuousRecording({
-        camera_identifier: camera.identifier,
-        start_timestamp: block.start_timestamp,
-        end_timestamp: block.end_timestamp,
-        format,
-        container: downloadContainer,
-        date: block.date,
-        failed: camera.failed,
-        proof: includeProof,
-        onProgress: show,
+    const choice = tnsVideo;
+    if (isTnsVideo) {
+      // The password is not kept once it is used
+      setTnsVideo({
+        ...EMPTY_TNS_VIDEO_CHOICE,
+        includePlayer: choice.includePlayer,
       });
+    }
+    try {
+      if (isTnsVideo) {
+        await exportTnsVideo({
+          camera_identifier: camera.identifier,
+          start_timestamp: block.start_timestamp,
+          end_timestamp: block.end_timestamp,
+          format,
+          password: choice.password || undefined,
+          include_player: playerAvailable && choice.includePlayer,
+          date: block.date,
+          failed: camera.failed,
+          onProgress: show,
+        });
+      } else {
+        await downloadContinuousRecording({
+          camera_identifier: camera.identifier,
+          start_timestamp: block.start_timestamp,
+          end_timestamp: block.end_timestamp,
+          format,
+          container: downloadContainer,
+          date: block.date,
+          failed: camera.failed,
+          proof: includeProof,
+          onProgress: show,
+        });
+      }
       toast.update(toastId, {
         type: "success",
         render: `${camera.name}: ${label} download complete`,
@@ -664,10 +698,18 @@ export default function ContinuousRecordingCard({
                     </ToggleButton>
                   ))}
                 </ToggleButtonGroup>
-                <IncludeProof
-                  checked={includeProof}
-                  onChange={setIncludeProof}
-                />
+                {isTnsVideo ? (
+                  <TnsVideoOptions
+                    value={tnsVideo}
+                    onChange={setTnsVideo}
+                    playerAvailable={playerAvailable}
+                  />
+                ) : (
+                  <IncludeProof
+                    checked={includeProof}
+                    onChange={setIncludeProof}
+                  />
+                )}
               </Box>
               <Divider />
               {DOWNLOAD_FORMAT_OPTIONS.map((option) => {
@@ -677,17 +719,18 @@ export default function ContinuousRecordingCard({
                   !containerOption.supportsHevc && HEVC_FORMATS.has(option.id);
                 const secondaryText = unsupported
                   ? `${containerOption.label} does not support HEVC`
-                  : option.id === "copy" &&
-                      formatLabel &&
-                      block.recording_format !== "copy"
-                    ? `Original (${formatLabel})${showInstant ? " — instant" : ""}, no re-encoding`
-                    : isRecordedFormat && showInstant
-                      ? `${option.description} — instant`
-                      : option.description;
+                  : (tnsProblem ??
+                    (option.id === "copy" &&
+                    formatLabel &&
+                    block.recording_format !== "copy"
+                      ? `Original (${formatLabel})${showInstant ? " — instant" : ""}, no re-encoding`
+                      : isRecordedFormat && showInstant
+                        ? `${option.description} — instant`
+                        : option.description));
                 return (
                   <MenuItem
                     key={option.id}
-                    disabled={unsupported}
+                    disabled={unsupported || tnsProblem !== null}
                     onClick={() => {
                       handleDownloadFormat(option.id);
                     }}

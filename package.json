@@ -10,6 +10,7 @@
     "test:ui": "npm --prefix viseron/frontend run test",
     "selftest": "node scripts/selftest/run.mjs",
     "changelog:rotate": "node scripts/rotate-changelog.mjs",
-    "docs:check": "node scripts/check-docs.mjs"
+    "docs:check": "node scripts/check-docs.mjs",
+    "player:build": "node scripts/build-player.mjs"
   }
 }
