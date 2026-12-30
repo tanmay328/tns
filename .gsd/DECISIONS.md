@@ -466,7 +466,7 @@ Cameras with AI are analysed in HD, also those added later. Per camera: "AI Watc
 
 ## [DECISION-025] Four Free AI Models, YOLO Locked
 **Date**: 2026-12-29
-**Status**: Accepted (decided by the user). The default passed its tests on 30 December; still to come is one hour on the real camera
+**Status**: Accepted (decided by the user). The default passed its tests and one hour on the real camera on 30 December
 
 ### Context
 YOLO of Ultralytics is AGPL-3.0: selling TNS as closed software needs a paid licence, also if the installer only downloads it. First comparison, on a recorded hour of one door with 61 real crossings, on an Intel Iris Xe:
@@ -506,7 +506,8 @@ Frigate leaves the choice of the model to the user, who has to find the files. M
 - Balloons were a "person" for D-FINE nano 6 times in both hours at the limit of the real camera (0.5), always next to a real person, and never crossed the line.
 - Live view paused 30 times for 1 to 2 s in 57 minutes with D-FINE small, and once with D-FINE nano. Probably because the browser uses the same graphics chip.
 - DirectML gave wrong results without any error on the Intel chip. So every device first has to find a drawn stop sign; otherwise TNS uses the processor and raises an alert.
-- One hour and one camera are a small sample.
+- **Real camera, 30 December, one hour, D-FINE nano:** 99 counted, 97 of them real, of 102 real crossings that anybody found (live, or yolov8n and D-FINE small on the video, differences judged by eye). Missed: 5, three of them in groups or at the end of the line. False: 2, one person counted twice while half hidden, and one hidden person who did not move. All pictures in HD, counter and pictures the same. On the video of that hour yolov8n and D-FINE small found 92 each.
+- Three hours and one camera are a small sample.
 - The D-FINE small file gives the same answers as the official one, whose page names Apache 2.0.
 - **Open before the first sale:** RF-DETR does not say whether data besides COCO was used before. A lawyer should look at that once.
 

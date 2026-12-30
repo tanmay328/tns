@@ -10,24 +10,20 @@ Milestone v1.0-native. The stages of the plan "Close the gaps between TNS and pr
 
 **29 December, on ceoitbox:** a real hour with AI in HD and the new crossing logic: 61 crossings, all real, all pictures in HD, live view paused 0.1 % of 30 minutes (at worst 2.7 s), no gap in the recordings. Crossings that were missed only live are fixed; after that 47 of 48 of the video were counted live. Load of the AI on one camera: 30 instead of 21 % of the processor. PTZ: only channel 11 has a motor, for zoom only, and the recorder does not hand the command on. Clock of channel 15 set. The people counter still contains false crossings from 28 December; the user may reset it.
 
-TNS ran on 30 December from 10:18 to 10:50 with the cameras connected, and is off since then. Before it was off since 29 December, 15:12. Do not start it while server code of another session is unfinished.
+TNS runs since 30 December, 11:50, with 16 cameras on TNSPL_1. Do not start it again while server code of another session is unfinished.
 
 **30 December:** own file type TNS Video (`.tnsv`) and TNS Player, phase 11 (DECISION-026), checked on the running TNS with real recordings of channels 1 and 11, also signed in. Owed: a build of the player on Ubuntu.
 
 Real cameras: start such a test only when the user says the PC is connected to the camera network. The user changes networks and settings.
 
-## Resume here: four free AI models instead of YOLO (DECISION-025)
+## Resume here
 
-Plan, approved: `can-you-make-a-swift-squirrel-of-….md` in `C:\Users\ACER\.claude\plans\`. **Steps 1 to 5 are done, on 30 December, all without the real cameras.** Results: DECISION-025. Suggested default: D-FINE nano. The user has not confirmed it yet.
+**The four free AI models (DECISION-025) are done.** Channel 14 runs on D-FINE nano since 30 December, 12:10; the real hour on TNSPL_1 found 97 of 102 crossings. The settings from before are in `config.yaml.before-detr-20261230-064028`, next to `config.yaml`. Test material, with a README: `%LOCALAPPDATA%\TNS-tests\ai-models\`.
 
-**Only this is left, on the camera network:**
-
-1. Show the user the result table again if asked, and get the OK for the model of channel 14 (suggested: D-FINE nano).
-2. Make sure that no other session is working, then start TNS. Channel 14 still has YOLO. Change the model in Settings > Recording & Storage, first tab; the page of a camera leads there with "Change". TNS saves a copy of `config.yaml` first. Check that line, label and counter are the same.
-3. One real hour, only after the user's OK: compare every crossing with the video, look at live view and load. If it is worse than on 29 December (61 crossings, all real), go back: put the copy of `config.yaml` back and start TNS again, because the page refuses YOLO.
-4. Then finish step 7 of the plan (documents) and remind the user to delete the access token.
-
-Test material, with a README: `%LOCALAPPDATA%\TNS-tests\ai-models\`.
+Left for the user:
+1. **24/7 recording** is off on 15 cameras since a save at 12:19 on 30 December (channel 14 has it). Ask if that was on purpose.
+2. Delete the access token (Profile > Access tokens).
+3. The running TNS gets the repair of the hidden processor setting at its next start.
 
 ## Blockers
 
@@ -41,7 +37,6 @@ Test material, with a README: `%LOCALAPPDATA%\TNS-tests\ai-models\`.
 - Zoom of channel 11 (Honeywell H4W4PER2): ask the user if it zooms on the page of the recorder itself.
 - Motion from the NVR: its motion detection is off (looked at channels 1, 5 and 13). Switch it on for one channel, ask first. The direct cameras send theirs.
 - **Credentials / IP** on the NVR panel, by hand. Ask first.
-- Live view for 30 minutes on TNSPL_1.
 - The banner names the right reason when Windows searches for Wi-Fi networks or devices.
 
 **Direct cameras (5.20):** change of password (channel 15, its old one was in the git history; the user skipped it on 29 December) and IP; clocks of channels 14 and 16 (46 s off, with a US summer time rule); adding over ONVIF; first setup of one factory-new camera per brand (stays Beta until then).
@@ -55,6 +50,7 @@ Test material, with a README: `%LOCALAPPDATA%\TNS-tests\ai-models\`.
 
 ## Known open problems
 
+- Live view of all 16 cameras stood still at the same moment 6 times for 1 to 4 s, within 5 minutes of 30 (30 December, 12:28 to 12:33). No connection was lost and nothing is in the log. Cause unknown.
 - The drive of this PC has less free space than the reserve of 50 GB, so TNS keeps only about one hour of 24/7 recordings.
 - Live view pauses for 1 to 3 s now and then on ceoitbox, because the connection of this laptop pauses: LAPTOP-JUMPS-BETWEEN-ACCESS-POINTS in the bug log.
 - Rare pauses without CPU time: [`DEBUG.md`](DEBUG.md), MEMORY-CLEAN-UPS-STOP-ALL-THREADS.

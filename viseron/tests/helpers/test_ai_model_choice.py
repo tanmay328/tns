@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 import yaml
+from ruamel.yaml.comments import CommentedMap
 
 from tns.helpers import recording_config
 from tns.helpers.recording_config import (
@@ -222,3 +223,33 @@ def test_old_default_of_yolo_is_not_used_for_new_installations(
         None, recording_config._load_yaml_rt(str(path))[1]
     )
     assert domain["model_path"] == "dfine_nano"
+
+
+def test_an_outdated_device_is_not_used(path, fixture_store) -> None:
+    """The processor was saved once. Nobody sees that, so it must not come back."""
+    fixture_store["defaults"] = {"yolo": {"device": "cpu", "enabled": True}}
+    settings = get_recording_settings(None, path)
+    assert settings["yolo"]["device"] is None
+    payload = {"yolo": settings["yolo"], "apply_to_all_cameras": True}
+    payload["yolo"]["model_path"] = "dfine_nano"
+    update_recording_settings(None, path, payload)
+    ai = _read(path)["detr"]["object_detector"]
+    assert set(ai["cameras"]) == {"gate", "hall", "yard"}
+    assert "device" not in ai
+
+
+@pytest.mark.parametrize(("chosen", "expected"), [("auto", None), ("cpu", "cpu")])
+def test_a_new_camera_gets_the_chosen_device(fixture_store, chosen, expected) -> None:
+    """Chosen under Compute, not in the saved defaults of the AI."""
+    fixture_store["defaults"] = {"yolo": {"device": "gpu", "enabled": True}}
+    fixture_store["compute"] = {"global_ai_device": chosen}
+    domain, cam = CommentedMap(), CommentedMap()
+    recording_config.apply_recording_defaults_to_camera(
+        payload={},
+        cam_entry=CommentedMap(),
+        motion_detector="none",
+        enable_yolo=True,
+        yolo_domain=domain,
+        yolo_cam=cam,
+    )
+    assert domain.get("device") == expected

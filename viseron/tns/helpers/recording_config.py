@@ -2665,6 +2665,8 @@ def get_recording_settings(vis: TNS | None, config_path: str) -> dict[str, Any]:
         ai["model_path"] = in_use
     elif not is_free_model(ai.get("model_path")) and not YOLO_UNLOCKED:
         ai["model_path"] = DEFAULT_MODEL
+    # Not the saved one: the page does not show it, and it can be outdated
+    ai["device"] = _wanted_ai_device(vis, data)
 
     stored_for_compute = _load_recording_store(vis)
     compute_prefs = _as_dict(stored_for_compute.get("compute"))
@@ -3480,7 +3482,10 @@ def apply_recording_defaults_to_camera(
             yolo_domain=yolo_domain,
             yolo_cam=yolo_cam,
             motion_detector=motion_detector,
-            saved_yolo=_as_dict(saved_defaults.get("yolo")),
+            saved_yolo={
+                **_as_dict(saved_defaults.get("yolo")),
+                "device": _wanted_ai_device(vis, {}),
+            },
             has_saved=has_saved,
         )
         stream = _as_dict(saved_defaults.get("yolo")).get("stream")

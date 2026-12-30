@@ -2,7 +2,20 @@
 
 > Causes of bugs and what fixed them. Newest at the top; search it instead of reading it. `npm run changelog:rotate` keeps the newest 12, every session with open points ("Still open", "not fixed yet") and the index at the end. The rest is in [`DEBUG_ARCHIVE.md`](DEBUG_ARCHIVE.md).
 >
-> Form: `# Debug Session: SHORT-NAME (YYYY-MM-DD)`, then Symptom, Cause, Resolution, and "Still open" if something is.
+> Form: `# Debug Session: AI-ON-THE-PROCESSOR-AFTER-A-SAVE (2026-12-30)
+
+## Symptom
+- After saving the recording settings for all cameras, the AI ran on the processor instead of the graphics chip. The page showed nothing about it.
+
+## Cause
+- The saved defaults of the AI held `device: cpu` from long ago. `get_recording_settings` handed it to the page, the page sent it back, and `_apply_profile_to_camera_in_data` wrote it for the whole PC. A new camera got it as well.
+
+## Resolution
+- Both places take the device from `_wanted_ai_device`: what is in `config.yaml`, else what is chosen under Compute & Accelerators.
+
+---
+
+# Debug Session: SHORT-NAME (YYYY-MM-DD)`, then Symptom, Cause, Resolution, and "Still open" if something is.
 
 # Debug Session: TNS-PLAYER-CANNOT-SKIP (2026-12-30)
 
@@ -36,6 +49,7 @@
 
 ## Still open
 - Two people of whom one is almost hidden behind the other can count as one: 1 to 3 of 136.
+- Real camera, 30 December: one person who was half hidden behind another counted twice, one second apart (12:38:27). Not a double box in one picture, but a person who got a new number.
 
 ---
 
