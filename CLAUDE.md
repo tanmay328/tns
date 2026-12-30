@@ -32,7 +32,12 @@ Every task, feature, bug fix, API, config schema, migration, UI screen, test, an
 3. **Fault Isolation** — one offline/misconfigured/slow/unsupported camera fails gracefully on its own and never crashes the server, stalls healthy cameras, or blocks startup/shutdown.
 4. **Strict Component Isolation & Forward Compatibility** — never conflict with, overwrite, break, or assume the enabled/disabled state of any backend component, domain, optional accelerator, or future user-enabled component. Gate optional features behind opt-in defaults, capability/registry checks, and namespaced keys/paths; degrade gracefully when optional packages/binaries/accelerators (CUDA/OpenVINO/VA-API/EdgeTPU/Hailo) are absent.
 5. **Clean-Install Portability** — fresh installs on any customer Windows/Ubuntu machine boot cleanly with zero pre-populated cameras, clear empty states, validated inputs, and backward-compatible migrations.
-6. **Learn from the best** — before designing or changing any logic, lifecycle, process or screen, compare how **i2V**, **Milestone XProtect**, **Genetec Security Center (Omnicast)** and the original **Viseron** do it with how TNS does it now. Take the best of each and say why. Show the user the comparison, short and with sources, whenever it affects a decision; if it speaks against an earlier decision, ask. Say "not documented" instead of guessing. Never copy code, texts or design. Small repairs need none (DECISION-021).
+6. **Learn from the best** — the goal is to take the best quality of each product. Before designing or changing any logic, lifecycle, process or screen, compare TNS with the other products in this order (DECISION-027):
+   1. **Read the user's research first:** the matching rows of the comparison sheet, then the matching file of the research folder (table "Research on other products" below). It covers Milestone XProtect, Genetec, i2V, Nx Witness, Avigilon, Axis, HikCentral, Dahua DSS Pro, CP Plus KVMS Pro, Viseron and Frigate.
+   2. **Check the source of a fact before using it.** Some statements in the files cite manuals of other products; the known ones are in the tab "Findings and Sources".
+   3. **If the research has no answer, tell the user and search yourself**, vendor manuals first. Still nothing: "not documented", never a guess.
+   4. **Write back** new facts, corrections and open questions, each with its source, into the sheet.
+   5. **Show the user the comparison**, short and with sources, whenever it affects a decision; if it speaks against an earlier decision, ask. Never copy code, texts or design. Small repairs need none of this.
 
 **Pre-completion self-check (every task):** before reporting done, confirm (1) no hardcoded camera/vendor/IP/path/count assumptions, (2) works for 0/1/N cameras and hot add/remove, (3) one failing camera can't affect others, (4) no conflict with existing or future user-enabled components, (5) degrades cleanly on fresh installs / missing optional hardware, (6) design choices compared and the user told.
 
@@ -45,10 +50,11 @@ Every task, feature, bug fix, API, config schema, migration, UI screen, test, an
   2. If it changes how something works, correct its section in `.gsd/ARCHITECTURE.md` in the same change.
   3. Change an OS guide only if setup, paths or limits of that OS changed.
   4. For a bug fix, add a session at the top of `.gsd/DEBUG.md`.
+  5. If it changes what TNS can do, update Google Drive in the same task: the TNS column, the status in "52 AI Use-Cases" and "Best Qualities for TNS", and the document "TNS Upgrades". Compare with the code, not with memory. If the tools for Google are missing, tell the user what is owed.
 - **`STATE.md` is replaced, not extended.** Remove what is no longer true. No session summaries.
 - **`npm run docs:check` must pass** before you report done. It also runs before every commit. Fix the document, not the check.
 - **Commit, push, tag only when asked**, files by name, to `main`; no OS branches (DECISION-020).
-- **Do not publish project content outside this PC** (artifacts, shared documents) unless the user asks.
+- **Do not publish project content outside this PC** (artifacts, shared documents) unless the user asks. Allowed by the user: the Drive folder below. Never put logins, addresses, or names of sites and cameras there, and never change who can open it.
 - **Rebuild the frontend** — after any `viseron/frontend/src` change, rebuild `viseron/frontend/dist/` (Tornado serves the built bundle, not a dev server, in production).
 - **No comments unless the "why" is non-obvious.**
 - **No new `.md` planning or analysis files unless asked.** GSD plan and verification files are only for a phase the user asked for.
@@ -72,6 +78,16 @@ Every task, feature, bug fix, API, config schema, migration, UI screen, test, an
 - **Windows path escaping in Tornado routes** — convert `\`→`/` and `re.escape(...)` any filesystem path in a URL regex/redirect; build `/files` URLs with `to_files_url()` (`helpers/platform.py`).
 - **FFmpeg** — pass full `<segments>/init.mp4` to `-hls_fmp4_init_filename` on Windows, relative `"init.mp4"` on POSIX; never pass the removed `-vsync` flag (breaks FFmpeg 8/9+). Avoid `psutil.Process.open_files()` on Windows FFmpeg pipes.
 - **Default object detector** is `detr` (four free models, D-FINE nano first). `yolo` is locked and its libraries are never in `requirements.txt` or an installer (DECISION-025). TNS never downloads a model by itself. Percent-encode reserved chars in `go2rtc` RTSP creds (`@`→`%40`).
+
+## Research on other products (Google Drive, private)
+
+| What | Where |
+|---|---|
+| Folder, start with `00_INDEX` | [TNS VMS & Commercial AI Research](https://drive.google.com/drive/folders/1Y-N43YOdulcx3RJFFJbvPTSBhTas-dlR) |
+| Comparison sheet: lifecycles, AI use cases, licences, best qualities, findings with sources | [Master Comparison Tables](https://docs.google.com/spreadsheets/d/11GjD7vfV19klNa_BWjT9jneodxIWFnteNCYn-zimrQc) |
+| What was and will be upgraded, in simple words | [TNS Upgrades](https://docs.google.com/document/d/1UI-uAL6l5WeLlewIpH0sEB16rSGLoMDyx8EWIQxnehs) |
+
+Files 01 to 04: products. 05: architecture, protocols, security. 06: analytics and law. 07: traffic. 08: AI models and licences. 09 to 12: summaries. They show other products and ideas; decisions stay in `.gsd/DECISIONS.md` and the order of work in `.gsd/ROADMAP.md`. Edit the sheet and the document in place, never make a second copy.
 
 ## Layout
 

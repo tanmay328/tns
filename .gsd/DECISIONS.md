@@ -396,7 +396,7 @@ Windows work went to `win` and Linux work to `linux`. The branches drifted apart
 
 ## [DECISION-021] Compare with i2V, XProtect, Omnicast and Viseron Before Designing
 **Date**: 2026-12-28
-**Status**: Accepted (asked for by the user)
+**Status**: Accepted (asked for by the user), sources and products extended by [DECISION-027]
 
 ### Context
 TNS inherits its ways from Viseron, a home product. Two faults that lost recorded video came from there: arrival times as time stamps, and `nobuffer`, which throws away the first seconds. Professional products had solved both.
@@ -545,3 +545,22 @@ The user chose Milestone's way (29 December):
 - Qt and FFmpeg are under the LGPL: the player is a folder with separate libraries that can be replaced, and it carries a notice. A lawyer should confirm this before the first sale (STATE, open questions).
 - "Check a File" checks the whole `.tnsv` file without the password; only TNS Player sees the video itself.
 - Not built: a chain of signatures per part like Genetec, and several cameras in one file.
+
+---
+
+## [DECISION-027] The User's Research Pack Comes First
+**Date**: 2026-12-30
+**Status**: Accepted (asked for by the user, extends [DECISION-021])
+
+### Context
+The user collected research about eleven products, video analytics, traffic and licences in a private Google Drive folder, with a comparison sheet. Before, every comparison started with a new web search, and its result was lost afterwards.
+
+### Decision
+1. Rule 6 in `CLAUDE.md`: the sheet and the research files first, own search only for what they do not answer, results back into the sheet with their source.
+2. The TNS column of the sheet and the document "TNS Upgrades" follow every change of what TNS can do. The changelog stays the home of the technical details.
+3. The research is no decision. What it proposes comes into the roadmap only when the user says so.
+
+### Consequences
+- First check on 30 December: several statements cite manuals of other products (CP Plus: Blue Iris and TRASSIR; HikCentral: Xeoma), and file 08 calls WebFace4M and COCO-WholeBody free for commercial use, which they are not. So a source is checked before a fact is used.
+- The research speaks against one plan: phase 6 ships FFmpeg with `libx264` and `libx265` (GPL). Open, for the user and a lawyer.
+- The document can only be changed in place with the Google Docs connector.
