@@ -1,6 +1,5 @@
 import {
   CircleFill,
-  Download,
   FolderDetails,
   FolderOff,
   FolderOpen,
@@ -23,9 +22,9 @@ import { Link } from "react-router-dom";
 import MutationIconButton from "components/buttons/MutationIconButton";
 import { CameraNameOverlay } from "components/camera/CameraNameOverlay";
 import ConfirmDeleteDialog from "components/dialog/ConfirmDeleteDialog";
+import { RecordingDownloadButton } from "components/recording/RecordingDownloadButton";
 import { getLatestContinuousBlock } from "components/recording/utils";
 import { useAuthContext } from "context/AuthContext";
-import { useExportRecording } from "hooks/UseExportRecording";
 import { useCamera } from "lib/api/camera";
 import { useOpenNativeDirectory } from "lib/api/recording";
 import {
@@ -53,7 +52,6 @@ export default function RecordingCardLatest({
   const theme = useTheme();
   const { auth, user } = useAuthContext();
   const deleteRecording = useDeleteRecording();
-  const exportRecording = useExportRecording();
   const openNativeDirectory = useOpenNativeDirectory();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const canWrite =
@@ -377,23 +375,16 @@ export default function RecordingCardLatest({
                 </IconButton>
               </span>
             </Tooltip>
-            <Tooltip title="Download Recording">
-              <span>
-                <IconButton
-                  size="small"
-                  sx={{ p: 0.5 }}
-                  disabled={!hasEventRecording}
-                  aria-label={`Download latest recording for ${cameraQuery.data.name}`}
-                  onClick={() => {
-                    if (recording) {
-                      exportRecording(camera_identifier, recording.id);
-                    }
-                  }}
-                >
-                  <Download size={18} />
-                </IconButton>
-              </span>
-            </Tooltip>
+            <RecordingDownloadButton
+              cameraIdentifier={camera_identifier}
+              cameraName={cameraQuery.data.name}
+              failed={failed}
+              recordingId={hasEventRecording ? recording?.id : undefined}
+              ariaLabel={`Download latest recording for ${cameraQuery.data.name}`}
+              iconSize={18}
+              size="small"
+              sx={{ p: 0.5 }}
+            />
             {!user || user.role === "admin" || user.role === "write" ? (
               <>
                 <Tooltip title="Delete Recordings">

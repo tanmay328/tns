@@ -2,7 +2,7 @@ import { useContext } from "react";
 
 import { ViseronContext } from "context/ViseronContext";
 import { useToast } from "hooks/UseToast";
-import { exportRecording, exportSnapshot } from "lib/commands";
+import { exportSnapshot } from "lib/commands";
 import * as types from "lib/types";
 
 export const useExportEvent = () => {
@@ -30,12 +30,7 @@ export const useExportEvent = () => {
         return event;
 
       case "recording":
-        await exportRecording(
-          viseron.connection,
-          event.camera_identifier,
-          event.id,
-          toast,
-        );
+        // Through RecordingDownloadButton, which offers every way to download
         return event;
 
       default:

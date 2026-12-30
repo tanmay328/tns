@@ -1,6 +1,5 @@
 import {
   CloudOffline,
-  Download,
   FolderDetailsReference,
   TrashCan,
 } from "@carbon/icons-react";
@@ -23,13 +22,12 @@ import MutationIconButton from "components/buttons/MutationIconButton";
 import ConfirmDeleteDialog from "components/dialog/ConfirmDeleteDialog";
 import { getVideoElement } from "components/player/utils";
 import VideoPlayerPlaceholder from "components/player/videoplayer/VideoPlayerPlaceholder";
+import { RecordingDownloadButton } from "components/recording/RecordingDownloadButton";
 import {
   formatContinuousHours,
   summarizeContinuousBlocks,
 } from "components/recording/utils";
 import { usePermissions } from "hooks/usePermissions";
-import { PERMISSIONS } from "lib/permissions";
-import { useExportRecording } from "hooks/UseExportRecording";
 import { useDeleteRecording } from "lib/api/recordings";
 import { formatBytes, objHasValues } from "lib/helpers";
 import {
@@ -38,6 +36,7 @@ import {
   getDisplayDateStringFromDayjs,
   getTimeStringFromDayjs,
 } from "lib/helpers/dates";
+import { PERMISSIONS } from "lib/permissions";
 import * as types from "lib/types";
 
 interface RecordingCardDailyProps {
@@ -59,7 +58,6 @@ export default function RecordingCardDaily({
   const { isAdmin, can } = usePermissions();
   const canExport = can(PERMISSIONS.playbackExport);
   const deleteRecording = useDeleteRecording();
-  const exportRecording = useExportRecording();
   const [confirmOpen, setConfirmOpen] = useState(false);
 
   const hasEventRecording = objHasValues<types.Recording>(recording);
@@ -232,21 +230,14 @@ export default function RecordingCardDaily({
                 </IconButton>
               </span>
             </Tooltip>
-            <Tooltip title="Download Recording">
-              <span hidden={!canExport}>
-                <IconButton
-                  disabled={!hasEventRecording}
-                  aria-label={`Download recording for ${displayDate}`}
-                  onClick={() => {
-                    if (recording) {
-                      exportRecording(camera.identifier, recording.id);
-                    }
-                  }}
-                >
-                  <Download size={20} />
-                </IconButton>
-              </span>
-            </Tooltip>
+            <RecordingDownloadButton
+              cameraIdentifier={camera.identifier}
+              cameraName={camera.name}
+              failed={camera.failed}
+              recordingId={hasEventRecording ? recording?.id : undefined}
+              ariaLabel={`Download recording for ${displayDate}`}
+              hidden={!canExport}
+            />
             {isAdmin ? (
               <>
                 <Tooltip title="Delete Day">

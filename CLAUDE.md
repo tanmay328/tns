@@ -60,6 +60,7 @@ Every task, feature, bug fix, API, config schema, migration, UI screen, test, an
 - **Warnings name the cameras** — "1 camera (Gate)", never only a number. Use `namedCameras` (`lib/helpers/cameraNames.ts`) and `describe` (`helpers/alerts.py`).
 - **Finish an approved plan in one go** and test it yourself; do not stop to ask the user to test.
 - **Live view freezes** — do not blame the camera Wi-Fi. Look for the cause in TNS or the PC.
+- **Every recording downloads every way** — each kind of recording, also one added later, offers Download, Download with proof and TNS Video. One recording: use `RecordingDownloadButton` (`components/recording/`), never an own download button. A period: offer `exportTnsVideo` next to the plain download. `tests/components/recording/recordingDownloads.test.ts` fails otherwise.
 - **Whole phase numbers** — new work gets the next whole number, no new 5.x sub-phases. Follow the order in `.gsd/ROADMAP.md`.
 
 ## Cross-platform native invariants (Windows + Ubuntu)

@@ -34,8 +34,10 @@ import {
   useSelectEvent,
 } from "components/events/utils";
 import { ImageWithFallback } from "components/images/ImageWithFallback";
+import { RecordingDownloadButton } from "components/recording/RecordingDownloadButton";
 import { useExportEvent } from "hooks/UseExportEvent";
 import { useFirstRender } from "hooks/UseFirstRender";
+import { useCamera } from "lib/api/camera";
 import { BLANK_IMAGE, toTitleCase } from "lib/helpers";
 import {
   getDayjsFromDateTimeString,
@@ -154,6 +156,23 @@ const getTooltipTitle = (event: types.CameraEvent) => {
   }
 };
 
+function EventRecordingDownload({
+  event,
+}: {
+  event: types.CameraRecordingEvent;
+}) {
+  const camera = useCamera(event.camera_identifier, true);
+  return (
+    <RecordingDownloadButton
+      cameraIdentifier={event.camera_identifier}
+      cameraName={camera.data?.name}
+      failed={camera.data?.failed}
+      recordingId={event.id}
+      ariaLabel="Download Recording"
+    />
+  );
+}
+
 function PopoverContent({ events }: { events: types.CameraEvent[] }) {
   const theme = useTheme();
   const matches = useMediaQuery(theme.breakpoints.up("sm"));
@@ -208,17 +227,21 @@ function PopoverContent({ events }: { events: types.CameraEvent[] }) {
               <CardContent>{getText(event)}</CardContent>
               <CardActions>
                 <Stack direction="row" spacing={1} sx={{ ml: "auto" }}>
-                  <Tooltip title={getTooltipTitle(event)}>
-                    <IconButton
-                      onClick={(e) => {
-                        exportEvent(event);
-                        e.stopPropagation();
-                        e.preventDefault();
-                      }}
-                    >
-                      <Download size={20} />
-                    </IconButton>
-                  </Tooltip>
+                  {event.type === "recording" ? (
+                    <EventRecordingDownload event={event} />
+                  ) : (
+                    <Tooltip title={getTooltipTitle(event)}>
+                      <IconButton
+                        onClick={(e) => {
+                          exportEvent(event);
+                          e.stopPropagation();
+                          e.preventDefault();
+                        }}
+                      >
+                        <Download size={20} />
+                      </IconButton>
+                    </Tooltip>
+                  )}
                 </Stack>
               </CardActions>
             </Card>

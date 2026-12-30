@@ -323,6 +323,9 @@ API_ACTIONS: Final[dict[tuple[str, str], Audited | None]] = {
     ("Recordings", "export_tns_video"): Audited(
         DOWNLOAD, "Exported a recording as TNS Video", _period
     ),
+    ("Recordings", "export_recording_tns_video"): Audited(
+        DOWNLOAD, "Exported a recording as TNS Video", _recording
+    ),
     ("Recordings", "reset_people_counter_api"): Audited(
         DELETE, "Reset the people counter"
     ),

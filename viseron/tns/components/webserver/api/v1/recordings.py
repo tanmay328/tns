@@ -392,6 +392,28 @@ class RecordingsAPIHandler(BaseAPIHandler):
         },
         {
             "requires_permission": [PLAYBACK_EXPORT],
+            # Every kind of recording (motion, AI, trespassing, ...) as TNS Video
+            "path_pattern": (
+                r"/recordings/(?P<camera_identifier>[A-Za-z0-9_]+)"
+                r"/(?P<recording_id>[0-9]+)/export"
+            ),
+            "supported_methods": ["POST"],
+            "method": "export_recording_tns_video",
+            "json_body_schema": vol.Schema(
+                {
+                    vol.Optional("password", default=None): vol.Maybe(
+                        vol.All(str, vol.Length(max=MAX_EXPORT_PASSWORD))
+                    ),
+                    vol.Optional("include_player", default=True): bool,
+                    vol.Optional("failed", default=False): bool,
+                    vol.Optional("download_id", default=None): vol.Maybe(
+                        vol.Match(DOWNLOAD_ID_PATTERN)
+                    ),
+                },
+            ),
+        },
+        {
+            "requires_permission": [PLAYBACK_EXPORT],
             "path_pattern": (
                 r"/recordings/continuous/(?P<camera_identifier>[A-Za-z0-9_]+)"
                 r"/download/progress"
@@ -1244,26 +1266,86 @@ class RecordingsAPIHandler(BaseAPIHandler):
         return camera
 
     async def export_tns_video(self, camera_identifier: str) -> None:
-        """Export a recording as a signed TNS Video file, with TNS Player if asked."""
+        """Export a period as a signed TNS Video file, with TNS Player if asked."""
         body = self.json_body
         start_timestamp = cast("int", body["start_timestamp"])
         end_timestamp = cast("int", body["end_timestamp"])
-        password = cast("str | None", body["password"]) or None
         if start_timestamp > end_timestamp:
             self.response_error(
                 HTTPStatus.BAD_REQUEST,
                 reason="start_timestamp must be less than or equal to end_timestamp",
             )
             return
+        if not self._password_ok():
+            return
+        camera = self._export_camera(camera_identifier, cast("bool", body["failed"]))
+        if camera is None:
+            return
+        await self._send_tns_video(
+            camera, start_timestamp, end_timestamp, cast("str", body["format"])
+        )
+
+    async def export_recording_tns_video(
+        self, camera_identifier: str, recording_id: str
+    ) -> None:
+        """Export one recording, with its lookback, as a signed TNS Video file."""
+        body = self.json_body
+        if not self._password_ok():
+            return
+        camera = self._export_camera(camera_identifier, cast("bool", body["failed"]))
+        if camera is None:
+            return
+
+        def find() -> tuple[float, float] | None:
+            with self._get_session() as session:
+                recording = session.execute(
+                    select(Recordings)
+                    .where(Recordings.id == int(recording_id))
+                    .where(Recordings.camera_identifier == camera.identifier)
+                ).scalar_one_or_none()
+                if recording is None:
+                    return None
+                # Saved with the recording, so a later lookback change does not move it
+                start = recording.adjusted_start_time or recording.start_time
+                end = recording.end_time.timestamp() if recording.end_time else None
+                return (start.timestamp(), time.time() if end is None else end)
+
+        period = await self.run_in_executor(find)
+        if period is None:
+            self.response_error(
+                HTTPStatus.NOT_FOUND,
+                reason=f"Recording {recording_id} not found",
+            )
+            return
+        await self._send_tns_video(
+            camera,
+            int(period[0]),
+            int(period[1]) + 1,
+            DEFAULT_RECORDING_FORMAT,
+        )
+
+    def _password_ok(self) -> bool:
+        """Answer why the password cannot be used, or return True."""
+        password = cast("str | None", self.json_body["password"]) or None
         if password is not None and len(password) < MIN_PASSWORD_LENGTH:
             self.response_error(
                 HTTPStatus.BAD_REQUEST,
                 reason=f"The password needs at least {MIN_PASSWORD_LENGTH} characters",
             )
-            return
-        camera = self._export_camera(camera_identifier, cast("bool", body["failed"]))
-        if camera is None:
-            return
+            return False
+        return True
+
+    async def _send_tns_video(
+        self,
+        camera: AbstractCamera | FailedCamera,
+        start_timestamp: int,
+        end_timestamp: int,
+        requested_format: str,
+    ) -> None:
+        """Make the TNS Video file of a period and send it."""
+        body = self.json_body
+        camera_identifier = camera.identifier
+        password = cast("str | None", body["password"]) or None
         player_dir = None
         if body["include_player"]:
             player_dir = await self.run_in_executor(find_player_bundle)
@@ -1298,7 +1380,7 @@ class RecordingsAPIHandler(BaseAPIHandler):
                     camera.identifier,
                     start_timestamp,
                     end_timestamp,
-                    requested_format=cast("str", body["format"]),
+                    requested_format=requested_format,
                     stored_format=_camera_recording_format(camera),
                     utc_offset=self.utc_offset,
                     segments_folder=str(getattr(camera, "segments_folder", "") or ""),
@@ -1309,7 +1391,7 @@ class RecordingsAPIHandler(BaseAPIHandler):
             if artifact is None or not os.path.isfile(artifact.file_path):
                 self.response_error(
                     HTTPStatus.NOT_FOUND,
-                    reason="No continuous recording found for the requested time range",
+                    reason="No recording found for the requested time range",
                 )
                 return
             artifact = await self.run_in_executor(

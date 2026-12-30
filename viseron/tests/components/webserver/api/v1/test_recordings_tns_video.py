@@ -63,8 +63,11 @@ class _Base:
             del failed
             return self.cameras.get(identifier)
 
-        def prepare(*_args: Any, **kwargs: Any) -> ContinuousDownloadArtifact:
+        self.periods: list[tuple[int, int]] = []
+
+        def prepare(*args: Any, **kwargs: Any) -> ContinuousDownloadArtifact:
             self.prepared.append(kwargs)
+            self.periods.append((args[2], args[3]))
             path = os.path.join(self.temp_dir, "inner.mkv")
             with open(path, "wb") as file:
                 file.write(self.video)
@@ -207,6 +210,78 @@ class TestTnsVideoExport(_Base, TestAppBaseNoAuth):
             "?start_timestamp=1&end_timestamp=2&container=tnsv"
         )
         assert response.code == HTTPStatus.BAD_REQUEST
+
+
+class TestRecordingTnsVideoExport(_Base, TestAppBaseNoAuth):
+    """Every kind of recording (motion, AI, ...) exports as TNS Video too."""
+
+    @pytest.fixture(autouse=True)
+    def add_recording(
+        self, setup_export: Any, get_db_session: sessionmaker[Session]
+    ) -> None:
+        del setup_export
+        import datetime  # noqa: PLC0415
+        from sqlalchemy import insert  # noqa: PLC0415
+
+        from tns.components.storage.models import Recordings  # noqa: PLC0415
+
+        self.start = datetime.datetime(2026, 1, 1, 9, 0, tzinfo=datetime.timezone.utc)
+        with get_db_session() as session:
+            self.recording_id = session.execute(
+                insert(Recordings)
+                .values(
+                    camera_identifier="cam1",
+                    start_time=self.start,
+                    adjusted_start_time=self.start - datetime.timedelta(seconds=5),
+                    end_time=self.start + datetime.timedelta(seconds=30),
+                    trigger_type="motion",
+                )
+                .returning(Recordings.id)
+            ).scalar_one()
+            session.commit()
+
+    def _export(self, path: str | None = None, **extra: Any) -> Any:
+        return self.fetch(
+            path or f"/api/v1/recordings/cam1/{self.recording_id}/export",
+            method="POST",
+            body=json.dumps({"include_player": False, **extra}),
+        )
+
+    def test_recording_with_lookback(self) -> None:
+        response = self._export(password=PASSWORD)
+        assert response.code == HTTPStatus.OK
+        header = parse_header(response.body)
+        assert header.signature_ok
+        assert header.locked
+        assert self._unpack(response.body, PASSWORD) == self.video
+        start = int(self.start.timestamp())
+        assert self.prepared[0]["container"] == "mkv"
+        assert self.prepared[0]["requested_format"] == "copy"
+        descriptions = [kwargs.get("description") for _args, kwargs in self.audited]
+        assert descriptions == [
+            "Exported a recording as TNS Video (locked with a password)"
+        ]
+        assert PASSWORD not in repr(self.audited)
+        assert os.listdir(self.temp_dir) == []
+        assert self.periods == [(start - 5, start + 31)]
+
+    def test_unknown_recording_and_camera(self) -> None:
+        assert self._export(
+            f"/api/v1/recordings/cam1/{self.recording_id + 99}/export"
+        ).code == HTTPStatus.NOT_FOUND
+        self.cameras["cam2"] = MockCamera(identifier="cam2")
+        assert self._export(
+            f"/api/v1/recordings/cam2/{self.recording_id}/export"
+        ).code == HTTPStatus.NOT_FOUND
+        assert self._export(
+            f"/api/v1/recordings/nope/{self.recording_id}/export"
+        ).code == HTTPStatus.NOT_FOUND
+        assert not self.prepared
+
+    def test_short_password(self) -> None:
+        response = self._export(password="short")
+        assert response.code == HTTPStatus.BAD_REQUEST
+        assert not self.prepared
 
 
 class TestTnsVideoExportRoles(_Base, TestAppBaseAuth):

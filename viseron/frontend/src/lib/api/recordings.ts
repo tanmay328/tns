@@ -810,34 +810,37 @@ export const useEventTypes = (
     ...configOptions,
   });
 
-export type ExportTnsVideoParams = {
+type TnsVideoCommon = {
   camera_identifier: string;
-  start_timestamp: number;
-  end_timestamp: number;
-  format: types.RecordingFormatId;
   /** Locks the video; at least MIN_EXPORT_PASSWORD characters. */
   password?: string;
   /** A ZIP file with the video and TNS Player. */
   include_player: boolean;
-  date?: string;
   failed?: boolean;
   onProgress?: (progress: DownloadProgress) => void;
 };
 
+/** A period of the 24/7 recording, or one recording of any kind (motion, AI, ...). */
+export type ExportTnsVideoParams = TnsVideoCommon &
+  (
+    | {
+        start_timestamp: number;
+        end_timestamp: number;
+        format: types.RecordingFormatId;
+        date?: string;
+      }
+    | { recording_id: number }
+  );
+
 export const MIN_EXPORT_PASSWORD = 8;
 
 /** Exports a recording as a signed TNS Video file (.tnsv), which TNS Player plays. */
-export async function exportTnsVideo({
-  camera_identifier,
-  start_timestamp,
-  end_timestamp,
-  format,
-  password,
-  include_player,
-  date,
-  failed,
-  onProgress,
-}: ExportTnsVideoParams): Promise<string> {
+export async function exportTnsVideo(
+  params: ExportTnsVideoParams,
+): Promise<string> {
+  const { camera_identifier, password, include_player, failed, onProgress } =
+    params;
+  const byRecording = "recording_id" in params;
   const download_id = uuidv4();
   const stopFollowing = onProgress
     ? followConversion(camera_identifier, download_id, onProgress)
@@ -846,11 +849,17 @@ export async function exportTnsVideo({
   try {
     // POST, so the password never shows in an address or a log
     response = await viseronAPI.post(
-      `recordings/continuous/${camera_identifier}/export`,
+      byRecording
+        ? `recordings/${camera_identifier}/${params.recording_id}/export`
+        : `recordings/continuous/${camera_identifier}/export`,
       {
-        start_timestamp,
-        end_timestamp,
-        format,
+        ...(byRecording
+          ? {}
+          : {
+              start_timestamp: params.start_timestamp,
+              end_timestamp: params.end_timestamp,
+              format: params.format,
+            }),
         password: password || null,
         include_player,
         failed: Boolean(failed),
@@ -878,6 +887,10 @@ export async function exportTnsVideo({
   }
   return saveDownload(
     response,
-    `${camera_identifier}_${date ?? start_timestamp}.${include_player ? "zip" : "tnsv"}`,
+    `${camera_identifier}_${
+      byRecording
+        ? params.recording_id
+        : (params.date ?? params.start_timestamp)
+    }.${include_player ? "zip" : "tnsv"}`,
   );
 }
