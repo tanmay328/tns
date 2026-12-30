@@ -4,6 +4,24 @@
 >
 > Form: `# Debug Session: SHORT-NAME (YYYY-MM-DD)`, then Symptom, Cause, Resolution, and "Still open" if something is.
 
+# Debug Session: TNS-PLAYER-CANNOT-SKIP (2026-12-30)
+
+## Symptom
+- In TNS Player the video could not be moved forward or back: clicking the time bar did nothing, and the arrow buttons and keys seemed to do nothing.
+
+## Cause
+- The time bar only listened to dragging its handle (`sliderMoved`); a click on the bar moves a Qt slider by one page, which was not passed on.
+- The arrow buttons and Left/Right moved by one picture (1/15 s on these cameras), which looks like nothing.
+- A clicked button or the bar kept the keyboard focus and took the arrow keys and Space itself.
+- Not a cause: the video. The FFmpeg backend of Qt seeks in these MKV files (H.264 and H.265) to the millisecond.
+- The tests only checked that the video started, never that it can be moved.
+
+## Resolution
+- `SeekSlider` in `tns_player/window.py` jumps to the clicked place; buttons -10 s and +10 s; Left/Right skip 10 s, comma and full stop step one picture; keys are window shortcuts and no control takes the focus.
+- `test_seeks_skips_and_steps` clicks the bar and the buttons and presses the keys, and checks the position and the picture shown. `--self-test` seeks to the middle and reports it, so a build is checked too.
+
+---
+
 # Debug Session: D-FINE-COUNTS-SOMEBODY-TWICE (2026-12-30)
 
 ## Symptom

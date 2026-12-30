@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 
 from PySide6.QtCore import QObject, Qt, QThread, QUrl, Signal, Slot
-from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtGui import QAction, QKeySequence, QShortcut
 from PySide6.QtMultimedia import QAudioOutput, QMediaMetaData, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSlider,
     QStyle,
+    QStyleOptionSlider,
     QVBoxLayout,
     QWidget,
 )
@@ -32,6 +33,7 @@ from tns_player.session import Session, TooManyTries, Verdict
 from tnsv import BadPassword, Changed, NotTnsv
 
 SPEEDS = (0.25, 0.5, 1.0, 2.0, 4.0, 8.0)
+SKIP_MS = 10_000
 # Used only when neither the file nor the video says how many pictures a second it has
 FALLBACK_FPS = 25.0
 FILE_FILTER = "TNS Video (*.tnsv)"
@@ -44,6 +46,42 @@ video was not changed after it was exported, and by which TNS (the key code).<br
 {APP_NAME} uses Qt for Python and FFmpeg under the GNU Lesser General Public
 License (LGPL) version 3. See the LICENSES folder next to the program.
 """
+
+
+class SeekSlider(QSlider):
+    """A time bar that jumps to where it is clicked, not one page further."""
+
+    seek = Signal(int)
+
+    def __init__(self) -> None:
+        super().__init__(Qt.Orientation.Horizontal)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.sliderMoved.connect(self.seek)
+
+    def value_at(self, x: float) -> int:
+        option = QStyleOptionSlider()
+        self.initStyleOption(option)
+        style = self.style()
+        groove = style.subControlRect(
+            QStyle.ComplexControl.CC_Slider, option,
+            QStyle.SubControl.SC_SliderGroove, self,
+        )
+        handle = style.subControlRect(
+            QStyle.ComplexControl.CC_Slider, option,
+            QStyle.SubControl.SC_SliderHandle, self,
+        )
+        span = max(1, groove.width() - handle.width())
+        offset = round(x - groove.x() - handle.width() / 2)
+        return QStyle.sliderValueFromPosition(
+            self.minimum(), self.maximum(), max(0, min(offset, span)), span
+        )
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton and self.isEnabled():
+            value = self.value_at(event.position().x())
+            self.setValue(value)
+            self.seek.emit(value)
+        super().mousePressEvent(event)
 
 
 class UnpackWorker(QObject):
@@ -122,20 +160,33 @@ class PlayerWindow(QMainWindow):
         self.play_button.setIcon(style.standardIcon(QStyle.StandardPixmap.SP_MediaPlay))
         self.play_button.setToolTip("Play or pause (Space)")
         self.play_button.clicked.connect(self.toggle_play)
-        self.back_button = QPushButton()
-        self.back_button.setIcon(
+        self.skip_back_button = QPushButton("-10 s")
+        self.skip_back_button.setIcon(
             style.standardIcon(QStyle.StandardPixmap.SP_MediaSeekBackward)
         )
-        self.back_button.setToolTip("One picture back (Left)")
+        self.skip_back_button.setToolTip("10 seconds back (Left)")
+        self.skip_back_button.clicked.connect(lambda: self.skip(-1))
+        self.back_button = QPushButton()
+        self.back_button.setIcon(
+            style.standardIcon(QStyle.StandardPixmap.SP_MediaSkipBackward)
+        )
+        self.back_button.setToolTip("One picture back (comma)")
         self.back_button.clicked.connect(lambda: self.step(-1))
         self.forward_button = QPushButton()
         self.forward_button.setIcon(
+            style.standardIcon(QStyle.StandardPixmap.SP_MediaSkipForward)
+        )
+        self.forward_button.setToolTip("One picture forward (full stop)")
+        self.forward_button.clicked.connect(lambda: self.step(1))
+        self.skip_forward_button = QPushButton("+10 s")
+        self.skip_forward_button.setIcon(
             style.standardIcon(QStyle.StandardPixmap.SP_MediaSeekForward)
         )
-        self.forward_button.setToolTip("One picture forward (Right)")
-        self.forward_button.clicked.connect(lambda: self.step(1))
-        self.slider = QSlider(Qt.Orientation.Horizontal)
-        self.slider.sliderMoved.connect(self.player.setPosition)
+        self.skip_forward_button.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        self.skip_forward_button.setToolTip("10 seconds forward (Right)")
+        self.skip_forward_button.clicked.connect(lambda: self.skip(1))
+        self.slider = SeekSlider()
+        self.slider.seek.connect(self.seek)
         self.time_label = QLabel("--")
         self.time_label.setToolTip("The camera's time at this point of the video")
         self.speed = QComboBox()
@@ -150,8 +201,17 @@ class PlayerWindow(QMainWindow):
         self.snapshot_button.clicked.connect(self.save_picture)
 
         row = QHBoxLayout()
-        for widget in (self.back_button, self.play_button, self.forward_button):
+        for widget in (
+            self.skip_back_button,
+            self.back_button,
+            self.play_button,
+            self.forward_button,
+            self.skip_forward_button,
+        ):
+            # The keys below belong to the player, not to the last button clicked
+            widget.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             row.addWidget(widget)
+        self.speed.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         row.addWidget(self.slider, 1)
         row.addWidget(self.time_label)
         row.addWidget(self.speed)
@@ -162,6 +222,15 @@ class PlayerWindow(QMainWindow):
         central = QWidget()
         central.setLayout(layout)
         self.setCentralWidget(central)
+        for key, action in (
+            (Qt.Key.Key_Space, self.toggle_play),
+            (Qt.Key.Key_Left, lambda: self.skip(-1)),
+            (Qt.Key.Key_Right, lambda: self.skip(1)),
+            (Qt.Key.Key_Comma, lambda: self.step(-1)),
+            (Qt.Key.Key_Period, lambda: self.step(1)),
+        ):
+            shortcut = QShortcut(QKeySequence(key), self)
+            shortcut.activated.connect(action)
 
     def _build_info(self) -> None:
         self.badge = QLabel("No file is open")
@@ -208,8 +277,10 @@ class PlayerWindow(QMainWindow):
     def _set_enabled(self, enabled: bool) -> None:
         for widget in (
             self.play_button,
+            self.skip_back_button,
             self.back_button,
             self.forward_button,
+            self.skip_forward_button,
             self.slider,
             self.speed,
             self.snapshot_button,
@@ -373,7 +444,12 @@ class PlayerWindow(QMainWindow):
 
     # Playback
 
+    def _playable(self) -> bool:
+        return self.session is not None and bool(self.session.video_path)
+
     def toggle_play(self) -> None:
+        if not self._playable():
+            return
         if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
             self.player.pause()
         else:
@@ -392,11 +468,19 @@ class PlayerWindow(QMainWindow):
                 return float(fps)
         return FALLBACK_FPS
 
+    def seek(self, position: int) -> None:
+        if self._playable():
+            self.player.setPosition(max(0, min(position, self.player.duration())))
+
+    def skip(self, direction: int) -> None:
+        self.seek(self.player.position() + direction * SKIP_MS)
+
     def step(self, direction: int) -> None:
+        if not self._playable():
+            return
         self.player.pause()
         frame_ms = max(1, round(1000 / self._fps()))
-        position = self.player.position() + direction * frame_ms
-        self.player.setPosition(max(0, min(position, self.player.duration())))
+        self.seek(self.player.position() + direction * frame_ms)
 
     def _on_position(self, position: int) -> None:
         if not self.slider.isSliderDown():
@@ -440,20 +524,7 @@ class PlayerWindow(QMainWindow):
             else:
                 self.statusBar().showMessage(f"Saved {os.path.basename(path)}")
 
-    # Keys and dropping
-
-    def keyPressEvent(self, event) -> None:  # noqa: N802
-        if self.session is not None and self.session.video_path:
-            if event.key() == Qt.Key.Key_Space:
-                self.toggle_play()
-                return
-            if event.key() == Qt.Key.Key_Left:
-                self.step(-1)
-                return
-            if event.key() == Qt.Key.Key_Right:
-                self.step(1)
-                return
-        super().keyPressEvent(event)
+    # Dropping
 
     def dragEnterEvent(self, event) -> None:  # noqa: N802
         if any(url.isLocalFile() for url in event.mimeData().urls()):

@@ -30,6 +30,7 @@ def _self_test(app, window, path: str, result_path: str) -> None:
     clock = QElapsedTimer()
     clock.start()
     timer = QTimer(window)
+    seek: dict[str, int] = {}
 
     def finish(outcome: str) -> None:
         timer.stop()
@@ -42,6 +43,10 @@ def _self_test(app, window, path: str, result_path: str) -> None:
             "status": window.player.mediaStatus().name,
             "duration_ms": window.player.duration(),
             "badge": window.badge.text(),
+            # Where the middle of the video was asked for, and what was shown
+            "seek_to_ms": seek.get("to"),
+            "seek_position_ms": seek.get("position"),
+            "seek_shown_ms": seek.get("shown"),
         }
         with open(result_path, "w", encoding="utf-8") as file:
             json.dump(result, file, indent=2)
@@ -54,12 +59,21 @@ def _self_test(app, window, path: str, result_path: str) -> None:
             finish("not_opened")
         elif session.verdict is Verdict.CHANGED:
             finish("changed")
+        elif "to" in seek:
+            seek["position"] = window.player.position()
+            seek["shown"] = window.video.videoSink().videoFrame().startTime() // 1000
+            arrived = all(abs(seek[name] - seek["to"]) < 1000 for name in ("position", "shown"))
+            if arrived or clock.elapsed() > seek["deadline"]:
+                finish("playing" if arrived else "not_seeking")
         elif (
             window.player.mediaStatus() in playing
             and window.player.duration() > 0
             and session.verdict is Verdict.VERIFIED
         ):
-            finish("playing")
+            window.player.pause()
+            seek["to"] = window.player.duration() // 2
+            seek["deadline"] = clock.elapsed() + 10_000
+            window.seek(seek["to"])
         elif window.progress.isHidden() and session.verdict is Verdict.UNCHECKED:
             finish("locked")
         elif clock.elapsed() > SELF_TEST_SECONDS * 1000:

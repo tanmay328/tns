@@ -87,3 +87,78 @@ def test_plays_tnsv(tmp_path, monkeypatch, encoder, password) -> None:
     window.close_file()
     assert not os.path.exists(folder)
     window.deleteLater()
+
+
+@pytest.mark.usefixtures("app")
+def test_seeks_skips_and_steps(tmp_path) -> None:
+    from PySide6.QtCore import QPoint, Qt  # noqa: PLC0415
+    from PySide6.QtTest import QTest  # noqa: PLC0415
+
+    source = str(tmp_path / "long.mkv")
+    subprocess.run(
+        [FFMPEG, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+         "testsrc=size=640x360:rate=15:duration=30", "-c:v", "libx264",
+         "-g", "30", "-pix_fmt", "yuv420p", "-y", source],
+        check=True,
+    )
+    target = str(tmp_path / "long.tnsv")
+    write_tnsv(source, target, {"camera": {"name": "Synthetic"},
+                                "from": "2026-01-01T00:00:00+00:00", "gaps": [],
+                                "video": {"fps": 15}},
+               Ed25519PrivateKey.generate(), None, scrypt_n=2**10)
+    window = PlayerWindow()
+    window.show()
+    window.activateWindow()
+    window.open_file(target)
+    player = window.player
+    assert _wait(lambda: player.duration() > 25_000 and player.isSeekable())
+    window.toggle_play()
+    assert _wait(
+        lambda: player.playbackState() == QMediaPlayer.PlaybackState.PausedState
+    )
+
+    def near(expected: int, slack: int = 600) -> bool:
+        """The position and the picture shown both moved there."""
+
+        def shown() -> int:
+            return window.video.videoSink().videoFrame().startTime() // 1000
+
+        return _wait(
+            lambda: abs(player.position() - expected) <= slack
+            and abs(shown() - expected) <= slack,
+            5_000,
+        )
+
+    slider = window.slider
+    QTest.mouseClick(
+        slider, Qt.MouseButton.LeftButton, pos=QPoint(slider.width() * 3 // 4,
+                                                      slider.height() // 2)
+    )
+    expected = slider.value()
+    assert abs(expected - player.duration() * 3 // 4) < player.duration() // 10
+    assert near(expected), (player.position(), expected)
+
+    # A button that was clicked last must not take the keys of the player
+    QTest.mouseClick(window.skip_back_button, Qt.MouseButton.LeftButton)
+    assert near(expected - 10_000)
+    QTest.keyClick(window, Qt.Key.Key_Right)
+    assert near(expected), player.position()
+    QTest.keyClick(slider, Qt.Key.Key_Left)
+    assert near(expected - 10_000), player.position()
+    QTest.mouseClick(window.skip_forward_button, Qt.MouseButton.LeftButton)
+    assert near(expected)
+
+    before = player.position()
+    QTest.keyClick(window, Qt.Key.Key_Period)
+    assert _wait(lambda: player.position() > before, 5_000)
+    assert player.position() - before < 200
+    assert player.playbackState() == QMediaPlayer.PlaybackState.PausedState
+    QTest.mouseClick(window.back_button, Qt.MouseButton.LeftButton)
+    assert near(before, 100)
+
+    QTest.mouseClick(slider, Qt.MouseButton.LeftButton, pos=QPoint(1, 1))
+    assert near(0)
+    QTest.keyClick(window, Qt.Key.Key_Left)
+    assert near(0)
+    window.close_file()
+    window.deleteLater()
