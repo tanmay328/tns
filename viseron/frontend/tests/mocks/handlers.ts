@@ -41,8 +41,6 @@ import type {
   OpenNativeDirectoryPayload,
   PlaybackSettings,
   PlaybackSummary,
-  RecordingFormat,
-  RecordingFormatOption,
   RecordingModeId,
   RecordingModeOption,
   RecordingSettingsResponse,
@@ -114,37 +112,6 @@ const MOCK_RECORDING_MODES: RecordingModeOption[] = [
   },
 ];
 
-const MOCK_RECORDING_FORMATS: RecordingFormatOption[] = [
-  {
-    id: "copy",
-    label: "Stream Copy (Original)",
-    description:
-      "Recommended: remux the main (HD) camera stream with zero re-encoding. Does not change resolution. Live multi-grid stays on the SD substream.",
-    codec: null,
-  },
-  {
-    id: "mp4",
-    label: "MP4 (H.264)",
-    description:
-      "Re-encode the main stream to H.264 MP4 for browser compatibility. Same resolution as the main stream; higher CPU than Stream Copy.",
-    codec: "libx264",
-  },
-  {
-    id: "h265",
-    label: "H.265 (HEVC)",
-    description:
-      "Re-encode the main stream to H.265/HEVC for smaller files. Same resolution as the main stream; higher CPU than Stream Copy.",
-    codec: "libx265",
-  },
-  {
-    id: "h265_plus",
-    label: "H.265+ (High Compression)",
-    description:
-      "Long-GOP H.265 re-encode of the main stream for maximum storage savings. Same resolution as the main stream; highest CPU cost.",
-    codec: "libx265",
-  },
-];
-
 function createMockRecordingState() {
   const modeById = new Map<RecordingModeId, RecordingModeOption>(
     MOCK_RECORDING_MODES.map((m) => [m.id, m]),
@@ -181,7 +148,6 @@ function createMockRecordingState() {
     name,
     mode: "motion_only",
     mode_label: "Motion Only",
-    recording_format: "copy",
     continuous_recording: false,
     effective_continuous_recording: false,
     lookback: 5,
@@ -228,8 +194,6 @@ function createMockRecordingState() {
     modes: MOCK_RECORDING_MODES,
     mode: "motion_only",
     mode_label: "Motion Only",
-    recording_format: "copy",
-    recording_formats: MOCK_RECORDING_FORMATS,
     storage: {
       recorder_path: "D:\\TNS-Recordings",
       snapshots_path: "D:\\TNS-Recordings",
@@ -261,7 +225,6 @@ function createMockRecordingState() {
       },
     },
     recorder: {
-      recording_format: "copy",
       continuous_recording: false,
       lookback: 5,
       idle_timeout: 30,
@@ -1603,15 +1566,6 @@ export const createHandlers = (
       if (body.recorder) {
         Object.assign(settings.recorder, body.recorder);
       }
-      const nextFormat =
-        body.recording_format ?? body.recorder?.recording_format;
-      if (
-        nextFormat &&
-        ["copy", "mp4", "h265", "h265_plus"].includes(nextFormat)
-      ) {
-        settings.recording_format = nextFormat as RecordingFormat;
-        settings.recorder.recording_format = nextFormat as RecordingFormat;
-      }
       if (typeof body.continuous_recording === "boolean") {
         settings.recorder.continuous_recording = body.continuous_recording;
       }
@@ -1705,7 +1659,6 @@ export const createHandlers = (
         Object.values(settings.cameras).forEach((cam) => {
           cam.mode = settings.mode;
           cam.mode_label = settings.mode_label;
-          cam.recording_format = settings.recording_format;
           cam.continuous_recording = settings.recorder.continuous_recording;
           cam.effective_continuous_recording =
             settings.recorder.continuous_recording &&

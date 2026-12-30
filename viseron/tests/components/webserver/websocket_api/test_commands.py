@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import datetime
 import os
+import zipfile
 from concurrent.futures import Future
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -351,6 +352,7 @@ def test_export_timespan_filename() -> None:
             "tns.components.webserver.websocket_api.commands.get_time_period_fragments",
             return_value=[MagicMock()],
         ),
+        patch(f"{COMMANDS}.split_by_format", side_effect=lambda files: [files]),
         patch("tns.components.webserver.websocket_api.commands.move_file"),
         patch("tns.components.webserver.websocket_api.commands.create_directory"),
     ):
@@ -400,6 +402,7 @@ def test_export_recording_only_holds_the_recording(ended: bool) -> None:
     connection.webserver.download_tokens = {}
     with (
         patch(f"{COMMANDS}.get_recording_fragments", return_value=[MagicMock()]),
+        patch(f"{COMMANDS}.split_by_format", side_effect=lambda files: [files]),
         patch(f"{COMMANDS}.move_file"),
         patch(f"{COMMANDS}.create_directory"),
     ):
@@ -451,6 +454,7 @@ def test_export_with_proof(tmp_path: Any) -> None:
             patch(
                 f"{COMMANDS}.get_time_period_fragments", return_value=[MagicMock()]
             ),
+            patch(f"{COMMANDS}.split_by_format", side_effect=lambda files: [files]),
             patch(f"{COMMANDS}.create_directory"),
             patch(f"{COMMANDS}.write_with_proof", side_effect=error) as write,
         ):
@@ -469,6 +473,79 @@ def test_export_with_proof(tmp_path: Any) -> None:
             1723111216,
             False,
         )
+
+
+@pytest.mark.parametrize("proof", [False, True])
+@pytest.mark.parametrize("fails", [False, True])
+def test_export_of_two_formats(tmp_path: Any, proof: bool, fails: bool) -> None:
+    """Each is a file of its own, because the original is not converted."""
+    connection = _connection(_user(Role.WRITE))
+    camera = connection.get_camera.return_value
+    camera.identifier = "cam_a"
+    camera.name = "Gate"
+    begin = datetime.datetime(2026, 6, 15, 10, tzinfo=datetime.timezone.utc)
+    files = [
+        MagicMock(
+            filename=name,
+            path=name,
+            duration=5.0,
+            orig_ctime=begin + datetime.timedelta(seconds=5 * number),
+        )
+        for number, name in enumerate(("1.mp4", "2_sd.mp4", "3.mp4"))
+    ]
+    made: list[str] = []
+
+    def join(run: list[Any], **_limits: Any) -> str | bool:
+        if fails and len(made) == 2:
+            return False
+        made.append(str(tmp_path / f"part{len(made)}"))
+        with open(made[-1], "w", encoding="utf-8") as file:
+            file.write(run[0].filename)
+        return made[-1]
+
+    camera.fragmenter.concatenate_fragments.side_effect = join
+
+    async def _run_in_executor(func: Any, *args: Any) -> Any:
+        return func(*args)
+
+    connection.run_in_executor = _run_in_executor
+    connection.webserver.download_tokens = {}
+    message = {
+        "type": "export_timespan",
+        "command_id": 1,
+        "camera_identifier": "cam_a",
+        "start": begin.timestamp() + 2,
+        "end": begin.timestamp() + 13,
+        "proof": proof,
+    }
+    with (
+        patch(f"{COMMANDS}.get_time_period_fragments", return_value=files),
+        patch(f"{COMMANDS}.split_by_format", side_effect=lambda x: [[y] for y in x]),
+        patch(f"{COMMANDS}.DOWNLOAD_PATH", str(tmp_path / "downloads")),
+        patch(f"{COMMANDS}.write_with_proof") as write,
+    ):
+        asyncio.run(export_timespan(connection, message))
+    assert len(made) == (2 if fails else 3)
+    assert not any(os.path.exists(path) for path in made)
+    tokens = list(connection.webserver.download_tokens.values())
+    if fails:
+        assert not tokens
+        return
+    assert tokens[0].filename.endswith(".zip")
+    if proof:
+        videos = write.call_args.args[2]
+        assert not write.call_args.args[-1].converted
+        assert [
+            tuple(time - begin.timestamp() for time in video.period)
+            for video in videos
+        ] == [(2, 5), (5, 10), (10, 13)]
+        names = [video.name for video in videos]
+    else:
+        with zipfile.ZipFile(tokens[0].filename) as archive:
+            names = archive.namelist()
+            contents = [archive.read(name).decode() for name in names]
+        assert contents == ["1.mp4", "2_sd.mp4", "3.mp4"]
+    assert [name[-9:] for name in names] == ["_1_HD.mp4", "_2_SD.mp4", "_3_HD.mp4"]
 
 
 async def _wait_for_render_tasks() -> None:

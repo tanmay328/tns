@@ -58,6 +58,7 @@ from tns.components.ffmpeg.stream import (
     Stream,
     _camera_clock,
     _smoothing,
+    ffmpeg_lacks_encoder,
     ffmpeg_supports_setts,
 )
 from tns.const import (
@@ -67,10 +68,15 @@ from tns.const import (
     ENV_RASPBERRYPI3,
     ENV_RASPBERRYPI4,
 )
-from tns.exceptions import FFprobeError, FFprobeTimeout, StreamInformationError
+from tns.exceptions import (
+    DeviceUnreachable,
+    FFprobeError,
+    FFprobeTimeout,
+    StreamInformationError,
+)
 from tns.helpers.go2rtc_streams import CAMERA_SILENCE_SECONDS
-from tns.helpers.recording_config import RECORDING_FORMAT_PRESETS
 from tns.helpers.validators import UNDEFINED
+from tns.helpers.video_encoder import VideoEncoder
 
 from tests.common import MockCamera
 
@@ -115,7 +121,14 @@ KEYFRAMES = (
     "expr:if(isnan(prev_forced_t),1,"
     f"gte(t,prev_forced_t+{CAMERA_SEGMENT_DURATION}))"
 )
-H265_ARGS = RECORDING_FORMAT_PRESETS["h265_plus"]["output_args"]
+CHIP = VideoEncoder(
+    "chip",
+    ("-q", "23"),
+    ("format=nv12", "hwupload"),
+    ("-device", "0"),
+    ("-idr", "1"),
+)
+OTHER = VideoEncoder("other", ("-q", "25"))
 
 
 class TestStream:
@@ -501,139 +514,111 @@ class TestStream:
         )
 
     @pytest.mark.parametrize(
-        "stream_format, stream_codec, recorder_codec, expected_args",
+        ("source", "expected"),
         [
-            ("mjpeg", None, "h264", ["-tune", "zerolatency"]),
-            ("mjpeg", None, "hevc", []),
-            ("mjpeg", None, UNDEFINED, ["-tune", "zerolatency"]),
-            ("rtsp", "mjpeg", "libx264", ["-tune", "zerolatency"]),
-            ("rtsp", "mjpeg", "hevc", []),
-            ("rtsp", "mjpeg", UNDEFINED, ["-tune", "zerolatency"]),
-            ("rtsp", "h264", UNDEFINED, []),
-            ("rtmp", "h264", UNDEFINED, []),
+            *((codec, "copy") for codec in ("h264", "hevc", "av1", "vp9")),
+            # The name of a decoder, which a camera can have in its settings
+            ("hevc_cuvid", "copy"),
+            # Browsers do not play them, or nobody knows
+            *((codec, "chip") for codec in ("mjpeg", "mpeg4", "mp4v", "h263", "vp8")),
         ],
     )
-    def test_encoder_tuning_args(
-        self, stream_format, stream_codec, recorder_codec, expected_args
-    ) -> None:
-        """Test that encoder tuning args are only added for MJPEG streams."""
-        with patch.object(
-            Stream, "__init__", MagicMock(spec=Stream, return_value=None)
-        ):
-            stream = Stream.__new__(Stream)
-            stream._mainstream = MagicMock(codec=stream_codec)
-            stream._config = {
-                CONFIG_STREAM_FORMAT: stream_format,
-                CONFIG_RECORDER: {
-                    CONFIG_RECORDER_CODEC: recorder_codec,
-                },
-            }
-            mock_logger = MagicMock()
-            stream._logger = mock_logger
-            result = stream.encoder_tuning_args()
-            assert result == expected_args
+    @pytest.mark.parametrize("saved", [UNDEFINED, "libx264", "libx265", "h264", "hevc"])
+    def test_tns_copies_whatever_plays(self, source, expected, saved) -> None:
+        """What older versions saved does not matter any more."""
+        old_args = ["-preset", "veryfast", "-crf", "26", "-tag:v", "hvc1"]
+        stream = _recording_stream(source, saved, output_args=["-movflags", "x"])
+        stream._config[CONFIG_RECORDER][CONFIG_RECORDER_OUPTUT_ARGS] += old_args
+        with patch(f"{MODULE}.h264_encoder", return_value=CHIP) as find:
+            args = stream.encoder_codec_args()
+            filters = stream.recorder_video_filter_args()
+            keyframes = stream.force_keyframe_args()
+            assert stream.copies_video is (expected == "copy")
+            assert stream.recorder_output_args() == ["-movflags", "x"]
+        if expected == "copy":
+            assert args == ["-c:v", "copy"]
+            assert filters == keyframes == []
+            # Trying the encoders takes time, and most cameras do not need one
+            find.assert_not_called()
+        else:
+            assert args == ["-device", "0", "-c:v", "chip", "-q", "23"]
+            assert filters[1].endswith("format=nv12,hwupload")
+            assert keyframes == ["-force_key_frames", KEYFRAMES, "-idr", "1"]
 
     @pytest.mark.parametrize(
-        "stream_format, stream_codec, expected_args",
-        [
-            (
-                "mjpeg",
-                None,
-                [
-                    "-force_key_frames",
-                    KEYFRAMES,
-                ],
-            ),
-            (
-                "rtsp",
-                "mjpeg",
-                [
-                    "-force_key_frames",
-                    KEYFRAMES,
-                ],
-            ),
-            ("rtsp", "h264", []),
-            ("rtmp", "h264", []),
-        ],
+        ("codec", "restreamed"),
+        [("h264", True), ("mjpeg", True), ("mpeg4", False), ("mp4v", False)],
     )
-    def test_force_keyframe_args(
-        self, stream_format, stream_codec, expected_args
-    ) -> None:
-        """Test that force keyframe args are only added for MJPEG streams."""
-        with patch.object(
-            Stream, "__init__", MagicMock(spec=Stream, return_value=None)
-        ):
-            stream = Stream.__new__(Stream)
-            stream._mainstream = MagicMock(codec=stream_codec)
-            stream._config = {
-                CONFIG_STREAM_FORMAT: stream_format,
-            }
-            result = stream.force_keyframe_args()
-            assert result == expected_args
+    def test_go2rtc_does_not_pass_mpeg4_on(self, codec, restreamed) -> None:
+        """It offers the sound alone, so a recorder would wait forever."""
+        stream = _recording_stream(codec, UNDEFINED)
+        url = "rtsp://127.0.0.1:8554/gate"
+        with patch.object(stream, "_resolve_go2rtc_restream_url", return_value=url):
+            found = stream._restream_url_of(stream._mainstream)
+        assert found == (url if restreamed else None)
 
-    @pytest.mark.parametrize(
-        "recorder_codec, stream_format, stream_codec, expected_cmd",
-        [
-            # MJPEG transport with no user-set codec should auto-convert to h264
-            (UNDEFINED, "mjpeg", None, ["-c:v", "h264"]),
-            # Browser-incompatible source codecs should auto-convert to h264
-            (UNDEFINED, "rtsp", "mjpeg", ["-c:v", "h264"]),
-            (UNDEFINED, "rtsp", "mpeg4", ["-c:v", "h264"]),
-            (UNDEFINED, "rtmp", "mp4v", ["-c:v", "h264"]),
-            # Browser-compatible source codecs should be copied
-            (UNDEFINED, "rtsp", "h264", ["-c:v", "copy"]),
-            (UNDEFINED, "rtmp", "hevc", ["-c:v", "copy"]),
-            # User-set codec should always take precedence
-            ("libx264", "mjpeg", None, ["-c:v", "libx264"]),
-            ("h264_nvenc", "rtsp", "mjpeg", ["-c:v", "h264_nvenc"]),
-            ("hevc", "rtsp", "mpeg4", ["-c:v", "hevc"]),
-            ("copy", "rtmp", "h264", ["-c:v", "copy"]),
-        ],
-    )
-    def test_get_encoder_codec(
-        self, recorder_codec, stream_format, stream_codec, expected_cmd
-    ) -> None:
-        """Test that the correct encoder codec is returned."""
-        with patch.object(
-            Stream, "__init__", MagicMock(spec=Stream, return_value=None)
-        ):
-            stream = Stream.__new__(Stream)
-            stream._logger = MagicMock()
-            stream._mainstream = MagicMock(codec=stream_codec)
-            stream._config = {
-                CONFIG_STREAM_FORMAT: stream_format,
-                CONFIG_RECORDER: {
-                    CONFIG_RECORDER_CODEC: recorder_codec,
-                },
-            }
-            assert stream.encoder_codec_args() == expected_cmd
+    def test_mjpeg_transport_is_converted(self) -> None:
+        """Whatever the probe says about it."""
+        stream = _recording_stream("h264", UNDEFINED)
+        stream._config[CONFIG_STREAM_FORMAT] = "mjpeg"
+        with patch(f"{MODULE}.h264_encoder", return_value=CHIP):
+            assert stream.encoder_codec == "chip"
 
-    @pytest.mark.parametrize(
-        "source, codec, filters, output_args, expected_codec, expected_args",
-        [
-            # The camera already sends the chosen format: nothing to encode.
-            ("hevc", "libx265", [], H265_ARGS, "copy", []),
-            ("h264", "libx264", [], ["-preset", "veryfast"], "copy", []),
-            # Another source codec, or the user's own processing, is encoded.
-            ("h264", "libx265", [], H265_ARGS, "libx265", H265_ARGS),
-            ("hevc", "libx265", ["hflip"], [], "libx265", []),
-            ("hevc", "libx265", [], ["-b:v", "1M"], "libx265", ["-b:v", "1M"]),
-        ],
-    )
-    def test_no_encoding_when_camera_sends_recording_format(
-        self, source, codec, filters, output_args, expected_codec, expected_args
-    ) -> None:
-        """H.265 cameras are not encoded to H.265 again."""
-        stream = _recording_stream(source, codec, filters, output_args)
-        assert stream.encoder_codec_args() == ["-c:v", expected_codec]
-        assert stream.recorder_output_args() == expected_args
-        assert stream.copies_video is (expected_codec == "copy")
+    def test_filters_of_the_user_need_an_encoder(self) -> None:
+        """FFmpeg does not start with a filter for video that is copied."""
+        stream = _recording_stream("h264", "libx264", filters=["hflip"])
+        with patch(f"{MODULE}.h264_encoder", return_value=CHIP):
+            assert stream.encoder_codec == "chip"
+            filters = stream.recorder_video_filter_args()[1]
+        assert filters.startswith("hflip,")
+        assert filters.endswith(",format=nv12,hwupload")
+        with patch(f"{MODULE}.h264_encoder", return_value=None):
+            assert stream.encoder_codec == "copy"
+            assert stream.recorder_video_filter_args() == []
+
+    def test_pc_without_an_encoder_still_records(self) -> None:
+        """The warning names the camera, and comes once."""
+        stream = _recording_stream("mjpeg", UNDEFINED)
+        with patch(f"{MODULE}.h264_encoder", return_value=None):
+            for _ in range(3):
+                assert stream.encoder_codec_args() == ["-c:v", "copy"]
+                assert stream.copies_video
+                assert stream.force_keyframe_args() == []
+        warning = stream._logger.warning  # type: ignore[attr-defined]
+        warning.assert_called_once()
+        assert stream._camera_identifier in warning.call_args.args
+
+    @pytest.mark.parametrize("source", ["h264", "mjpeg"])
+    def test_encoder_of_the_user(self, source) -> None:
+        """It stays, unless this FFmpeg does not have it."""
+        stream = _recording_stream(source, "h264_nvenc", output_args=["-crf", "23"])
+        with (
+            patch(f"{MODULE}.h264_encoder", return_value=CHIP),
+            patch(f"{MODULE}.ffmpeg_lacks_encoder", return_value=False),
+        ):
+            assert stream.encoder_codec_args() == ["-c:v", "h264_nvenc"]
+            assert stream.recorder_output_args() == ["-crf", "23"]
+        with (
+            patch(f"{MODULE}.h264_encoder", return_value=CHIP),
+            patch(f"{MODULE}.ffmpeg_lacks_encoder", return_value=True),
+        ):
+            assert stream.encoder_codec == ("copy" if source == "h264" else "chip")
+        warning = stream._logger.warning  # type: ignore[attr-defined]
+        assert stream._camera_identifier in warning.call_args.args
+
+    def test_ffmpeg_tells_which_encoders_it_lacks(self) -> None:
+        """An FFmpeg that does not answer is not a reason to change anything."""
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            pytest.skip("FFmpeg is not installed")
+        assert ffmpeg_lacks_encoder(ffmpeg, "libnever264")
+        assert not ffmpeg_lacks_encoder(ffmpeg, "mjpeg")
+        assert not ffmpeg_lacks_encoder("/does/not/exist/ffmpeg", "mjpeg")
 
     @pytest.mark.parametrize(
         ("source", "codec", "raw_command", "copies"),
         [
             ("h264", UNDEFINED, None, True),
-            ("mpeg4", UNDEFINED, None, False),
             ("mpeg4", "copy", None, True),
             # Nobody knows what somebody's own command does
             ("h264", "copy", "ffmpeg -i rtsp://cam -c copy out.mp4", False),
@@ -645,6 +630,61 @@ class TestStream:
         stream._config[CONFIG_RAW_COMMAND] = raw_command
         assert stream.copies_video is copies
         stream._logger.warning.assert_not_called()  # type: ignore[attr-defined]
+
+    def _probed_again(self, stream, codec, audio=None, ran_for=100.0) -> bool:
+        now = MagicMock(codec=codec, audio_codec=audio)
+        with (
+            patch(
+                f"{MODULE}.h264_encoder",
+                side_effect=lambda _path, index=0: [CHIP, OTHER, None][index],
+            ),
+            patch.object(stream, "get_stream_information", return_value=now),
+        ):
+            return stream.check_format_again(ran_for)
+
+    def test_camera_changes_its_format(self) -> None:
+        """Somebody changed its settings while TNS was recording."""
+        stream = _recording_stream("h264", UNDEFINED)
+        stream._mainstream.audio_codec = None
+        # Both are copied, so the recorder can go on
+        assert not self._probed_again(stream, "hevc")
+        assert self._probed_again(stream, "mjpeg")
+        assert not stream.copies_video
+        assert not self._probed_again(stream, "mjpeg")
+        # MP4 does not take this sound, so the recorder would fail
+        assert self._probed_again(stream, "mjpeg", "pcm_mulaw")
+        assert self._probed_again(stream, "h264", "pcm_mulaw")
+        assert stream.copies_video
+
+    @pytest.mark.parametrize(
+        "error", [FFprobeError("cam"), FFprobeTimeout(5), DeviceUnreachable("cam", 1, bool)]
+    )
+    def test_camera_that_does_not_answer_changes_nothing(self, error) -> None:
+        """It is just away, which happens all the time."""
+        stream = _recording_stream("mjpeg", UNDEFINED)
+        with (
+            patch(f"{MODULE}.h264_encoder", return_value=CHIP),
+            patch.object(stream, "get_stream_information", side_effect=error),
+        ):
+            for _ in range(5):
+                assert not stream.check_format_again(1.0)
+        assert stream._encoder_index == 0
+
+    def test_encoder_that_fails_with_a_camera(self) -> None:
+        """The camera answers, but the recorder ends at once each time."""
+        stream = _recording_stream("mjpeg", UNDEFINED)
+        stream._mainstream.audio_codec = None
+        assert not self._probed_again(stream, "mjpeg", ran_for=2)
+        # That one worked for a while, so it was something else
+        assert not self._probed_again(stream, "mjpeg", ran_for=60)
+        assert not self._probed_again(stream, "mjpeg", ran_for=2)
+        assert self._probed_again(stream, "mjpeg", ran_for=2)
+        assert stream._encoder_index == 1
+        # No other one is left, and a copy is better than nothing
+        assert not self._probed_again(stream, "mjpeg", ran_for=2)
+        assert self._probed_again(stream, "mjpeg", ran_for=2)
+        with patch(f"{MODULE}.h264_encoder", return_value=None):
+            assert stream.copies_video
 
     @pytest.mark.parametrize(
         ("has_sub_stream", "raw_command", "sub_raw_command", "possible"),
@@ -667,16 +707,17 @@ class TestStream:
 
     def test_recorded_stream_decides_how_it_is_saved(self) -> None:
         """The two streams of a camera often differ in codec and frame rate."""
-        stream = _recording_stream("hevc", "libx265", output_args=H265_ARGS)
+        stream = _recording_stream("hevc", UNDEFINED)
         stream._substream = MagicMock(
-            codec="h264", fps=7, config={CONFIG_STREAM_FORMAT: "rtsp"}
+            codec="mpeg4", fps=7, config={CONFIG_STREAM_FORMAT: "rtsp"}
         )
         assert stream.recorded_stream is stream._mainstream
         assert stream.encoder_codec == "copy"
         stream.records_sub_stream = True
         assert stream.recorded_stream is stream._substream
-        assert stream.encoder_codec == "libx265"
-        assert not stream.copies_video
+        with patch(f"{MODULE}.h264_encoder", return_value=CHIP):
+            assert stream.encoder_codec == "chip"
+            assert not stream.copies_video
 
         stream._config[CONFIG_RECORDER][CONFIG_RECORDER_CODEC] = "copy"
         stream._config[CONFIG_RECORDER][CONFIG_RECORDER_TIMESTAMPS] = "arrival"
@@ -693,7 +734,7 @@ class TestStream:
             assert args[0] == "-bsf:v"
             assert args[1].startswith("setts=ts=")
             for stream in (
-                _recording_stream("h264", "libx265"),
+                _recording_stream("h264", "h264_nvenc"),
                 _recording_stream("h264", UNDEFINED, fps=0),
                 _recording_stream("h264", UNDEFINED, input_args=["-re"]),
             ):
@@ -709,7 +750,7 @@ class TestStream:
             ({"timestamps": None}, True),
             ({"timestamps": "auto"}, True),
             ({"timestamps": "arrival"}, False),
-            ({"codec": "libx265"}, False),
+            ({"codec": "h264_nvenc"}, False),
             ({"input_args": ["-re"]}, False),
             ({"has_sub_stream": False}, False),
             ({"gave_up": True}, False),
@@ -807,7 +848,7 @@ class TestStream:
         ffmpeg = shutil.which("ffmpeg")
         if not ffmpeg:
             pytest.skip("FFmpeg is not installed")
-        stream = _recording_stream("h264", "libx265")
+        stream = _recording_stream("h264", "h264_nvenc")
         stream._config[CONFIG_RECORDER][CONFIG_RECORDER_VIDEO_FILTERS] = []
         with patch(f"{MODULE}.ffmpeg_knows_arrival_times", return_value=True):
             own_filter = stream.recorder_video_filter_args()[1]
@@ -917,6 +958,7 @@ def _recording_stream(
 ) -> Stream:
     stream = Stream.__new__(Stream)
     stream._logger = MagicMock()
+    stream._camera_identifier = "gate"
     stream._substream = None
     stream._mainstream = MagicMock(codec=source, fps=fps, audio_codec=None)
     stream._config = {
@@ -925,6 +967,8 @@ def _recording_stream(
         CONFIG_RAW_COMMAND: None,
         CONFIG_RECORDER: {
             CONFIG_RECORDER_CODEC: codec,
+            CONFIG_RECORDER_AUDIO_CODEC: DEFAULT_RECORDER_AUDIO_CODEC,
+            CONFIG_RECORDER_AUDIO_FILTERS: [],
             CONFIG_RECORDER_VIDEO_FILTERS: list(filters),
             CONFIG_RECORDER_OUPTUT_ARGS: list(output_args),
         },

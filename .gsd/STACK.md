@@ -10,7 +10,7 @@
 | Electron | `electron-builder` (Phase 6) | NSIS `.exe` (Windows) & `.deb`/`.AppImage` (Ubuntu) | Desktop window, system tray, backend child supervisor |
 | Node.js | v22 / v24 LTS | Build-time only | Frontend Vite build, lint, Vitest & Electron packaging |
 | PostgreSQL | `16` (or `18` on newer Ubuntu) | Bundled binaries on dedicated port `55432` | Recordings, events, files, Alembic schema |
-| FFmpeg / FFprobe | 7.x / 8.x / 9.x (`libx264`, `libx265`) | Bundled binaries (`TNS_FFMPEG_PATH` / `TNS_FFPROBE_PATH`) | Stream decoding, HLS segments, `.mp4` compaction, transcoding |
+| FFmpeg / FFprobe | 7.x / 8.x / 9.x, no GPL encoder needed (DECISION-028) | Bundled binaries (`TNS_FFMPEG_PATH` / `TNS_FFPROBE_PATH`) | Stream decoding, HLS segments, `.mp4` compaction, transcoding |
 | `go2rtc` | Native binary (`go2rtc.exe` / `go2rtc`) | Bundled binary (`TNS_GO2RTC_BIN`, port `1984`) | WebRTC / MSE / RTSP live streaming |
 
 ## Core Backend Dependencies (`viseron/requirements.txt` + Native Extras)
@@ -18,7 +18,7 @@
 - **Database:** `sqlalchemy`, `alembic`, `psycopg2-binary`.
 - **Config & Validation:** `PyYAML`, `ruamel.yaml`, `pydantic`, `voluptuous`, `Jinja2`.
 - **Scheduling & System:** `apscheduler`, `psutil`, `watchdog`, `setproctitle`.
-- **Computer Vision & AI:** `opencv-python`, `opencv-contrib-python`, `numpy`, `pillow`, `ultralytics` (with pre-cached `yolov8n.pt` in Phase 6), `torch` + `torchvision` (full NVIDIA CUDA wheels with automatic CPU fallback in Phase 6), `supervision`, `fast-alpr[onnx]`, `dlib`, `face-recognition`, `deepstack-python`, `codeproject-ai-api`, `imutils`, `scikit-learn`, `scipy`.
+- **Computer Vision & AI:** `opencv-python`, `opencv-contrib-python`, `numpy`, `pillow`, `ultralytics` (with pre-cached `yolov8n.pt` in Phase 6), `torch` + `torchvision` (full NVIDIA CUDA wheels with automatic CPU fallback in Phase 6), `fast-alpr[onnx]`, `dlib`, `face-recognition`, `deepstack-python`, `codeproject-ai-api`, `imutils`, `scikit-learn`, `scipy`.
 - **Protocols:** `paho-mqtt`, `onvif-python`, `zeep`, `compreface-sdk`, `python-telegram-bot`.
 
 ## Frontend Stack (`viseron/frontend/package.json`)

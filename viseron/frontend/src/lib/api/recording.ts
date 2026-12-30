@@ -23,15 +23,6 @@ export interface RecordingModeOption {
   yolo_enabled: boolean;
 }
 
-export type RecordingFormat = "copy" | "mp4" | "h265" | "h265_plus";
-
-export interface RecordingFormatOption {
-  id: RecordingFormat;
-  label: string;
-  description: string;
-  codec: string | null;
-}
-
 export interface BrowseNativeDirectoryPayload {
   initial_dir?: string;
 }
@@ -343,7 +334,6 @@ export interface RecordingScheduleConfig {
 }
 
 export interface RecorderSettingsConfig {
-  recording_format?: RecordingFormat;
   continuous_recording: boolean;
   lookback: number;
   idle_timeout: number;
@@ -357,7 +347,6 @@ export interface CameraRecordingConfig {
   name: string;
   mode: RecordingModeId;
   mode_label: string;
-  recording_format?: RecordingFormat;
   continuous_recording: boolean;
   effective_continuous_recording: boolean;
   source_type?: "camera" | "nvr";
@@ -503,8 +492,6 @@ export interface RecordingSettingsResponse {
   modes: RecordingModeOption[];
   mode: RecordingModeId;
   mode_label: string;
-  recording_format?: RecordingFormat;
-  recording_formats?: RecordingFormatOption[];
   storage: StorageRetentionConfig;
   recorder: RecorderSettingsConfig;
   motion_detector: MotionDetectorConfig;
@@ -547,7 +534,6 @@ export interface UpdateStoragePayload {
 export interface CommonRecordingProfilePayload {
   mode?: RecordingModeId | null;
   mode_label?: string | null;
-  recording_format?: RecordingFormat | null;
   recorder?: Partial<RecorderSettingsConfig>;
   continuous_recording?: boolean | null;
   lookback?: number | null;

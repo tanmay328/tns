@@ -562,5 +562,43 @@ The user collected research about eleven products, video analytics, traffic and 
 
 ### Consequences
 - First check on 30 December: several statements cite manuals of other products (CP Plus: Blue Iris and TRASSIR; HikCentral: Xeoma), and file 08 calls WebFace4M and COCO-WholeBody free for commercial use, which they are not. So a source is checked before a fact is used.
-- The research speaks against one plan: phase 6 ships FFmpeg with `libx264` and `libx265` (GPL). Open, for the user and a lawyer.
+- The research speaks against one plan: phase 6 ships FFmpeg with `libx264` and `libx265` (GPL). Answered by [DECISION-028].
 - The document can only be changed in place with the Google Docs connector.
+
+---
+
+## [DECISION-028] Recordings Are Copied, H.264 Only for Downloads, No GPL Encoder
+**Date**: 2026-12-30
+**Status**: Accepted (chosen by the user), answers the open point of [DECISION-027]
+
+### Context
+TNS converted video with `libx264` and `libx265`, which are under the GPL, and phase 6 would have shipped them. How the others do it:
+
+| | Recording | When video is converted | Source |
+|---|---|---|---|
+| Milestone | copied, also when archived | MKV export of JPEG, MPEG-4, H.264, H.265: "no transcoding takes place" | research file 01; 2024 R1 help, "Export settings" |
+| Genetec | own file, keeps the original | for a watermark or privacy masks; MP4 export names H.264, MPEG-4, MJPEG | research file 01; Security Center 5.12 help |
+| Nx Witness | not stated | when a time stamp is added | Nx help |
+| Avigilon | not stated | the native export keeps the original; AVI is VC-1 by default | ACC 6.6 help |
+| Axis | not stated | only for edited video | AXIS Camera Station Pro help |
+| Dahua DSS Pro | not stated | download: "(Optional) Enable Transcode" | manual V8.2.0, 5.1.3.6 |
+| HikCentral | not stated | playback, by the recorder itself | Control Client manual 2021 |
+| Frigate | "without re-encoding" | exports on request | Frigate docs |
+| Viseron | copy by default | MJPEG and MPEG-4 cameras | Viseron docs |
+| i2V, CP Plus | not documented | not documented | |
+
+None of them documents converting recordings to H.265 to save space. When a period holds HD and SD: QNAP QVR Pro and Bosch BVMS export several files without converting; Genetec writes one file in the size of the first picture, in ASF only; Frigate records both streams all the time.
+
+### Decision
+1. **Recordings are saved as the camera sends them.** Only what browsers do not play is converted to H.264: MJPEG, MPEG-4, and formats nobody knows. The choices H.264, H.265 and H.265+ for recording are gone. An old setting never stops a recording: it counts as a copy.
+2. **Downloads are "Original" or "H.264".** The original is never converted. If one file cannot hold it, because the format changed, there is one file for each part in a ZIP file. If a file type cannot hold it, TNS says so.
+3. **AVI stays for old programs.** Research file 05 calls it "Legacy Export (Deprecated)" and H.264 in it a "non-standard hack". It never gets H.265.
+4. **No GPL encoder.** `helpers/video_encoder.py` takes the graphics chip, then the encoder of Windows, then OpenH264, and only one that really encoded a test picture. `tests/test_no_gpl_encoder.py` fails if a GPL encoder, or a package that brings one, comes back. `supervision` went for that reason, it brought `av`.
+5. **The installer gets a fixed LGPL build** of FFmpeg 9.0 (`scripts/fetch_ffmpeg.py`).
+
+### Consequences
+- Converted files are 1.3 to 2.8 times as large at the same quality, because chips compress less well than `libx264`.
+- Graphics chips are stricter than `libx264`: they refuse a video whose frame rate is not known, which is so when HD and SD parts have different rates. `join_in_one_size` gives them a step they accept.
+- A PC without any encoder (Windows N, Ubuntu without a chip) still records and downloads everything as it is; only H.264 downloads and time-lapse say that they are not possible. The LGPL build brings OpenH264, so this only concerns other FFmpeg builds.
+- NVIDIA, AMD and VA-API are chosen the same way but were not tested.
+- **Patents are another matter** and stay open for the user: the H.264 licence of Via LA, and a lawyer about H.265, which TNS Player and the AI decode.

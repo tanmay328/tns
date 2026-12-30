@@ -8,7 +8,7 @@ import os
 import shutil
 import subprocess as sp
 import threading
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import ANY, MagicMock, patch
 
 import cv2
@@ -26,6 +26,10 @@ from tns.components.storage.timelapse_segments import (
     output_size,
     stream_size,
 )
+from tns.helpers.video_encoder import NoVideoEncoderError, VideoEncoder
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 MODULE = "tns.components.storage.timelapse_segments"
 
@@ -137,6 +141,9 @@ def test_encode_segment(tmp_path: Any) -> None:
                 "ffprobe",
                 "-v",
                 "error",
+                # So small that FFprobe does not recognise it by itself
+                "-f",
+                "mpegts",
                 "-select_streams",
                 "v:0",
                 "-count_frames",
@@ -166,10 +173,24 @@ def test_encode_segment(tmp_path: Any) -> None:
 def test_encode_segment_errors(
     tmp_path: Any, run_result: sp.CompletedProcess | Exception, match: str
 ) -> None:
-    """Ffmpeg failures raise TimelapseSegmentError."""
+    """Failures raise TimelapseSegmentError, after the next encoder failed too."""
+
+    def try_two(_ffmpeg: str, run: Callable[[VideoEncoder], bool]) -> bool:
+        return any([run(VideoEncoder("one", ())), run(VideoEncoder("two", ()))])
+
     with (
-        patch(f"{MODULE}.sp.run", side_effect=[run_result]),
+        patch(f"{MODULE}.encode", side_effect=try_two),
+        patch(f"{MODULE}.sp.run", side_effect=[run_result, run_result]),
         pytest.raises(TimelapseSegmentError, match=match),
+    ):
+        encode_segment([_jpeg()], str(tmp_path / "segment.ts"), _segment_request())
+
+
+def test_pc_without_an_encoder(tmp_path: Any) -> None:
+    """The message says what is missing."""
+    with (
+        patch(f"{MODULE}.encode", side_effect=NoVideoEncoderError),
+        pytest.raises(TimelapseSegmentError, match="no H.264 encoder"),
     ):
         encode_segment([_jpeg()], str(tmp_path / "segment.ts"), _segment_request())
 

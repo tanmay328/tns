@@ -365,6 +365,46 @@ def _wait_for(condition: Callable[[], bool]) -> None:
         time.sleep(0.01)
 
 
+def test_decoder_that_also_records_gets_new_settings() -> None:
+    """The camera changed its format, so what is recorded has to change as well."""
+    gone = threading.Event()
+    renewed: list[FrameReaderConfig] = []
+    heard: list[float] = []
+    decoders = _Decoders(lambda _camera, _command: None if gone.is_set() else b"1234")
+
+    def recorder_restarted(ran_for: float) -> None:
+        heard.append(ran_for)
+        gone.clear()
+        renewed.append(MagicMock(decoder_command=["new"], hwaccel_backend="cpu"))
+        renewed[0].renewed = None
+
+    with (
+        patch(f"{READER}.FFmpegPipe", side_effect=decoders.pipe),
+        patch(f"{READER}._wait_retry_delay", return_value=False),
+    ):
+        decoders.start(
+            "cam",
+            decoder_command=["old"],
+            auto_hwaccel=False,
+            hwaccel_backend="cpu",
+            fallback_decoder_command=None,
+            non_nokey_decoder_command=None,
+            software_non_nokey_decoder_command=None,
+            on_recorder_restart=recorder_restarted,
+            renewed=lambda: renewed.pop() if renewed else None,
+        )
+        try:
+            _wait_for(lambda: decoders.commands.get("cam") == [["old"]])
+            gone.set()
+            _wait_for(lambda: decoders.commands["cam"][-1] != ["old"])
+        finally:
+            decoders.stop()
+    assert len(heard) == 1
+    # Once with the old command, because asking the camera takes a while
+    assert decoders.commands["cam"][:2] == [["old"], ["old"]]
+    assert len(decoders.commands["cam"]) == 3
+
+
 @pytest.mark.parametrize("cameras", [1, 3])
 def test_only_the_camera_with_the_fault_moves_to_the_processor(cameras: int) -> None:
     """A fault of one camera costs nothing at the others."""

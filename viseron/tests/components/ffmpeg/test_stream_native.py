@@ -370,7 +370,7 @@ def test_whatever_records_keeps_the_first_seconds(
     assert "nobuffer" not in " ".join(only_main_stream.build_command())
 
     config = _build_stream_config(substream=True)
-    config[CONFIG_RECORDER][CONFIG_RECORDER_CODEC] = "libx265"
+    config[CONFIG_RECORDER][CONFIG_RECORDER_CODEC] = "h264_nvenc"
     converted = Stream(config, camera, "front_cam")
     for knows_times in (True, False):
         monkeypatch.setattr(

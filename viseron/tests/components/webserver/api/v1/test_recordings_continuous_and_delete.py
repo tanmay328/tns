@@ -265,7 +265,6 @@ class TestContinuousRecordingHelpers:
         assert blk["size_bytes"] == 9000
         assert blk["consolidated"] is False
         assert blk["video_url"] is None
-        assert blk["recording_format"] == "copy"
         assert blk["hls_url"] == (
             f"/tns/api/v1/hls/cam1/index.m3u8"
             f"?start_timestamp={expected_start}&end_timestamp={expected_end}"
@@ -497,7 +496,6 @@ class TestContinuousRecordingHelpers:
             assert block["duration_seconds"] == pytest.approx(10.0)
             assert block["consolidated"] is False
             assert block["video_url"] is None
-            assert block["recording_format"] == "copy"
 
             deleted = delete_continuous_segments(
                 get_db_session,
@@ -811,29 +809,7 @@ class TestContinuousAndDeleteAllAPI(TestAppBaseNoAuth):
 
         self._seed_sample_data()
 
-        # Configure cam1 with h265_plus and cam2 with mp4; seed one consolidated
-        # hourly file on cam2 for 2025-08-10 08:00 UTC.
-        self.cam1.config = {
-            CONFIG_RECORDER: {
-                "codec": "libx265",
-                "output_args": [
-                    "-preset",
-                    "faster",
-                    "-crf",
-                    "28",
-                    "-tag:v",
-                    "hvc1",
-                    "-x265-params",
-                    "keyint=150:min-keyint=25:scenecut=40:bframes=4",
-                ],
-            }
-        }
-        self.cam2.config = {
-            CONFIG_RECORDER: {
-                "codec": "libx264",
-                "output_args": ["-preset", "veryfast", "-crf", "23"],
-            }
-        }
+        # One consolidated hourly file on cam2 for 2025-08-10 08:00 UTC.
         hourly_path = _touch_file(
             os.path.join(self.tmp_dir.name, "cam2", "2025-08-10_08-00.mp4")
         )
@@ -864,18 +840,15 @@ class TestContinuousAndDeleteAllAPI(TestAppBaseNoAuth):
         cam1_block = all_data["cam1"]["2025-08-10"][0]
         assert cam1_block["consolidated"] is False
         assert cam1_block["video_url"] is None
-        assert cam1_block["recording_format"] == "h265_plus"
 
         cam2_consolidated = all_data["cam2"]["2025-08-10"][0]
         assert cam2_consolidated["consolidated"] is True
         assert cam2_consolidated["video_url"] == to_files_url("", hourly_path)
-        assert cam2_consolidated["recording_format"] == "mp4"
         assert cam2_consolidated["segment_count"] == 1
 
         cam2_uncompacted = all_data["cam2"]["2025-08-11"][0]
         assert cam2_uncompacted["consolidated"] is False
         assert cam2_uncompacted["video_url"] is None
-        assert cam2_uncompacted["recording_format"] == "mp4"
 
         date_resp = self.fetch(
             "/api/v1/recordings/continuous?date=2025-08-10",
@@ -893,7 +866,6 @@ class TestContinuousAndDeleteAllAPI(TestAppBaseNoAuth):
         assert cam_resp.code == HTTPStatus.OK
         cam1_body = json.loads(cam_resp.body)
         assert list(cam1_body.keys()) == ["2025-08-11", "2025-08-10"]
-        assert cam1_body["2025-08-11"][0]["recording_format"] == "h265_plus"
 
         cam_date_resp = self.fetch(
             "/api/v1/recordings/continuous/cam1/2025-08-10",
@@ -1092,11 +1064,12 @@ class TestContinuousAndDeleteAllAPI(TestAppBaseNoAuth):
         path = "/api/v1/recordings/continuous/cam1/download"
         asked = []
 
-        def prepare(*_args, on_progress, **_kwargs) -> None:
+        def prepare(*_args, on_progress, **_kwargs) -> list:
             on_progress(42.5)
             asked.append(dict(recordings._DOWNLOAD_PROGRESS))
+            return []
 
-        with patch.object(recordings, "prepare_continuous_download", prepare):
+        with patch.object(recordings, "prepare_download_files", prepare):
             response = self.fetch(
                 f"{path}?start_timestamp=1&end_timestamp=2&download_id={download_id}"
             )
@@ -1124,7 +1097,7 @@ class TestContinuousAndDeleteAllAPI(TestAppBaseNoAuth):
                 ended.set()
                 raise
 
-        with patch.object(recordings, "prepare_continuous_download", prepare):
+        with patch.object(recordings, "prepare_download_files", prepare):
             with pytest.raises(HTTPTimeoutError):
                 self.fetch(
                     "/api/v1/recordings/continuous/cam1/download"
@@ -1140,23 +1113,6 @@ class TestContinuousAndDeleteAllAPI(TestAppBaseNoAuth):
         ffprobe_bin = shutil.which("ffprobe")
         if not ffmpeg_bin:
             pytest.skip("ffmpeg not available")
-
-        # Configure cam1 as H.265+
-        self.cam1.config = {
-            CONFIG_RECORDER: {
-                "codec": "libx265",
-                "output_args": [
-                    "-preset",
-                    "faster",
-                    "-crf",
-                    "28",
-                    "-tag:v",
-                    "hvc1",
-                    "-x265-params",
-                    "keyint=150:min-keyint=25:scenecut=40:bframes=4",
-                ],
-            }
-        }
 
         t0 = datetime.datetime(2025, 8, 10, 14, 0, 0, tzinfo=datetime.timezone.utc)
         src_path = os.path.join(
@@ -1205,32 +1161,31 @@ class TestContinuousAndDeleteAllAPI(TestAppBaseNoAuth):
         start_ts = int(t0.timestamp())
         end_ts = start_ts + 5
 
-        # 1. Fast path: stored format (h265_plus) returns original bytes directly
+        # 1. Fast path: the original is the recorded file
         artifact = prepare_continuous_download(
             self.db_sessionmaker,
             "cam1",
             start_ts,
             end_ts,
-            requested_format="h265_plus",
-            stored_format="h265_plus",
+            requested_format="copy",
             utc_offset=datetime.timedelta(0),
             temp_dir=self.tmp_dir.name,
         )
         assert artifact is not None
         assert artifact.file_path == src_path
         assert artifact.delete_after_send is False
-        assert artifact.download_filename == "cam1_2025-08-10_14-00_h265_plus.mp4"
+        assert artifact.download_filename == "cam1_2025-08-10_14-00_original.mp4"
 
-        # 2. HTTP download matching format (h265_plus)
+        # 2. HTTP download of the original
         resp_match = self.fetch(
             f"/api/v1/recordings/continuous/cam1/download"
-            f"?start_timestamp={start_ts}&end_timestamp={end_ts}&format=h265_plus",
+            f"?start_timestamp={start_ts}&end_timestamp={end_ts}&format=copy",
             headers={"X-Client-UTC-Offset": "0"},
         )
         assert resp_match.code == HTTPStatus.OK
         assert resp_match.headers["Content-Type"] == "video/mp4"
         assert (
-            'filename="cam1_2025-08-10_14-00_h265_plus.mp4"'
+            'filename="cam1_2025-08-10_14-00_original.mp4"'
             in resp_match.headers["Content-Disposition"]
         )
         with open(src_path, "rb") as src_handle:
@@ -1322,15 +1277,26 @@ class TestContinuousAndDeleteAllAPI(TestAppBaseNoAuth):
             in resp_avi_h264.headers["Content-Disposition"]
         )
 
-        # HEVC cannot go into AVI, whether re-encoded or stream-copied
-        for fmt in ("h265", "copy"):
-            resp_avi_hevc = self.fetch(
-                f"/api/v1/recordings/continuous/cam1/download"
+        # H.265 does not fit into AVI, and nothing is converted without being asked
+        resp_avi = self.fetch(
+            f"/api/v1/recordings/continuous/cam1/download"
+            f"?start_timestamp={start_ts}&end_timestamp={end_ts}"
+            f"&format=copy&container=avi",
+        )
+        assert resp_avi.code == HTTPStatus.BAD_REQUEST
+        assert b"MKV or MP4" in resp_avi.body
+
+        # The page asks first, so it does not even offer that
+        formats = json.loads(
+            self.fetch(
+                f"/api/v1/recordings/continuous/cam1/formats"
                 f"?start_timestamp={start_ts}&end_timestamp={end_ts}"
-                f"&format={fmt}&container=avi",
-            )
-            assert resp_avi_hevc.code == HTTPStatus.BAD_REQUEST
-            assert b"HEVC" in resp_avi_hevc.body
+            ).body
+        )
+        assert formats == {
+            "parts": [{"codec": "hevc", "sub_stream": False}],
+            "not_original": ["avi"],
+        }
 
         resp_bad_container = self.fetch(
             f"/api/v1/recordings/continuous/cam1/download"
@@ -1340,11 +1306,12 @@ class TestContinuousAndDeleteAllAPI(TestAppBaseNoAuth):
         assert resp_bad_container.code == HTTPStatus.BAD_REQUEST
 
         # 5. Invalid format -> 400; inverted timestamps -> 400; empty range -> 404
-        resp_bad_fmt = self.fetch(
-            f"/api/v1/recordings/continuous/cam1/download"
-            f"?start_timestamp={start_ts}&end_timestamp={end_ts}&format=avi",
-        )
-        assert resp_bad_fmt.code == HTTPStatus.BAD_REQUEST
+        for gone in ("h265", "h265_plus", "avi"):
+            resp_bad_fmt = self.fetch(
+                f"/api/v1/recordings/continuous/cam1/download"
+                f"?start_timestamp={start_ts}&end_timestamp={end_ts}&format={gone}",
+            )
+            assert resp_bad_fmt.code == HTTPStatus.BAD_REQUEST
 
         resp_bad_range = self.fetch(
             f"/api/v1/recordings/continuous/cam1/download"

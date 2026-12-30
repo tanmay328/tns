@@ -50,8 +50,13 @@ from tns.helpers.device_reachability import (
     Device,
     get_device,
 )
+from tns.helpers.old_recording_formats import (
+    OLD_FORMAT_CODECS,
+    strip_old_format_args,
+)
 from tns.helpers.rtsp_throttle import acquire_host_slot, extract_rtsp_host
 from tns.helpers.validators import UNDEFINED
+from tns.helpers.video_encoder import VideoEncoder, h264_encoder
 from tns.watchdog.subprocess_watchdog import RestartablePopen
 
 from .const import (
@@ -142,13 +147,15 @@ _RESTREAM_SILENCE_SECONDS = CAMERA_SILENCE_SECONDS + 5
 # Second input for recordings that need a silent track.
 _SILENCE = ["-f", "lavfi", "-i", "anullsrc=channel_layout=mono:sample_rate=16000"]
 _FFMPEG_CAPABILITY_TIMEOUT = 10
-_CODEC_FAMILY = {
-    "h264": "h264",
-    "libx264": "h264",
-    "h265": "hevc",
-    "hevc": "hevc",
-    "libx265": "hevc",
-}
+# Copied into the recording, because browsers play them. A part of the name is enough,
+# so the name of a decoder is known as well
+_COPIED_CODECS = ("264", "265", "hevc", "av1", "dav1d", "vp9")
+# go2rtc leaves this video out without a word, and passes only the sound on
+_NOT_RESTREAMED = ("mpeg4", "mp4v")
+# A recorder that ends sooner than this did not work
+_SHORT_RUN_SECONDS = 10
+# So often in a row, although the camera answers, and the next encoder is tried
+_SHORT_RUNS_BEFORE_NEXT_ENCODER = 2
 _HARDWARE_DECODER_SUFFIXES = (
     "_cuvid",
     "_qsv",
@@ -196,7 +203,8 @@ def _ffmpeg_help(ffmpeg_path: str, topic: str) -> str:
     try:
         return sp.run(
             [ffmpeg_path, "-hide_banner", "-h", topic],
-            capture_output=True,
+            stdout=sp.PIPE,
+            stderr=sp.STDOUT,
             text=True,
             errors="replace",
             check=False,
@@ -253,14 +261,10 @@ def _smoothing(fps: float, ts: str, previous_out: str) -> str:
     return expression.replace(",", "\\,")
 
 
-def strip_managed_format_output_args(output_args: list[str]) -> list[str]:
-    """Return the output args that do not belong to a recording format preset."""
-    # Imported here because recording_config depends on the camera components.
-    from tns.helpers.recording_config import (  # noqa: PLC0415
-        _strip_managed_format_output_args,
-    )
-
-    return _strip_managed_format_output_args(output_args)
+@cache
+def ffmpeg_lacks_encoder(ffmpeg_path: str, name: str) -> bool:
+    """Return True if FFmpeg says that it does not know an encoder."""
+    return "is not recognized" in _ffmpeg_help(ffmpeg_path, f"encoder={name}")
 
 
 @cache
@@ -309,6 +313,10 @@ class Stream:
     gave_up_camera_times = False
     # Detection looks at the main stream although there is a sub stream
     analyses_main = False
+    # Which of the encoders of this PC the recorder uses, if it has to convert
+    _encoder_index = 0
+    _short_runs = 0
+    _warned_about: str | None = None
 
     def __init__(
         self,
@@ -811,72 +819,138 @@ class Stream:
             config[CONFIG_STREAM_FORMAT] == "mjpeg" or stream.codec.lower() == "mjpeg"
         )
 
-    @property
-    def _camera_already_sends_recording_codec(self) -> bool:
-        """Return True when the chosen recording format is what the camera sends.
+    def _warn_once(self, about: str, message: str, *args: object) -> None:
+        """Warn when something is new, not each time somebody asks."""
+        if self._warned_about != about:
+            self._warned_about = about
+            self._logger.warning(message, *args)
 
-        Re-encoding H.265 to H.265 only costs CPU and quality. Setups with their own
-        video filters or encoder arguments are left alone.
+    @property
+    def _users_codec(self) -> str | None:
+        """Return the encoder that somebody typed into config.yaml.
+
+        It is None if TNS decides.
+
+        What older versions of TNS wrote there does not count, recordings are always
+        copied by now. An encoder that this FFmpeg does not have would stop the recorder.
         """
-        recorder = self._config[CONFIG_RECORDER]
-        source = _CODEC_FAMILY.get(str(self.recorded_stream.codec or "").lower())
-        return (
-            source is not None
-            and _CODEC_FAMILY.get(str(recorder[CONFIG_RECORDER_CODEC]).lower())
-            == source
-            and not recorder[CONFIG_RECORDER_VIDEO_FILTERS]
-            and not strip_managed_format_output_args(
-                recorder[CONFIG_RECORDER_OUPTUT_ARGS]
+        codec = self._config[CONFIG_RECORDER][CONFIG_RECORDER_CODEC]
+        if codec == UNDEFINED or str(codec).lower() in OLD_FORMAT_CODECS:
+            return None
+        if codec != "copy" and ffmpeg_lacks_encoder(
+            self.resolve_ffmpeg_executable(), codec
+        ):
+            self._warn_once(
+                codec,
+                "Camera %s should be recorded with '%s', but this FFmpeg does not "
+                "have it. TNS decides how it is recorded",
+                self._camera_identifier,
+                codec,
             )
+            return None
+        return codec
+
+    @property
+    def _needs_converting(self) -> bool:
+        """Return if a copy would not play, or could not have the filters of the user."""
+        return (
+            self.is_mjpeg_stream
+            or not any(
+                name in self.recorded_stream.codec.lower() for name in _COPIED_CODECS
+            )
+            or bool(self._config[CONFIG_RECORDER][CONFIG_RECORDER_VIDEO_FILTERS])
         )
 
     @property
-    def _sends_browser_incompatible_codec(self) -> bool:
-        return self.is_mjpeg_stream or self.recorded_stream.codec.lower() in [
-            "mpeg4",
-            "mp4v",
-        ]
+    def _own_encoder(self) -> VideoEncoder | None:
+        """Return the encoder that TNS chose, None if it does not choose or convert."""
+        if self._users_codec is not None or not self._needs_converting:
+            return None
+        encoder = h264_encoder(self.resolve_ffmpeg_executable(), self._encoder_index)
+        if encoder is None:
+            self._warn_once(
+                "no encoder",
+                "Camera %s sends %s, and this PC has no H.264 encoder to convert that. "
+                "It is recorded as it is, and browsers may not play it. Set the camera "
+                "to H.264 or H.265",
+                self._camera_identifier,
+                self.recorded_stream.codec,
+            )
+        return encoder
 
     @property
     def copies_video(self) -> bool:
         """Return if the recorder saves the frames exactly as the camera sends them."""
         if self._config[CONFIG_RAW_COMMAND]:
             return False
-        codec = self._config[CONFIG_RECORDER][CONFIG_RECORDER_CODEC]
-        if codec != UNDEFINED:
-            return codec == "copy" or self._camera_already_sends_recording_codec
-        return not self._sends_browser_incompatible_codec
+        return self.encoder_codec == "copy"
 
     @property
     def encoder_codec(self) -> str:
-        """Return encoder codec set in config."""
-        if self._config[CONFIG_RECORDER][CONFIG_RECORDER_CODEC] != UNDEFINED:
-            if self._camera_already_sends_recording_codec:
-                return "copy"
-            return self._config[CONFIG_RECORDER][CONFIG_RECORDER_CODEC]
-        if self._sends_browser_incompatible_codec:
-            self._logger.warning(
-                "Browser-incompatible stream codec detected. Defaulting to h264 "
-                "encoder codec. "
-                "Consider setting `codec: h264` under the cameras `recorder` "
-                "section in your config.yaml to avoid this warning. "
-            )
-            return "h264"
-        return "copy"
+        """Return the name of the encoder that records, or that it copies."""
+        if (codec := self._users_codec) is not None:
+            return codec
+        encoder = self._own_encoder
+        return encoder.name if encoder else "copy"
 
     def encoder_codec_args(self) -> list[str]:
-        """Return encoder codec set in config."""
+        """Return the encoder with its settings."""
+        if encoder := self._own_encoder:
+            return encoder.output_args
         return ["-c:v", self.encoder_codec]
 
     def recorder_output_args(self) -> list[str]:
         """Return the recorder output args that apply to the codec in use."""
         output_args = self._config[CONFIG_RECORDER][CONFIG_RECORDER_OUPTUT_ARGS]
-        if (
-            self._config[CONFIG_RECORDER][CONFIG_RECORDER_CODEC] != UNDEFINED
-            and self._camera_already_sends_recording_codec
-        ):
-            return strip_managed_format_output_args(output_args)
+        if self._users_codec is None:
+            return strip_old_format_args(output_args)
         return output_args
+
+    def _how_it_is_recorded(self) -> list[str]:
+        return [*self.encoder_codec_args(), *self.recorder_audio_args()]
+
+    def check_format_again(self, ran_for: float) -> bool:
+        """Ask the camera for its format, and return if it is recorded differently now.
+
+        Somebody may have changed the settings of the camera. ``ran_for`` is how many
+        seconds the last recorder worked.
+        """
+        recorded = self.recorded_stream
+        before = self._how_it_is_recorded()
+        try:
+            # Its size stays, because the pictures for detection depend on it
+            now = self.get_stream_information(recorded.config)
+        except (FFprobeError, FFprobeTimeout, DeviceUnreachable) as error:
+            self._logger.debug("The camera does not tell its format: %s", error)
+            return False
+        except StreamInformationError as error:
+            self._logger.debug("The camera does not tell its whole format: %s", error)
+            return False
+        if (now.codec, now.audio_codec) != (recorded.codec, recorded.audio_codec):
+            self._logger.info(
+                "Camera %s sends another format now: %s with %s, before %s with %s",
+                self._camera_identifier,
+                now.codec,
+                now.audio_codec or "no sound",
+                recorded.codec,
+                recorded.audio_codec or "no sound",
+            )
+            recorded.codec, recorded.audio_codec = now.codec, now.audio_codec
+            self._short_runs = 0
+            self._warned_about = None
+        elif self._own_encoder is None or ran_for >= _SHORT_RUN_SECONDS:
+            self._short_runs = 0
+        else:
+            self._short_runs += 1
+            if self._short_runs >= _SHORT_RUNS_BEFORE_NEXT_ENCODER:
+                self._logger.warning(
+                    "Camera %s can not be recorded with %s, the next encoder is tried",
+                    self._camera_identifier,
+                    self.encoder_codec,
+                )
+                self._short_runs = 0
+                self._encoder_index += 1
+        return self._how_it_is_recorded() != before
 
     @property
     def recorder_timestamps(self) -> str:
@@ -1220,12 +1294,16 @@ class Stream:
 
     def recorder_video_filter_args(self) -> list[str] | list:
         """Return video filter arguments."""
+        if self.copies_video:
+            return []
         filters = list(self._config[CONFIG_RECORDER][CONFIG_RECORDER_VIDEO_FILTERS])
         fps = self.recorded_stream.fps
         if self.recording_epoch and isinstance(fps, (int, float)) and fps > 0:
             # A frame can come out of the decoder without a time. It has just arrived
             arrival = "if(isnan(PTS),time(0)/TB,PTS)"
             filters.append(f"setpts={_smoothing(fps, arrival, 'PREV_OUTPTS')}")
+        if encoder := self._own_encoder:
+            filters += encoder.filters
         if filters:
             return [
                 "-vf",
@@ -1242,37 +1320,24 @@ class Stream:
             ]
         return []
 
-    def encoder_tuning_args(self) -> list[str]:
-        """Return encoder tuning args for MJPEG streams.
-
-        The libx264 encoder sometimes buffers frames when encoding MJPEG streams,
-        causing a delay in the output.
-        Using -tune zerolatency eliminates this buffering delay.
-        """
-        if self.is_mjpeg_stream and self.encoder_codec.lower() in [
-            "libx264",
-            "h264",
-        ]:
-            return ["-tune", "zerolatency"]
-        return []
-
     def force_keyframe_args(self) -> list[str]:
-        """Return force keyframe args for MJPEG streams.
+        """Return the args that make an encoder begin every piece with a keyframe.
 
-        The HLS muxer never triggers segment splits based on hls_time for some
-        MJPEG streams. Force keyframes at the segment
-        duration interval to ensure segments are created.
+        Pieces only end at keyframes. Encoders make one after another number of frames,
+        and some never do with an MJPEG stream.
         """
-        if self.is_mjpeg_stream:
-            return [
-                "-force_key_frames",
-                # Counted from the last one, because the time need not start at zero
-                (
-                    "expr:if(isnan(prev_forced_t),1,"
-                    f"gte(t,prev_forced_t+{CAMERA_SEGMENT_DURATION}))"
-                ),
-            ]
-        return []
+        encoder = self._own_encoder
+        if encoder is None and (self.copies_video or not self.is_mjpeg_stream):
+            return []
+        return [
+            "-force_key_frames",
+            # Counted from the last one, because the time need not start at zero
+            (
+                "expr:if(isnan(prev_forced_t),1,"
+                f"gte(t,prev_forced_t+{CAMERA_SEGMENT_DURATION}))"
+            ),
+            *(encoder.keyframes if encoder else ()),
+        ]
 
     def segment_args(self) -> list[str]:
         """Generate FFmpeg segment args."""
@@ -1313,7 +1378,6 @@ class Stream:
             ]
             + self.recorder_map_args()
             + self.encoder_codec_args()
-            + self.encoder_tuning_args()
             + self.force_keyframe_args()
             + self.recorder_video_filter_args()
             + self.timestamp_smoothing_args()
@@ -1392,6 +1456,14 @@ class Stream:
         )
         return None
 
+    def _restream_url_of(self, stream: StreamInformation) -> str | None:
+        """Return where go2rtc offers a stream, None to read it from the camera."""
+        if any(name in stream.codec.lower() for name in _NOT_RESTREAMED):
+            return None
+        return self._resolve_go2rtc_restream_url(
+            stream.config, is_substream=stream is self._substream
+        )
+
     def build_segment_command(self) -> list[str]:
         """Return command for writing continuous segments.
 
@@ -1407,9 +1479,7 @@ class Stream:
         is_substream = recorded is not self._mainstream
         seg_config = recorded.config if is_substream else self._config
         seg_codec = recorded.codec
-        restream_url = self._resolve_go2rtc_restream_url(
-            seg_config, is_substream=is_substream
-        )
+        restream_url = self._restream_url_of(recorded)
         seg_url = restream_url or recorded.url
         self._logger.info(
             "Continuous segments for %s use %s: %s",
@@ -1452,9 +1522,7 @@ class Stream:
                 return self._config[CONFIG_SUBSTREAM][CONFIG_RAW_COMMAND].split(" ")
             # The recorder is a process of its own, whichever stream is analysed
             stream = self.analysed_stream
-            restream_url = self._resolve_go2rtc_restream_url(
-                stream.config, is_substream=stream is self._substream
-            )
+            restream_url = self._restream_url_of(stream)
             stream_input_command = self.stream_command(
                 stream.config,
                 stream.codec,
@@ -1473,9 +1541,7 @@ class Stream:
                         "raw_command is unsupported with jetson_orin_r39"
                     )
                 return self._config[CONFIG_RAW_COMMAND].split(" ")
-            restream_url = self._resolve_go2rtc_restream_url(
-                self._mainstream.config, is_substream=False
-            )
+            restream_url = self._restream_url_of(self._mainstream)
             stream_input_command = self.stream_command(
                 self._mainstream.config,
                 self._mainstream.codec,
@@ -1523,6 +1589,7 @@ class Stream:
             self._logger,
             FFMPEG_LOGLEVELS[self._config[CONFIG_FFMPEG_LOGLEVEL]],
             segment_command=self.build_segment_command,
+            on_recorder_restart=self._camera.recorder_was_restarted,
         )
         self._ffmpeg_pipe.start()
 

@@ -86,8 +86,6 @@ import {
   PlaybackSpeed,
   PlaybackTab,
   RecorderSettingsConfig,
-  RecordingFormat,
-  RecordingFormatOption,
   RecordingModeId,
   RecordingModeOption,
   RecordingScheduleConfig,
@@ -204,37 +202,6 @@ const PLAYBACK_SPEED_OPTIONS: Array<{ value: PlaybackSpeed; label: string }> = [
   { value: 2, label: "2x" },
   { value: 5, label: "5x" },
   { value: 10, label: "10x" },
-];
-
-const FALLBACK_RECORDING_FORMATS: RecordingFormatOption[] = [
-  {
-    id: "copy",
-    label: "Stream Copy (Original)",
-    description:
-      "Recommended: remux the main (HD) camera stream with zero re-encoding. Does not change resolution. Live multi-grid stays on the SD substream.",
-    codec: null,
-  },
-  {
-    id: "mp4",
-    label: "MP4 (H.264)",
-    description:
-      "Re-encode the main stream to H.264 MP4 for browser compatibility. Cameras that already send H.264 are copied as they are. Every other camera is encoded on the CPU, so use it for a few cameras only.",
-    codec: "libx264",
-  },
-  {
-    id: "h265",
-    label: "H.265 (HEVC)",
-    description:
-      "Re-encode the main stream to H.265/HEVC for smaller files. Cameras that already send H.265 are copied as they are. Every other camera is encoded on the CPU; with many cameras, recordings lose video.",
-    codec: "libx265",
-  },
-  {
-    id: "h265_plus",
-    label: "H.265+ (High Compression)",
-    description:
-      "Long-GOP H.265 re-encode of the main stream for maximum storage savings. Cameras that already send H.265 are copied as they are. Every other camera has the highest CPU cost; with many cameras, recordings lose video. Turning on H.265 in the camera itself costs nothing.",
-    codec: "libx265",
-  },
 ];
 
 interface ProfileDraft {
@@ -1352,8 +1319,6 @@ export default function RecordingSettings() {
   const [profileDraft, setProfileDraft] = useState<ProfileDraft | null>(null);
   const [storageDraft, setStorageDraft] =
     useState<StorageRetentionConfig | null>(null);
-  const [recordingFormatDraft, setRecordingFormatDraft] =
-    useState<RecordingFormat | null>(null);
   const [nativeBrowseError, setNativeBrowseError] = useState<string | null>(
     null,
   );
@@ -1433,10 +1398,6 @@ export default function RecordingSettings() {
         : FALLBACK_MODES,
     [settings?.modes],
   );
-  const recordingFormats =
-    settings?.recording_formats && settings.recording_formats.length > 0
-      ? settings.recording_formats
-      : FALLBACK_RECORDING_FORMATS;
 
   const cameraList = useMemo(
     () => (settings ? Object.values(settings.cameras) : []),
@@ -1474,15 +1435,7 @@ export default function RecordingSettings() {
   const activeProfile = profileDraft ?? cloneProfileFromSettings(settings);
   const activeStorage =
     storageDraft ?? cloneStorageFromSettings(settings.storage);
-  const serverRecordingFormat: RecordingFormat =
-    settings.recording_format ?? settings.recorder.recording_format ?? "copy";
-  const activeRecordingFormat: RecordingFormat =
-    recordingFormatDraft ?? serverRecordingFormat;
-  const selectedFormatOption =
-    recordingFormats.find((opt) => opt.id === activeRecordingFormat) ??
-    recordingFormats[0];
-  const hasStorageTabChanges =
-    Boolean(storageDraft) || recordingFormatDraft !== null;
+  const hasStorageTabChanges = Boolean(storageDraft);
   const activePlayback = playbackDraft ?? { ...settings.playback };
 
   const selectedServerCamera = effectiveCameraId
@@ -1610,9 +1563,6 @@ export default function RecordingSettings() {
     }
     try {
       const response = await updateRecordingSettings.mutateAsync({
-        ...(recordingFormatDraft !== null
-          ? { recording_format: activeRecordingFormat }
-          : {}),
         storage: {
           recorder_path: trimmedRecorderPath,
           snapshots_path: trimmedRecorderPath,
@@ -1624,7 +1574,6 @@ export default function RecordingSettings() {
         },
       });
       setStorageDraft(null);
-      setRecordingFormatDraft(null);
       if (response.restart_required || response.storage_changed) {
         setRestartRequired(true);
       }
@@ -2401,51 +2350,16 @@ export default function RecordingSettings() {
 
                   <Divider />
 
-                  {/* Recording Format selector */}
-                  <Stack spacing={1}>
-                    <Stack
-                      direction="row"
-                      justifyContent="space-between"
-                      alignItems="center"
-                      flexWrap="wrap"
-                      useFlexGap
-                    >
-                      <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
-                        Recording Format
-                      </Typography>
-                      {selectedFormatOption?.codec ? (
-                        <Chip
-                          size="small"
-                          variant="outlined"
-                          label={`Codec: ${selectedFormatOption.codec}`}
-                        />
-                      ) : (
-                        <Chip
-                          size="small"
-                          variant="outlined"
-                          label="Zero re-encoding"
-                        />
-                      )}
-                    </Stack>
-                    <TextField
-                      select
-                      fullWidth
-                      size="small"
-                      label="Recording Format"
-                      value={activeRecordingFormat}
-                      onChange={(event) =>
-                        setRecordingFormatDraft(
-                          event.target.value as RecordingFormat,
-                        )
-                      }
-                      helperText={`${selectedFormatOption?.description ?? ""} Format picks codec only (not Live quality). Keep Stream Copy for HD disk recordings and smooth Live. Completed hours merge into one 1-hour .mp4 (the current hour keeps rolling segments).`}
-                    >
-                      {recordingFormats.map((option) => (
-                        <MenuItem key={option.id} value={option.id}>
-                          {option.label}
-                        </MenuItem>
-                      ))}
-                    </TextField>
+                  <Stack spacing={0.5}>
+                    <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                      Recording Format
+                    </Typography>
+                    <Typography variant="body2" color="text.secondary">
+                      TNS saves the video as the camera sends it. For smaller
+                      files, switch the camera itself to H.265 under{" "}
+                      <Link to="/settings/stream-encoder">Stream Encoder</Link>.
+                      You can still choose H.264 when you download.
+                    </Typography>
                   </Stack>
                 </Stack>
               </CardContent>
@@ -2778,7 +2692,6 @@ export default function RecordingSettings() {
                       variant="outlined"
                       onClick={() => {
                         setStorageDraft(null);
-                        setRecordingFormatDraft(null);
                       }}
                       disabled={updateRecordingSettings.isPending}
                     >

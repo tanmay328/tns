@@ -54,6 +54,7 @@ class FFmpegPipe:
         decoder_command: list[str] | None = None,
         segment_command: list[str] | Callable[[], list[str]] | None = None,
         dedicated_rawvideo_fd: bool = False,
+        on_recorder_restart: Callable[[float], None] | None = None,
     ) -> None:
         self._camera_identifier = camera_identifier
         self._logger = logger
@@ -61,6 +62,7 @@ class FFmpegPipe:
         self._decoder_command = decoder_command
         self._segment_command = segment_command
         self._dedicated_rawvideo_fd = dedicated_rawvideo_fd
+        self._on_recorder_restart = on_recorder_restart
 
         self._pipe: RestartablePopen | None = None
         self._decoder_started_at = 0.0
@@ -201,6 +203,7 @@ class FFmpegPipe:
                         stderr=self._log_pipe,
                         start_new_session=False,
                         quick_restart=True,
+                        on_restart=self._on_recorder_restart,
                         **self._windows_popen_kwargs(),
                     )
 

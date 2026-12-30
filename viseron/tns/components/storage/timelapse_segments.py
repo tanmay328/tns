@@ -31,11 +31,14 @@ from tns.components.storage.queries import (
 )
 from tns.helpers import create_directory
 from tns.helpers.platform import find_ffmpeg_binary, list_names, set_file_time
+from tns.helpers.video_encoder import NoVideoEncoderError, encode
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from sqlalchemy.orm import Session
+
+    from tns.helpers.video_encoder import VideoEncoder
 
 LOGGER = logging.getLogger(__name__)
 
@@ -159,44 +162,28 @@ def stream_size(
     return None
 
 
-def encode_segment(frames: list[bytes], output: str, request: SegmentRequest) -> None:
-    """Encode JPEG frames to an MPEG-TS segment of the stream."""
+def _encode_segment_with(
+    encoder: VideoEncoder,
+    ffmpeg: str,
+    frames: list[bytes],
+    output: str,
+    request: SegmentRequest,
+) -> str | None:
+    """Encode a segment with one encoder and return what went wrong."""
+    filters = [video_filter(request.width, request.height), *encoder.filters]
     cmd = [
-        find_ffmpeg_binary() or "ffmpeg",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-y",
-        "-f",
-        "image2pipe",
-        "-framerate",
-        str(TIMELAPSE_STREAM_FPS),
-        "-c:v",
-        "mjpeg",
-        "-i",
-        "-",
-        "-vf",
-        video_filter(request.width, request.height),
-        "-c:v",
-        "libx264",
-        "-preset",
-        "veryfast",
-        "-crf",
-        "23",
-        "-g",
-        str(len(frames)),
+        ffmpeg,
+        *("-hide_banner", "-loglevel", "error", "-y"),
+        *("-f", "image2pipe", "-framerate", str(TIMELAPSE_STREAM_FPS)),
+        *("-c:v", "mjpeg", "-i", "-"),
+        *("-vf", ",".join(filters)),
+        *encoder.output_args,
+        *("-g", str(len(frames))),
         # Without B-frames the timestamps of separately encoded segments line up
-        "-bf",
-        "0",
-        "-output_ts_offset",
-        str(request.start_frame / TIMELAPSE_STREAM_FPS),
-        "-muxdelay",
-        "0",
-        "-muxpreload",
-        "0",
-        "-f",
-        "mpegts",
-        output,
+        *("-bf", "0"),
+        *("-output_ts_offset", str(request.start_frame / TIMELAPSE_STREAM_FPS)),
+        *("-muxdelay", "0", "-muxpreload", "0"),
+        *("-f", "mpegts", output),
     ]
     try:
         result = sp.run(
@@ -207,13 +194,30 @@ def encode_segment(frames: list[bytes], output: str, request: SegmentRequest) ->
             timeout=TIMELAPSE_SEGMENT_ENCODE_TIMEOUT,
             check=False,
         )
-    except sp.TimeoutExpired as error:
-        raise TimelapseSegmentError("Encoding the segment timed out.") from error
+    except sp.TimeoutExpired:
+        return "Encoding the segment timed out."
     if result.returncode != 0:
         stderr = result.stderr.decode(errors="replace").strip()
-        raise TimelapseSegmentError(
-            f"ffmpeg exited with code {result.returncode}: {stderr}"
-        )
+        return f"ffmpeg exited with code {result.returncode}: {stderr}"
+    return None
+
+
+def encode_segment(frames: list[bytes], output: str, request: SegmentRequest) -> None:
+    """Encode JPEG frames to an MPEG-TS segment of the stream."""
+    ffmpeg = find_ffmpeg_binary() or "ffmpeg"
+    error: str | None = None
+
+    def run(encoder: VideoEncoder) -> bool:
+        nonlocal error
+        error = _encode_segment_with(encoder, ffmpeg, frames, output, request)
+        return error is None
+
+    try:
+        encoded = encode(ffmpeg, run)
+    except NoVideoEncoderError as no_encoder:
+        raise TimelapseSegmentError(str(no_encoder)) from no_encoder
+    if not encoded:
+        raise TimelapseSegmentError(error)
 
 
 class TimelapseSegmentEncoder:

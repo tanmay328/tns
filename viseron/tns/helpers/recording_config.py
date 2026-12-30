@@ -55,6 +55,10 @@ from tns.domains.camera.const import (
 )
 from tns.helpers import utcnow
 from tns.helpers.ai_models import DEFAULT_MODEL, YOLO_UNLOCKED, is_free_model
+from tns.helpers.old_recording_formats import (
+    OLD_FORMAT_CODECS,
+    strip_old_format_args,
+)
 from tns.domains.object_detector.const import CONFIG_LABEL_TRIGGER_RECORDER
 from tns.domains.object_detector.tripwire import (
     DEFAULT_TRIPWIRE_JITTER_SENSITIVITY,
@@ -120,135 +124,13 @@ ALLOWED_PLAYBACK_SPEEDS = (0.5, 1, 2, 5, 10)
 DEFAULT_YOLO_LABEL_CONFIDENCE = 0.75
 _VALID_SCHEDULE_SECTION_KEYS = ("events", "continuous")
 
-VALID_RECORDING_FORMATS: tuple[str, ...] = ("copy", "mp4", "h265", "h265_plus")
+# Recordings are saved as the camera sends them (DECISION-028)
 DEFAULT_RECORDING_FORMAT = "copy"
-
-RECORDING_FORMAT_PRESETS: dict[str, dict[str, Any]] = {
-    "copy": {
-        "id": "copy",
-        "label": "Stream Copy (Original)",
-        "description": (
-            "Recommended: remux the main (HD) camera stream with zero re-encoding. "
-            "Does not change resolution. Live multi-grid stays on the SD substream."
-        ),
-        "codec": None,
-        "output_args": [],
-    },
-    "mp4": {
-        "id": "mp4",
-        "label": "MP4 (H.264)",
-        "description": (
-            "Re-encode the main stream to H.264 MP4 for browser compatibility. "
-            "Cameras that already send H.264 are copied as they are. Every other "
-            "camera is encoded on the CPU, so use it for a few cameras only."
-        ),
-        "codec": "libx264",
-        "output_args": ["-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p"],
-    },
-    "h265": {
-        "id": "h265",
-        "label": "H.265 (HEVC)",
-        "description": (
-            "Re-encode the main stream to H.265/HEVC for smaller files. "
-            "Cameras that already send H.265 are copied as they are. Every other "
-            "camera is encoded on the CPU; with many cameras, recordings lose video."
-        ),
-        "codec": "libx265",
-        "output_args": ["-preset", "veryfast", "-crf", "26", "-tag:v", "hvc1"],
-    },
-    "h265_plus": {
-        "id": "h265_plus",
-        "label": "H.265+ (High Compression)",
-        "description": (
-            "Long-GOP H.265 re-encode of the main stream for maximum storage savings. "
-            "Cameras that already send H.265 are copied as they are. Every other "
-            "camera has the highest CPU cost; with many cameras, recordings lose "
-            "video. Turning on H.265 in the camera itself costs nothing."
-        ),
-        "codec": "libx265",
-        "output_args": [
-            "-preset",
-            "faster",
-            "-crf",
-            "28",
-            "-tag:v",
-            "hvc1",
-            "-x265-params",
-            "keyint=150:min-keyint=25:scenecut=40:bframes=4",
-        ],
-    },
-}
-
-DEFAULT_DOWNLOAD_CONTAINER = "mp4"
-
-DOWNLOAD_CONTAINER_PRESETS: dict[str, dict[str, Any]] = {
-    "mp4": {
-        "id": "mp4",
-        "label": "MP4",
-        "muxer": "mp4",
-        "extension": "mp4",
-        "content_type": "video/mp4",
-        "output_args": ["-movflags", "+faststart"],
-        "supports_hevc": True,
-    },
-    "mkv": {
-        "id": "mkv",
-        "label": "MKV",
-        "muxer": "matroska",
-        "extension": "mkv",
-        "content_type": "video/x-matroska",
-        "output_args": [],
-        "supports_hevc": True,
-    },
-    "ts": {
-        "id": "ts",
-        "label": "MPEG-TS",
-        "muxer": "mpegts",
-        "extension": "ts",
-        "content_type": "video/mp2t",
-        "output_args": [],
-        "supports_hevc": True,
-    },
-    # HEVC-in-AVI is non-standard and unplayable in most players.
-    "avi": {
-        "id": "avi",
-        "label": "AVI",
-        "muxer": "avi",
-        "extension": "avi",
-        "content_type": "video/x-msvideo",
-        "output_args": [],
-        "supports_hevc": False,
-    },
-    # Signed (and optionally locked) file for TNS Player: an MKV inside a .tnsv
-    "tnsv": {
-        "id": "tnsv",
-        "label": "TNS",
-        "muxer": "matroska",
-        "extension": "tnsv",
-        "content_type": "application/x-tns-video",
-        "output_args": [],
-        "supports_hevc": True,
-        "wrapper": "tnsv",
-        "inner": "mkv",
-    },
-}
-
-TNS_VIDEO_CONTAINER = "tnsv"
-# A wrapped file type is made by its own export route, not by the plain download
-VALID_DOWNLOAD_CONTAINERS: tuple[str, ...] = tuple(
-    name
-    for name, preset in DOWNLOAD_CONTAINER_PRESETS.items()
-    if not preset.get("wrapper")
-)
-
-_MANAGED_FORMAT_CODECS = frozenset(
-    {"copy", "libx264", "h264", "libx265", "hevc", "h265"}
-)
-_MANAGED_FORMAT_ARG_PAIRS: frozenset[tuple[str, str]] = frozenset(
-    (args[idx], args[idx + 1])
-    for preset in RECORDING_FORMAT_PRESETS.values()
-    for args in (preset["output_args"],)
-    for idx in range(0, len(args) - 1, 2)
+# Older versions converted while recording. Whoever still asks for that gets a copy
+OLD_RECORDING_FORMATS: tuple[str, ...] = ("mp4", "h265", "h265_plus")
+VALID_RECORDING_FORMATS: tuple[str, ...] = (
+    DEFAULT_RECORDING_FORMAT,
+    *OLD_RECORDING_FORMATS,
 )
 
 RECORDING_MODES: tuple[dict[str, Any], ...] = (
@@ -442,89 +324,28 @@ def _default_analytics() -> dict[str, Any]:
     }
 
 
-def detect_recording_format(recorder_cfg: dict[str, Any] | None) -> str:
-    """Detect the active recording_format preset from camera recorder config."""
-    rec = _as_dict(recorder_cfg)
-    raw_codec = rec.get("codec")
-    codec = str(raw_codec).strip().lower() if isinstance(raw_codec, str) else ""
-    raw_args = rec.get("output_args")
-    args_list = (
-        [str(item).strip() for item in raw_args] if isinstance(raw_args, list) else []
-    )
-
-    if not codec or codec == "copy":
-        return "copy"
-    if codec in ("libx265", "hevc", "h265"):
-        args_joined = " ".join(args_list).lower()
-        if "-x265-params" in args_list or "keyint=150" in args_joined:
-            return "h265_plus"
-        return "h265"
-    if codec in ("libx264", "h264"):
-        return "mp4"
-    return "copy"
-
-
 def _normalize_recording_format_value(raw_value: Any) -> str:
-    """Validate and normalize a recording_format value."""
+    """Check a recording_format value. All that are known mean a copy by now."""
     if not isinstance(raw_value, str):
-        raise TypeError(
-            f"recording_format must be one of {VALID_RECORDING_FORMATS}"
-        )
+        raise TypeError(f"recording_format must be '{DEFAULT_RECORDING_FORMAT}'")
     fmt = raw_value.strip().lower()
     if fmt not in VALID_RECORDING_FORMATS:
         raise ValueError(
-            f"recording_format must be one of {VALID_RECORDING_FORMATS}, got '{fmt}'"
+            f"recording_format must be '{DEFAULT_RECORDING_FORMAT}', got '{fmt}'"
         )
-    return fmt
+    return DEFAULT_RECORDING_FORMAT
 
 
-def _strip_managed_format_output_args(raw_args: Any) -> list[str]:
-    """Remove preset-managed FFmpeg output_args pairs while preserving user args."""
-    if not isinstance(raw_args, list):
-        return []
-    args = [str(item) for item in raw_args]
-    preserved: list[str] = []
-    idx = 0
-    while idx < len(args):
-        if (
-            idx + 1 < len(args)
-            and (args[idx], args[idx + 1]) in _MANAGED_FORMAT_ARG_PAIRS
-        ):
-            idx += 2
-            continue
-        preserved.append(args[idx])
-        idx += 1
-    return preserved
-
-
-def _apply_recording_format_to_recorder_map(
-    rec_map: CommentedMap,
-    recording_format: str,
-    *,
-    explicit: bool = False,
-) -> None:
-    """Apply codec and output_args for recording_format without clobbering user args."""
-    fmt = _normalize_recording_format_value(recording_format)
-    user_args = _strip_managed_format_output_args(rec_map.get("output_args"))
-
-    if fmt == "copy":
-        raw_codec = rec_map.get("codec")
-        existing_codec = (
-            str(raw_codec).strip().lower() if isinstance(raw_codec, str) else ""
-        )
-        if explicit or existing_codec in _MANAGED_FORMAT_CODECS:
-            rec_map.pop("codec", None)
-        if user_args:
-            rec_map["output_args"] = CommentedSeq(user_args)
-        elif explicit or (
-            "output_args" in rec_map and existing_codec in _MANAGED_FORMAT_CODECS
-        ):
-            rec_map.pop("output_args", None)
+def _forget_old_recording_format(rec_map: CommentedMap) -> None:
+    """Take out what older versions wrote to convert the recordings of a camera."""
+    codec = str(rec_map.get("codec") or "").strip().lower()
+    if codec not in OLD_FORMAT_CODECS:
         return
-
-    preset = RECORDING_FORMAT_PRESETS[fmt]
-    rec_map["codec"] = preset["codec"]
-    rec_map["output_args"] = CommentedSeq([*user_args, *preset["output_args"]])
+    del rec_map["codec"]
+    if user_args := strip_old_format_args(rec_map.get("output_args")):
+        rec_map["output_args"] = CommentedSeq(user_args)
+    else:
+        rec_map.pop("output_args", None)
 
 
 def _as_dict(value: Any) -> dict[str, Any]:
@@ -1052,7 +873,6 @@ def _read_camera_recording(
         rec_cfg.get("create_event_clip", DEFAULT_CREATE_EVENT_CLIP)
     )
     save_thumbnail = bool(thumb_cfg.get("save_to_disk", DEFAULT_SAVE_TO_DISK))
-    recording_format = detect_recording_format(rec_cfg)
     schedule = _read_schedule(rec_cfg.get("schedule"))
 
     motion_engine = "none"
@@ -1226,7 +1046,7 @@ def _read_camera_recording(
         "max_recording_time": max_recording_time,
         "create_event_clip": create_event_clip,
         "save_thumbnail": save_thumbnail,
-        "recording_format": recording_format,
+        "recording_format": DEFAULT_RECORDING_FORMAT,
         "nvr_enabled": camera_id in nvr_cfg,
         "motion_detector": motion_info,
         "yolo": yolo_info,
@@ -2350,7 +2170,6 @@ def _apply_profile_to_camera_in_data(
     profile: dict[str, Any],
     secrets: dict[str, Any] | None,
     *,
-    explicit_recording_format: bool = False,
     preserve_existing_analytics: bool = False,
 ) -> None:
     """Write and validate recorder, nvr, motion, and YOLO settings for one camera."""
@@ -2370,11 +2189,7 @@ def _apply_profile_to_camera_in_data(
     rec_map["idle_timeout"] = int(profile["idle_timeout"])
     rec_map["max_recording_time"] = int(profile["max_recording_time"])
     rec_map["create_event_clip"] = bool(profile["create_event_clip"])
-    _apply_recording_format_to_recorder_map(
-        rec_map,
-        str(profile.get("recording_format") or DEFAULT_RECORDING_FORMAT),
-        explicit=explicit_recording_format,
-    )
+    _forget_old_recording_format(rec_map)
 
     thumb_map = _ensure_map(rec_map, "thumbnail")
     thumb_map["save_to_disk"] = bool(profile["save_thumbnail"])
@@ -2632,14 +2447,11 @@ def get_recording_settings(vis: TNS | None, config_path: str) -> dict[str, Any]:
         )
         global_profile["mode"] = mode_id
         global_profile["mode_label"] = MODE_LABELS.get(mode_id, "Custom")
-        if global_profile.get("recording_format") not in VALID_RECORDING_FORMATS:
-            global_profile["recording_format"] = DEFAULT_RECORDING_FORMAT
     elif cameras:
         first_cam = next(iter(cameras.values()))
         global_profile = {
             "mode": first_cam["mode"],
             "mode_label": first_cam["mode_label"],
-            "recording_format": first_cam["recording_format"],
             "continuous_recording": first_cam["continuous_recording"],
             "lookback": first_cam["lookback"],
             "idle_timeout": first_cam["idle_timeout"],
@@ -2682,19 +2494,10 @@ def get_recording_settings(vis: TNS | None, config_path: str) -> dict[str, Any]:
         "modes": list(RECORDING_MODES),
         "mode": global_profile["mode"],
         "mode_label": global_profile["mode_label"],
-        "recording_format": global_profile["recording_format"],
-        "recording_formats": [
-            {
-                "id": preset["id"],
-                "label": preset["label"],
-                "description": preset["description"],
-                "codec": preset["codec"],
-            }
-            for preset in RECORDING_FORMAT_PRESETS.values()
-        ],
+        "recording_format": DEFAULT_RECORDING_FORMAT,
         "storage": storage_state,
         "recorder": {
-            "recording_format": global_profile["recording_format"],
+            "recording_format": DEFAULT_RECORDING_FORMAT,
             "continuous_recording": global_profile["continuous_recording"],
             "lookback": global_profile["lookback"],
             "idle_timeout": global_profile["idle_timeout"],
@@ -2960,24 +2763,16 @@ def update_recording_settings(
                 str(cam_id),
                 new_profile,
                 secrets,
-                explicit_recording_format=explicit_recording_format,
                 preserve_existing_analytics=preserve_camera_analytics,
             )
         config_modified = True
     elif explicit_recording_format and apply_to_all and raw_cameras:
-        fmt_value = str(
-            new_profile.get("recording_format") or DEFAULT_RECORDING_FORMAT
-        )
         for cam_id in list(raw_cameras.keys()):
             cam_cfg = raw_cameras.get(cam_id)
             if not isinstance(cam_cfg, dict):
                 continue
             rec_map = _ensure_map(cam_cfg, "recorder")
-            _apply_recording_format_to_recorder_map(
-                rec_map,
-                fmt_value,
-                explicit=True,
-            )
+            _forget_old_recording_format(rec_map)
             if new_profile.get("create_event_clip") and not rec_map.get(
                 "create_event_clip"
             ):
@@ -3078,12 +2873,6 @@ def update_camera_recording_override(
             payload, base_profile, allow_mode_preset=True
         )
 
-    explicit_recording_format = bool(
-        payload.get("reset_to_defaults")
-        or payload.get("recording_format") is not None
-        or _as_dict(payload.get("recorder")).get("recording_format") is not None
-    )
-
     yaml_rt, data, _ = _load_yaml_rt(config_path)
     working_data = copy.deepcopy(data)
     secrets = _load_secrets_for_config(config_path)
@@ -3092,7 +2881,6 @@ def update_camera_recording_override(
         camera_identifier,
         new_profile,
         secrets,
-        explicit_recording_format=explicit_recording_format,
     )
     _keep_settings_before_ai_change(config_path, data, working_data)
     _atomic_dump_yaml(yaml_rt, working_data, config_path)
@@ -3374,17 +3162,8 @@ def _apply_camera_recorder_defaults(
     elif has_saved and saved_defaults.get("create_event_clip") is True:
         rec_map["create_event_clip"] = True
 
-    rec_format = DEFAULT_RECORDING_FORMAT
     if payload.get("recording_format") is not None:
-        rec_format = _normalize_recording_format_value(payload["recording_format"])
-    elif (
-        has_saved
-        and saved_defaults.get("recording_format") in VALID_RECORDING_FORMATS
-    ):
-        rec_format = str(saved_defaults["recording_format"])
-
-    if rec_format != "copy":
-        _apply_recording_format_to_recorder_map(rec_map, rec_format, explicit=True)
+        _normalize_recording_format_value(payload["recording_format"])
 
     if has_saved and saved_defaults.get("save_thumbnail") is False:
         rec_map["thumbnail"] = CommentedMap({"save_to_disk": False})

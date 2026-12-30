@@ -879,23 +879,26 @@ describe("Continuous 24/7 recordings and delete workflows", () => {
     },
   );
 
-  test("ContinuousRecordingCard disables playback for in-progress Live Hour and offers multi-format Download menu for completed recordings", async () => {
+  test("ContinuousRecordingCard disables playback for in-progress Live Hour and offers a Download menu for completed recordings", async () => {
     const consolidatedBlock: types.ContinuousRecordingBlock = {
       ...BLOCK_14,
       consolidated: true,
       in_progress: false,
       video_url: "/files/recordings/camera3/2026-04-10/2026-04-10_14-00.mp4",
-      recording_format: "h265_plus",
     };
     const liveHourBlock: types.ContinuousRecordingBlock = {
       ...BLOCK_15,
       consolidated: false,
       in_progress: true,
       video_url: null,
-      recording_format: "h265_plus",
     };
 
     const requestedDownloadFormats: string[] = [];
+    let recorded: types.RecordedFormats = {
+      parts: [{ codec: "hevc", sub_stream: false }],
+      not_original: ["avi"],
+    };
+    let formatsAsked = 0;
     const createObjectURLSpy = vi
       .spyOn(window.URL, "createObjectURL")
       .mockReturnValue("blob:mock-recording");
@@ -920,6 +923,13 @@ describe("Continuous 24/7 recordings and delete workflows", () => {
               } as types.ContinuousRecordingsByDate,
               { status: 200 },
             ),
+        ),
+        http.get(
+          `${API_BASE_URL}/recordings/continuous/camera3/formats`,
+          () => {
+            formatsAsked += 1;
+            return HttpResponse.json(recorded);
+          },
         ),
         http.get(
           `${API_BASE_URL}/recordings/continuous/camera3/download`,
@@ -956,7 +966,6 @@ describe("Continuous 24/7 recordings and delete workflows", () => {
       const consolidatedCard = await screen.findByTestId(
         `continuous-block-card-${consolidatedBlock.id}`,
       );
-      expect(within(consolidatedCard).getByText("H.265+")).toBeInTheDocument();
       expect(within(consolidatedCard).getByText("1h MP4")).toBeInTheDocument();
 
       // Live in-progress hour (first card) is NOT playable
@@ -1001,7 +1010,8 @@ describe("Continuous 24/7 recordings and delete workflows", () => {
       );
       expect(screen.queryByTestId("continuous-download-mp4-button")).toBeNull();
 
-      // Open Download format menu and verify all 4 recording formats are offered
+      // TNS has to look into the files for that, so not before the menu opens
+      expect(formatsAsked).toBe(0);
       const downloadMenuBtn = screen.getByTestId(
         "continuous-download-menu-button",
       );
@@ -1009,66 +1019,83 @@ describe("Continuous 24/7 recordings and delete workflows", () => {
       const formatMenu = await screen.findByTestId(
         "continuous-download-format-menu",
       );
+      const option = (name: string) =>
+        within(formatMenu).getByTestId(`download-format-option-${name}`);
       expect(
-        within(formatMenu).getByTestId("download-format-option-copy"),
-      ).toHaveTextContent("Stream Copy (Original)");
-      expect(
-        within(formatMenu).getByTestId("download-format-option-mp4"),
-      ).toHaveTextContent("H.264");
+        within(formatMenu)
+          .getAllByRole("menuitem")
+          .map((item) => item.getAttribute("data-testid")),
+      ).toEqual(["download-format-option-copy", "download-format-option-mp4"]);
+      await waitFor(() =>
+        expect(option("copy")).toHaveTextContent(
+          "Exactly the picture of the camera (H.265). G.711 sound is saved as AAC",
+        ),
+      );
+      expect(option("mp4")).toHaveTextContent("H.264 (plays everywhere)");
       expect(
         within(formatMenu).getByTestId("download-container-option-mp4"),
       ).toHaveAttribute("aria-pressed", "true");
-      expect(
-        within(formatMenu).getByTestId("download-format-option-h265"),
-      ).toHaveTextContent("H.265 (HEVC)");
-      const h265PlusOption = within(formatMenu).getByTestId(
-        "download-format-option-h265_plus",
-      );
-      expect(h265PlusOption).toHaveTextContent("H.265+ (High Compression)");
-      expect(h265PlusOption).toHaveTextContent("Recorded");
-
-      // Select H.265+ download
-      fireEvent.click(h265PlusOption);
+      fireEvent.click(option("copy"));
       await waitFor(() => {
-        expect(requestedDownloadFormats).toEqual(["h265_plus:mp4"]);
+        expect(requestedDownloadFormats).toEqual(["copy:mp4"]);
         expect(downloadMenuBtn).toBeEnabled();
       });
 
-      // Re-open menu, switch file type to MKV, and download H.265
       fireEvent.click(downloadMenuBtn);
       fireEvent.click(
         await screen.findByTestId("download-container-option-mkv"),
       );
-      fireEvent.click(await screen.findByTestId("download-format-option-h265"));
+      fireEvent.click(screen.getByTestId("download-format-option-copy"));
       await waitFor(() => {
-        expect(requestedDownloadFormats).toEqual(["h265_plus:mp4", "h265:mkv"]);
+        expect(requestedDownloadFormats).toEqual(["copy:mp4", "copy:mkv"]);
         expect(downloadMenuBtn).toBeEnabled();
       });
 
-      // AVI cannot hold HEVC: H.265 options are disabled, H.264 still works
+      // AVI can not hold H.265, and nothing is converted without being asked
       fireEvent.click(downloadMenuBtn);
       fireEvent.click(
         await screen.findByTestId("download-container-option-avi"),
       );
-      expect(screen.getByTestId("download-format-option-h265")).toHaveAttribute(
-        "aria-disabled",
-        "true",
+      expect(screen.getByText("AVI (for old programs)")).toBeInTheDocument();
+      const original = screen.getByTestId("download-format-option-copy");
+      await waitFor(() =>
+        expect(original).toHaveAttribute("aria-disabled", "true"),
       );
-      expect(
-        screen.getByTestId("download-format-option-h265_plus"),
-      ).toHaveAttribute("aria-disabled", "true");
-      expect(
-        screen.getByTestId("download-format-option-h265"),
-      ).toHaveTextContent("AVI does not support HEVC");
+      expect(original).toHaveTextContent("Use MKV or MP4 for the original");
       fireEvent.click(screen.getByTestId("download-format-option-mp4"));
       await waitFor(() => {
         expect(requestedDownloadFormats).toEqual([
-          "h265_plus:mp4",
-          "h265:mkv",
+          "copy:mp4",
+          "copy:mkv",
           "mp4:avi",
         ]);
         expect(downloadMenuBtn).toBeEnabled();
       });
+
+      // How many files come is told before the download starts
+      recorded = {
+        parts: [
+          { codec: "hevc", sub_stream: false },
+          { codec: "h264", sub_stream: true },
+          { codec: "hevc", sub_stream: false },
+        ],
+        not_original: ["avi"],
+      };
+      await queryClient.invalidateQueries({ queryKey: ["recorded_formats"] });
+      fireEvent.click(downloadMenuBtn);
+      fireEvent.click(
+        await screen.findByTestId("download-container-option-mp4"),
+      );
+      await waitFor(() =>
+        expect(
+          screen.getByTestId("download-format-option-copy"),
+        ).toHaveTextContent(
+          "You get 3 files in a ZIP, because a part of this time is SD",
+        ),
+      );
+      expect(
+        screen.getByTestId("download-format-option-mp4"),
+      ).toHaveTextContent("One file, converted");
       expect(anchorClickSpy).toHaveBeenCalledTimes(3);
     } finally {
       createObjectURLSpy.mockRestore();

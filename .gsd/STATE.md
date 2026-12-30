@@ -23,7 +23,7 @@ Real cameras: start such a test only when the user says the PC is connected to t
 Left for the user:
 1. **24/7 recording** is off on 15 cameras since a save at 12:19 on 30 December (channel 14 has it). Ask if that was on purpose.
 2. Delete the access token (Profile > Access tokens).
-3. The running TNS gets the repair of the hidden processor setting at its next start.
+3. The running TNS gets two changes at its next start: the repair of the hidden processor setting, and recordings and downloads without converting (DECISION-028). Its pages are already the new ones.
 
 ## Blockers
 
@@ -41,12 +41,14 @@ Left for the user:
 
 **Direct cameras (5.20):** change of password (channel 15, its old one was in the git history; the user skipped it on 29 December) and IP; clocks of channels 14 and 16 (46 s off, with a US summer time rule); adding over ONVIF; first setup of one factory-new camera per brand (stays Beta until then).
 
-**Ubuntu:** the full Linux check; keeping the PC awake (`helpers/power.py`) has only unit tests there.
+**Converting without GPL parts (DECISION-028):** a PC with NVIDIA and one with AMD; MJPEG or H.265 on a real camera; the download menu on the running TNS after its next start.
+
+**Ubuntu:** the full Linux check, also `npm run selftest -- --formats`; keeping the PC awake (`helpers/power.py`) has only unit tests there.
 
 ## Open questions for the user
 
 - TNS Player ships Qt for Python and FFmpeg under the LGPL as separate libraries with a notice (`tns_player/LICENSES/NOTICE.txt`) but without the full licence texts; a lawyer should confirm this before the first sale.
-- Other licences before the first sale: one face model of `dlib` excludes commercial use; FFmpeg is a GPL build; the footer says TNS itself is MIT; models of `fast-alpr` without a stated licence; do not ship CodeProject.AI (SSPL) or YOLOv7 (GPL).
+- Other licences before the first sale: one face model of `dlib` excludes commercial use; the patent licence for H.264 (Via LA, the first 100,000 copies a year are free) and a lawyer about H.265; the footer says TNS itself is MIT; models of `fast-alpr` without a stated licence; do not ship CodeProject.AI (SSPL) or YOLOv7 (GPL).
 
 ## Known open problems
 

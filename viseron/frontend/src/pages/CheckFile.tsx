@@ -56,7 +56,7 @@ const VERDICTS: Record<
   no_video: {
     severity: "info",
     title: "The video is missing",
-    text: "Select the video together with proof.json.",
+    text: "Select all videos together with proof.json.",
   },
 };
 
@@ -94,6 +94,16 @@ function tnsVideoRows(video: TnsVideoManifest, code: string) {
 
 function proofRows(proof: ExportProof, code: string) {
   return [
+    ...(proof.videos
+      ? [
+          [
+            "Videos",
+            `${proof.videos.length} files, because the format changed: ${proof.videos
+              .map(({ from, to }) => `${timeOf(from)} to ${timeOf(to)}`)
+              .join("; ")}`,
+          ],
+        ]
+      : []),
     ["Camera", proof.camera],
     ["From", timeOf(proof.from)],
     ["To", timeOf(proof.to)],
@@ -104,9 +114,7 @@ function proofRows(proof: ExportProof, code: string) {
     ],
     [
       "Picture",
-      proof.converted
-        ? "Converted to another format"
-        : "As recorded, not converted",
+      proof.converted ? "Converted to H.264" : "As recorded, not converted",
     ],
     ["Missing parts", gapsText(proof.gaps)],
     ["Key code", code],
@@ -222,13 +230,23 @@ function CheckFile() {
             <Alert severity={VERDICTS[result.verdict].severity}>
               <AlertTitle>{VERDICTS[result.verdict].title}</AlertTitle>
               {VERDICTS[result.verdict].text}
+              {"files" in result && result.files ? (
+                <Box sx={{ mt: 1, overflowWrap: "anywhere" }}>
+                  {`This is about: ${result.files.join(", ")}`}
+                </Box>
+              ) : null}
             </Alert>
             {"proof" in result ? (
               <ProofTable proof={result.proof} code={result.key} />
             ) : null}
-            {"tnsVideo" in result ? (
-              <DetailsTable rows={tnsVideoRows(result.tnsVideo, result.key)} />
-            ) : null}
+            {"tnsVideos" in result
+              ? result.tnsVideos.map(({ name, key: code, manifest }) => (
+                  <DetailsTable
+                    key={name}
+                    rows={tnsVideoRows(manifest, code)}
+                  />
+                ))
+              : null}
           </>
         ) : null}
       </Box>

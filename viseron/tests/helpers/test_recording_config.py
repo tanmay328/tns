@@ -26,11 +26,9 @@ from tns.helpers.filesystem_browser import (
 from tns.helpers.recording_config import (
     DEFAULT_PLAYBACK_SETTINGS,
     RECORDING_SETTINGS_STORAGE_KEY,
-    VALID_RECORDING_FORMATS,
     _apply_mode_preset_to_profile,
     _default_global_profile,
     apply_recording_defaults_to_camera,
-    detect_recording_format,
     get_playback_settings,
     get_playback_summary,
     get_recording_settings,
@@ -921,170 +919,107 @@ def test_open_native_directory_in_explorer_cross_platform(
     )
 
 
-def test_recording_format_presets_detection_and_preservation(
-    tmp_path, fake_vis
-) -> None:
-    """recording_format cycles cleanly through presets and preserves user args."""
-    assert VALID_RECORDING_FORMATS == ("copy", "mp4", "h265", "h265_plus")
-    assert detect_recording_format({}) == "copy"
-    assert detect_recording_format({"codec": "copy"}) == "copy"
-    assert detect_recording_format({"codec": "libx264"}) == "mp4"
-    assert (
-        detect_recording_format(
-            {"codec": "libx265", "output_args": ["-preset", "veryfast", "-crf", "26"]}
-        )
-        == "h265"
-    )
-    assert (
-        detect_recording_format(
-            {
-                "codec": "libx265",
-                "output_args": [
-                    "-preset",
-                    "faster",
-                    "-crf",
-                    "28",
-                    "-tag:v",
-                    "hvc1",
-                    "-x265-params",
-                    "keyint=150:min-keyint=25:scenecut=40:bframes=4",
-                ],
-            }
-        )
-        == "h265_plus"
-    )
+OLD_FORMATS = {
+    "mp4": ("libx264", ["-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p"]),
+    "h265": ("libx265", ["-preset", "veryfast", "-crf", "26", "-tag:v", "hvc1"]),
+    "h265_plus": (
+        "libx265",
+        ["-preset", "faster", "-crf", "28", "-tag:v", "hvc1", "-x265-params"]
+        + ["keyint=150:min-keyint=25:scenecut=40:bframes=4"],
+    ),
+}
 
-    cfg_path, _ = _write_sample_config(tmp_path, with_secret=False)
-    # Seed an unrelated user output_arg so we verify it is never clobbered.
+
+def _recorder_of_cam_1(tmp_path) -> dict:
+    parsed = YAML(typ="safe").load((tmp_path / "config.yaml").read_text())
+    return parsed["ffmpeg"]["camera"]["cam_1"]["recorder"]
+
+
+def _write_recorder(cfg_path: str, recorder: dict) -> None:
     yaml_rt = YAML(typ="rt")
     with open(cfg_path, encoding="utf-8") as cfg_file:
         raw_cfg = yaml_rt.load(cfg_file)
-    raw_cfg["ffmpeg"]["camera"]["cam_1"]["recorder"] = {
-        "output_args": ["-movflags", "+faststart"]
-    }
+    raw_cfg["ffmpeg"]["camera"]["cam_1"]["recorder"] = recorder
     with open(cfg_path, "w", encoding="utf-8") as cfg_file:
         yaml_rt.dump(raw_cfg, cfg_file)
 
-    # 1. Switch to mp4. Sample config has motion trigger on, so create_event_clip
-    # is forced True (event modes always write event_clips/).
-    res_mp4 = update_recording_settings(
-        fake_vis, cfg_path, {"recording_format": "mp4"}
-    )
-    assert res_mp4["storage_changed"] is False
-    assert res_mp4["settings"]["recording_format"] == "mp4"
-    assert res_mp4["settings"]["recorder"]["recording_format"] == "mp4"
-    assert res_mp4["settings"]["cameras"]["cam_1"]["recording_format"] == "mp4"
-    parsed_mp4 = YAML(typ="safe").load((tmp_path / "config.yaml").read_text())
-    rec_mp4 = parsed_mp4["ffmpeg"]["camera"]["cam_1"]["recorder"]
-    assert rec_mp4["codec"] == "libx264"
-    assert rec_mp4["create_event_clip"] is True
-    assert rec_mp4["output_args"] == [
-        "-movflags",
-        "+faststart",
-        "-preset",
-        "veryfast",
-        "-crf",
-        "23",
-        "-pix_fmt",
-        "yuv420p",
-    ]
 
-    # 2. Switch to h265_plus -> old mp4 preset args stripped, user args preserved,
-    # and create_event_clip stays True under the active motion-trigger mode.
-    res_h265p = update_recording_settings(
-        fake_vis, cfg_path, {"recording_format": "h265_plus"}
+@pytest.mark.parametrize("old_format", OLD_FORMATS)
+def test_old_recording_format_becomes_a_copy(
+    tmp_path, fake_vis, old_format: str
+) -> None:
+    """Older versions converted while recording. What the user typed in stays."""
+    cfg_path, _ = _write_sample_config(tmp_path, with_secret=False)
+    codec, args = OLD_FORMATS[old_format]
+    _write_recorder(
+        cfg_path, {"codec": codec, "output_args": ["-movflags", "+faststart", *args]}
     )
-    assert res_h265p["settings"]["recording_format"] == "h265_plus"
-    assert res_h265p["settings"]["cameras"]["cam_1"]["recording_format"] == "h265_plus"
-    parsed_h265p = YAML(typ="safe").load((tmp_path / "config.yaml").read_text())
-    rec_h265p = parsed_h265p["ffmpeg"]["camera"]["cam_1"]["recorder"]
-    assert rec_h265p["codec"] == "libx265"
-    assert rec_h265p["create_event_clip"] is True
-    assert "-pix_fmt" not in rec_h265p["output_args"]
-    assert rec_h265p["output_args"][:2] == ["-movflags", "+faststart"]
-    assert "-x265-params" in rec_h265p["output_args"]
+    settings = get_recording_settings(fake_vis, cfg_path)
+    assert settings["recording_format"] == "copy"
+    assert settings["cameras"]["cam_1"]["recording_format"] == "copy"
 
-    # 3. Newly added camera inherits saved h265_plus codec/output_args and
-    # create_event_clip=True from the active motion-trigger defaults.
-    new_cam_entry: dict = {}
+    # Any save cleans up, here an old page that still sends the old format
+    result = update_recording_settings(
+        fake_vis, cfg_path, {"recording_format": old_format}
+    )
+    assert result["settings"]["recording_format"] == "copy"
+    assert result["settings"]["recorder"]["recording_format"] == "copy"
+    recorder = _recorder_of_cam_1(tmp_path)
+    assert "codec" not in recorder
+    assert recorder["output_args"] == ["-movflags", "+faststart"]
+    # The sample records motion, and that always has clips
+    assert recorder["create_event_clip"] is True
+
+    new_camera: dict = {}
     apply_recording_defaults_to_camera(
         vis=fake_vis,
-        payload={},
-        cam_entry=new_cam_entry,
+        payload={"recording_format": old_format},
+        cam_entry=new_camera,
         motion_detector="background_subtractor",
         enable_yolo=False,
     )
-    assert new_cam_entry["recorder"]["codec"] == "libx265"
-    assert new_cam_entry["recorder"]["create_event_clip"] is True
-    assert "-x265-params" in new_cam_entry["recorder"]["output_args"]
+    assert "codec" not in new_camera["recorder"]
+    assert "output_args" not in new_camera["recorder"]
+    assert new_camera["recorder"]["create_event_clip"] is True
 
-    # 3b. In continuous_only and off modes, choosing h265/mp4 must keep
-    # create_event_clip=False even if it was previously True.
-    res_explicit_clip = update_recording_settings(
-        fake_vis,
-        cfg_path,
-        {"mode": "motion_only", "create_event_clip": True, "recording_format": "mp4"},
-    )
-    assert res_explicit_clip["settings"]["recorder"]["create_event_clip"] is True
 
-    storage_dir = tmp_path / "cont_fmt_store"
-    res_cont_h265 = update_recording_settings(
-        fake_vis,
-        cfg_path,
-        {
-            "mode": "continuous_only",
-            "recording_format": "h265",
-            "storage": {
-                "recorder_path": str(storage_dir),
-                "continuous": {"enabled": True, "max_age_days": 3},
-            },
-        },
-    )
-    assert res_cont_h265["settings"]["mode"] == "continuous_only"
-    assert res_cont_h265["settings"]["recording_format"] == "h265"
-    assert res_cont_h265["settings"]["recorder"]["create_event_clip"] is False
-    assert res_cont_h265["settings"]["cameras"]["cam_1"]["create_event_clip"] is False
+def test_encoder_of_the_user_is_never_touched(tmp_path, fake_vis) -> None:
+    """Somebody typed it into config.yaml, TNS never writes it."""
+    cfg_path, _ = _write_sample_config(tmp_path, with_secret=False)
+    typed = {"codec": "h264_nvenc", "output_args": ["-crf", "23"]}
+    _write_recorder(cfg_path, dict(typed))
+    update_recording_settings(fake_vis, cfg_path, {"recording_format": "copy"})
+    update_recording_settings(fake_vis, cfg_path, {"mode": "motion_only"})
+    recorder = _recorder_of_cam_1(tmp_path)
+    assert {key: recorder[key] for key in typed} == typed
 
-    res_off_mp4 = update_recording_settings(
-        fake_vis,
-        cfg_path,
-        {"mode": "off", "recording_format": "mp4"},
-    )
-    assert res_off_mp4["settings"]["mode"] == "off"
-    assert res_off_mp4["settings"]["recorder"]["create_event_clip"] is False
 
-    # Event-trigger modes always force create_event_clip=True even if payload
-    # sends False (disk event_clips must match UI recording count).
-    res_no_clip = update_recording_settings(
-        fake_vis,
-        cfg_path,
-        {
-            "mode": "motion_only",
-            "recording_format": "h265_plus",
-            "create_event_clip": False,
-        },
-    )
-    assert res_no_clip["settings"]["recorder"]["create_event_clip"] is True
-    assert (
-        res_no_clip["settings"]["cameras"]["cam_1"]["recording_format"] == "h265_plus"
-    )
-
-    # 4. Switch back to copy -> codec removed, preset args stripped, user args kept.
-    res_copy = update_recording_settings(
-        fake_vis, cfg_path, {"recording_format": "copy"}
-    )
-    assert res_copy["settings"]["recording_format"] == "copy"
-    assert res_copy["settings"]["cameras"]["cam_1"]["recording_format"] == "copy"
-    parsed_copy = YAML(typ="safe").load((tmp_path / "config.yaml").read_text())
-    rec_copy = parsed_copy["ffmpeg"]["camera"]["cam_1"]["recorder"]
-    assert "codec" not in rec_copy
-    assert rec_copy["output_args"] == ["-movflags", "+faststart"]
-
-    # 5. Invalid recording_format fails without mutating disk.
+def test_unknown_recording_format_changes_nothing(tmp_path, fake_vis) -> None:
+    """Only what TNS once knew is accepted."""
+    cfg_path, _ = _write_sample_config(tmp_path, with_secret=False)
     before = (tmp_path / "config.yaml").read_text(encoding="utf-8")
     with pytest.raises(ValueError, match="recording_format"):
         update_recording_settings(fake_vis, cfg_path, {"recording_format": "avi"})
     assert (tmp_path / "config.yaml").read_text(encoding="utf-8") == before
+
+
+def test_only_modes_with_events_have_clips(tmp_path, fake_vis) -> None:
+    """They match what the page counts, whatever is asked for."""
+    cfg_path, _ = _write_sample_config(tmp_path, with_secret=False)
+
+    def clips(payload: dict) -> bool:
+        settings = update_recording_settings(fake_vis, cfg_path, payload)["settings"]
+        found = settings["cameras"]["cam_1"]["create_event_clip"]
+        assert settings["recorder"]["create_event_clip"] is found
+        return found
+
+    assert clips({"mode": "motion_only", "create_event_clip": False}) is True
+    storage = {
+        "recorder_path": str(tmp_path / "store"),
+        "continuous": {"enabled": True, "max_age_days": 3},
+    }
+    assert clips({"mode": "continuous_only", "storage": storage}) is False
+    assert clips({"mode": "off"}) is False
 
 
 def test_storage_snapshots_same_as_recorder_omitted_defaults_to_synced(
@@ -1273,8 +1208,7 @@ storage: {}
     assert len(tripwire["line"]) == 2
     assert tripwire["people_counter"]["enabled"] is True
     assert "cam_a" in raw_after["fastalpr"]["license_plate_recognition"]["cameras"]
-    # Only the recording format should have updated on cam_a's recorder
-    assert raw_after["ffmpeg"]["camera"]["cam_a"]["recorder"]["codec"] == "libx265"
+    assert "codec" not in raw_after["ffmpeg"]["camera"]["cam_a"]["recorder"]
     assert (
         raw_after["ffmpeg"]["camera"]["cam_a"]["recorder"]["continuous_recording"]
         is True

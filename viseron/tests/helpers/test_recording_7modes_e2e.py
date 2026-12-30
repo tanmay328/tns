@@ -41,10 +41,9 @@ from tns.domains.camera.const import DOMAIN as CAMERA_DOMAIN
 from tns.domains.camera.hourly_compactor import prepare_continuous_download
 from tns.domains.camera.recorder import ManualRecording
 from tns.helpers.config_validation import validate_config
+from tns.helpers.download_formats import VALID_DOWNLOAD_FORMATS
 from tns.helpers.recording_config import (
     RECORDING_MODES,
-    VALID_RECORDING_FORMATS,
-    detect_recording_format,
     get_recording_settings,
     update_recording_settings,
 )
@@ -464,53 +463,35 @@ def test_all_7_recording_modes_e2e_pipeline_matrix(
     assert parsed_final["onvif"]["cameras"]["onvif_nvr_ch1"]["password"] == "secret"
 
 
-@pytest.mark.parametrize(
-    ("recording_format", "expected_codec", "expected_arg_marker"),
-    [
-        ("copy", "copy", None),
-        ("mp4", "libx264", "-crf"),
-        ("h265", "libx265", "-tag:v"),
-        ("h265_plus", "libx265", "-x265-params"),
-    ],
-)
-def test_all_4_recording_formats_stream_and_download_e2e(
+@pytest.mark.parametrize("old_format", ["copy", "mp4", "h265", "h265_plus"])
+@pytest.mark.parametrize("source_codec", ["h264", "hevc", "av1"])
+def test_recorder_copies_whatever_was_saved_before(
     vis: MockTNS,
     tmp_path: Path,
-    get_db_session: Callable[[], Session],
-    recording_format: str,
-    expected_codec: str,
-    expected_arg_marker: str | None,
+    old_format: str,
+    source_codec: str,
 ) -> None:
-    """Round-trip all 4 formats via config, Stream.build_segment_command, download."""
-    assert set(VALID_RECORDING_FORMATS) == {"copy", "mp4", "h265", "h265_plus"}
+    """From the settings to the command of the recorder."""
     _configure_vis_storage(vis, tmp_path)
     cfg_path, storage_dir = _write_multi_camera_config(tmp_path)
-
     res = update_recording_settings(
         vis,
         str(cfg_path),
         {
             "mode": "continuous_only",
-            "recording_format": recording_format,
+            "recording_format": old_format,
             "storage": {
                 "recorder_path": str(storage_dir),
                 "continuous": {"enabled": True, "max_age_days": 3},
             },
         },
     )
-    assert res["settings"]["recording_format"] == recording_format
-    assert (
-        res["settings"]["cameras"]["onvif_nvr_ch1"]["recording_format"]
-        == recording_format
-    )
-
+    assert res["settings"]["recording_format"] == "copy"
     parsed_cfg = YAML(typ="safe").load(cfg_path.read_text(encoding="utf-8"))
     raw_cam = parsed_cfg["ffmpeg"]["camera"]["onvif_nvr_ch1"]
-    assert detect_recording_format(raw_cam.get("recorder")) == recording_format
+    assert "codec" not in raw_cam["recorder"]
 
     validated_cam = validate_config(FFMPEG_CAMERA_SCHEMA, raw_cam)
-    # A camera that already sends the chosen codec is copied, not encoded.
-    source_codec = "hevc" if recording_format == "mp4" else "h264"
     mock_cam = MockCamera(
         identifier="onvif_nvr_ch1",
         temp_segments_folder=str(tmp_path / "temp_segments"),
@@ -533,13 +514,16 @@ def test_all_4_recording_formats_stream_and_download_e2e(
     assert "scale=640" not in " ".join(seg_cmd)
     assert "-hls_fmp4_init_filename" in seg_cmd
     out_portion = seg_cmd[seg_cmd.index("-i") :]
-    assert out_portion[out_portion.index("-c:v") + 1] == expected_codec
-    if expected_arg_marker is not None:
-        assert expected_arg_marker in out_portion
-    else:
-        assert "-x265-params" not in out_portion
-        assert "-crf" not in out_portion
+    assert out_portion[out_portion.index("-c:v") + 1] == "copy"
+    assert "-x265-params" not in out_portion
+    assert "-crf" not in out_portion
 
+
+@pytest.mark.parametrize("download_format", VALID_DOWNLOAD_FORMATS)
+def test_download_of_an_hour_and_a_part_of_it(
+    tmp_path: Path, get_db_session: Callable[[], Session], download_format: str
+) -> None:
+    """The whole hour is sent as it is, a part is cut out."""
     # Verify prepare_continuous_download full-hour fast path + sub-range trim.
     hour_10 = datetime.datetime(2026, 12, 14, 10, 0, 0, tzinfo=datetime.timezone.utc)
     seg_dir = tmp_path / "segments" / "onvif_nvr_ch1"
@@ -566,17 +550,13 @@ def test_all_4_recording_formats_stream_and_download_e2e(
         )
         session.commit()
 
-    # The instant path is decided by the file's probed codec, not the config.
-    probed_codec = {"mp4": "h264", "h265": "hevc", "h265_plus": "hevc"}.get(
-        recording_format
-    )
     with (
         patch(
             "tns.domains.camera.hourly_compactor._run_ffmpeg_export"
         ) as mock_fast_export,
         patch(
             "tns.domains.camera.hourly_compactor._probe_video_codec",
-            return_value=probed_codec,
+            return_value="h264",
         ),
     ):
         fast_artifact = prepare_continuous_download(
@@ -584,8 +564,7 @@ def test_all_4_recording_formats_stream_and_download_e2e(
             "onvif_nvr_ch1",
             int(hour_10.timestamp()),
             int((hour_10 + datetime.timedelta(hours=1)).timestamp()),
-            requested_format=recording_format,
-            stored_format=recording_format,
+            requested_format=download_format,
             utc_offset=datetime.timedelta(0),
             segments_folder=str(seg_dir),
             temp_dir=str(tmp_path / "dl_tmp"),
@@ -605,17 +584,22 @@ def test_all_4_recording_formats_stream_and_download_e2e(
             out_f.write(b"SUBRANGE_OUT")
         return True
 
-    with patch(
-        "tns.domains.camera.hourly_compactor._run_ffmpeg_export",
-        side_effect=_fake_export,
+    with (
+        patch(
+            "tns.domains.camera.hourly_compactor._run_ffmpeg_export",
+            side_effect=_fake_export,
+        ),
+        patch(
+            "tns.domains.camera.hourly_compactor._probe_video_codec",
+            return_value="h264",
+        ),
     ):
         sub_artifact = prepare_continuous_download(
             get_db_session,
             "onvif_nvr_ch1",
             int((hour_10 + datetime.timedelta(minutes=15)).timestamp()),
             int((hour_10 + datetime.timedelta(minutes=25)).timestamp()),
-            requested_format=recording_format,
-            stored_format="copy",
+            requested_format=download_format,
             utc_offset=datetime.timedelta(0),
             segments_folder=str(seg_dir),
             temp_dir=str(tmp_path / "dl_tmp"),
@@ -628,9 +612,8 @@ def test_all_4_recording_formats_stream_and_download_e2e(
     cmd = captured_cmds[0]
     assert cmd[cmd.index("-ss") + 1] == "900.000"
     assert cmd[cmd.index("-t") + 1] == "600.000"
-    assert cmd[cmd.index("-c:v") + 1] == expected_codec
-    if expected_arg_marker is not None:
-        assert expected_arg_marker in cmd
+    # It is H.264 already, so nothing is converted for either format
+    assert cmd[cmd.index("-c:v") + 1] == "copy"
 
 
 def test_compacted_hourly_interval_retention_and_continuous_expiry_e2e() -> None:

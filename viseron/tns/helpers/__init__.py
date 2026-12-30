@@ -25,7 +25,6 @@ import cv2
 import numpy as np
 import psutil
 import slugify as unicode_slug
-import supervision as sv
 import tornado.queues as tq
 import tzlocal
 
@@ -366,24 +365,76 @@ def draw_object(
     )
 
 
-def _annotate_frame(
-    frame: np.ndarray,
-    bounding_boxes: np.ndarray,
-    class_ids: np.ndarray,
-    labels: list[str] | None,
-) -> np.ndarray:
-    """Annotate a frame with bounding boxes and labels."""
-    detections = sv.Detections(xyxy=bounding_boxes, class_id=class_ids)
-    box_corner_annotator = sv.BoxCornerAnnotator(corner_length=20, thickness=4)
-    label_annotator = sv.LabelAnnotator(
-        text_scale=1.0, border_radius=5, text_thickness=2
-    )
+# One for each object in a picture, in BGR
+_OBJECT_COLORS = (
+    *((251, 81, 163), (64, 64, 255), (160, 161, 255), (51, 118, 255), (51, 182, 255)),
+    *((53, 212, 209), (18, 251, 76), (26, 207, 148), (138, 222, 64), (64, 150, 27)),
+    *((193, 214, 0), (170, 156, 46), (255, 196, 0), (151, 71, 54), (255, 117, 102)),
+    *((239, 25, 0), (255, 58, 134), (135, 0, 83), (255, 58, 205), (202, 151, 255)),
+    (201, 57, 255),
+)
+_OBJECT_FONT = cv2.FONT_HERSHEY_SIMPLEX
+_CORNER_LENGTH = 20
+_LABEL_PADDING = 10
+_LABEL_RADIUS = 5
 
-    annotated_image = box_corner_annotator.annotate(scene=frame, detections=detections)
-    annotated_image = label_annotator.annotate(
-        scene=annotated_image, detections=detections, labels=labels
-    )
-    return annotated_image
+
+def _draw_corners(
+    frame: np.ndarray, box: tuple[int, int, int, int], color: tuple[int, int, int]
+) -> None:
+    """Draw only the corners of a box, so they hide little of the object."""
+    x1, y1, x2, y2 = box
+    for x, inwards in ((x1, _CORNER_LENGTH), (x2, -_CORNER_LENGTH)):
+        for y, down in ((y1, _CORNER_LENGTH), (y2, -_CORNER_LENGTH)):
+            cv2.line(frame, (x, y), (x + inwards, y), color, thickness=4)
+            cv2.line(frame, (x, y), (x, y + down), color, thickness=4)
+
+
+def _draw_label(
+    frame: np.ndarray, corner: tuple[int, int], text: str, color: tuple[int, int, int]
+) -> None:
+    """Draw a label with one or more lines that ends at the top left of a box."""
+    lines = text.split("\n")
+    sizes = [cv2.getTextSize(line, _OBJECT_FONT, 1.0, 2)[0] for line in lines]
+    left, bottom = corner
+    right = left + max(width for width, _height in sizes) + 2 * _LABEL_PADDING
+    top = bottom - sum(height + _LABEL_PADDING for _width, height in sizes)
+    top -= _LABEL_PADDING
+
+    radius = _LABEL_RADIUS
+    cv2.rectangle(frame, (left + radius, top), (right - radius, bottom), color, -1)
+    cv2.rectangle(frame, (left, top + radius), (right, bottom - radius), color, -1)
+    for x in (left + radius, right - radius):
+        for y in (top + radius, bottom - radius):
+            cv2.circle(frame, (x, y), radius, color, -1)
+
+    for line, (_width, height) in zip(lines, sizes, strict=True):
+        top += _LABEL_PADDING + height
+        cv2.putText(
+            frame,
+            line,
+            (left + _LABEL_PADDING, top),
+            _OBJECT_FONT,
+            1.0,
+            (255, 255, 255),
+            2,
+            cv2.LINE_AA,
+        )
+
+
+def _annotate_frame(
+    frame: np.ndarray, bounding_boxes: np.ndarray, labels: list[str] | None
+) -> np.ndarray:
+    """Draw boxes, each in a color of its own, and then their labels on top."""
+    boxes = [tuple(int(value) for value in box) for box in bounding_boxes]
+    colors = [
+        _OBJECT_COLORS[index % len(_OBJECT_COLORS)] for index in range(len(boxes))
+    ]
+    for box, color in zip(boxes, colors, strict=True):
+        _draw_corners(frame, box, color)
+    for box, color, label in zip(boxes, colors, labels or [], strict=False):
+        _draw_label(frame, box[:2], label, color)
+    return frame
 
 
 def annotate_frame(
@@ -402,9 +453,7 @@ def annotate_frame(
             ]
         ]
     )
-    return _annotate_frame(
-        frame, _bounding_box, np.array([0]), [label] if label else None
-    )
+    return _annotate_frame(frame, _bounding_box, [label] if label else None)
 
 
 def _get_object_text(
@@ -458,12 +507,11 @@ def draw_objects(
                 for detected_object in detected_objects
             ]
         )
-    class_id = np.array([index for index, _ in enumerate(detected_objects)])
     labels = [
         _get_object_text(detected_object, show_filter=show_filter)
         for detected_object in detected_objects
     ]
-    _annotate_frame(frame, bounding_boxes, class_id, labels)
+    _annotate_frame(frame, bounding_boxes, labels)
 
 
 # Tripwire snapshot colors in BGR: decoded analytics frames are BGR in practice

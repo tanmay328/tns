@@ -1,5 +1,51 @@
 # Archived debug sessions
 
+# Debug Session: RECORDINGS-PAGE-STAYS-OLD-AND-SMALL (2026-12-28)
+
+## Symptom
+- New tripwire snapshots and clips appeared only after a click on a switch. All tripwire pictures and some thumbnails were SD. Both were repaired before, and came back with the next kind of picture.
+
+## Cause
+- Every list had its own events (from Viseron: only "started" and "stopped"). `recorder/complete`, sent when clip and thumbnail are ready, had no listener. Object and other analytics snapshots were never announced, but the trespass view shows them too.
+- Pictures are drawn on the frame of the detection (from Viseron). Since detection uses the sub stream, that is 704x576 or 352x288. Only thumbnails were replaced later, from the finished clip: a long recording kept the small one, and one without a clip for ever.
+
+## Resolution
+- One announcement and one function for HD pictures, see `ARCHITECTURE.md` §4, and a rule in `CLAUDE.md`.
+- Guards: two checks in `npm run selftest`, `test_hd_picture.py`.
+
+---
+
+# Debug Session: ONE-CAMERA-RECONNECTS-OTHERS-TOO (2026-12-28)
+
+## Symptom
+- When one camera connected again, by itself or by the button, some others did too. Repaired several times, and it came back.
+
+## Cause
+- The server has two lists, running and failed cameras (from Viseron). While a camera starts, it is in neither. In the browser it vanished, and all cameras behind it moved up one place. The matrix tied each tile to its place, so every one of them opened a new stream. Other grids only changed their order.
+- The number of cameras decided about streams, and it changed for that moment too.
+- Since stage 5, tiles shared HD. One that went offline gave its share to another, which changed from SD to HD.
+- The server itself is fine: a retry starts only the camera asked for.
+
+## Resolution
+- `lib/lastSeenCameras.ts` keeps the place for up to 2 minutes. Tiles have the camera as key. `lib/hdBudget.ts` is deleted, all tiles of a view have the same quality.
+- Guards: "keeps its place" in `LiveGrid.test.tsx`, `test_only_the_failed_one_of_16_cameras_starts_again`.
+- If the recorder or the network drops several channels at once, several really connect again.
+
+---
+
+# Debug Session: GO2RTC-KEEPS-OLD-ADDRESSES (2026-12-28)
+
+## Symptom
+- Live view on a second device buffered and kept loading. go2rtc listened on 10.11.159.13, an address the PC no longer had, and not on its present one. The log said three times that go2rtc was restarted.
+
+## Cause
+- `POST /api/restart` of go2rtc replaces the running program with itself. Windows cannot do that: the answer is 200, and nothing happens.
+
+## Resolution
+- On Windows, `Go2RTC.restart()` ends and starts the process.
+
+---
+
 # Debug Session: WRONG-FRAME-RATE-MAKES-RECORDINGS-JUMP (2026-12-28)
 
 ## Symptom

@@ -31,9 +31,12 @@ from tns.domains.camera.mp4_fmp4 import (
 )
 from tns.helpers.ffmpeg_progress import run_ffmpeg
 from tns.helpers.platform import find_ffmpeg_binary, find_ffprobe_binary
+from tns.helpers.video_encoder import NoVideoEncoderError, encode
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Sequence
+
+    from tns.helpers.video_encoder import VideoEncoder
 
 LOGGER = logging.getLogger(__name__)
 
@@ -46,10 +49,9 @@ _MAX_PAUSE_SECONDS: Final = 10
 # FFmpeg would cut out longer pauses, and move sound and picture against each other.
 _KEEP_PAUSES: Final = ("-dts_delta_threshold", "1000000")
 _AUDIO_RATE: Final = 48000
-_DEFAULT_VIDEO_ARGS: Final = (
-    *("-c:v", "libx264", "-preset", "veryfast", "-crf", "23"),
-    *("-pix_fmt", "yuv420p"),
-)
+# Parts with different frame rates have none together. Then an encoder takes the step of
+# the times for the rate, and chips refuse more than about 200 pictures per second
+_TIME_STEP: Final = ("-enc_time_base", "1:150")
 _DEFAULT_OUTPUT_ARGS: Final = ("-movflags", "+faststart", "-f", "mp4")
 _COPY_VIDEO: Final = ("-c:v", "copy")
 
@@ -233,6 +235,16 @@ class _Part:
     height: int
     seconds: float
     has_audio: bool
+    picture_seconds: float
+
+
+def _picture_seconds(rate: str | None) -> float:
+    """Return how long a picture is shown, by a rate like ``25/1``."""
+    pictures, _, seconds = (rate or "").partition("/")
+    try:
+        return min(1.0, int(seconds) / int(pictures))
+    except (ValueError, ZeroDivisionError):
+        return 1 / 25
 
 
 def _probe(path: str) -> _Part:
@@ -241,7 +253,10 @@ def _probe(path: str) -> _Part:
         [
             find_ffprobe_binary() or "ffprobe",
             *("-v", "error"),
-            *("-show_entries", "stream=codec_type,width,height:format=duration"),
+            *(
+                "-show_entries",
+                "stream=codec_type,width,height,avg_frame_rate:format=duration",
+            ),
             *("-of", "json"),
             path,
         ],
@@ -259,6 +274,7 @@ def _probe(path: str) -> _Part:
                 int(stream["height"]),
                 float(probed["format"]["duration"]),
                 any(other.get("codec_type") == "audio" for other in streams),
+                _picture_seconds(stream.get("avg_frame_rate")),
             )
     raise ValueError(f"No video in {path}")
 
@@ -266,7 +282,7 @@ def _probe(path: str) -> _Part:
 def _filter_graph(parts: Sequence[_Part]) -> tuple[str, bool]:
     """Return the FFmpeg filter that joins the parts, and if the result has sound.
 
-    The picture is stretched to the size of the largest part. Many cameras squeeze a
+    It ends in ``[joined]`` and ``[a]``. The picture is stretched to the size of the largest part. Many cameras squeeze a
     wide picture into a narrow sub stream, and both streams show the same view.
     """
     largest = max(parts, key=lambda part: part.width * part.height)
@@ -289,7 +305,7 @@ def _filter_graph(parts: Sequence[_Part]) -> tuple[str, bool]:
             f"{source}aformat=sample_fmts=fltp:channel_layouts=mono[a{index}]"
         )
         inputs += f"[a{index}]"
-    outputs = "[v][a]" if has_audio else "[v]"
+    outputs = "[joined][a]" if has_audio else "[joined]"
     chains.append(f"{inputs}concat=n={len(parts)}:v=1:a={int(has_audio)}{outputs}")
     return ";".join(chains), has_audio
 
@@ -298,32 +314,45 @@ def join_in_one_size(
     paths: Sequence[str],
     output_path: str,
     *,
-    video_args: Sequence[str] = _DEFAULT_VIDEO_ARGS,
     output_args: Sequence[str] = _DEFAULT_OUTPUT_ARGS,
 ) -> bool:
-    """Encode videos one after the other into one file and return if that worked."""
+    """Convert videos one after the other into one H.264 file, return if that worked."""
     try:
         parts = [_probe(path) for path in paths]
         graph, has_audio = _filter_graph(parts)
-        command = [
-            find_ffmpeg_binary() or "ffmpeg",
-            *("-hide_banner", "-nostdin", "-loglevel", "error"),
-            *(arg for part in parts for arg in ("-i", part.path)),
-            *("-filter_complex", graph, "-map", "[v]"),
-            *(("-map", "[a]", "-c:a", "aac") if has_audio else ()),
-            *video_args,
-            *output_args,
-            *("-y", output_path),
-        ]
     except (OSError, ValueError, KeyError, sp.SubprocessError) as err:
         LOGGER.warning("Could not join recordings of different formats: %s", err)
         return False
+    ffmpeg = find_ffmpeg_binary() or "ffmpeg"
     seconds = sum(part.seconds for part in parts)
-    error = _run_ffmpeg(
-        command,
-        output_path,
-        timeout=max(_MIN_TIMEOUT_SECONDS, seconds * _TIMEOUT_PER_SECOND),
-    )
-    if error is not None:
-        LOGGER.warning("Could not join recordings of different formats: %s", error)
-    return error is None
+    length = parts[-1].picture_seconds
+
+    def run(encoder: VideoEncoder) -> bool:
+        command = [
+            ffmpeg,
+            *("-hide_banner", "-nostdin", "-loglevel", "error"),
+            *(arg for part in parts for arg in ("-i", part.path)),
+            *("-filter_complex", f"{graph};[joined]{','.join(encoder.filters)}[v]"),
+            *("-map", "[v]"),
+            *(("-map", "[a]", "-c:a", "aac") if has_audio else ()),
+            *encoder.output_args,
+            *_TIME_STEP,
+            # Some encoders give the last picture no length, and players skip it then
+            *("-bsf:v", f"setts=duration=max(DURATION\\,{length:.6f}/TB)"),
+            *output_args,
+            *("-y", output_path),
+        ]
+        error = _run_ffmpeg(
+            command,
+            output_path,
+            timeout=max(_MIN_TIMEOUT_SECONDS, seconds * _TIMEOUT_PER_SECOND),
+        )
+        if error is not None:
+            LOGGER.warning("Could not join recordings of different formats: %s", error)
+        return error is None
+
+    try:
+        return encode(ffmpeg, run)
+    except NoVideoEncoderError as err:
+        LOGGER.warning("Could not join recordings of different formats: %s", err)
+        return False

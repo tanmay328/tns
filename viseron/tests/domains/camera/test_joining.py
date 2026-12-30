@@ -12,8 +12,9 @@ import json
 import os
 import shutil
 import subprocess as sp
+import zipfile
 from typing import TYPE_CHECKING
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from sqlalchemy import insert, select, update
@@ -31,6 +32,7 @@ from tns.domains.camera.hourly_compactor import (
     DownloadCancelled,
     compact_completed_hours,
     prepare_continuous_download,
+    prepare_download_files,
 )
 from tns.domains.camera.joining import (
     concat_list,
@@ -41,6 +43,7 @@ from tns.domains.camera.joining import (
 )
 from tns.domains.camera.mp4_fmp4 import read_joined_video, read_piece_clock
 from tns.helpers.platform import find_ffmpeg_binary, find_ffprobe_binary
+from tns.helpers.video_encoder import h264_encoder
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -373,7 +376,7 @@ def test_change_of_the_format_within_an_hour(
         assert not _errors(file.path)
 
     start = int(HOUR.timestamp())
-    result = prepare_continuous_download(
+    originals = prepare_download_files(
         get_db_session,
         CAMERA,
         start,
@@ -381,9 +384,22 @@ def test_change_of_the_format_within_an_hour(
         utc_offset=datetime.timedelta(0),
         temp_dir=str(tmp_path / "temp"),
     )
-    assert result is not None
-    assert _probe(result.file_path)[1] == pytest.approx(30, abs=0.5)
-    assert not _errors(result.file_path)
+    # They are the recorded files, nothing was made for the download
+    assert [file.file_path for file in originals] == [
+        file.path for file in _files(get_db_session)
+    ]
+    [converted] = prepare_download_files(
+        get_db_session,
+        CAMERA,
+        start,
+        start + 30,
+        requested_format="mp4",
+        utc_offset=datetime.timedelta(0),
+        temp_dir=str(tmp_path / "temp"),
+    )
+    assert converted.converted
+    assert _probe(converted.file_path)[1] == pytest.approx(30, abs=0.5)
+    assert not _errors(converted.file_path)
 
 
 def test_recorder_that_was_restarted(
@@ -409,19 +425,24 @@ def test_sound_that_begins_before_the_picture(
     picture_at: float,
     begins_at: float,
 ) -> None:
-    """A file begins with its sound, but no picture is shown earlier than it was made.
+    """No picture is shown earlier than it was made.
 
-    Right after a full hour, the file still belongs to that hour.
+    Up to FFmpeg 9.0 a file begins with its sound. Right after a full hour, it still
+    belongs to that hour. FFmpeg 9.1 hides that sound, so the file begins with the
+    picture.
     """
     empty.add("main", picture_at, 2, sound_first=1.5)
     empty.store(get_db_session)
     _join_hours(empty, get_db_session)
     (file,) = _files(get_db_session)
     begins = file.orig_ctime.replace(tzinfo=datetime.timezone.utc)
-    assert (begins - HOUR).total_seconds() == pytest.approx(begins_at, abs=0.1)
     video = read_joined_video(file.path)
     assert video is not None
-    assert video.begins_at == pytest.approx(1.5, abs=0.1)
+    if video.begins_at < 0.1:
+        begins_at = picture_at
+    else:
+        assert video.begins_at == pytest.approx(1.5, abs=0.1)
+    assert (begins - HOUR).total_seconds() == pytest.approx(begins_at, abs=0.1)
     assert file.duration == pytest.approx(
         picture_at - begins_at + video.seconds, abs=0.1
     )
@@ -704,14 +725,24 @@ def test_export_across_restarts_of_the_recorder(
     assert _probe(path)[1] == pytest.approx(30, abs=0.5)
 
 
+def _picture_hash(path: str) -> str:
+    """Return a fingerprint of the encoded pictures, whatever file they are in."""
+    return sp.run(
+        [find_ffmpeg_binary() or "ffmpeg", "-v", "error", "-i", path, "-map", "0:v"]
+        + ["-c", "copy", "-bsf:v", "h264_mp4toannexb", "-f", "h264", "-"],
+        capture_output=True,
+        check=True,
+    ).stdout.hex()
+
+
 @pytest.mark.parametrize("joined", [False, True])
-def test_download_with_both_streams(
+def test_download_with_both_streams_in_h264(
     recording: _Recording,
     get_db_session: Callable[[], Session],
     tmp_path: Path,
     joined: bool,
 ) -> None:
-    """One file in the better size, even if a plain copy is asked for."""
+    """One file in the better size."""
     recording.store(get_db_session)
     if joined:
         _join_hours(recording, get_db_session)
@@ -721,11 +752,13 @@ def test_download_with_both_streams(
         CAMERA,
         start,
         start + 40,
+        requested_format="mp4",
         utc_offset=datetime.timedelta(0),
         segments_folder=recording.folder,
         temp_dir=str(tmp_path / "temp"),
     )
     assert result is not None
+    assert result.converted
     size, duration, has_sound = _probe(result.file_path)
     assert size == MAIN_SIZE
     assert duration == pytest.approx(35, abs=1)
@@ -737,6 +770,63 @@ def test_download_with_both_streams(
         *("red", "red"),
     ]
     assert os.listdir(tmp_path / "temp") == [os.path.basename(result.file_path)]
+
+
+@pytest.mark.parametrize("container", ["mp4", "mkv", "ts", "avi"])
+@pytest.mark.parametrize("joined", [False, True])
+def test_original_with_both_streams_is_not_converted(
+    recording: _Recording,
+    get_db_session: Callable[[], Session],
+    tmp_path: Path,
+    joined: bool,
+    container: str,
+) -> None:
+    """A file for each part, in one ZIP file, with the pictures as they were."""
+    recording.store(get_db_session)
+    if joined:
+        _join_hours(recording, get_db_session)
+    start = int(HOUR.timestamp())
+    found: list[float] = []
+    result = prepare_continuous_download(
+        get_db_session,
+        CAMERA,
+        start,
+        start + 40,
+        utc_offset=datetime.timedelta(hours=1),
+        segments_folder=recording.folder,
+        temp_dir=str(tmp_path / "temp"),
+        container=container,
+        on_progress=found.append,
+    )
+    assert result is not None
+    assert not result.converted
+    assert result.download_filename == "cam_2026-06-15_11-00-00_original.zip"
+    # The recorded files are still there, and nothing else is left
+    assert all(os.path.exists(file.path) for file in _files(get_db_session))
+    assert os.listdir(tmp_path / "temp") == [os.path.basename(result.file_path)]
+    with zipfile.ZipFile(result.file_path) as archive:
+        names = archive.namelist()
+        archive.extractall(tmp_path / "unpacked")
+    assert [name.split("_")[-2] for name in names] == ["HD", "SD", "HD"]
+    assert names == sorted(names)
+    assert "_11-00-00_" in names[0]
+    parts = [str(tmp_path / "unpacked" / name) for name in names]
+    assert [_probe(part)[0] for part in parts] == [MAIN_SIZE, SUB_SIZE, MAIN_SIZE]
+    assert [_colors(part, 1)[0] for part in parts] == ["red", "blue", "red"]
+    for part in parts:
+        assert not _errors(part)
+
+    if not joined and container == "mp4":
+        recorded: dict[int, str] = {}
+        for index, run in enumerate(split_by_format(_files(get_db_session))):
+            joined_run = str(tmp_path / f"run_{index}.mp4")
+            assert join_pieces(
+                [(file.path, file.duration) for file in run],
+                joined_run,
+                temp_dir=str(tmp_path / "check"),
+            )
+            recorded[index] = _picture_hash(joined_run)
+        assert [_picture_hash(part) for part in parts] == list(recorded.values())
 
 
 def test_download_of_a_part_of_one_stream_is_still_copied(
@@ -961,3 +1051,45 @@ def test_broken_part_leaves_nothing_behind(tmp_path: Path) -> None:
     assert not join_in_one_size([str(broken)], str(output))
     assert not join_in_one_size([str(tmp_path / "missing.mp4")], str(output))
     assert not output.exists()
+
+
+@pytest.mark.parametrize("rates", [(25, 10), (30, 7), (10, 10)])
+@pytest.mark.parametrize("index", range(3))
+def test_parts_with_different_frame_rates(
+    tmp_path: Path, rates: tuple[int, int], index: int
+) -> None:
+    """HD often has more pictures per second than SD, and chips are picky about that."""
+    encoder = h264_encoder(FFMPEG, index)
+    if encoder is None:
+        pytest.skip("This PC has no more encoders")
+    parts = []
+    for number, (rate, size) in enumerate(zip(rates, (MAIN_SIZE, SUB_SIZE))):
+        parts.append(str(tmp_path / f"{number}.mp4"))
+        sp.run(
+            [FFMPEG, "-v", "error", "-f", "lavfi", "-i"]
+            + [f"testsrc2=s={size[0]}x{size[1]}:r={rate}:d=3", "-c:v", "mpeg4"]
+            + [parts[-1]],
+            check=True,
+        )
+    output = str(tmp_path / "joined.mp4")
+    with patch(
+        "tns.domains.camera.joining.encode",
+        side_effect=lambda _ffmpeg, run: run(encoder),
+    ):
+        assert join_in_one_size(parts, output)
+    shown = sorted(
+        float(line.strip(","))
+        for line in sp.run(
+            [FFPROBE, "-v", "error", "-select_streams", "v:0"]
+            + ["-show_entries", "frame=pts_time", "-of", "csv=p=0", output],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.split()
+    )
+    expected = [
+        part * 3 + picture / rate
+        for part, rate in enumerate(rates)
+        for picture in range(3 * rate)
+    ]
+    assert shown == pytest.approx(expected, abs=0.02)

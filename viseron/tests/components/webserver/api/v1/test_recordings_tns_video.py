@@ -65,19 +65,21 @@ class _Base:
 
         self.periods: list[tuple[int, int]] = []
 
-        def prepare(*args: Any, **kwargs: Any) -> ContinuousDownloadArtifact:
+        def prepare(*args: Any, **kwargs: Any) -> list[ContinuousDownloadArtifact]:
             self.prepared.append(kwargs)
             self.periods.append((args[2], args[3]))
             path = os.path.join(self.temp_dir, "inner.mkv")
             with open(path, "wb") as file:
                 file.write(self.video)
             kwargs["on_progress"](100.0)
-            return ContinuousDownloadArtifact(
-                file_path=path,
-                download_filename="Front_Gate_2026-01-01_00-00.mkv",
-                delete_after_send=True,
-                content_type="video/x-matroska",
-            )
+            return [
+                ContinuousDownloadArtifact(
+                    file_path=path,
+                    download_filename="Front_Gate_2026-01-01_00-00.mkv",
+                    delete_after_send=True,
+                    content_type="video/x-matroska",
+                )
+            ]
 
         handler = "tns.components.webserver.request_handler.TNSRequestHandler"
         with (
@@ -85,7 +87,7 @@ class _Base:
             patch(f"{handler}._get_failed_cameras", return_value={}),
             patch(f"{handler}._get_camera", new=lookup),
             patch(f"{handler}._get_session", side_effect=get_db_session),
-            patch.object(recordings, "prepare_continuous_download", prepare),
+            patch.object(recordings, "prepare_download_files", prepare),
             patch.object(
                 recordings, "probe_video_info",
                 return_value={"codec": "hevc", "width": 1920, "height": 1080},

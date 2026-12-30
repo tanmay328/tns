@@ -927,7 +927,7 @@ class TestRecordingAPI(TestAppBaseAuth):
                 assert reserved_resp.code == HTTPStatus.BAD_REQUEST
 
     def test_put_settings_recording_format_and_snapshots_sync(self) -> None:
-        """recording_format updates codec/output_args and propagates to new cameras."""
+        """An old recording_format is accepted, and saved as a copy everywhere."""
         with (
             patch(RECORDING_CONFIG_PATH_TARGET, self.config_path),
             patch(CAMERAS_CONFIG_PATH_TARGET, self.config_path),
@@ -946,7 +946,6 @@ class TestRecordingAPI(TestAppBaseAuth):
             assert bad_fmt.code == HTTPStatus.BAD_REQUEST
             mock_reload.assert_not_called()
 
-            # Set global recording_format to h265_plus (no restart needed).
             resp_fmt = self.fetch_with_auth(
                 "/api/v1/recording/settings",
                 method="PUT",
@@ -956,14 +955,13 @@ class TestRecordingAPI(TestAppBaseAuth):
             fmt_body = json.loads(resp_fmt.body)
             assert fmt_body["storage_changed"] is False
             assert fmt_body["restart_required"] is False
-            assert fmt_body["settings"]["recording_format"] == "h265_plus"
-            assert fmt_body["settings"]["recorder"]["recording_format"] == "h265_plus"
+            assert fmt_body["settings"]["recording_format"] == "copy"
+            assert fmt_body["settings"]["recorder"]["recording_format"] == "copy"
             assert (
                 fmt_body["settings"]["cameras"]["cam_1"]["recording_format"]
-                == "h265_plus"
+                == "copy"
             )
 
-            # New camera added via POST /cameras inherits h265_plus automatically.
             add_resp = self.fetch_with_auth(
                 "/api/v1/cameras",
                 method="POST",
@@ -1002,14 +1000,12 @@ class TestRecordingAPI(TestAppBaseAuth):
         # create_event_clip=True for disk/UI event clip parity.
         for existing_id in ("cam_1", "cam_2"):
             existing_rec = loaded["ffmpeg"]["camera"][existing_id]["recorder"]
-            assert existing_rec["codec"] == "libx265"
+            assert "codec" not in existing_rec
             assert existing_rec["create_event_clip"] is True
-            assert "-x265-params" in existing_rec["output_args"]
 
         new_rec = loaded["ffmpeg"]["camera"]["cam_h265_new"]["recorder"]
-        assert new_rec["codec"] == "libx265"
+        assert "codec" not in new_rec
         assert new_rec.get("create_event_clip") is True
-        assert "-x265-params" in new_rec["output_args"]
 
     def test_post_cameras_and_nvr_bulk_everything_off_by_default(self) -> None:
         """Omitted options keep motion/YOLO/continuous off on fresh installs."""

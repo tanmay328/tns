@@ -211,10 +211,10 @@ DEFAULT_SEGMENTS_FOLDER = os.getenv(
 
 DESC_RECORDER_HWACCEL_ARGS = "FFmpeg encoder hardware acceleration arguments."
 DESC_RECORDER_CODEC = (
-    "FFmpeg video encoder codec, eg <code>h264_nvenc</code>. "
-    "Defaults to <code>copy</code>. MJPEG and MPEG-4 Part 2 "
-    "(<code>mpeg4</code>/<code>mp4v</code>) streams default to <code>h264</code> "
-    "for browser-compatible recordings."
+    "FFmpeg video encoder codec, eg <code>h264_nvenc</code>. Leave it out: recordings "
+    "are copied as the camera sends them, and only MJPEG and MPEG-4 Part 2 are "
+    "converted to H.264, because browsers do not play them. What older versions wrote "
+    "here to save recordings in H.264 or H.265 has no effect any more."
 )
 DESC_RECORDER_AUDIO_CODEC = (
     "FFmpeg audio encoder codec, eg <code>aac</code>.<br>"

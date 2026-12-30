@@ -69,6 +69,11 @@ class FrameReaderConfig:
     target_fps: float = 1.0
     on_decode_mode_change: Callable[[str], None] | None = None
     on_pipe_change: Callable[[FFmpegPipe | None], None] | None = None
+    # Both get the seconds that the recorder worked. Without a sub stream, the decoder
+    # records as well
+    on_recorder_restart: Callable[[float], None] | None = None
+    # Returns new settings if there are any, once
+    renewed: Callable[[], FrameReaderConfig | None] | None = None
 
 
 def frame_reader_logger_name(camera_identifier: str) -> str:
@@ -264,6 +269,7 @@ def _read_frames_loop(
         decoder_command=_select_command(config, hw=using_hw, nokey=using_nokey),
         segment_command=config.segment_command,
         dedicated_rawvideo_fd=config.dedicated_rawvideo_fd,
+        on_recorder_restart=config.on_recorder_restart,
     )
 
     decode_error.clear()
@@ -282,10 +288,11 @@ def _read_frames_loop(
     def _hot_swap_pipe(*, new_hw: bool, new_nokey: bool) -> None:
         nonlocal using_hw, using_nokey, empty_frames, restart_delay
         nonlocal steady_frames_received, first_frame_timestamps, nokey_verified
-        nonlocal pipe_started_at
+        nonlocal pipe_started_at, decoder_started_at
         using_hw = new_hw
         using_nokey = new_nokey
         pipe.restart_decoder(_select_command(config, hw=using_hw, nokey=using_nokey))
+        decoder_started_at = time.monotonic()
         decode_error.clear()
         empty_frames = 0
         restart_delay = DEFAULT_RESTART_DELAY
@@ -307,12 +314,17 @@ def _read_frames_loop(
 
     _report_pipe_change(config, pipe)
     pipe.start()
+    decoder_started_at = time.monotonic()
 
     try:
         while capture_frames.is_set() and (
             stop_event is None or not stop_event.is_set()
         ):
+            if config.renewed is not None and (new := config.renewed()) is not None:
+                config = new
+                _hot_swap_pipe(new_hw=using_hw, new_nokey=using_nokey)
             if decode_error.is_set():
+                ran_for = time.monotonic() - decoder_started_at
                 if (
                     using_hw
                     and steady_frames_received < _HW_STARTUP_STEADY_FRAME_COUNT
@@ -362,6 +374,9 @@ def _read_frames_loop(
                     and time.monotonic() - nokey_verified_at >= _NOKEY_TRUSTED_SECONDS
                 ):
                     nokey_retry_delay = _NOKEY_RETRY_SECONDS
+                decoder_started_at = time.monotonic()
+                if config.segment_command is None and config.on_recorder_restart:
+                    config.on_recorder_restart(ran_for)
                 decode_error.clear()
                 empty_frames = 0
                 steady_frames_received = 0

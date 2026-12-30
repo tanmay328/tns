@@ -177,6 +177,13 @@ class Rig:
             "TNS_NO_SUPERVISOR": "1",
             "TNS_INSTANCE_NAME": "selftest",
         }
+        # A folder with the FFmpeg of the installer, see scripts/fetch_ffmpeg.py
+        if folder := os.getenv("SELFTEST_FFMPEG"):
+            for program in ("ffmpeg", "ffprobe"):
+                path = shutil.which(program, path=folder)
+                environment[f"TNS_{program.upper()}_PATH"] = path or sys.exit(
+                    f"There is no {program} in {folder}"
+                )
         from tns.helpers.ai_models import MODELS, find_model  # noqa: PLC0415
 
         if model := find_model(MODELS[0]):

@@ -14,8 +14,16 @@ const MAX_TNS_VIDEO_HEADER = 4 * 1024 * 1024;
 // Small enough that the page keeps reacting between two of them
 const PART = 4 * 1024 * 1024;
 
+interface ProvedVideo {
+  name: string;
+  size: number;
+  sha256: string;
+}
+
 export interface ExportProof {
-  video: { name: string; size: number; sha256: string };
+  video?: ProvedVideo;
+  /** In place of one video, if the format changed in the exported time. */
+  videos?: Array<ProvedVideo & { from: string; to: string }>;
   camera: string;
   from: string;
   to: string;
@@ -37,14 +45,21 @@ export interface TnsVideoManifest {
   payload: { size: number; sha256: string; encryption: object | null };
 }
 
+export interface CheckedTnsVideo {
+  name: string;
+  key: string;
+  manifest: TnsVideoManifest;
+}
+
 /**
  * own: unchanged, and signed by this TNS. other: unchanged, but signed by somebody
- * else. no_video: there is a proof, but not the video it is about.
+ * else. no_video: there is a proof, but not the video it is about. With several videos,
+ * files names the ones that are changed or missing.
  */
 export type CheckResult =
   | { verdict: "own" | "other"; key: string; proof: ExportProof }
-  | { verdict: "own" | "other"; key: string; tnsVideo: TnsVideoManifest }
-  | { verdict: "changed" | "no_proof" | "no_video" };
+  | { verdict: "own" | "other"; tnsVideos: CheckedTnsVideo[] }
+  | { verdict: "changed" | "no_proof" | "no_video"; files?: string[] };
 
 interface ProofInfo {
   key: string;
@@ -158,18 +173,22 @@ async function isTnsVideo(file: Blob): Promise<boolean> {
  * compares the stored video with its fingerprint. Needs no password.
  */
 async function checkTnsVideo(
+  name: string,
   file: Blob,
   onProgress: (percent: number) => void,
-): Promise<CheckResult> {
+): Promise<
+  | (CheckedTnsVideo & { verdict: "own" | "other" })
+  | { verdict: "changed" | "no_proof"; name: string }
+> {
   const prefix = new DataView(
     await file.slice(0, TNS_VIDEO_PREFIX).arrayBuffer(),
   );
   if (prefix.byteLength < TNS_VIDEO_PREFIX) {
-    return { verdict: "no_proof" };
+    return { verdict: "no_proof", name };
   }
   const length = prefix.getUint32(10);
   if (length > MAX_TNS_VIDEO_HEADER) {
-    return { verdict: "no_proof" };
+    return { verdict: "no_proof", name };
   }
   const end = TNS_VIDEO_PREFIX + length;
   const header = new Uint8Array(await file.slice(0, end).arrayBuffer());
@@ -178,44 +197,102 @@ async function checkTnsVideo(
     | { verdict: "changed" | "no_proof" }
   >("/proof/check", { tns_video_header: toBase64(header) });
   if (!("proof" in checked)) {
-    return checked;
+    return { ...checked, name };
   }
   const { size, sha256 } = checked.proof.payload;
   if (file.size !== end + size) {
-    return { verdict: "changed" };
+    return { verdict: "changed", name };
   }
   const found = await hashRange(file, end, size, onProgress);
   return found === sha256
-    ? { verdict: checked.verdict, key: checked.key, tnsVideo: checked.proof }
-    : { verdict: "changed" };
+    ? {
+        verdict: checked.verdict,
+        name,
+        key: checked.key,
+        manifest: checked.proof,
+      }
+    : { verdict: "changed", name };
+}
+
+/** Checks several TNS Video files. One that is not right decides about all. */
+async function checkTnsVideos(
+  videos: Array<{ name: string; file: Blob }>,
+  onProgress: (percent: number) => void,
+): Promise<CheckResult> {
+  const good: Array<CheckedTnsVideo & { verdict: "own" | "other" }> = [];
+  const bad: Array<{ verdict: "changed" | "no_proof"; name: string }> = [];
+  for (const [index, { name, file }] of videos.entries()) {
+    // eslint-disable-next-line no-await-in-loop
+    const checked = await checkTnsVideo(name, file, (percent) =>
+      onProgress(Math.floor((100 * index + percent) / videos.length)),
+    );
+    if ("manifest" in checked) {
+      good.push(checked);
+    } else {
+      bad.push(checked);
+    }
+  }
+  if (bad.length > 0) {
+    return {
+      verdict: bad.some(({ verdict }) => verdict === "changed")
+        ? "changed"
+        : "no_proof",
+      ...(videos.length > 1 ? { files: bad.map(({ name }) => name) } : null),
+    };
+  }
+  return {
+    verdict: good.every(({ verdict }) => verdict === "own") ? "own" : "other",
+    tnsVideos: good.map(({ name, key, manifest }) => ({ name, key, manifest })),
+  };
+}
+
+/** Compares a video with its fingerprint. */
+async function isUnchanged(
+  content: Content,
+  { size, sha256 }: ProvedVideo,
+  onDone: (bytes: number) => void,
+): Promise<boolean> {
+  // The browser itself only does this on secure pages, and for a whole file at once
+  const hash = await createSHA256();
+  let done = 0;
+  for await (const part of partsOf(content)) {
+    hash.update(new Uint8Array(await part.arrayBuffer()));
+    done += part.size;
+    if (done > size) {
+      return false;
+    }
+    onDone(done);
+  }
+  return done === size && hash.digest("hex") === sha256;
 }
 
 /**
- * Checks a TNS Video file, a ZIP file with proof, or a video together with its
+ * Checks TNS Video files, a ZIP file with proof, or videos together with their
  * proof.json.
  */
 export async function checkFiles(
   files: File[],
   onProgress: (percent: number) => void,
 ): Promise<CheckResult> {
-  const tnsVideo = await (async () => {
-    for (const candidate of files) {
-      // eslint-disable-next-line no-await-in-loop
-      if (await isTnsVideo(candidate)) return candidate;
-    }
-    return null;
-  })();
-  if (tnsVideo) {
-    return checkTnsVideo(tnsVideo, onProgress);
+  const tnsVideos: Array<{ name: string; file: Blob }> = [];
+  for (const file of files) {
+    // eslint-disable-next-line no-await-in-loop
+    if (await isTnsVideo(file)) tnsVideos.push({ name: file.name, file });
   }
-  const found = await findParts(files);
-  // An export with TNS Player is a ZIP file around the TNS Video file
-  const inside = found.find(({ name }) => name.toLowerCase().endsWith(".tnsv"));
-  if (inside) {
-    const content = await inside.open();
-    if (isBlob(content) && (await isTnsVideo(content))) {
-      return checkTnsVideo(content, onProgress);
+  const found = tnsVideos.length > 0 ? [] : await findParts(files);
+  // An export with TNS Player is a ZIP file around the TNS Video files
+  for (const { name, open } of found) {
+    if (name.toLowerCase().endsWith(".tnsv")) {
+      // eslint-disable-next-line no-await-in-loop
+      const content = await open();
+      // eslint-disable-next-line no-await-in-loop
+      if (isBlob(content) && (await isTnsVideo(content))) {
+        tnsVideos.push({ name, file: content });
+      }
     }
+  }
+  if (tnsVideos.length > 0) {
+    return checkTnsVideos(tnsVideos, onProgress);
   }
   const isProof = (name: string) =>
     name.toLowerCase().endsWith(".json") ||
@@ -234,26 +311,38 @@ export async function checkFiles(
   if (!("proof" in checked)) {
     return checked;
   }
-  const { name, size, sha256 } = checked.proof.video;
-  const others = found.filter(({ name: other }) => !isProof(other));
-  const video =
+  const proved =
+    checked.proof.videos ?? (checked.proof.video ? [checked.proof.video] : []);
+  const others = found.filter(({ name }) => !isProof(name));
+  const find = ({ name }: ProvedVideo) =>
     others.find((other) => other.name === name) ??
-    others.find((other) => !other.name.toLowerCase().endsWith(".txt"));
-  if (!video) {
-    return { verdict: "no_video" };
+    // One video can have been renamed
+    (proved.length === 1
+      ? others.find((other) => !other.name.toLowerCase().endsWith(".txt"))
+      : undefined);
+  const named = (videos: ProvedVideo[]) =>
+    proved.length > 1 ? { files: videos.map(({ name }) => name) } : null;
+  const missing = proved.filter((video) => !find(video));
+  if (missing.length > 0 || proved.length === 0) {
+    return { verdict: "no_video", ...named(missing) };
   }
-  // The browser itself only does this on secure pages, and for a whole file at once
-  const hash = await createSHA256();
-  let done = 0;
-  for await (const part of partsOf(await video.open())) {
-    hash.update(new Uint8Array(await part.arrayBuffer()));
-    done += part.size;
-    if (done > size) {
-      break;
+  const total = proved.reduce((sum, { size }) => sum + size, 0) || 1;
+  const changed: ProvedVideo[] = [];
+  let before = 0;
+  for (const video of proved) {
+    // eslint-disable-next-line no-await-in-loop
+    const content = await find(video)!.open();
+    const start = before;
+    // eslint-disable-next-line no-await-in-loop
+    const same = await isUnchanged(content, video, (done) =>
+      onProgress(Math.floor((100 * (start + done)) / total)),
+    );
+    if (!same) {
+      changed.push(video);
     }
-    onProgress(Math.floor((100 * done) / size));
+    before += video.size;
   }
-  return done === size && hash.digest("hex") === sha256
-    ? checked
-    : { verdict: "changed" };
+  return changed.length > 0
+    ? { verdict: "changed", ...named(changed) }
+    : checked;
 }

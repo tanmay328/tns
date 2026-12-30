@@ -11,7 +11,7 @@ when the format changed, for example because the sub stream was recorded for a w
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import datetime
 import itertools
 import json
@@ -50,6 +50,14 @@ from tns.domains.camera.mp4_fmp4 import (
     read_piece_clock,
 )
 from tns.helpers import utcnow
+from tns.helpers.download_formats import (
+    DEFAULT_DOWNLOAD_CONTAINER,
+    DEFAULT_DOWNLOAD_FORMAT,
+    DOWNLOAD_CONTAINER_PRESETS,
+    H264_DOWNLOAD_FORMAT,
+    can_hold,
+)
+from tns.helpers.export_proof import ZIP_TYPE, Video, write_zip
 from tns.helpers.ffmpeg_progress import report_progress, run_ffmpeg
 from tns.helpers.platform import (
     find_ffmpeg_binary,
@@ -65,11 +73,14 @@ from tns.helpers.recording_files import (
     is_init_file,
     is_sub_stream_file,
 )
+from tns.helpers.video_encoder import NoVideoEncoderError, encode, h264_encoder
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Iterable, Iterator, Sequence
 
     from sqlalchemy.orm import Session
+
+    from tns.helpers.video_encoder import VideoEncoder
 
 LOGGER = logging.getLogger(__name__)
 
@@ -725,24 +736,15 @@ def compact_completed_hours(
 
 
 DOWNLOAD_FORMAT_SUFFIXES: dict[str, str] = {
-    "copy": "original",
-    "mp4": "h264",
-    "h265": "h265",
-    "h265_plus": "h265_plus",
+    DEFAULT_DOWNLOAD_FORMAT: "original",
+    H264_DOWNLOAD_FORMAT: "h264",
 }
 
 # Stored continuous segments and hourly files are always fragmented/standard MP4,
 # so only an MP4 download can be served straight from disk without remuxing.
 STORED_RECORDING_MUXER = "mp4"
 FFPROBE_CODEC_TIMEOUT = 5
-
-_ENCODER_CODEC_FAMILY: dict[str, str] = {
-    "libx264": "h264",
-    "h264": "h264",
-    "libx265": "hevc",
-    "hevc": "hevc",
-    "h265": "hevc",
-}
+_COPY_VIDEO = ("-c:v", "copy")
 
 
 class DownloadCancelled(Exception):
@@ -759,15 +761,12 @@ class ContinuousDownloadArtifact:
     content_type: str = "video/mp4"
     # The pictures are encoded again, not only put into another kind of file
     converted: bool = False
+    # UTC epoch seconds of what is in it. Only set if the period needs several files
+    period: tuple[float, float] | None = None
 
 
 def _container_preset(container: str) -> dict[str, Any]:
     """Return the download container preset, falling back to the default."""
-    from tns.helpers.recording_config import (  # noqa: PLC0415
-        DEFAULT_DOWNLOAD_CONTAINER,
-        DOWNLOAD_CONTAINER_PRESETS,
-    )
-
     return DOWNLOAD_CONTAINER_PRESETS.get(
         container, DOWNLOAD_CONTAINER_PRESETS[DEFAULT_DOWNLOAD_CONTAINER]
     )
@@ -781,50 +780,6 @@ def _container_output_args(container: str) -> list[str]:
         "-f",
         str(preset["muxer"]),
     ]
-
-
-def _strip_arg_pairs(args: list[str], flag: str) -> list[str]:
-    """Remove every ``flag value`` pair from an FFmpeg argument list."""
-    stripped: list[str] = []
-    idx = 0
-    while idx < len(args):
-        if args[idx] == flag and idx + 1 < len(args):
-            idx += 2
-            continue
-        stripped.append(args[idx])
-        idx += 1
-    return stripped
-
-
-def _video_codec_args(requested_format: str, container: str = "mp4") -> list[str]:
-    """Build FFmpeg video encoder arguments for a recording format preset."""
-    from tns.helpers.recording_config import (  # noqa: PLC0415
-        DEFAULT_RECORDING_FORMAT,
-        RECORDING_FORMAT_PRESETS,
-    )
-
-    preset = RECORDING_FORMAT_PRESETS.get(
-        requested_format, RECORDING_FORMAT_PRESETS[DEFAULT_RECORDING_FORMAT]
-    )
-    codec = preset.get("codec")
-    if not codec:
-        return ["-c:v", "copy"]
-    args = [str(arg) for arg in preset.get("output_args", [])]
-    # FourCC tags such as hvc1 are MP4/MOV-only; other muxers reject them.
-    if _container_preset(container)["muxer"] != STORED_RECORDING_MUXER:
-        args = _strip_arg_pairs(args, "-tag:v")
-    return ["-c:v", str(codec), *args]
-
-
-def _format_output_codec(requested_format: str) -> str | None:
-    """Return the codec family a format preset encodes to, or None for copy."""
-    from tns.helpers.recording_config import RECORDING_FORMAT_PRESETS  # noqa: PLC0415
-
-    preset = RECORDING_FORMAT_PRESETS.get(requested_format) or {}
-    codec = preset.get("codec")
-    if not codec:
-        return None
-    return _ENCODER_CODEC_FAMILY.get(str(codec).lower())
 
 
 def _probe_video_codec(path: str) -> str | None:
@@ -898,21 +853,6 @@ def probe_video_info(path: str) -> dict[str, Any]:
     if fps > 0:
         info["fps"] = round(fps, 3)
     return info
-
-
-def _can_serve_original(
-    requested_format: str, stored_format: str, source_codec: str | None
-) -> bool:
-    """Return True when the stored file already is the requested codec."""
-    if requested_format == "copy":
-        return True
-    target_codec = _format_output_codec(requested_format)
-    if target_codec is None or source_codec != target_codec:
-        return False
-    # H.265 vs H.265+ is indistinguishable by probing; trust the config only here.
-    if requested_format == "h265_plus":
-        return stored_format == "h265_plus"
-    return True
 
 
 def _sanitize_download_filename(filename: str, extension: str = "mp4") -> str:
@@ -996,7 +936,7 @@ def _run_ffmpeg_export(
 def _transcode_single_file(
     ffmpeg_bin: str,
     source_path: str,
-    video_args: list[str],
+    video_args: Sequence[str],
     output_path: str,
     *,
     seek_offset: float | None = None,
@@ -1039,7 +979,6 @@ def _join_formats(
     ffmpeg_bin: str,
     runs: list[list[Files]],
     segments_folder: str,
-    video_args: list[str],
     temp_dir: str,
     output_path: str,
     *,
@@ -1047,7 +986,9 @@ def _join_formats(
     req_end: datetime.datetime,
     container: str,
 ) -> bool:
-    """Export a recording that changed its format, for example its picture size."""
+    """Convert a recording that changed its format, for example its picture size."""
+    if h264_encoder(ffmpeg_bin) is None:
+        raise NoVideoEncoderError
     parts: list[str] = []
     try:
         for rows in runs:
@@ -1057,7 +998,7 @@ def _join_formats(
                 ffmpeg_bin,
                 rows,
                 segments_folder,
-                ["-c:v", "copy"],
+                _COPY_VIDEO,
                 temp_dir,
                 part,
                 req_start=req_start,
@@ -1067,7 +1008,6 @@ def _join_formats(
         return join_in_one_size(
             parts,
             output_path,
-            video_args=video_args,
             output_args=_container_output_args(container),
         )
     finally:
@@ -1087,7 +1027,7 @@ def _merge_and_encode_multiple(
     ffmpeg_bin: str,
     rows: list[Files],
     segments_folder: str,
-    video_args: list[str],
+    video_args: Sequence[str],
     temp_dir: str,
     output_path: str,
     *,
@@ -1158,7 +1098,7 @@ def _merge_and_encode_multiple(
                         if not _transcode_single_file(
                             ffmpeg_bin,
                             row.path,
-                            ["-c:v", "copy"],
+                            _COPY_VIDEO,
                             tmp_part,
                             seek_offset=seek_offset if seek_offset > 0 else None,
                             clip_duration=clip_duration,
@@ -1207,244 +1147,401 @@ def _merge_and_encode_multiple(
     return False
 
 
-def prepare_continuous_download(
+@dataclass(frozen=True)
+class _Request:
+    """What somebody wants to download."""
+
+    camera_identifier: str
+    start: datetime.datetime
+    end: datetime.datetime
+    download_format: str
+    container: str
+    utc_offset: datetime.timedelta
+    segments_folder: str
+    temp_dir: str
+
+    @property
+    def preset(self) -> dict[str, Any]:
+        """Return the type of the file."""
+        return _container_preset(self.container)
+
+
+def _seconds_of(row: Files) -> float:
+    return max(
+        float(row.duration or CAMERA_SEGMENT_DURATION), float(CAMERA_SEGMENT_DURATION)
+    )
+
+
+def _end_of(row: Files) -> datetime.datetime:
+    return _ensure_utc(row.orig_ctime) + datetime.timedelta(seconds=_seconds_of(row))
+
+
+def _real_end_of(row: Files) -> datetime.datetime:
+    """Return when the video ends, also if it is shorter than usual."""
+    return _ensure_utc(row.orig_ctime) + datetime.timedelta(
+        seconds=float(row.duration or CAMERA_SEGMENT_DURATION)
+    )
+
+
+def _files_of_period(
     get_session: Callable[[], Session],
     camera_identifier: str,
-    start_timestamp: int,
-    end_timestamp: int,
-    *,
-    requested_format: str = "copy",
-    stored_format: str = "copy",
-    utc_offset: datetime.timedelta | None = None,
-    segments_folder: str = "",
-    temp_dir: str = TEMP_DIR,
-    container: str = "mp4",
-    on_progress: Callable[[float], None] | None = None,
-) -> ContinuousDownloadArtifact | None:
-    """Resolve or transcode a continuous recording block for download.
-
-    Uses zero-CPU direct file streaming when a single stored MP4 already is the
-    requested codec (verified with ffprobe, not assumed from the camera config)
-    and an MP4 is requested. Otherwise invokes FFmpeg using
-    ``RECORDING_FORMAT_PRESETS`` for the codec and ``DOWNLOAD_CONTAINER_PRESETS``
-    for the container when transcoding, remuxing or segment merging is needed.
-
-    Args:
-        get_session: Callable returning a SQLAlchemy database session.
-        camera_identifier: Target camera identifier.
-        start_timestamp: Inclusive UTC epoch seconds start of block.
-        end_timestamp: Inclusive UTC epoch seconds end of block.
-        requested_format: One of ``VALID_RECORDING_FORMATS``.
-        stored_format: The camera's configured recording format preset.
-        utc_offset: Local timezone offset for generating the download filename.
-        segments_folder: Optional camera segments directory for locating init.mp4.
-        temp_dir: Scratch directory for temporary transcoded downloads.
-        container: One of ``VALID_DOWNLOAD_CONTAINERS`` (file type to produce).
-        on_progress: Called with the percentage while FFmpeg writes the file. It can
-            raise ``DownloadCancelled`` to stop.
-
-    Returns:
-        ``ContinuousDownloadArtifact`` when matching footage exists, or ``None``
-        if no segments were found on disk for the requested window.
-
-    Raises:
-        ValueError: If the container cannot hold the resulting video codec.
-        RuntimeError: If FFmpeg fails to produce the requested output file.
-    """
-    resolved_offset = _resolve_utc_offset(utc_offset)
-    req_start = datetime.datetime.fromtimestamp(
-        start_timestamp, tz=datetime.timezone.utc
-    )
-    req_end = datetime.datetime.fromtimestamp(
-        end_timestamp, tz=datetime.timezone.utc
-    )
-    lookback_start_dt = req_start - datetime.timedelta(hours=2)
-    end_dt = req_end
-
+    start: datetime.datetime,
+    end: datetime.datetime,
+) -> list[Files]:
+    """Return the recorded files that hold a part of a period, the oldest first."""
     stmt = (
         select(Files)
         .where(Files.camera_identifier == camera_identifier)
         .where(Files.category == TIER_CATEGORY_RECORDER)
         .where(Files.subcategory == TIER_SUBCATEGORY_SEGMENTS)
         .where(Files.filename.notin_(INIT_FILENAMES))
-        .where(Files.orig_ctime >= lookback_start_dt)
-        .where(Files.orig_ctime <= end_dt)
+        .where(Files.orig_ctime >= start - datetime.timedelta(hours=2))
+        .where(Files.orig_ctime <= end)
         .order_by(Files.orig_ctime.asc(), Files.tier_id.asc())
     )
     with get_session() as session:
         candidate_rows = list(session.execute(stmt).scalars().all())
-
-    effective_req_end = (
-        req_end if req_end > req_start else req_end + datetime.timedelta(seconds=1)
+    if end <= start:
+        end = end + datetime.timedelta(seconds=1)
+    return _dedupe_existing_rows(
+        [
+            row
+            for row in candidate_rows
+            if _ensure_utc(row.orig_ctime) < end and _end_of(row) > start
+        ]
     )
-    rows: list[Files] = []
-    for row in candidate_rows:
-        row_start = _ensure_utc(row.orig_ctime)
-        row_dur = max(
-            float(row.duration or CAMERA_SEGMENT_DURATION),
-            float(CAMERA_SEGMENT_DURATION),
-        )
-        row_end = row_start + datetime.timedelta(seconds=row_dur)
-        if row_start < effective_req_end and row_end > req_start:
-            rows.append(row)
 
-    existing_rows = _dedupe_existing_rows(rows)
-    runs = [existing_rows]
-    if len(existing_rows) > 1:
-        runs = split_by_format(existing_rows)
-        existing_rows = [row for run in runs for row in run]
-    if not existing_rows:
-        return None
 
-    if len(runs) > 1 and requested_format == "copy":
-        # Two formats can not be copied into one file
-        requested_format = "mp4"
+def recorded_parts(
+    get_session: Callable[[], Session],
+    camera_identifier: str,
+    start_timestamp: int,
+    end_timestamp: int,
+) -> list[dict[str, Any]]:
+    """Return the formats in a period, one entry for each file of an original download.
 
-    is_subrange = False
+    ``codec`` is None if nobody can tell.
+    """
+    rows = _files_of_period(
+        get_session,
+        camera_identifier,
+        datetime.datetime.fromtimestamp(start_timestamp, tz=datetime.timezone.utc),
+        datetime.datetime.fromtimestamp(end_timestamp, tz=datetime.timezone.utc),
+    )
+    return [
+        {
+            "codec": _probe_video_codec(run[0].path),
+            "sub_stream": is_sub_stream_file(run[0].filename),
+        }
+        for run in split_by_format(rows)
+    ]
+
+
+def _part_filename(request: _Request, run: list[Files]) -> str:
+    """Return a name that sorts by time and tells the quality."""
+    start = max(request.start, _ensure_utc(run[0].orig_ctime)) + request.utc_offset
+    quality = "SD" if is_sub_stream_file(run[0].filename) else "HD"
+    return _sanitize_download_filename(
+        f"{request.camera_identifier}_{start:%Y-%m-%d_%H-%M-%S}_{quality}_"
+        f"{DOWNLOAD_FORMAT_SUFFIXES[DEFAULT_DOWNLOAD_FORMAT]}",
+        str(request.preset["extension"]),
+    )
+
+
+def _export_file(
+    request: _Request,
+    runs: list[list[Files]],
+    on_progress: Callable[[float], None] | None,
+) -> ContinuousDownloadArtifact:
+    """Return one file with all runs, which is the recorded one if nothing changes."""
+    rows = [row for run in runs for row in run]
+    single = rows[0] if len(rows) == 1 else None
     seek_offset: float | None = None
     clip_duration: float | None = None
-    if len(existing_rows) == 1:
-        row = existing_rows[0]
-        row_start = _ensure_utc(row.orig_ctime)
-        row_dur = max(
-            float(row.duration or CAMERA_SEGMENT_DURATION),
-            float(CAMERA_SEGMENT_DURATION),
-        )
-        row_end = row_start + datetime.timedelta(seconds=row_dur)
-        trim_start_delta = (req_start - row_start).total_seconds()
-        trim_end_delta = (row_end - req_end).total_seconds()
-        is_full_file = (
-            trim_start_delta <= CAMERA_SEGMENT_DURATION * 2
-            and trim_end_delta <= CAMERA_SEGMENT_DURATION * 2
-        )
-        is_subrange = not is_full_file
-        if is_subrange:
-            seek_offset = max(0.0, trim_start_delta)
-            overlap_start = max(req_start, row_start)
-            overlap_end = min(req_end, row_end)
-            clip_duration = max(
-                1.0, (overlap_end - overlap_start).total_seconds()
-            )
-
-    container_preset = _container_preset(container)
-    extension = str(container_preset["extension"])
-    content_type = str(container_preset["content_type"])
-    supports_hevc = bool(container_preset.get("supports_hevc", True))
-    target_codec = _format_output_codec(requested_format)
+    if single is not None:
+        row_start = _ensure_utc(single.orig_ctime)
+        trim_start = (request.start - row_start).total_seconds()
+        trim_end = (_end_of(single) - request.end).total_seconds()
+        if max(trim_start, trim_end) > CAMERA_SEGMENT_DURATION * 2:
+            seek_offset = max(0.0, trim_start)
+            overlap = min(request.end, _end_of(single)) - max(request.start, row_start)
+            clip_duration = max(1.0, overlap.total_seconds())
+    is_subrange = clip_duration is not None
     # Hours that older versions joined show a pause as a picture that stands still
     has_pause = (
-        len(existing_rows) == 1
-        and _is_compacted_or_multi_segment(existing_rows[0])
+        single is not None
+        and _is_compacted_or_multi_segment(single)
         and len(
             cuts_without_pauses(
-                existing_rows[0].path, seek_offset or 0.0, clip_duration or math.inf
+                single.path, seek_offset or 0.0, clip_duration or math.inf
             )
         )
         > 1
     )
-    is_direct_candidate = (
-        len(existing_rows) == 1
-        and not has_pause
-        and not is_subrange
-        and container_preset["muxer"] == STORED_RECORDING_MUXER
+
+    # What already is H.264 only loses quality if it is converted once more
+    converts = request.download_format == H264_DOWNLOAD_FORMAT and (
+        len(runs) > 1 or _probe_video_codec(rows[0].path) != "h264"
     )
-
-    source_codec: str | None = None
-    if (is_direct_candidate and requested_format != "copy") or (
-        not supports_hevc and target_codec is None
-    ):
-        source_codec = _probe_video_codec(existing_rows[0].path)
-
-    output_codec = target_codec or source_codec
-    if output_codec == "hevc" and not supports_hevc:
-        raise ValueError(
-            f"{container_preset.get('label', container)} cannot hold H.265/HEVC "
-            "video; choose H.264 or a different file type"
-        )
-
+    extension = str(request.preset["extension"])
+    content_type = str(request.preset["content_type"])
     download_filename = _build_download_filename(
-        camera_identifier,
-        existing_rows,
-        resolved_offset,
-        requested_format,
-        req_start=req_start,
+        request.camera_identifier,
+        rows,
+        request.utc_offset,
+        request.download_format,
+        req_start=request.start,
         is_subrange=is_subrange,
         extension=extension,
     )
-
-    if is_direct_candidate and _can_serve_original(
-        requested_format, stored_format, source_codec
+    if (
+        single is not None
+        and not has_pause
+        and not is_subrange
+        and not converts
+        and request.preset["muxer"] == STORED_RECORDING_MUXER
     ):
         return ContinuousDownloadArtifact(
-            file_path=existing_rows[0].path,
+            file_path=single.path,
             download_filename=download_filename,
             delete_after_send=False,
             content_type=content_type,
         )
 
-    os.makedirs(temp_dir, exist_ok=True)
+    os.makedirs(request.temp_dir, exist_ok=True)
     output_path = os.path.join(
-        temp_dir, f"tns_download_{uuid.uuid4().hex}.{extension}"
+        request.temp_dir, f"tns_download_{uuid.uuid4().hex}.{extension}"
     )
     ffmpeg_bin = find_ffmpeg_binary() or "ffmpeg"
-    video_args = _video_codec_args(requested_format, container)
 
-    first_start = _ensure_utc(existing_rows[0].orig_ctime)
-    last = existing_rows[-1]
-    last_end = _ensure_utc(last.orig_ctime) + datetime.timedelta(
-        seconds=float(last.duration or CAMERA_SEGMENT_DURATION)
-    )
-    seconds = (min(req_end, last_end) - max(req_start, first_start)).total_seconds()
+    def write(video_args: Sequence[str]) -> bool:
+        if single is not None and not has_pause:
+            return _transcode_single_file(
+                ffmpeg_bin,
+                single.path,
+                video_args,
+                output_path,
+                seek_offset=seek_offset,
+                clip_duration=clip_duration,
+                container=request.container,
+            )
+        return _merge_and_encode_multiple(
+            ffmpeg_bin,
+            rows,
+            request.segments_folder,
+            video_args,
+            request.temp_dir,
+            output_path,
+            req_start=request.start,
+            req_end=request.end,
+            container=request.container,
+        )
+
+    def convert(encoder: VideoEncoder) -> bool:
+        return write(encoder.args)
+
+    seconds = (
+        min(request.end, _real_end_of(rows[-1]))
+        - max(request.start, _ensure_utc(rows[0].orig_ctime))
+    ).total_seconds()
+    ok = False
     try:
         with report_progress(output_path, seconds, on_progress):
             if len(runs) > 1:
                 ok = _join_formats(
                     ffmpeg_bin,
                     runs,
-                    segments_folder,
-                    video_args,
-                    temp_dir,
+                    request.segments_folder,
+                    request.temp_dir,
                     output_path,
-                    req_start=req_start,
-                    req_end=req_end,
-                    container=container,
-                )
-            elif len(existing_rows) == 1 and not has_pause:
-                ok = _transcode_single_file(
-                    ffmpeg_bin,
-                    existing_rows[0].path,
-                    video_args,
-                    output_path,
-                    seek_offset=seek_offset,
-                    clip_duration=clip_duration,
-                    container=container,
+                    req_start=request.start,
+                    req_end=request.end,
+                    container=request.container,
                 )
             else:
-                ok = _merge_and_encode_multiple(
-                    ffmpeg_bin,
-                    existing_rows,
-                    segments_folder,
-                    video_args,
-                    temp_dir,
-                    output_path,
-                    req_start=req_start,
-                    req_end=req_end,
-                    container=container,
-                )
-    except DownloadCancelled:
-        _safe_unlink(output_path)
-        raise
-
+                ok = encode(ffmpeg_bin, convert) if converts else write(_COPY_VIDEO)
+    finally:
+        if not ok:
+            _safe_unlink(output_path)
     if not ok:
-        _safe_unlink(output_path)
         raise RuntimeError(
-            f"Failed to export recording in format '{requested_format}'"
+            f"Failed to export recording in format '{request.download_format}'"
         )
-
     return ContinuousDownloadArtifact(
         file_path=output_path,
         download_filename=download_filename,
         delete_after_send=True,
         content_type=content_type,
-        converted=target_codec is not None,
+        converted=converts,
     )
+
+
+def discard_download(files: Iterable[ContinuousDownloadArtifact]) -> None:
+    """Delete what was only made for a download."""
+    for file in files:
+        if file.delete_after_send:
+            _safe_unlink(file.file_path)
+
+
+def _export_parts(
+    request: _Request,
+    runs: list[list[Files]],
+    on_progress: Callable[[float], None] | None,
+) -> list[ContinuousDownloadArtifact]:
+    """Return one untouched file for each format that was recorded."""
+    files: list[ContinuousDownloadArtifact] = []
+    names: set[str] = set()
+
+    def report(percent: float) -> None:
+        if on_progress is not None:
+            on_progress((100 * len(files) + percent) / len(runs))
+
+    try:
+        for run in runs:
+            name = _part_filename(request, run)
+            if name in names:
+                stem, extension = os.path.splitext(name)
+                name = f"{stem}_{len(names) + 1}{extension}"
+            names.add(name)
+            start = max(request.start, _ensure_utc(run[0].orig_ctime))
+            end = min(request.end, _real_end_of(run[-1]))
+            files.append(
+                replace(
+                    _export_file(request, [run], report),
+                    download_filename=name,
+                    period=(start.timestamp(), max(start, end).timestamp()),
+                )
+            )
+    except BaseException:
+        discard_download(files)
+        raise
+    return files
+
+
+def prepare_download_files(
+    get_session: Callable[[], Session],
+    camera_identifier: str,
+    start_timestamp: int,
+    end_timestamp: int,
+    *,
+    requested_format: str = DEFAULT_DOWNLOAD_FORMAT,
+    utc_offset: datetime.timedelta | None = None,
+    segments_folder: str = "",
+    temp_dir: str = TEMP_DIR,
+    container: str = DEFAULT_DOWNLOAD_CONTAINER,
+    on_progress: Callable[[float], None] | None = None,
+) -> list[ContinuousDownloadArtifact]:
+    """Return the files of a period, ready to be sent.
+
+    The original is never converted. One file can not hold two formats, so a period in
+    which the format changed, for example between main and sub stream, becomes several
+    files. H.264 is always one file.
+
+    Args:
+        get_session: Callable returning a SQLAlchemy database session.
+        camera_identifier: Target camera identifier.
+        start_timestamp: Inclusive UTC epoch seconds start of block.
+        end_timestamp: Inclusive UTC epoch seconds end of block.
+        requested_format: One of ``VALID_DOWNLOAD_FORMATS``.
+        utc_offset: Local timezone offset for generating the download filename.
+        segments_folder: Optional camera segments directory for locating init.mp4.
+        temp_dir: Scratch directory for temporary downloads.
+        container: One of ``VALID_DOWNLOAD_CONTAINERS`` (file type to produce).
+        on_progress: Called with the percentage while FFmpeg writes the files. It can
+            raise ``DownloadCancelled`` to stop.
+
+    Returns:
+        The files, none if nothing was recorded in this period.
+
+    Raises:
+        ValueError: If the file type cannot hold the video as it was recorded.
+        RuntimeError: If FFmpeg fails to produce a file, or can not convert.
+    """
+    request = _Request(
+        camera_identifier,
+        datetime.datetime.fromtimestamp(start_timestamp, tz=datetime.timezone.utc),
+        datetime.datetime.fromtimestamp(end_timestamp, tz=datetime.timezone.utc),
+        requested_format,
+        container,
+        _resolve_utc_offset(utc_offset),
+        segments_folder,
+        temp_dir,
+    )
+    rows = _files_of_period(
+        get_session, camera_identifier, request.start, request.end
+    )
+    runs = split_by_format(rows) if len(rows) > 1 else [rows]
+    if not runs or not runs[0]:
+        return []
+    if requested_format == H264_DOWNLOAD_FORMAT:
+        return [_export_file(request, runs, on_progress)]
+
+    if "only_codecs" in request.preset and not all(
+        can_hold(container, _probe_video_codec(run[0].path)) for run in runs
+    ):
+        raise ValueError(
+            f"{request.preset['label']} cannot hold this recording as it is. Use MKV "
+            "or MP4 for the original, or choose H.264"
+        )
+    if len(runs) == 1:
+        return [_export_file(request, runs, on_progress)]
+    return _export_parts(request, runs, on_progress)
+
+
+def zip_filename(files: Sequence[ContinuousDownloadArtifact]) -> str:
+    """Return the name for a ZIP file with these files.
+
+    Several parts are named after their quality, and their ZIP file has all of them.
+    """
+    stem = os.path.splitext(files[0].download_filename)[0]
+    if len(files) > 1:
+        stem = re.sub(r"_(?:HD|SD)(_[a-z0-9]+)$", r"\1", stem)
+    return f"{stem}.zip"
+
+
+def zip_download(
+    files: Sequence[ContinuousDownloadArtifact], temp_dir: str = TEMP_DIR
+) -> ContinuousDownloadArtifact:
+    """Put several files into one ZIP file, and delete what was only made for it."""
+    path = os.path.join(temp_dir, f"tns_download_{uuid.uuid4().hex}.zip")
+    os.makedirs(temp_dir, exist_ok=True)
+    try:
+        write_zip(
+            [Video(file.file_path, file.download_filename) for file in files], path
+        )
+    finally:
+        discard_download(files)
+    return ContinuousDownloadArtifact(
+        file_path=path,
+        download_filename=zip_filename(files),
+        delete_after_send=True,
+        content_type=ZIP_TYPE,
+        converted=any(file.converted for file in files),
+    )
+
+
+def prepare_continuous_download(
+    get_session: Callable[[], Session],
+    camera_identifier: str,
+    start_timestamp: int,
+    end_timestamp: int,
+    *,
+    temp_dir: str = TEMP_DIR,
+    **options: Any,
+) -> ContinuousDownloadArtifact | None:
+    """Return one file for a period: the video, or a ZIP file if it needs several.
+
+    The options are those of ``prepare_download_files``.
+    """
+    files = prepare_download_files(
+        get_session,
+        camera_identifier,
+        start_timestamp,
+        end_timestamp,
+        temp_dir=temp_dir,
+        **options,
+    )
+    if len(files) > 1:
+        return zip_download(files, temp_dir)
+    return files[0] if files else None

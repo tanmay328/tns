@@ -14,6 +14,8 @@ from tns.helpers.power import run_at_full_speed
 from tns.watchdog import WatchDog
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from apscheduler.schedulers.background import BackgroundScheduler
 
     _Base = sp.Popen[bytes]
@@ -47,6 +49,7 @@ class RestartablePopen(_Base):
         stage: str | None = TNS_SIGNAL_SHUTDOWN,
         start_new_session: bool = True,
         quick_restart: bool = False,
+        on_restart: Callable[[float], None] | None = None,
         **kwargs,
     ) -> None:
         self._args = args
@@ -57,6 +60,8 @@ class RestartablePopen(_Base):
         self._subprocess: sp.Popen | None = None
         self._started = False
         self._quick_restart = quick_restart
+        self._on_restart = on_restart
+        self._ran_for = 0.0
         self._quick_restarts = 0
         self._restart_at: float | None = None
         self._terminated = False
@@ -121,10 +126,19 @@ class RestartablePopen(_Base):
             delay = QUICK_RESTART_DELAYS[
                 min(self._quick_restarts, len(QUICK_RESTART_DELAYS) - 1)
             ]
+            self._ran_for = now - self._start_time
             self._restart_at = now + delay
             self._quick_restarts += 1
             return False
         return now >= self._restart_at
+
+    def tell_restarted(self) -> None:
+        """Tell the owner that the subprocess ended, and for how long it had worked.
+
+        The watchdog looks after all cameras, so the owner must not take any time.
+        """
+        if self._on_restart is not None:
+            self._on_restart(self._ran_for)
 
     def retry_later(self) -> None:
         """Plan another try after a restart that failed."""
@@ -255,3 +269,5 @@ class SubprocessWatchDog(WatchDog):
             except OSError as error:
                 LOGGER.error(f"Process {process.name} could not be started: {error}")
                 process.retry_later()
+                continue
+            process.tell_restarted()

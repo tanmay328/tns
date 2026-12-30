@@ -26,6 +26,7 @@ from tns.components.storage.timelapse_render import (
     TimelapseRenderRequest,
 )
 from tns.components.storage.timelapse_segments import SegmentRequest, encode_segment
+from tns.helpers.video_encoder import VideoEncoder
 from tns.helpers.logs import LogPipe
 from tns.helpers.platform import get_default_tier_path, is_windows
 
@@ -215,10 +216,16 @@ def test_timelapse_render_and_segments_use_find_ffmpeg_binary(
         width=64,
         height=48,
     )
-    with patch(
-        "tns.components.storage.timelapse_segments.sp.run",
-        return_value=MagicMock(returncode=0),
-    ) as mock_run:
+    with (
+        patch(
+            "tns.components.storage.timelapse_segments.encode",
+            side_effect=lambda _ffmpeg, run: run(VideoEncoder("chip", ())),
+        ),
+        patch(
+            "tns.components.storage.timelapse_segments.sp.run",
+            return_value=MagicMock(returncode=0),
+        ) as mock_run,
+    ):
         encode_segment([b"jpeg"], str(tmp_path / "seg.ts"), req)
     assert mock_run.call_args.args[0][0] == fake_ffmpeg
     assert TimelapseFrame.__name__ == "TimelapseFrame"

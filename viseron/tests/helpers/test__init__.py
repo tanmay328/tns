@@ -423,3 +423,42 @@ class TestGetImageFilesInFolder:
 
         result = helpers.get_image_files_in_folder(str(tmp_path))
         assert [Path(file).name for file in result] == ["real.jpg"]
+
+
+def _drawn(labels: list[str] | None, boxes: list[list[float]]) -> np.ndarray:
+    """Return where something was drawn."""
+    frame = np.full((400, 600, 3), 90, np.uint8)
+    returned = helpers._annotate_frame(frame, np.array(boxes), labels)
+    # The frames are shared, so they are changed in place
+    assert returned is frame
+    return (frame != 90).any(axis=2)
+
+
+def test_only_the_corners_of_a_box_are_drawn() -> None:
+    """The object itself stays visible."""
+    drawn = _drawn(None, [[100.7, 150.2, 300.9, 350.0]])
+    rows, columns = np.nonzero(drawn)
+    assert (columns.min(), columns.max()) == (98, 302)
+    assert (rows.min(), rows.max()) == (148, 352)
+    assert drawn[150, 100:120].all()
+    assert not drawn[150, 125:275].any()
+    assert not drawn[175:325].any()
+
+
+def test_label_with_two_lines_is_above_the_box() -> None:
+    """Every line gets its own height, and the text is readable."""
+    box = [[100, 150, 300, 350]]
+    one = np.nonzero(_drawn(["Person 91%"], box))
+    two = np.nonzero(_drawn(["Person 91%\nFilter: confidence"], box))
+    assert two[0].min() < one[0].min() < 120
+    assert two[1].max() > one[1].max()
+    frame = np.full((400, 600, 3), 90, np.uint8)
+    helpers._annotate_frame(frame, np.array(box), ["Person 91%"])
+    assert (frame[:150] == 255).all(axis=2).sum() > 200
+
+
+def test_many_objects_and_none() -> None:
+    """There are more objects than colors, and boxes reach out of the picture."""
+    boxes = [[x * 10 - 30, 390, x * 10 + 20, 420] for x in range(50)]
+    assert _drawn(["Car 50%"] * 50, boxes).any()
+    assert not _drawn([], []).any()

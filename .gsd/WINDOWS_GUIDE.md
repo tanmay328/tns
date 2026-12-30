@@ -19,7 +19,7 @@ supported_targets:
 - **Never chain commands with `&&` or `||`** in Windows PowerShell 5.1 — run separate commands or use `;` with exit-code checks.
 - **Python version:** Use **Python 3.11 or 3.12** inside `.venv` (avoid Python 3.13/3.15 globally because ML wheels in `viseron/requirements.txt` target 3.10–3.12).
 - **Required host binaries:**
-  1. **FFmpeg & FFprobe** (7.x / 8.x / 9.x+) on `PATH` (or set `TNS_FFMPEG_PATH` / `TNS_FFPROBE_PATH`). Verified on Windows FFmpeg `9.0.1` (`-vsync` removed in `6fa8b94a`).
+  1. **FFmpeg & FFprobe** (7.x / 8.x / 9.x+) on `PATH` (or set `TNS_FFMPEG_PATH` / `TNS_FFPROBE_PATH`). Verified on Windows FFmpeg `9.0.1` (`-vsync` removed in `6fa8b94a`). The one for the installer has no GPL parts: `python scripts\fetch_ffmpeg.py` puts it into `tns\bin`, where TNS looks first. Converting needs a graphics chip, the encoder of Windows (missing on Windows N) or OpenH264.
   2. **PostgreSQL 16** (installed under `C:\Program Files\PostgreSQL\16\bin` or bundled via `TNS_PG_BIN`). TNS auto-discovers it and launches its own managed cluster on dedicated port **`55432`** so it never collides with an existing Windows PostgreSQL service on `5432`.
   3. **`go2rtc.exe`** placed in `%LOCALAPPDATA%\TNS\config\bin\go2rtc.exe` (or `<venv>\Scripts\`, `tns\bin\`, `native\bin\`, `PATH`, or `TNS_GO2RTC_BIN`).
   4. **Node.js 20 LTS / 22 LTS / 24** for building `viseron\frontend\dist\` (`dist/` is gitignored).

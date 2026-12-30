@@ -35,7 +35,7 @@ Every task, feature, bug fix, API, config schema, migration, UI screen, test, an
 6. **Learn from the best** — the goal is to take the best quality of each product. Before designing or changing any logic, lifecycle, process or screen, compare TNS with the other products in this order (DECISION-027):
    1. **Read the user's research first:** the matching rows of the comparison sheet, then the matching file of the research folder (table "Research on other products" below). It covers Milestone XProtect, Genetec, i2V, Nx Witness, Avigilon, Axis, HikCentral, Dahua DSS Pro, CP Plus KVMS Pro, Viseron and Frigate.
    2. **Check the source of a fact before using it.** Some statements in the files cite manuals of other products; the known ones are in the tab "Findings and Sources".
-   3. **If the research has no answer, tell the user and search yourself**, vendor manuals first. Still nothing: "not documented", never a guess.
+   3. **Research before own knowledge.** Every statement about other products, formats, licences or law names its source. If the research has no answer, tell the user and search yourself, vendor manuals first. Still nothing: "not documented", never a guess. What is only own knowledge is called "my own knowledge, not checked" and decides nothing. If the research says something else, show it.
    4. **Write back** new facts, corrections and open questions, each with its source, into the sheet.
    5. **Show the user the comparison**, short and with sources, whenever it affects a decision; if it speaks against an earlier decision, ask. Never copy code, texts or design. Small repairs need none of this.
    6. **Test against the best:** list every control and behaviour the compared products have for this screen or feature. Each one TNS has gets an automatic test that uses it like a person: click, keys, and the picture or value the person sees, not only an internal value. Each one TNS lacks is built or named to the user. "It opens" or "it starts" is never the whole test (example: `tests/tns_player/test_player_features.py`).
@@ -65,6 +65,7 @@ Every task, feature, bug fix, API, config schema, migration, UI screen, test, an
 - **Real cameras** — test on them only after the user says the PC is connected to the camera network. Until then use fake cameras.
 - **Phone alerts wait** — do not set up or connect Telegram, Discord, Gotify, Webhook or MQTT messages until the user asks. Alerts inside TNS (the bell) are wanted.
 - **Warnings name the cameras** — "1 camera (Gate)", never only a number. Use `namedCameras` (`lib/helpers/cameraNames.ts`) and `describe` (`helpers/alerts.py`).
+- **Tell first** — before any change (code, documents, the Google sheet, a commit) say in simple words what will change, and wait for the OK. One OK covers one whole plan; what is outside the plan is told first. Reading and searching need no OK.
 - **Finish an approved plan in one go** and test it yourself; do not stop to ask the user to test.
 - **Live view freezes** — do not blame the camera Wi-Fi. Look for the cause in TNS or the PC.
 - **Every recording downloads every way** — each kind of recording, also one added later, offers Download, Download with proof and TNS Video. One recording: use `RecordingDownloadButton` (`components/recording/`), never an own download button. A period: offer `exportTnsVideo` next to the plain download. `tests/components/recording/recordingDownloads.test.ts` fails otherwise.
@@ -77,7 +78,7 @@ Every task, feature, bug fix, API, config schema, migration, UI screen, test, an
 - **Managed PostgreSQL** defaults to port `55432` (`DEFAULT_PG_PORT`, `storage/const.py`) so it never collides with a host `5432`.
 - **Bundled `go2rtc`** must be auto-discoverable (`<venv>/Scripts`, `tns/bin`, `<CONFIG_DIR>/bin`, `PATH`) or set `TNS_GO2RTC_BIN`; stale ones are ended. No login: `1984`/`8554` stay on `127.0.0.1`.
 - **Windows path escaping in Tornado routes** — convert `\`→`/` and `re.escape(...)` any filesystem path in a URL regex/redirect; build `/files` URLs with `to_files_url()` (`helpers/platform.py`).
-- **FFmpeg** — pass full `<segments>/init.mp4` to `-hls_fmp4_init_filename` on Windows, relative `"init.mp4"` on POSIX; never pass the removed `-vsync` flag (breaks FFmpeg 8/9+). Avoid `psutil.Process.open_files()` on Windows FFmpeg pipes.
+- **FFmpeg** — never name an encoder outside `helpers/video_encoder.py`; `libx264` and `libx265` are GPL (DECISION-028). Pass full `<segments>/init.mp4` to `-hls_fmp4_init_filename` on Windows, relative `"init.mp4"` on POSIX; never pass the removed `-vsync` flag (breaks FFmpeg 8/9+). Avoid `psutil.Process.open_files()` on Windows FFmpeg pipes.
 - **Default object detector** is `detr` (four free models, D-FINE nano first). `yolo` is locked and its libraries are never in `requirements.txt` or an installer (DECISION-025). TNS never downloads a model by itself. Percent-encode reserved chars in `go2rtc` RTSP creds (`@`→`%40`).
 
 ## Research on other products (Google Drive, private)
@@ -103,7 +104,7 @@ viseron/frontend/src/            React 19 + TS + Vite + MUI v7 + Zustand + TanSt
 viseron/tests/                   Backend pytest
 .gsd/                            Project documents (table above), phases/, templates/
 .agents/                         GSD skills and agents, adjusted for this project
-scripts/                         dev.mjs, selftest/, check-docs.mjs, rotate-changelog.mjs, setup
+scripts/                         dev.mjs, selftest/, fetch_ai_models.py, fetch_ffmpeg.py, check-docs.mjs, setup
 ```
 
 ## Run / build / test

@@ -82,6 +82,44 @@ def test_quick_restart_within_seconds(env):
     assert len(processes) == 2
 
 
+def test_owner_hears_how_long_it_had_worked(env):
+    """Only after it runs again, and not when it could not be started."""
+    watchdog, processes, now = env
+    heard = []
+    process = RestartablePopen(
+        ["x"], name="cam.segments", quick_restart=True, on_restart=heard.append
+    )
+    now[0] += 100
+    processes[0].exit_code = 1
+    real_start = process.start
+    process.start = MagicMock(side_effect=OSError("busy"))
+    _tick(watchdog, now, 2)
+    assert not heard
+    process.start = real_start
+    _tick(watchdog, now, 5)
+    assert len(heard) == 1
+    # Asked for by the owner, so there is nothing to tell
+    process.restart_with(["new"], b"q")
+    _tick(watchdog, now, 5)
+    assert len(heard) == 1
+
+
+def test_owner_hears_the_time_of_the_last_run(env):
+    """A recorder that ends at once did not work at all."""
+    watchdog, processes, now = env
+    heard = []
+    RestartablePopen(
+        ["x"], name="cam.segments", quick_restart=True, on_restart=heard.append
+    )
+    _tick(watchdog, now, 100)
+    processes[0].exit_code = 1
+    _tick(watchdog, now, 3)
+    processes[1].exit_code = 1
+    _tick(watchdog, now, 5)
+    assert heard[0] == pytest.approx(100, abs=2)
+    assert heard[1] < 5
+
+
 def test_quick_restart_backs_off(env):
     """A camera that stays away is tried ever less often, up to every 30 seconds."""
     watchdog, processes, now = env

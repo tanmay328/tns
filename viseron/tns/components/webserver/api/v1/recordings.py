@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 import datetime
 from functools import partial
 import logging
@@ -12,7 +13,7 @@ import re
 import time
 import uuid
 from http import HTTPStatus
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from sqlalchemy import select
 import voluptuous as vol
@@ -32,14 +33,17 @@ from tns.components.webserver.permissions import (
     PLAYBACK_VIEW,
 )
 from tns.components.webserver.static_file_handler import send_file
-from tns.domains.camera.const import CONFIG_RECORDER
 from tns.domains.events.registry import get_event_type_registry
 from tns.domains.camera.hourly_compactor import (
     ContinuousDownloadArtifact,
     DownloadCancelled,
     _safe_unlink,
-    prepare_continuous_download,
+    discard_download,
+    prepare_download_files,
     probe_video_info,
+    recorded_parts,
+    zip_download,
+    zip_filename,
 )
 from tns.domains.camera.recorder import (
     delete_all_recordings,
@@ -58,9 +62,19 @@ from tns.domains.camera.recordings_changed import announce_recordings_changed
 from tns.exceptions import DomainNotRegisteredError, TNSError
 from tns.const import TEMP_DIR
 from tns.helpers import utc_from_timestamp
+from tns.helpers.download_formats import (
+    DEFAULT_DOWNLOAD_CONTAINER,
+    DEFAULT_DOWNLOAD_FORMAT,
+    DOWNLOAD_CONTAINER_PRESETS,
+    TNS_VIDEO_CONTAINER,
+    VALID_DOWNLOAD_CONTAINERS,
+    VALID_DOWNLOAD_FORMATS,
+    can_hold,
+)
 from tns.helpers.export_proof import (
     ZIP_TYPE,
     Export,
+    Video,
     own_key_code,
     tns_video_readme,
     write_player_zip,
@@ -73,16 +87,8 @@ from tns.helpers.platform import (
     player_program_name,
     to_picture_url,
 )
-from tns.helpers.recording_config import (
-    DEFAULT_DOWNLOAD_CONTAINER,
-    DEFAULT_RECORDING_FORMAT,
-    DOWNLOAD_CONTAINER_PRESETS,
-    TNS_VIDEO_CONTAINER,
-    VALID_DOWNLOAD_CONTAINERS,
-    VALID_RECORDING_FORMATS,
-    detect_recording_format,
-    get_max_analytics_snapshots,
-)
+from tns.helpers.recording_config import get_max_analytics_snapshots
+from tns.helpers.video_encoder import NoVideoEncoderError
 from tns.helpers.validators import request_argument_bool, request_argument_no_value
 from tns.tns_types import Domain
 from tnsv import CONTENT_TYPE as TNS_VIDEO_TYPE
@@ -247,16 +253,6 @@ def _attach_recording_triggers(
                 entry["direction"] = rec_dir
 
 
-def _camera_recording_format(camera: object) -> str:
-    """Detect the active recording_format preset for a camera."""
-    cam_config = getattr(camera, "config", None)
-    if isinstance(cam_config, dict):
-        rec_cfg = cam_config.get(CONFIG_RECORDER)
-        if isinstance(rec_cfg, dict):
-            return detect_recording_format(rec_cfg)
-    return DEFAULT_RECORDING_FORMAT
-
-
 def _schedule_pending_removal_retries(
     loop: asyncio.AbstractEventLoop,
     delays: tuple[float, ...] = PENDING_REMOVAL_RETRY_DELAYS,
@@ -350,8 +346,8 @@ class RecordingsAPIHandler(BaseAPIHandler):
                 {
                     vol.Required("start_timestamp"): vol.Coerce(int),
                     vol.Required("end_timestamp"): vol.Coerce(int),
-                    vol.Optional("format", default=DEFAULT_RECORDING_FORMAT): vol.In(
-                        VALID_RECORDING_FORMATS
+                    vol.Optional("format", default=DEFAULT_DOWNLOAD_FORMAT): vol.In(
+                        VALID_DOWNLOAD_FORMATS
                     ),
                     vol.Optional(
                         "container", default=DEFAULT_DOWNLOAD_CONTAINER
@@ -361,6 +357,21 @@ class RecordingsAPIHandler(BaseAPIHandler):
                         vol.Match(DOWNLOAD_ID_PATTERN)
                     ),
                     vol.Optional("proof", default=False): request_argument_bool,
+                },
+            ),
+        },
+        {
+            "requires_permission": [PLAYBACK_EXPORT],
+            "path_pattern": (
+                r"/recordings/continuous/(?P<camera_identifier>[A-Za-z0-9_]+)/formats"
+            ),
+            "supported_methods": ["GET"],
+            "method": "get_continuous_formats",
+            "request_arguments_schema": vol.Schema(
+                {
+                    vol.Required("start_timestamp"): vol.Coerce(int),
+                    vol.Required("end_timestamp"): vol.Coerce(int),
+                    vol.Optional("failed", default=False): request_argument_bool,
                 },
             ),
         },
@@ -376,8 +387,8 @@ class RecordingsAPIHandler(BaseAPIHandler):
                 {
                     vol.Required("start_timestamp"): vol.Coerce(int),
                     vol.Required("end_timestamp"): vol.Coerce(int),
-                    vol.Optional("format", default=DEFAULT_RECORDING_FORMAT): vol.In(
-                        VALID_RECORDING_FORMATS
+                    vol.Optional("format", default=DEFAULT_DOWNLOAD_FORMAT): vol.In(
+                        VALID_DOWNLOAD_FORMATS
                     ),
                     vol.Optional("password", default=None): vol.Maybe(
                         vol.All(str, vol.Length(max=MAX_EXPORT_PASSWORD))
@@ -997,7 +1008,6 @@ class RecordingsAPIHandler(BaseAPIHandler):
                 self.utc_offset,
                 date,
                 subpath,
-                _camera_recording_format(camera),
             )
 
         await self.response_success(response=recordings)
@@ -1034,7 +1044,6 @@ class RecordingsAPIHandler(BaseAPIHandler):
                 self.utc_offset,
                 date,
                 subpath,
-                _camera_recording_format(camera),
             )
         )
         return
@@ -1074,6 +1083,32 @@ class RecordingsAPIHandler(BaseAPIHandler):
             },
         )
 
+    async def get_continuous_formats(self, camera_identifier: str) -> None:
+        """Return the formats in a period, so the page knows what it can offer."""
+        camera = self._export_camera(
+            camera_identifier, cast("bool", self.request_arguments["failed"])
+        )
+        if camera is None:
+            return
+        parts = await self.run_in_executor(
+            recorded_parts,
+            self._get_session,
+            camera.identifier,
+            cast("int", self.request_arguments["start_timestamp"]),
+            cast("int", self.request_arguments["end_timestamp"]),
+        )
+        await self.response_success(
+            response={
+                "parts": parts,
+                # File types that can not hold the original
+                "not_original": [
+                    container
+                    for container in VALID_DOWNLOAD_CONTAINERS
+                    if not all(can_hold(container, part["codec"]) for part in parts)
+                ],
+            }
+        )
+
     async def download_continuous_recording(self, camera_identifier: str) -> None:
         """Download a continuous recording block in the requested format."""
         start_timestamp = cast("int", self.request_arguments["start_timestamp"])
@@ -1109,7 +1144,6 @@ class RecordingsAPIHandler(BaseAPIHandler):
 
         requested_format = cast("str", self.request_arguments["format"])
         container = cast("str", self.request_arguments["container"])
-        stored_format = _camera_recording_format(camera)
         segments_folder = str(getattr(camera, "segments_folder", "") or "")
         download_id = cast("str | None", self.request_arguments.get("download_id"))
 
@@ -1120,15 +1154,14 @@ class RecordingsAPIHandler(BaseAPIHandler):
                 _DOWNLOAD_PROGRESS[camera.identifier, download_id] = percent
 
         try:
-            artifact = await self.run_in_executor(
+            files = await self.run_in_executor(
                 partial(
-                    prepare_continuous_download,
+                    prepare_download_files,
                     self._get_session,
                     camera.identifier,
                     start_timestamp,
                     end_timestamp,
                     requested_format=requested_format,
-                    stored_format=stored_format,
                     utc_offset=self.utc_offset,
                     segments_folder=segments_folder,
                     container=container,
@@ -1155,26 +1188,34 @@ class RecordingsAPIHandler(BaseAPIHandler):
         finally:
             _DOWNLOAD_PROGRESS.pop((camera.identifier, download_id), None)
 
-        if artifact is None or not os.path.isfile(artifact.file_path):
+        if not files or not all(os.path.isfile(file.file_path) for file in files):
+            await self.run_in_executor(discard_download, files)
             self.response_error(
                 HTTPStatus.NOT_FOUND,
                 reason="No continuous recording found for the requested time range",
             )
             return
 
-        if self.request_arguments["proof"]:
-            self.audit_as(description="Downloaded a recording with proof")
-            try:
+        artifact = files[0]
+        try:
+            if self.request_arguments["proof"]:
+                self.audit_as(description="Downloaded a recording with proof")
                 artifact = await self.run_in_executor(
-                    self._add_proof, camera, artifact, start_timestamp, end_timestamp
+                    self._add_proof, camera, files, start_timestamp, end_timestamp
                 )
-            except (OSError, TNSError) as err:
-                LOGGER.error("Could not add a proof to a download: %s", err)
-                self.response_error(
-                    HTTPStatus.INTERNAL_SERVER_ERROR,
-                    reason="The proof could not be made",
+            elif len(files) > 1:
+                artifact = await self.run_in_executor(
+                    zip_download, files, TEMP_DIR
                 )
-                return
+        except (OSError, TNSError) as err:
+            LOGGER.error("Could not pack a download: %s", err)
+            self.response_error(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                reason="The proof could not be made"
+                if self.request_arguments["proof"]
+                else "The files could not be packed",
+            )
+            return
 
         try:
             file_size = os.path.getsize(artifact.file_path)
@@ -1207,11 +1248,11 @@ class RecordingsAPIHandler(BaseAPIHandler):
     def _add_proof(
         self,
         camera: AbstractCamera | FailedCamera,
-        artifact: ContinuousDownloadArtifact,
+        files: list[ContinuousDownloadArtifact],
         start: float,
         end: float,
     ) -> ContinuousDownloadArtifact:
-        """Return a ZIP file with the video and its proof instead of the video."""
+        """Return a ZIP file with the videos and their proof instead of the videos."""
         user = self.current_user
         os.makedirs(TEMP_DIR, exist_ok=True)
         zip_path = os.path.join(TEMP_DIR, f"tns_download_{uuid.uuid4().hex}.zip")
@@ -1219,8 +1260,10 @@ class RecordingsAPIHandler(BaseAPIHandler):
             write_with_proof(
                 self._vis,
                 self._get_session,
-                artifact.file_path,
-                artifact.download_filename,
+                [
+                    Video(file.file_path, file.download_filename, file.period)
+                    for file in files
+                ],
                 zip_path,
                 Export(
                     camera_identifier=camera.identifier,
@@ -1228,15 +1271,14 @@ class RecordingsAPIHandler(BaseAPIHandler):
                     start=start,
                     end=end,
                     exported_by=user.username if user else None,
-                    converted=artifact.converted,
+                    converted=files[0].converted,
                 ),
             )
         finally:
-            if artifact.delete_after_send:
-                _safe_unlink(artifact.file_path)
+            discard_download(files)
         return ContinuousDownloadArtifact(
             file_path=zip_path,
-            download_filename=os.path.splitext(artifact.download_filename)[0] + ".zip",
+            download_filename=zip_filename(files),
             delete_after_send=True,
             content_type=ZIP_TYPE,
         )
@@ -1321,7 +1363,7 @@ class RecordingsAPIHandler(BaseAPIHandler):
             camera,
             int(period[0]),
             int(period[1]) + 1,
-            DEFAULT_RECORDING_FORMAT,
+            DEFAULT_DOWNLOAD_FORMAT,
         )
 
     def _password_ok(self) -> bool:
@@ -1373,22 +1415,22 @@ class RecordingsAPIHandler(BaseAPIHandler):
                 _DOWNLOAD_PROGRESS[camera.identifier, download_id] = percent
 
         try:
-            artifact = await self.run_in_executor(
+            files = await self.run_in_executor(
                 partial(
-                    prepare_continuous_download,
+                    prepare_download_files,
                     self._get_session,
                     camera.identifier,
                     start_timestamp,
                     end_timestamp,
                     requested_format=requested_format,
-                    stored_format=_camera_recording_format(camera),
                     utc_offset=self.utc_offset,
                     segments_folder=str(getattr(camera, "segments_folder", "") or ""),
                     container=inner,
                     on_progress=lambda percent: report(percent * _VIDEO_SHARE / 100),
                 )
             )
-            if artifact is None or not os.path.isfile(artifact.file_path):
+            if not files or not all(os.path.isfile(file.file_path) for file in files):
+                await self.run_in_executor(discard_download, files)
                 self.response_error(
                     HTTPStatus.NOT_FOUND,
                     reason="No recording found for the requested time range",
@@ -1396,9 +1438,9 @@ class RecordingsAPIHandler(BaseAPIHandler):
                 return
             artifact = await self.run_in_executor(
                 partial(
-                    self._make_tns_video,
+                    self._make_tns_videos,
                     camera,
-                    artifact,
+                    files,
                     start_timestamp,
                     end_timestamp,
                     password=password,
@@ -1418,7 +1460,9 @@ class RecordingsAPIHandler(BaseAPIHandler):
             LOGGER.error("TNS Video export failed for %s: %s", camera_identifier, err)
             self.response_error(
                 HTTPStatus.INTERNAL_SERVER_ERROR,
-                reason="The TNS Video file could not be made",
+                reason=str(err)
+                if isinstance(err, NoVideoEncoderError)
+                else "The TNS Video file could not be made",
             )
             return
         finally:
@@ -1446,10 +1490,10 @@ class RecordingsAPIHandler(BaseAPIHandler):
         finally:
             await self.run_in_executor(_safe_unlink, artifact.file_path)
 
-    def _make_tns_video(  # noqa: PLR0913
+    def _make_tns_videos(  # noqa: PLR0913
         self,
         camera: AbstractCamera | FailedCamera,
-        artifact: ContinuousDownloadArtifact,
+        files: list[ContinuousDownloadArtifact],
         start: float,
         end: float,
         *,
@@ -1457,59 +1501,79 @@ class RecordingsAPIHandler(BaseAPIHandler):
         player_dir: str | None,
         on_progress: Callable[[int, int], None],
     ) -> ContinuousDownloadArtifact:
-        """Return the TNS Video file, or a ZIP file with it and TNS Player."""
+        """Return the TNS Video file, or a ZIP file if there are several or a player."""
         user = self.current_user
-        stem = os.path.splitext(artifact.download_filename)[0]
-        name = f"{stem}.{TNS_VIDEO_CONTAINER}"
-        export = Export(
-            camera_identifier=camera.identifier,
-            camera_name=camera.name,
-            start=start,
-            end=end,
-            exported_by=user.username if user else None,
-            converted=artifact.converted,
-        )
         os.makedirs(TEMP_DIR, exist_ok=True)
-        tnsv_path = os.path.join(TEMP_DIR, f"tns_download_{uuid.uuid4().hex}.tnsv")
+        total = sum(os.path.getsize(file.file_path) for file in files)
+        before = 0
+        manifest: dict[str, Any] = {}
+        videos: list[ContinuousDownloadArtifact] = []
+
+        def report(done: int, _total: int) -> None:
+            on_progress(before + done, total)
+
+        def export_of(file: ContinuousDownloadArtifact) -> Export:
+            period = file.period or (start, end)
+            return Export(
+                camera_identifier=camera.identifier,
+                camera_name=camera.name,
+                start=period[0],
+                end=period[1],
+                exported_by=user.username if user else None,
+                converted=file.converted,
+            )
+
         try:
-            manifest = write_tns_video(
-                self._vis,
-                self._get_session,
-                artifact.file_path,
-                tnsv_path,
-                export,
-                password=password,
-                utc_offset_minutes=int(self.utc_offset.total_seconds() // 60),
-                video_info=probe_video_info(artifact.file_path),
-                progress=on_progress,
-            )
+            for file in files:
+                stem = os.path.splitext(file.download_filename)[0]
+                video = ContinuousDownloadArtifact(
+                    file_path=os.path.join(
+                        TEMP_DIR, f"tns_download_{uuid.uuid4().hex}.tnsv"
+                    ),
+                    download_filename=f"{stem}.{TNS_VIDEO_CONTAINER}",
+                    delete_after_send=True,
+                    content_type=TNS_VIDEO_TYPE,
+                )
+                manifest = write_tns_video(
+                    self._vis,
+                    self._get_session,
+                    file.file_path,
+                    video.file_path,
+                    export_of(file),
+                    password=password,
+                    utc_offset_minutes=int(self.utc_offset.total_seconds() // 60),
+                    video_info=probe_video_info(file.file_path),
+                    progress=report,
+                )
+                videos.append(video)
+                before += os.path.getsize(file.file_path)
+        except BaseException:
+            discard_download(videos)
+            raise
         finally:
-            if artifact.delete_after_send:
-                _safe_unlink(artifact.file_path)
+            discard_download(files)
         if player_dir is None:
-            return ContinuousDownloadArtifact(
-                file_path=tnsv_path,
-                download_filename=name,
-                delete_after_send=True,
-                content_type=TNS_VIDEO_TYPE,
-            )
+            return videos[0] if len(videos) == 1 else zip_download(videos, TEMP_DIR)
+
         zip_path = os.path.join(TEMP_DIR, f"tns_download_{uuid.uuid4().hex}.zip")
         try:
             write_player_zip(
-                tnsv_path,
-                name,
+                [Video(video.file_path, video.download_filename) for video in videos],
                 zip_path,
                 player_dir,
                 tns_video_readme(
-                    manifest, name, own_key_code(self._vis), player_program_name(),
-                    export,
+                    manifest,
+                    [video.download_filename for video in videos],
+                    own_key_code(self._vis),
+                    player_program_name(),
+                    replace(export_of(files[0]), start=start, end=end),
                 ),
             )
         finally:
-            _safe_unlink(tnsv_path)
+            discard_download(videos)
         return ContinuousDownloadArtifact(
             file_path=zip_path,
-            download_filename=f"{stem}.zip",
+            download_filename=zip_filename(files),
             delete_after_send=True,
             content_type=ZIP_TYPE,
         )

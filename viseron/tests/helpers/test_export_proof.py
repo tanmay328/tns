@@ -20,6 +20,7 @@ from tns.helpers.export_proof import (
     README_NAME,
     Export,
     Verdict,
+    Video,
     find_gaps,
     own_key_code,
     read_proof,
@@ -51,8 +52,10 @@ class Site:
         """Use the folder of this installation."""
         return patch("tns.helpers.storage.STORAGE_PATH", str(self.folder))
 
-    def write(self, export: Export = EXPORT) -> dict[str, Any]:
-        """Export the video and return its proof."""
+    def write(
+        self, export: Export = EXPORT, videos: list[Video] | None = None
+    ) -> dict[str, Any]:
+        """Export the video, or several, and return the proof."""
         files = [
             SimpleNamespace(orig_ctime=utc_from_timestamp(start), duration=length)
             for start, length in self.pieces
@@ -62,7 +65,11 @@ class Site:
             patch.object(export_proof, "get_time_period_fragments", return_value=files),
         ):
             write_with_proof(
-                self.vis, MagicMock(), str(self.video), "a.mp4", str(self.zip), export
+                self.vis,
+                MagicMock(),
+                videos or [Video(str(self.video), "a.mp4")],
+                str(self.zip),
+                export,
             )
         with zipfile.ZipFile(self.zip) as archive:
             return json.loads(archive.read(PROOF_NAME))
@@ -108,6 +115,37 @@ def test_unchanged(site: Site) -> None:
     assert read.key in readme
     with site.use():
         assert own_key_code(site.vis) == read.key
+
+
+def test_several_videos(site: Site) -> None:
+    """Each has its own fingerprint, its time, and is explained."""
+    second = site.folder / "second.mp4"
+    second.write_bytes(b"sub stream")
+    proof = site.write(
+        videos=[
+            Video(str(site.video), "1_HD.mp4", (START, START + 20)),
+            Video(str(second), "2_SD.mp4", (START + 20, START + 60)),
+        ]
+    )
+    content = site.read(proof).content
+    # An older TNS looks for "video", and would say that all is well after one of them
+    assert "video" not in content
+    assert content["version"] == 2
+    assert [
+        (video["name"], video["size"], video["sha256"]) for video in content["videos"]
+    ] == [
+        ("1_HD.mp4", len(VIDEO), hashlib.sha256(VIDEO).hexdigest()),
+        ("2_SD.mp4", 10, hashlib.sha256(b"sub stream").hexdigest()),
+    ]
+    assert content["videos"][1]["from"] == "2027-01-15T08:00:20+00:00"
+    with zipfile.ZipFile(site.zip) as archive:
+        assert archive.namelist() == ["1_HD.mp4", "2_SD.mp4", PROOF_NAME, README_NAME]
+        readme = archive.read(README_NAME).decode()
+    assert "2 videos" in readme
+    assert "WHY THERE ARE SEVERAL VIDEOS" in readme
+    assert all(video["sha256"] in readme for video in content["videos"])
+    proof["proof"]["videos"][1]["sha256"] = "0" * 64
+    assert site.read(proof).verdict is Verdict.CHANGED
 
 
 @pytest.mark.parametrize(

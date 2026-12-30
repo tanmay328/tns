@@ -22,7 +22,7 @@ _LINUX_VAAPI_DEVICE = "/dev/dri/renderD128"
 
 # Minimal 64x64 1-frame H.264 baseline Annex B bitstream (SPS + PPS + black IDR)
 # used to validate real FFmpeg hardware decoding + NV12 download in memory
-# without requiring libx264 or temporary files.
+# without requiring an encoder or temporary files.
 _PROBE_H264_FRAME = (
     b"\x00\x00\x00\x01gB\xc0\n\xda\x10\x9b\x01\x10\x00\x00\x03\x00\x10\x00\x00"
     b"\x03\x03(\xf1\x22j\x00\x00\x00\x01h\xce\x0f\xc8\x00\x00\x01e\x88\x84:\x26"

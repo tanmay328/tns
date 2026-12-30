@@ -79,8 +79,9 @@ from tns.helpers import (
     get_utc_offset,
     utc_from_timestamp,
 )
-from tns.helpers.export_proof import Export, write_with_proof
+from tns.helpers.export_proof import Export, Video, write_with_proof, write_zip
 from tns.helpers.platform import move_file
+from tns.helpers.recording_files import is_sub_stream_file
 from tns.helpers.template import render_template
 from tns.helpers.validators import TIMESTAMP, jinja2_template
 from tns.reload import reload_config
@@ -622,44 +623,88 @@ async def unsubscribe_timespans(connection: WebSocketHandler, message) -> None:
     await unsubscribe_event(connection, message)
 
 
-def _offer_video(  # noqa: PLR0913
+def _join_originals(
+    camera: AbstractCamera | FailedCamera,
+    fragments: list[Fragment],
+    video_name: str,
+    clip_start: datetime.datetime,
+    clip_end: datetime.datetime | None,
+) -> list[Video]:
+    """Join fragments without converting them, and return nothing if that fails.
+
+    One file can not hold two formats, so there is one for each that was recorded.
+    """
+    runs = split_by_format(fragments)
+    stem, extension = os.path.splitext(video_name)
+    videos: list[Video] = []
+    for number, run in enumerate(runs, 1):
+        path = camera.fragmenter.concatenate_fragments(
+            run, clip_start=clip_start, clip_end=clip_end
+        )
+        if not path:
+            _remove(videos)
+            return []
+        if len(runs) == 1:
+            return [Video(path, video_name)]
+        start = max(clip_start, run[0].creation_time)
+        end = run[-1].creation_time + datetime.timedelta(seconds=run[-1].duration)
+        if clip_end is not None:
+            end = min(end, clip_end)
+        quality = "SD" if is_sub_stream_file(run[0].filename) else "HD"
+        videos.append(
+            Video(
+                path,
+                f"{stem}_{number}_{quality}{extension}",
+                (start.timestamp(), max(start, end).timestamp()),
+            )
+        )
+    return videos
+
+
+def _remove(videos: list[Video]) -> None:
+    for video in videos:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(video.path)
+
+
+def _offer_videos(
     connection: WebSocketHandler,
     camera: AbstractCamera | FailedCamera,
-    temp_path: str,
+    videos: list[Video],
     video_name: str,
     start: float,
     end: float | None,
     *,
     proof_from: float | None,
-    converted: bool,
 ) -> DownloadToken:
-    """Offer a video for download, with a proof if that has a start."""
+    """Offer videos for download, with a proof if that has a start."""
     create_directory(DOWNLOAD_PATH)
     path = os.path.join(DOWNLOAD_PATH, video_name)
-    if proof_from is None:
-        move_file(temp_path, path)
+    if proof_from is None and len(videos) == 1:
+        move_file(videos[0].path, path)
     else:
         path = f"{os.path.splitext(path)[0]}.zip"
         user = connection.current_user
         try:
-            write_with_proof(
-                connection.vis,
-                connection.get_session,
-                temp_path,
-                video_name,
-                path,
-                Export(
-                    camera_identifier=camera.identifier,
-                    camera_name=camera.name,
-                    start=proof_from,
-                    end=time.time() if end is None else end,
-                    exported_by=user.username if user else None,
-                    converted=converted,
-                ),
-            )
+            if proof_from is None:
+                write_zip(videos, path)
+            else:
+                write_with_proof(
+                    connection.vis,
+                    connection.get_session,
+                    videos,
+                    path,
+                    Export(
+                        camera_identifier=camera.identifier,
+                        camera_name=camera.name,
+                        start=proof_from,
+                        end=time.time() if end is None else end,
+                        exported_by=user.username if user else None,
+                        converted=False,
+                    ),
+                )
         finally:
-            with contextlib.suppress(FileNotFoundError):
-                os.remove(temp_path)
+            _remove(videos)
     token = DownloadToken(
         filename=path,
         token=str(uuid.uuid4()),
@@ -725,35 +770,36 @@ async def export_recording(connection: WebSocketHandler, message) -> None:
                 WS_ERROR_NOT_FOUND,
                 "No fragments found for recording.",
             )
-        recording_mp4 = camera.fragmenter.concatenate_fragments(
-            fragments,
-            clip_start=recording.start_time
-            - datetime.timedelta(seconds=camera.recorder.lookback),
-            clip_end=recording.end_time,
+        time_string = (recording.start_time + get_utc_offset()).strftime(
+            "%Y-%m-%d-%H-%M-%S"
         )
-        if not recording_mp4:
+        video_name = f"{camera.identifier}-{time_string}.{camera.extension}"
+        lookback = datetime.timedelta(seconds=camera.recorder.lookback)
+        videos = _join_originals(
+            camera,
+            fragments,
+            video_name,
+            recording.start_time - lookback,
+            recording.end_time,
+        )
+        if not videos:
             return subscription_error_message(
                 message["command_id"],
                 WS_ERROR_UNKNOWN_ERROR,
                 "Failed to concatenate fragments for recording.",
             )
 
-        time_string = (recording.start_time + get_utc_offset()).strftime(
-            "%Y-%m-%d-%H-%M-%S"
-        )
-        lookback = datetime.timedelta(seconds=camera.recorder.lookback)
         try:
-            download_token = _offer_video(
+            download_token = _offer_videos(
                 connection,
                 camera,
-                recording_mp4,
-                f"{camera.identifier}-{time_string}.{camera.extension}",
+                videos,
+                video_name,
                 recording.start_time.timestamp(),
                 recording.end_time.timestamp() if recording.end_time else None,
                 proof_from=(recording.start_time - lookback).timestamp()
                 if message["proof"]
                 else None,
-                converted=len(split_by_format(fragments)) > 1,
             )
         except (OSError, TNSError) as error:
             LOGGER.error("Could not offer a recording for download: %s", error)
@@ -911,35 +957,34 @@ async def export_timespan(connection: WebSocketHandler, message) -> None:
             Fragment(file.filename, file.path, file.duration, file.orig_ctime)
             for file in files
         ]
-        timespan_video = camera.fragmenter.concatenate_fragments(
-            fragments,
-            clip_start=utc_from_timestamp(message["start"]),
-            clip_end=utc_from_timestamp(message["end"]),
+        # fromtimestamp automatically converts to server timezone
+        time_string = (datetime.datetime.fromtimestamp(message["start"])).strftime(
+            "%Y-%m-%d-%H-%M-%S"
         )
-        if not timespan_video:
+        video_name = f"{camera.identifier}-{time_string}.mp4"
+        videos = _join_originals(
+            camera,
+            fragments,
+            video_name,
+            utc_from_timestamp(message["start"]),
+            utc_from_timestamp(message["end"]),
+        )
+        if not videos:
             return subscription_error_message(
                 message["command_id"],
                 WS_ERROR_NOT_FOUND,
                 "Failed to concatenate fragments.",
             )
 
-        # fromtimestamp automatically converts to server timezone
-        time_string = (datetime.datetime.fromtimestamp(message["start"])).strftime(
-            "%Y-%m-%d-%H-%M-%S"
-        )
-        video_name = (
-            f"{camera.identifier}-{time_string}{os.path.splitext(timespan_video)[1]}"
-        )
         try:
-            download_token = _offer_video(
+            download_token = _offer_videos(
                 connection,
                 camera,
-                timespan_video,
+                videos,
                 video_name,
                 message["start"],
                 message["end"],
                 proof_from=message["start"] if message["proof"] else None,
-                converted=len(split_by_format(fragments)) > 1,
             )
         except (OSError, TNSError) as error:
             LOGGER.error("Could not offer a recording for download: %s", error)

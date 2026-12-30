@@ -1,6 +1,7 @@
-import type { Permission, PermissionOverrides } from "lib/permissions";
 import { AxiosError } from "axios";
 import { Dayjs } from "dayjs";
+
+import type { Permission, PermissionOverrides } from "lib/permissions";
 
 export type SystemInformation = {
   version: string;
@@ -214,7 +215,8 @@ export interface RecordingsCamera {
   };
 }
 
-export type RecordingFormatId = "copy" | "mp4" | "h265" | "h265_plus";
+/** The picture of a download: as recorded, or converted to H.264. */
+export type DownloadFormatId = "copy" | "mp4";
 
 export type DownloadContainerId = "mp4" | "mkv" | "ts" | "avi" | "tnsv";
 
@@ -237,7 +239,13 @@ export interface ContinuousRecordingBlock {
   /** At least a part shows the sub stream, because the network was too slow. */
   has_sub_stream?: boolean;
   video_url?: string | null;
-  recording_format?: RecordingFormatId;
+}
+
+/** What a period was recorded in, one part for each file of an original download. */
+export interface RecordedFormats {
+  parts: Array<{ codec: string | null; sub_stream: boolean }>;
+  /** File types that can not hold the original. */
+  not_original: DownloadContainerId[];
 }
 
 export type ContinuousRecordingsByDate = Record<

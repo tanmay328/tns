@@ -223,6 +223,53 @@ describe("checkFiles", () => {
     expect((await check(proof)).verdict).toBe("no_video");
   });
 
+  test("checks every video if the format changed", async () => {
+    const second = Buffer.from("sub stream".repeat(3000));
+    const entry = (name: string, content: Buffer) => ({
+      name,
+      size: content.length,
+      sha256: createHash("sha256").update(content).digest("hex"),
+      from: PROOF.from,
+      to: PROOF.to,
+    });
+    const { video: _one, ...rest } = PROOF;
+    answer = {
+      ...answer,
+      proof: {
+        ...rest,
+        videos: [entry("1_HD.mp4", VIDEO), entry("2_SD.mp4", second)],
+      },
+    };
+    const text: [string, Buffer] = ["proof.json", Buffer.from(PROOF_TEXT)];
+    const readme: [string, Buffer] = ["How.txt", Buffer.from("text")];
+    const pack = (...videos: Array<[string, Buffer]>) =>
+      file("a.zip", zip([...videos, text, readme]));
+    const both: Array<[string, Buffer]> = [
+      ["1_HD.mp4", VIDEO],
+      ["2_SD.mp4", second],
+    ];
+    const percents: number[] = [];
+    const good = await checkFiles([pack(...both)], (x) => percents.push(x));
+    expect(good.verdict).toBe("own");
+    expect(percents.at(-1)).toBe(100);
+    expect(percents).toEqual([...percents].sort((a, b) => a - b));
+
+    expect(await check(pack(both[0]))).toEqual({
+      verdict: "no_video",
+      files: ["2_SD.mp4"],
+    });
+    const changed = Buffer.from(second);
+    changed[5] ^= 1;
+    expect(await check(pack(both[0], ["2_SD.mp4", changed]))).toEqual({
+      verdict: "changed",
+      files: ["2_SD.mp4"],
+    });
+    // Swapped names are a change as well
+    expect(
+      await check(pack(["1_HD.mp4", second], ["2_SD.mp4", VIDEO])),
+    ).toEqual({ verdict: "changed", files: ["1_HD.mp4", "2_SD.mp4"] });
+  });
+
   test("does not find a proof in other files", async () => {
     expect((await check(file("a.mp4", VIDEO))).verdict).toBe("no_proof");
     const other = zip([["proof.json", Buffer.from("{}")]]);
@@ -236,7 +283,9 @@ describe("checkFiles with TNS Video", () => {
   test("sends only the header and checks the rest itself", async () => {
     const result = await check(file("clip.tnsv", TNS_VIDEO));
     expect(result.verdict).toBe("own");
-    expect("tnsVideo" in result && result.tnsVideo.camera.name).toBe("Gate");
+    expect(
+      "tnsVideos" in result && result.tnsVideos[0].manifest.camera.name,
+    ).toBe("Gate");
     expect(headersSent).toHaveLength(1);
     expect(headersSent[0].length).toBe(TNS_VIDEO.length - PAYLOAD.length);
   });
@@ -267,7 +316,48 @@ describe("checkFiles with TNS Video", () => {
   });
 });
 
+describe("checkFiles with several TNS Videos", () => {
+  const check = (...files: File[]) => checkFiles(files, () => {});
+
+  test("checks all of them, in a ZIP file or on their own", async () => {
+    const changed = Buffer.from(TNS_VIDEO);
+    changed[changed.length - 10] ^= 1;
+    const download = (second: Buffer) =>
+      file(
+        "export.zip",
+        zip([
+          ["1_HD.tnsv", TNS_VIDEO],
+          ["2_SD.tnsv", second],
+        ]),
+      );
+    const good = await check(download(TNS_VIDEO));
+    expect(good.verdict).toBe("own");
+    expect(
+      "tnsVideos" in good && good.tnsVideos.map(({ name }) => name),
+    ).toEqual(["1_HD.tnsv", "2_SD.tnsv"]);
+    const bad = { verdict: "changed", files: ["2_SD.tnsv"] };
+    expect(await check(download(changed))).toEqual(bad);
+    expect(
+      await check(file("1_HD.tnsv", TNS_VIDEO), file("2_SD.tnsv", changed)),
+    ).toEqual(bad);
+  });
+});
+
 describe("CheckFile", () => {
+  test("names the file that was changed", async () => {
+    const changed = Buffer.from(TNS_VIDEO);
+    changed[changed.length - 10] ^= 1;
+    renderWithContext(<CheckFile />);
+    fireEvent.change(screen.getByTestId("check-file-input"), {
+      target: {
+        files: [file("1_HD.tnsv", TNS_VIDEO), file("2_SD.tnsv", changed)],
+      },
+    });
+    expect(
+      await screen.findByText("This is about: 2_SD.tnsv"),
+    ).toBeInTheDocument();
+  });
+
   test("shows what a TNS Video file says", async () => {
     renderWithContext(<CheckFile />);
     fireEvent.change(screen.getByTestId("check-file-input"), {

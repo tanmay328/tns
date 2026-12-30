@@ -2,7 +2,64 @@
 
 > Causes of bugs and what fixed them. Newest at the top; search it instead of reading it. `npm run changelog:rotate` keeps the newest 12, every session with open points ("Still open", "not fixed yet") and the index at the end. The rest is in [`DEBUG_ARCHIVE.md`](DEBUG_ARCHIVE.md).
 >
-> Form: `# Debug Session: AI-ON-THE-PROCESSOR-AFTER-A-SAVE (2026-12-30)
+> Form: `# Debug Session: SHORT-NAME (YYYY-MM-DD)`, then Symptom, Cause, Resolution, and "Still open" if something is.
+
+# Debug Session: CHIP-REFUSES-PARTS-WITH-DIFFERENT-RATES (2026-12-30)
+
+## Symptom
+- While graphics chips replaced `libx264`: one H.264 download of a camera that had changed its format failed with "Function not implemented" (`h264_qsv`) and "Generic error in an external library" (`h264_mf`). Three runs before had worked.
+
+## Cause
+- Parts with different frame rates have none together (filter `concat`). FFmpeg then passes the step of the times on as the rate, 1,000,000 pictures per second, and chips refuse more than about 200. HD and SD of a camera normally have different rates. The tests used the same rate for both.
+- The Windows encoder uses the same chip, and only two encoders were tried.
+
+## Resolution
+- `join_in_one_size` sets a step of 1/150 s (`_TIME_STEP`) and gives the last picture a length. No reordering of pictures (`-bf 0`), because the chip put the first ones up to 0.17 s wrong. All encoders of the PC are tried.
+- `test_parts_with_different_frame_rates` compares the time of every picture for each encoder; `selftest -- --formats` changes to half the rate.
+
+---
+
+# Debug Session: MPEG4-CAMERA-IS-NEVER-RECORDED (2026-12-30)
+
+## Symptom
+- A camera that sends MPEG-4 Part 2 was added without an error, but no recording was ever saved. Found with a fake camera.
+
+## Cause
+- go2rtc does not know this format. It leaves the video out without a word and offers only the sound, so FFmpeg waited for a picture that never came.
+
+## Resolution
+- `_restream_url_of` (`ffmpeg/stream.py`) reads such a stream from the camera itself. Live view of MPEG-4 stays impossible in browsers.
+
+---
+
+# Debug Session: FORMAT-CHANGED-WHILE-RECORDING (2026-12-30)
+
+## Symptom
+- After a camera was set from H.264 to MJPEG, its recordings did not play in browsers until TNS was started again. With another kind of sound (G.711 in place of AAC) nothing was saved at all.
+
+## Cause
+- TNS asked for the format once, when the camera started (`ensure_probed`). The recorder was started again with the command for the old format.
+
+## Resolution
+- `RestartablePopen` tells its owner when it started a process again. The camera then asks for the format in a thread of its own (`check_format_again`) and starts only its recorder with a new command. If an encoder fails although the camera answers, the next one is tried.
+- `npm run selftest -- --formats` changes a camera while it is recorded: right again after 52 s, of which 40 s are the time go2rtc waits for a late camera. The pieces in between are saved as the camera sent them, and the other cameras lose nothing.
+
+---
+
+# Debug Session: SOUND-BEFORE-THE-PICTURE-WITH-FFMPEG-9.1 (2026-12-30)
+
+## Symptom
+- `test_sound_that_begins_before_the_picture` failed with FFmpeg 9.1, and it looked as if recordings started 1 to 1.5 s wrong.
+
+## Cause
+- No wrong time. FFmpeg 9.1 hides sound that comes before the first picture, so the file begins with the picture; up to 9.0 it begins with the sound. TNS reads the start from the file and is right in both cases. Only the test expected the old way.
+
+## Resolution
+- The test accepts both and checks that the picture is shown at the time it was made. It passes with 9.0 and 9.1.
+
+---
+
+# Debug Session: AI-ON-THE-PROCESSOR-AFTER-A-SAVE (2026-12-30)
 
 ## Symptom
 - After saving the recording settings for all cameras, the AI ran on the processor instead of the graphics chip. The page showed nothing about it.
@@ -14,8 +71,6 @@
 - Both places take the device from `_wanted_ai_device`: what is in `config.yaml`, else what is chosen under Compute & Accelerators.
 
 ---
-
-# Debug Session: SHORT-NAME (YYYY-MM-DD)`, then Symptom, Cause, Resolution, and "Still open" if something is.
 
 # Debug Session: TNS-PLAYER-CANNOT-SKIP (2026-12-30)
 
@@ -125,39 +180,6 @@
 
 ---
 
-# Debug Session: RECORDINGS-PAGE-STAYS-OLD-AND-SMALL (2026-12-28)
-
-## Symptom
-- New tripwire snapshots and clips appeared only after a click on a switch. All tripwire pictures and some thumbnails were SD. Both were repaired before, and came back with the next kind of picture.
-
-## Cause
-- Every list had its own events (from Viseron: only "started" and "stopped"). `recorder/complete`, sent when clip and thumbnail are ready, had no listener. Object and other analytics snapshots were never announced, but the trespass view shows them too.
-- Pictures are drawn on the frame of the detection (from Viseron). Since detection uses the sub stream, that is 704x576 or 352x288. Only thumbnails were replaced later, from the finished clip: a long recording kept the small one, and one without a clip for ever.
-
-## Resolution
-- One announcement and one function for HD pictures, see `ARCHITECTURE.md` §4, and a rule in `CLAUDE.md`.
-- Guards: two checks in `npm run selftest`, `test_hd_picture.py`.
-
----
-
-# Debug Session: ONE-CAMERA-RECONNECTS-OTHERS-TOO (2026-12-28)
-
-## Symptom
-- When one camera connected again, by itself or by the button, some others did too. Repaired several times, and it came back.
-
-## Cause
-- The server has two lists, running and failed cameras (from Viseron). While a camera starts, it is in neither. In the browser it vanished, and all cameras behind it moved up one place. The matrix tied each tile to its place, so every one of them opened a new stream. Other grids only changed their order.
-- The number of cameras decided about streams, and it changed for that moment too.
-- Since stage 5, tiles shared HD. One that went offline gave its share to another, which changed from SD to HD.
-- The server itself is fine: a retry starts only the camera asked for.
-
-## Resolution
-- `lib/lastSeenCameras.ts` keeps the place for up to 2 minutes. Tiles have the camera as key. `lib/hdBudget.ts` is deleted, all tiles of a view have the same quality.
-- Guards: "keeps its place" in `LiveGrid.test.tsx`, `test_only_the_failed_one_of_16_cameras_starts_again`.
-- If the recorder or the network drops several channels at once, several really connect again.
-
----
-
 # Debug Session: LAPTOP-JUMPS-BETWEEN-ACCESS-POINTS (2026-12-28)
 
 ## Symptom
@@ -177,19 +199,6 @@
 - The virtual Wi-Fi Direct adapters are probably not the cause: 6 rounds without them had 5 short pauses, 6 rounds with them had none.
 - TNS names one camera that loses video, not the change of access point. `helpers/wifi.py` could read it (BSSID of the connection) and say so.
 - Whether the PC was carried around at that time. A network cable avoids both problems.
-
----
-
-# Debug Session: GO2RTC-KEEPS-OLD-ADDRESSES (2026-12-28)
-
-## Symptom
-- Live view on a second device buffered and kept loading. go2rtc listened on 10.11.159.13, an address the PC no longer had, and not on its present one. The log said three times that go2rtc was restarted.
-
-## Cause
-- `POST /api/restart` of go2rtc replaces the running program with itself. Windows cannot do that: the answer is 200, and nothing happens.
-
-## Resolution
-- On Windows, `Go2RTC.restart()` ends and starts the process.
 
 ---
 

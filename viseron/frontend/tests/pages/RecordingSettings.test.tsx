@@ -287,11 +287,14 @@ describe("RecordingSettings page", () => {
     expect(screen.queryByText("Storage Subfolders Preview")).toBeNull();
     expect(screen.queryByText("D:\\CCTV-2026\\recorder\\segments")).toBeNull();
 
-    // Select Recording Format -> H.265 (HEVC)
-    fireEvent.mouseDown(screen.getByLabelText("Recording Format"));
-    fireEvent.click(
-      within(screen.getByRole("listbox")).getByText("H.265 (HEVC)"),
-    );
+    // There is nothing to choose, the page says where smaller files come from
+    expect(screen.queryByLabelText("Recording Format")).toBeNull();
+    expect(
+      screen.getByText(/TNS saves the video as the camera sends it/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "Stream Encoder" }),
+    ).toHaveAttribute("href", "/settings/stream-encoder");
 
     // Adjust Event Recordings Retention (second Max Age (Days) input)
     const maxAgeDaysInputs = screen.getAllByLabelText("Max Age (Days)");
@@ -306,7 +309,6 @@ describe("RecordingSettings page", () => {
       expect(putSpy).toHaveBeenCalledWith(
         "/recording/settings",
         expect.objectContaining({
-          recording_format: "h265",
           storage: expect.objectContaining({
             recorder_path: "D:\\CCTV-2026",
             snapshots_path: "D:\\CCTV-2026",

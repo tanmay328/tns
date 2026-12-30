@@ -183,6 +183,8 @@ LOGGER = logging.getLogger(__name__)
 
 # Longer than the decoder waits before it tries again
 _DECODER_RETRIES_SECONDS = MAX_RESTART_DELAY + 30
+# A camera that comes back needs a moment before it tells its format
+RECHECK_DELAY_SECONDS = 5
 
 _EXTERNAL_MOTION_COMPONENTS: tuple[str, ...] = ("onvif", "mqtt")
 
@@ -688,6 +690,10 @@ class Camera(AbstractCamera):
             vis=vis,
         )
 
+        self._format_check = threading.Lock()
+        # The decoder has to record in another way, if there is no sub stream
+        self._recorder_changed = threading.Event()
+
         super().__init__(vis, COMPONENT, config, identifier)
         self._view_first_idle = not requires_pipeline
         self._woke_from_idle = False
@@ -747,6 +753,39 @@ class Camera(AbstractCamera):
             ):
                 self.resolution = self.stream.width, self.stream.height
 
+        self._recorder_changed = threading.Event()
+        return RestartableThread(
+            name=self._frame_reader_name,
+            args=(
+                self._make_frame_reader_config(),
+                self._frame_queue,
+                self._capture_frames,
+                self.decode_error,
+                self._frame_reader_stop_event,
+            ),
+            target=run_frame_reader_thread,
+            daemon=True,
+            register=True,
+            stop_target=self._stop_frame_reader,
+        ), RestartableThread(
+            name=self._frame_reader_name + ".relay_frame",
+            target=self.relay_frame,
+            poll_method=self.poll_method,
+            poll_target=self.poll_target,
+            daemon=True,
+            register=True,
+            restart_method=self.start_camera,
+        )
+
+    def _renewed_frame_reader_config(self) -> FrameReaderConfig | None:
+        """Return new settings if the decoder has to record in another way, once."""
+        if not self._recorder_changed.is_set():
+            return None
+        self._recorder_changed.clear()
+        return self._make_frame_reader_config()
+
+    def _make_frame_reader_config(self) -> FrameReaderConfig:
+        """Return how frames are read, and recorded if there is no sub stream."""
         is_raw_command = bool(
             self._config.get(CONFIG_RAW_COMMAND)
             or (
@@ -806,7 +845,7 @@ class Camera(AbstractCamera):
                 force_software=True, allow_skip_keyframes=False
             )
 
-        frame_reader_config = FrameReaderConfig(
+        return FrameReaderConfig(
             camera_identifier=self.identifier,
             decoder_command=decoder_command,
             dedicated_rawvideo_fd=self.stream.use_rawvideo_fd,
@@ -832,29 +871,8 @@ class Camera(AbstractCamera):
             target_fps=target_fps,
             on_decode_mode_change=self._set_decode_mode,
             on_pipe_change=self._set_active_frame_pipe,
-        )
-
-        return RestartableThread(
-            name=self._frame_reader_name,
-            args=(
-                frame_reader_config,
-                self._frame_queue,
-                self._capture_frames,
-                self.decode_error,
-                self._frame_reader_stop_event,
-            ),
-            target=run_frame_reader_thread,
-            daemon=True,
-            register=True,
-            stop_target=self._stop_frame_reader,
-        ), RestartableThread(
-            name=self._frame_reader_name + ".relay_frame",
-            target=self.relay_frame,
-            poll_method=self.poll_method,
-            poll_target=self.poll_target,
-            daemon=True,
-            register=True,
-            restart_method=self.start_camera,
+            on_recorder_restart=self.recorder_was_restarted,
+            renewed=self._renewed_frame_reader_config,
         )
 
     def _start_recording_only(self) -> None:
@@ -964,6 +982,39 @@ class Camera(AbstractCamera):
             return
         self.stream.records_sub_stream = enabled
         self.restart_recorder()
+
+    def recorder_was_restarted(self, ran_for: float) -> None:
+        """Look soon if the camera sends another format than before.
+
+        ``ran_for`` is how many seconds the last recorder worked. The caller may look
+        after all cameras, and asking a camera can take a while.
+        """
+        if self._config[CONFIG_RAW_COMMAND] or not self._format_check.acquire(
+            blocking=False
+        ):
+            return
+        threading.Thread(
+            target=self._check_format,
+            args=(ran_for,),
+            name=f"tns.camera.{self.identifier}.format_check",
+            daemon=True,
+        ).start()
+
+    def _check_format(self, ran_for: float) -> None:
+        try:
+            if (
+                self.stopped.wait(RECHECK_DELAY_SECONDS)
+                or not self.stream.check_format_again(ran_for)
+                or self.stopped.is_set()
+            ):
+                return
+            if not self._config.get(CONFIG_SUBSTREAM):
+                self._recorder_changed.set()
+            self.restart_recorder()
+        except Exception:  # pylint: disable=broad-except
+            self._logger.exception("Could not look which format the camera sends")
+        finally:
+            self._format_check.release()
 
     def restart_recorder(self) -> None:
         """Start only the recorder again, object detection goes on."""

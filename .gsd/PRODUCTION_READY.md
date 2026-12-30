@@ -148,7 +148,7 @@ Already decided in product (keep for production docs):
 
 | Concern | Behavior |
 |---------|----------|
-| Recording Format **Stream Copy** | Remux **main** stream (HD); zero re-encode — recommended |
+| Recording format | The **main** stream (HD) as the camera sends it; nothing to choose (DECISION-028) |
 | Live multi-grid (>4 tiles) | AUTO: SD from 5 selected cameras, HD below. HD: all in HD, with a note that live view can buffer |
 | Motion event clips | Same continuous segment store as 24/7 (main after HD recording fix) |
 | `create_event_clip: false` | UI motion rows ≠ files under `event_clips/`; video lives under `segments/` |

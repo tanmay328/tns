@@ -29,6 +29,7 @@ sudo apt install -y \
   postgresql-16 \
   xdg-utils zenity
 ```
+- **FFmpeg without GPL parts** (the one for the installer): `python scripts/fetch_ffmpeg.py` puts it into `tns/bin`, where TNS looks before `PATH`. Converting needs VA-API, NVIDIA, Intel QSV or OpenH264; which of them the package of Ubuntu has was not checked. Untested on Ubuntu.
 - **Ubuntu desktop/file utilities:** `xdg-utils` (`xdg-open`) powers **Open recordings folder in File Explorer** on camera cards; `zenity` (or `kdialog` / `python3-tk`) powers the native **Browse on Server / Desktop** folder picker dialog in **Settings → Recording & Storage**.
 - **Python version:** Use **Python 3.11 or 3.12** (ML wheels like `torch`, `dlib`, `fast-alpr` target 3.10–3.12).
 - **Node.js 20 LTS or 22 LTS** (required because `viseron/frontend/dist/` is gitignored and must be built on Linux):

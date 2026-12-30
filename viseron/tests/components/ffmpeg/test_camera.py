@@ -16,6 +16,7 @@ from tns.components.ffmpeg.camera import Camera
 from tns.components.ffmpeg.const import (
     CONFIG_FFMPEG_LOGLEVEL,
     CONFIG_FFMPEG_RECOVERABLE_ERRORS,
+    CONFIG_RAW_COMMAND,
     CONFIG_RECORD_ONLY,
     CONFIG_SUBSTREAM,
 )
@@ -378,3 +379,69 @@ def test_waiting_for_a_camera_is_not_connected(
     target()
     assert seen[:7] == [True, False, True, True, False, True, False]
     camera._check_segment_process_thread = None
+
+
+@pytest.fixture(name="checked")
+def checked_fixture(
+    camera: Camera, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[Camera]:
+    """Return a camera that looks at its format without waiting."""
+    monkeypatch.setattr(camera_module, "RECHECK_DELAY_SECONDS", 0)
+    camera._config[CONFIG_RAW_COMMAND] = None
+    camera._format_check = threading.Lock()
+    camera._recorder_changed = threading.Event()
+    camera.stopped = threading.Event()
+    with patch.object(camera, "restart_recorder"):
+        yield camera
+
+
+def _wait_for_check(camera: Camera) -> None:
+    assert camera._format_check.acquire(timeout=5)
+    camera._format_check.release()
+
+
+@pytest.mark.parametrize("has_sub_stream", [True, False])
+@pytest.mark.parametrize("changed", [True, False])
+def test_new_format_starts_only_the_recorder_again(
+    checked: Camera, changed: bool, has_sub_stream: bool
+) -> None:
+    """Without a sub stream, the decoder records too and gets new settings once."""
+    checked._config[CONFIG_SUBSTREAM] = {} if not has_sub_stream else {"port": 1}
+    checked.stream.check_format_again.return_value = changed
+    checked.recorder_was_restarted(12.5)
+    _wait_for_check(checked)
+    checked.stream.check_format_again.assert_called_once_with(12.5)
+    assert checked.restart_recorder.call_count == changed  # type: ignore[attr-defined]
+    with patch.object(checked, "_make_frame_reader_config") as make:
+        renewed = checked._renewed_frame_reader_config()
+        assert (renewed is make.return_value) is (changed and not has_sub_stream)
+        assert checked._renewed_frame_reader_config() is None
+
+
+def test_format_check_never_holds_up_the_watchdog(checked: Camera) -> None:
+    """It looks after all cameras, and this one takes its time to answer."""
+    answer = threading.Event()
+    checked.stream.check_format_again.side_effect = lambda _ran: answer.wait(5)
+    began = time.monotonic()
+    for _ in range(3):
+        checked.recorder_was_restarted(1)
+    assert time.monotonic() - began < 1
+    answer.set()
+    _wait_for_check(checked)
+    # A second question while the first one is open helps nobody
+    checked.stream.check_format_again.assert_called_once()
+
+    checked.stream.check_format_again.side_effect = RuntimeError
+    checked.recorder_was_restarted(1)
+    _wait_for_check(checked)
+
+
+def test_format_of_a_stopped_camera_is_not_checked(checked: Camera) -> None:
+    """Nor of one that somebody records with a command of their own."""
+    checked.stopped.set()
+    checked.recorder_was_restarted(1)
+    _wait_for_check(checked)
+    checked.stopped.clear()
+    checked._config[CONFIG_RAW_COMMAND] = "ffmpeg -i rtsp://cam out.mp4"
+    checked.recorder_was_restarted(1)
+    checked.stream.check_format_again.assert_not_called()

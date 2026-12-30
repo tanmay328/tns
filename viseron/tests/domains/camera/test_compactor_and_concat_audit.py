@@ -31,6 +31,10 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
 
+# None of them is under the GPL
+ALLOWED_ENCODERS = {
+    *("h264_nvenc", "h264_qsv", "h264_amf", "h264_mf", "h264_vaapi", "libopenh264")
+}
 # The structure of an MP4 file without any video in it
 EMPTY_MP4 = b"\x00\x00\x00\x08moov\x00\x00\x00\x08mdat"
 
@@ -119,22 +123,13 @@ def test_recordings_api_download_route_registered_once() -> None:
     assert download_routes[0]["method"] == "download_continuous_recording"
 
 
-@pytest.mark.parametrize(
-    ("requested_format", "expected_codec_fragment"),
-    [
-        ("copy", "copy"),
-        ("mp4", "libx264"),
-        ("h265", "libx265"),
-        ("h265_plus", "libx265"),
-    ],
-)
-def test_prepare_continuous_download_sub_hour_trims_all_four_formats(
+@pytest.mark.parametrize("requested_format", ["copy", "mp4"])
+def test_prepare_continuous_download_sub_hour_trims_both_formats(
     tmp_path: Path,
     get_db_session: Callable[[], Session],
     requested_format: str,
-    expected_codec_fragment: str,
 ) -> None:
-    """15-min sub-range inside compacted 1h MP4 trims via -ss/-t for all 4 formats."""
+    """15-min sub-range inside compacted 1h MP4 trims via -ss/-t for both formats."""
     hour_10 = datetime.datetime(2026, 12, 14, 10, 0, 0, tzinfo=datetime.timezone.utc)
     hour_11 = hour_10 + datetime.timedelta(hours=1)
     seg_dir = tmp_path / "segments" / "cam_dl"
@@ -187,7 +182,6 @@ def test_prepare_continuous_download_sub_hour_trims_all_four_formats(
             sub_start,
             sub_end,
             requested_format=requested_format,
-            stored_format="copy",
             utc_offset=datetime.timedelta(0),
             segments_folder=str(seg_dir),
             temp_dir=str(tmp_path / "tmp"),
@@ -206,7 +200,8 @@ def test_prepare_continuous_download_sub_hour_trims_all_four_formats(
     assert cmd[cmd.index("-t") + 1] == "900.000"
     assert path_10 in cmd
     assert path_11 not in cmd
-    assert expected_codec_fragment in cmd
+    codec = cmd[cmd.index("-c:v") + 1]
+    assert codec == "copy" if requested_format == "copy" else codec in ALLOWED_ENCODERS
 
 
 def test_prepare_continuous_download_full_hour_copy_uses_fast_path(
@@ -253,7 +248,6 @@ def test_prepare_continuous_download_full_hour_copy_uses_fast_path(
             int(hour_10.timestamp()),
             int(hour_11.timestamp()),
             requested_format="copy",
-            stored_format="copy",
             utc_offset=datetime.timedelta(0),
             segments_folder=str(seg_dir),
             temp_dir=str(tmp_path / "tmp"),
@@ -298,7 +292,6 @@ def test_prepare_continuous_download_real_ffmpeg_subrange_trim(
         int((base + datetime.timedelta(seconds=12)).timestamp()),
         int((base + datetime.timedelta(seconds=18)).timestamp()),
         requested_format="mp4",
-        stored_format="copy",
         utc_offset=datetime.timedelta(0),
         segments_folder=str(seg_dir),
         temp_dir=str(tmp_path / "tmp"),
@@ -366,7 +359,6 @@ def test_prepare_continuous_download_cross_hour_trims_boundaries(
             int((hour_10 + datetime.timedelta(minutes=45)).timestamp()),
             int((hour_11 + datetime.timedelta(minutes=15)).timestamp()),
             requested_format="copy",
-            stored_format="copy",
             utc_offset=datetime.timedelta(0),
             segments_folder=str(seg_dir),
             temp_dir=str(dl_tmp),
@@ -615,7 +607,6 @@ def test_prepare_continuous_download_container_sets_muxer_and_extension(
             int((hour_10 + datetime.timedelta(minutes=15)).timestamp()),
             int((hour_10 + datetime.timedelta(minutes=30)).timestamp()),
             requested_format="mp4",
-            stored_format="copy",
             utc_offset=datetime.timedelta(0),
             temp_dir=str(tmp_path / "tmp"),
             container=container,
@@ -630,44 +621,16 @@ def test_prepare_continuous_download_container_sets_muxer_and_extension(
     assert ("+faststart" in cmd) is (container == "mp4")
 
 
-@pytest.mark.parametrize("container", ["mkv", "ts"])
-def test_hevc_export_strips_mp4_only_codec_tag(
-    tmp_path: Path, get_db_session: Callable[[], Session], container: str
-) -> None:
-    """The MP4-only hvc1 FourCC tag is dropped for non-MP4 containers."""
-    _path, hour_10 = _single_hour_row(tmp_path, get_db_session, "cam_tag")
-    seen_cmds: list[list[str]] = []
-    with patch(
-        "tns.domains.camera.hourly_compactor._run_ffmpeg_export",
-        side_effect=_fake_export_into(seen_cmds),
-    ):
-        prepare_continuous_download(
-            get_db_session,
-            "cam_tag",
-            int(hour_10.timestamp()),
-            int((hour_10 + datetime.timedelta(hours=1)).timestamp()),
-            requested_format="h265",
-            stored_format="copy",
-            utc_offset=datetime.timedelta(0),
-            temp_dir=str(tmp_path / "tmp"),
-            container=container,
-        )
-    cmd = seen_cmds[0]
-    assert "libx265" in cmd
-    assert "-tag:v" not in cmd
-
-
 @pytest.mark.parametrize(
-    ("requested_format", "probed"),
-    [("h265", None), ("h265_plus", None), ("copy", "hevc")],
+    ("container", "probed"), [("avi", "hevc"), ("avi", "av1"), ("ts", "av1")]
 )
-def test_avi_rejects_hevc_output(
+def test_original_is_never_converted_to_fit(
     tmp_path: Path,
     get_db_session: Callable[[], Session],
-    requested_format: str,
-    probed: str | None,
+    container: str,
+    probed: str,
 ) -> None:
-    """AVI cannot hold HEVC, whether re-encoded or stream-copied."""
+    """Say so instead, and which file types can hold it."""
     _path, hour_10 = _single_hour_row(tmp_path, get_db_session, "cam_avi")
     with (
         patch(
@@ -677,26 +640,25 @@ def test_avi_rejects_hevc_output(
             "tns.domains.camera.hourly_compactor._probe_video_codec",
             return_value=probed,
         ),
-        pytest.raises(ValueError, match="HEVC"),
+        pytest.raises(ValueError, match="MKV or MP4"),
     ):
         prepare_continuous_download(
             get_db_session,
             "cam_avi",
             int(hour_10.timestamp()),
             int((hour_10 + datetime.timedelta(hours=1)).timestamp()),
-            requested_format=requested_format,
-            stored_format="copy",
+            requested_format="copy",
             utc_offset=datetime.timedelta(0),
             temp_dir=str(tmp_path / "tmp"),
-            container="avi",
+            container=container,
         )
     mock_export.assert_not_called()
 
 
-def test_instant_path_skipped_when_probe_disagrees_with_config(
+def test_other_format_is_converted_to_h264(
     tmp_path: Path, get_db_session: Callable[[], Session]
 ) -> None:
-    """Config says H.264 but the file is HEVC: transcode, never mislabel."""
+    """The file is H.265, but H.264 is wanted."""
     path_10, hour_10 = _single_hour_row(tmp_path, get_db_session, "cam_lie")
     seen_cmds: list[list[str]] = []
     with (
@@ -715,17 +677,17 @@ def test_instant_path_skipped_when_probe_disagrees_with_config(
             int(hour_10.timestamp()),
             int((hour_10 + datetime.timedelta(hours=1)).timestamp()),
             requested_format="mp4",
-            stored_format="mp4",
             utc_offset=datetime.timedelta(0),
             temp_dir=str(tmp_path / "tmp"),
         )
     assert artifact is not None
     assert artifact.file_path != path_10
     assert artifact.delete_after_send is True
-    assert "libx264" in seen_cmds[0]
+    assert artifact.converted
+    assert seen_cmds[0][seen_cmds[0].index("-c:v") + 1] in ALLOWED_ENCODERS
 
 
-def test_instant_path_used_when_probe_matches_even_if_config_is_copy(
+def test_h264_recording_is_not_converted_to_h264(
     tmp_path: Path, get_db_session: Callable[[], Session]
 ) -> None:
     """A native H.264 recording is served as-is for an H.264 MP4 request."""
@@ -745,7 +707,6 @@ def test_instant_path_used_when_probe_matches_even_if_config_is_copy(
             int(hour_10.timestamp()),
             int((hour_10 + datetime.timedelta(hours=1)).timestamp()),
             requested_format="mp4",
-            stored_format="copy",
             utc_offset=datetime.timedelta(0),
             temp_dir=str(tmp_path / "tmp"),
         )
@@ -771,7 +732,6 @@ def test_copy_into_mkv_remuxes_without_reencoding(
             int(hour_10.timestamp()),
             int((hour_10 + datetime.timedelta(hours=1)).timestamp()),
             requested_format="copy",
-            stored_format="copy",
             utc_offset=datetime.timedelta(0),
             temp_dir=str(tmp_path / "tmp"),
             container="mkv",

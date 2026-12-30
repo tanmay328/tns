@@ -201,6 +201,38 @@ export const useContinuousRecordingsCamera = ({
   });
 };
 
+type RecordedFormatsVariables = {
+  camera_identifier: string;
+  start_timestamp: number;
+  end_timestamp: number;
+  failed?: boolean;
+  enabled: boolean;
+};
+
+/** What a period was recorded in. TNS has to look into the files, so ask when needed. */
+export const useRecordedFormats = ({
+  enabled,
+  camera_identifier,
+  ...params
+}: RecordedFormatsVariables) =>
+  useQuery<types.RecordedFormats, types.APIErrorResponse>({
+    queryKey: ["recorded_formats", camera_identifier, params],
+    queryFn: async () => {
+      const { data } = await viseronAPI.get<Partial<types.RecordedFormats>>(
+        `recordings/continuous/${camera_identifier}/formats`,
+        { params },
+      );
+      // A TNS that was not restarted after an update knows less
+      return {
+        parts: data.parts ?? [],
+        not_original: data.not_original ?? [],
+      };
+    },
+    enabled,
+    // Without an answer every choice stays, and the server refuses what is impossible
+    retry: false,
+  });
+
 type DeleteRecordingParams = {
   identifier: string;
   date?: string;
@@ -384,7 +416,7 @@ export type DownloadContinuousRecordingParams = {
   camera_identifier: string;
   start_timestamp: number;
   end_timestamp: number;
-  format: types.RecordingFormatId;
+  format: types.DownloadFormatId;
   container?: types.DownloadContainerId;
   date?: string;
   failed?: boolean;
@@ -826,7 +858,7 @@ export type ExportTnsVideoParams = TnsVideoCommon &
     | {
         start_timestamp: number;
         end_timestamp: number;
-        format: types.RecordingFormatId;
+        format: types.DownloadFormatId;
         date?: string;
       }
     | { recording_id: number }

@@ -54,6 +54,7 @@ import {
   downloadContinuousRecording,
   exportTnsVideo,
   useDeleteContinuousRecording,
+  useRecordedFormats,
 } from "lib/api/recordings";
 import { formatBytes } from "lib/helpers";
 import { PERMISSIONS } from "lib/permissions";
@@ -63,56 +64,56 @@ const HlsVodPlayer = lazy(
   () => import("components/player/hlsplayer/HlsVodPlayer"),
 );
 
-const RECORDING_FORMAT_LABELS: Record<types.RecordingFormatId, string> = {
-  h265_plus: "H.265+",
-  h265: "H.265",
-  mp4: "MP4 (H.264)",
-  copy: "Original",
+const CODEC_LABELS: Record<string, string> = {
+  h264: "H.264",
+  hevc: "H.265",
+  av1: "AV1",
+  mjpeg: "MJPEG",
+  mpeg4: "MPEG-4",
 };
 
-const DOWNLOAD_FORMAT_OPTIONS: Array<{
-  id: types.RecordingFormatId;
-  label: string;
-  description: string;
-}> = [
-  {
-    id: "copy",
-    label: "Stream Copy (Original)",
-    description: "Download as recorded with no re-encoding",
-  },
-  {
-    id: "mp4",
-    label: "H.264",
-    description: "Maximum browser & media player compatibility",
-  },
-  {
-    id: "h265",
-    label: "H.265 (HEVC)",
-    description: "Smaller file size with HEVC compression",
-  },
-  {
-    id: "h265_plus",
-    label: "H.265+ (High Compression)",
-    description: "Long-GOP HEVC for minimum file size",
-  },
-];
+const FORMAT_LABELS: Record<types.DownloadFormatId, string> = {
+  copy: "Original",
+  mp4: "H.264 (plays everywhere)",
+};
 
 const DOWNLOAD_CONTAINER_OPTIONS: Array<{
   id: types.DownloadContainerId;
   label: string;
-  supportsHevc: boolean;
+  note?: string;
 }> = [
-  { id: "mp4", label: "MP4", supportsHevc: true },
-  { id: "mkv", label: "MKV", supportsHevc: true },
-  { id: "ts", label: "TS", supportsHevc: true },
-  { id: "avi", label: "AVI", supportsHevc: false },
-  { id: "tnsv", label: "TNS", supportsHevc: true },
+  { id: "mp4", label: "MP4" },
+  { id: "mkv", label: "MKV" },
+  { id: "ts", label: "TS" },
+  { id: "avi", label: "AVI", note: "AVI (for old programs)" },
+  { id: "tnsv", label: "TNS" },
 ];
 
-const HEVC_FORMATS: ReadonlySet<types.RecordingFormatId> = new Set([
-  "h265",
-  "h265_plus",
-]);
+/** Says what the user gets, before the download starts. */
+function describeFormat(
+  format: types.DownloadFormatId,
+  recorded: types.RecordedFormats | undefined,
+): string {
+  const parts = recorded?.parts ?? [];
+  const codecs = [...new Set(parts.map(({ codec }) => codec))];
+  if (format === "mp4") {
+    return codecs.length === 1 && codecs[0] === "h264" && parts.length === 1
+      ? "It is H.264 already, so nothing is converted"
+      : "One file, converted. This takes a while";
+  }
+  const names = codecs
+    .filter((codec): codec is string => codec !== null)
+    .map((codec) => CODEC_LABELS[codec] ?? codec.toUpperCase());
+  const kind = names.length > 0 ? ` (${names.join(" and ")})` : "";
+  const picture = `Exactly the picture of the camera${kind}. G.711 sound is saved as AAC`;
+  if (parts.length < 2) {
+    return picture;
+  }
+  const why = parts.some(({ sub_stream }) => sub_stream)
+    ? "a part of this time is SD"
+    : "the format changed in this time";
+  return `${picture}. You get ${parts.length} files in a ZIP, because ${why}`;
+}
 
 const PHASE_LABELS: Record<DownloadProgress["phase"], string> = {
   converting: "Preparing",
@@ -162,7 +163,7 @@ export default function ContinuousRecordingCard({
   const [downloadMenuAnchor, setDownloadMenuAnchor] =
     useState<HTMLElement | null>(null);
   const [downloadingFormat, setDownloadingFormat] =
-    useState<types.RecordingFormatId | null>(null);
+    useState<types.DownloadFormatId | null>(null);
   const [downloadProgress, setDownloadProgress] =
     useState<DownloadProgress | null>(null);
   const [includeProof, setIncludeProof] = useState(false);
@@ -174,6 +175,15 @@ export default function ContinuousRecordingCard({
     DOWNLOAD_CONTAINER_OPTIONS.find((item) => item.id === downloadContainer) ??
     DOWNLOAD_CONTAINER_OPTIONS[0];
   const isTnsVideo = downloadContainer === "tnsv";
+  const recorded = useRecordedFormats({
+    camera_identifier: camera.identifier,
+    start_timestamp: block.start_timestamp,
+    end_timestamp: block.end_timestamp,
+    failed: camera.failed,
+    enabled: Boolean(downloadMenuAnchor),
+  }).data;
+  const cannotHoldOriginal =
+    recorded?.not_original.includes(downloadContainer) ?? false;
   const tnsProblem = isTnsVideo ? tnsVideoProblem(tnsVideo) : null;
 
   // The times of a block are rounded outwards, and its neighbours must stay free
@@ -184,9 +194,6 @@ export default function ContinuousRecordingCard({
   const timeRange = formatBlockTimeRange(block);
   const durationLabel = formatDuration(block.duration_seconds);
   const sizeLabel = formatBytes(block.size_bytes);
-  const formatLabel = block.recording_format
-    ? RECORDING_FORMAT_LABELS[block.recording_format]
-    : null;
   const isRecordingInProgress =
     block.in_progress ?? block.consolidated === false;
   const timelineHref = `/events?tab=timeline&date=${encodeURIComponent(block.date)}&camera=${encodeURIComponent(camera.identifier)}`;
@@ -205,18 +212,17 @@ export default function ContinuousRecordingCard({
     setDownloadMenuAnchor(null);
   };
 
-  const handleDownloadFormat = async (format: types.RecordingFormatId) => {
+  const handleDownloadFormat = async (format: types.DownloadFormatId) => {
     setDownloadMenuAnchor(null);
     if (downloadingFormat !== null) {
       return;
     }
 
-    const option = DOWNLOAD_FORMAT_OPTIONS.find((item) => item.id === format);
-    const label = `${option?.label ?? format} ${containerOption.label}`;
+    const label = `${format === "copy" ? "Original" : "H.264"} ${containerOption.label}`;
     const isInstant =
       downloadContainer === "mp4" &&
       block.consolidated === true &&
-      (format === "copy" || format === block.recording_format);
+      format === "copy";
     const describe = ({ phase, percent }: DownloadProgress) => (
       <DownloadStatus
         text={`${camera.name}: ${PHASE_LABELS[phase]} ${label}`}
@@ -458,15 +464,6 @@ export default function ContinuousRecordingCard({
             variant="outlined"
             color="info"
           />
-          {formatLabel ? (
-            <Chip
-              label={formatLabel}
-              size="small"
-              variant="outlined"
-              color="primary"
-              data-testid={`continuous-format-chip-${block.id}`}
-            />
-          ) : null}
           {block.consolidated === true ? (
             <Chip
               label="1h MP4"
@@ -612,14 +609,6 @@ export default function ContinuousRecordingCard({
               color="success"
               variant="outlined"
             />
-            {formatLabel ? (
-              <Chip
-                label={formatLabel}
-                size="small"
-                color="primary"
-                variant="outlined"
-              />
-            ) : null}
             {block.consolidated === true ? (
               <Chip
                 label="1h MP4"
@@ -662,6 +651,7 @@ export default function ContinuousRecordingCard({
               open={Boolean(downloadMenuAnchor)}
               onClose={handleCloseDownloadMenu}
               data-testid="continuous-download-format-menu"
+              slotProps={{ paper: { sx: { maxWidth: 380 } } }}
             >
               <Box sx={{ px: 2, pt: 0.5, pb: 1 }}>
                 <Typography
@@ -692,12 +682,23 @@ export default function ContinuousRecordingCard({
                     <ToggleButton
                       key={item.id}
                       value={item.id}
+                      aria-label={item.note ?? item.label}
                       data-testid={`download-container-option-${item.id}`}
                     >
                       {item.label}
                     </ToggleButton>
                   ))}
                 </ToggleButtonGroup>
+                {containerOption.note ? (
+                  <Typography
+                    variant="caption"
+                    color="text.secondary"
+                    component="div"
+                    sx={{ mt: 0.5 }}
+                  >
+                    {containerOption.note}
+                  </Typography>
+                ) : null}
                 {isTnsVideo ? (
                   <TnsVideoOptions
                     value={tnsVideo}
@@ -712,50 +713,25 @@ export default function ContinuousRecordingCard({
                 )}
               </Box>
               <Divider />
-              {DOWNLOAD_FORMAT_OPTIONS.map((option) => {
-                const isRecordedFormat = block.recording_format === option.id;
-                const showInstant = downloadContainer === "mp4";
-                const unsupported =
-                  !containerOption.supportsHevc && HEVC_FORMATS.has(option.id);
-                const secondaryText = unsupported
-                  ? `${containerOption.label} does not support HEVC`
-                  : (tnsProblem ??
-                    (option.id === "copy" &&
-                    formatLabel &&
-                    block.recording_format !== "copy"
-                      ? `Original (${formatLabel})${showInstant ? " — instant" : ""}, no re-encoding`
-                      : isRecordedFormat && showInstant
-                        ? `${option.description} — instant`
-                        : option.description));
+              {(["copy", "mp4"] as const).map((format) => {
+                const unsupported = format === "copy" && cannotHoldOriginal;
                 return (
                   <MenuItem
-                    key={option.id}
+                    key={format}
                     disabled={unsupported || tnsProblem !== null}
                     onClick={() => {
-                      handleDownloadFormat(option.id);
+                      handleDownloadFormat(format);
                     }}
-                    data-testid={`download-format-option-${option.id}`}
+                    sx={{ whiteSpace: "normal" }}
+                    data-testid={`download-format-option-${format}`}
                   >
                     <ListItemText
-                      primary={
-                        <Stack
-                          direction="row"
-                          spacing={1}
-                          alignItems="center"
-                          justifyContent="space-between"
-                        >
-                          <span>{option.label}</span>
-                          {isRecordedFormat ? (
-                            <Chip
-                              label="Recorded"
-                              size="small"
-                              color="primary"
-                              variant="outlined"
-                            />
-                          ) : null}
-                        </Stack>
+                      primary={FORMAT_LABELS[format]}
+                      secondary={
+                        unsupported
+                          ? "Use MKV or MP4 for the original"
+                          : (tnsProblem ?? describeFormat(format, recorded))
                       }
-                      secondary={secondaryText}
                     />
                   </MenuItem>
                 );
