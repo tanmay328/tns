@@ -10,7 +10,7 @@ Milestone v1.0-native. The stages of the plan "Close the gaps between TNS and pr
 
 **29 December, on ceoitbox:** a real hour with AI in HD and the new crossing logic: 61 crossings, all real, all pictures in HD, live view paused 0.1 % of 30 minutes (at worst 2.7 s), no gap in the recordings. Crossings that were missed only live are fixed; after that 47 of 48 of the video were counted live. Load of the AI on one camera: 30 instead of 21 % of the processor. PTZ: only channel 11 has a motor, for zoom only, and the recorder does not hand the command on. Clock of channel 15 set. The people counter still contains false crossings from 28 December; the user may reset it.
 
-TNS runs since 30 December, 11:50, with 16 cameras on TNSPL_1. Do not start it again while server code of another session is unfinished.
+TNS runs since 30 December, 17:45, with 16 cameras on TNSPL_1 and the code of that day. All older recordings and snapshots were deleted for the user, except one locked hour of channel 14 (16:10 to 17:10, for tests). Copies of the crossing counts and of material that was once locked for the police: `%LOCALAPPDATA%\TNS-tests\before-delete-20261230\`. Do not start it again while server code of another session is unfinished.
 
 **30 December:** own file type TNS Video (`.tnsv`) and TNS Player, phase 11 (DECISION-026), checked on the running TNS with real recordings of channels 1 and 11, also signed in. Owed: a build of the player on Ubuntu.
 
@@ -21,9 +21,8 @@ Real cameras: start such a test only when the user says the PC is connected to t
 **The four free AI models (DECISION-025) are done.** Channel 14 runs on D-FINE nano since 30 December, 12:10; the real hour on TNSPL_1 found 97 of 102 crossings. The settings from before are in `config.yaml.before-detr-20261230-064028`, next to `config.yaml`. Test material, with a README: `%LOCALAPPDATA%\TNS-tests\ai-models\`.
 
 Left for the user:
-1. **24/7 recording** is off on 15 cameras since a save at 12:19 on 30 December (channel 14 has it). Ask if that was on purpose.
-2. Delete the access token (Profile > Access tokens).
-3. The running TNS gets two changes at its next start: the repair of the hidden processor setting, and recordings and downloads without converting (DECISION-028). Its pages are already the new ones.
+1. Delete the access token (Profile > Access tokens).
+2. Decide about the police material above: keep the copy, or delete it.
 
 ## Blockers
 
@@ -41,7 +40,7 @@ Left for the user:
 
 **Direct cameras (5.20):** change of password (channel 15, its old one was in the git history; the user skipped it on 29 December) and IP; clocks of channels 14 and 16 (46 s off, with a US summer time rule); adding over ONVIF; first setup of one factory-new camera per brand (stays Beta until then).
 
-**Converting without GPL parts (DECISION-028):** a PC with NVIDIA and one with AMD; MJPEG or H.265 on a real camera; the download menu on the running TNS after its next start.
+**Converting without GPL parts (DECISION-028):** a PC with NVIDIA and one with AMD; MJPEG or H.265 on a real camera; the download menu on the running TNS.
 
 **Ubuntu:** the full Linux check, also `npm run selftest -- --formats`; keeping the PC awake (`helpers/power.py`) has only unit tests there.
 
