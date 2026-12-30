@@ -12,7 +12,7 @@ Milestone v1.0-native. The stages of the plan "Close the gaps between TNS and pr
 
 TNS ran on 30 December from 10:18 to 10:50 with the cameras connected, and is off since then. Before it was off since 29 December, 15:12. Do not start it while server code of another session is unfinished.
 
-**30 December:** own file type TNS Video (`.tnsv`) and TNS Player, phase 11 (DECISION-026), checked on the running TNS with real recordings of channels 1 and 11, without the signed-in page. Owed: one export clicked through the signed-in page, and a build of the player on Ubuntu.
+**30 December:** own file type TNS Video (`.tnsv`) and TNS Player, phase 11 (DECISION-026), checked on the running TNS with real recordings of channels 1 and 11, also signed in. Owed: a build of the player on Ubuntu.
 
 Real cameras: start such a test only when the user says the PC is connected to the camera network. The user changes networks and settings.
 

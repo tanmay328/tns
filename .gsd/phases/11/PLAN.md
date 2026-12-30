@@ -32,4 +32,5 @@ Why and the comparison with other brands: DECISION-026. How it works: ARCHITECTU
 - The player: without a screen, H.264 and H.265, locked and plain; the built program with `--self-test` on footage from the site, also with a changed byte and a wrong password.
 - The page: password rules, what is sent, the player box when no player is installed; Check a File alone and in the ZIP file.
 - The running TNS with real recordings: export with the functions of the route and the key of the installation, Check a File, the player from the unpacked ZIP file.
-- Not without the user: an export clicked through the signed-in page, and a build on Ubuntu.
+- Signed in, through the requests of the page: exports locked with the player and plain, progress, refusals, Check a File, the activity log, the downloaded player.
+- Not without the user: a build on Ubuntu.
