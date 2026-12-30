@@ -8,6 +8,7 @@ import MenuItem from "@mui/material/MenuItem";
 import Stack from "@mui/material/Stack";
 import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
+import { useEffect, useRef } from "react";
 
 import {
   type AiModel,
@@ -31,16 +32,49 @@ export function describeAiModel(model: AiModel, measured: boolean): string {
     : `${facts} ${about} ${cameras(model.cameras_counting)} here.`;
 }
 
+interface AiModelInUseProps {
+  /** The saved model, for a PC on which no camera uses AI yet. */
+  saved: string;
+  onChange: () => void;
+}
+
+/** The AI model on the page of one camera, where it cannot be chosen. */
+export function AiModelInUse({ saved, onChange }: AiModelInUseProps) {
+  const { data } = useAiModels();
+  if (!data) return null;
+  const id = data.in_use ?? saved;
+  const model =
+    data.models.find((one) => one.id === id) ??
+    data.models.find((one) => one.locked);
+
+  return (
+    <Stack
+      direction="row"
+      spacing={1}
+      useFlexGap
+      sx={{ alignItems: "center", flexWrap: "wrap" }}
+    >
+      <Typography variant="body2">
+        AI model: <strong>{model?.title ?? id}</strong> (same for all cameras)
+      </Typography>
+      <Button size="small" aria-label="Change AI model" onClick={onChange}>
+        Change
+      </Button>
+    </Stack>
+  );
+}
+
 interface AiModelSelectProps {
   value: string;
-  disabled?: boolean;
+  /** Show it to somebody who came here to change the model. */
+  focused?: boolean;
   onChange: (model: string) => void;
 }
 
 /** Choose the AI model of this PC. TNS suggests one, and never changes it by itself. */
 export function AiModelSelect({
   value,
-  disabled = false,
+  focused = false,
   onChange,
 }: AiModelSelectProps) {
   const { data } = useAiModels();
@@ -52,15 +86,26 @@ export function AiModelSelect({
     data !== undefined && !models.some((m) => !m.locked && m.id === value);
   const selected = isOld ? models.find((model) => model.locked)?.id : value;
   const current = models.find((model) => model.id === selected);
+  const listRef = useRef<HTMLDivElement>(null);
+  const loaded = data !== undefined;
+
+  useEffect(() => {
+    if (!focused || !loaded) return;
+    const list =
+      listRef.current?.querySelector<HTMLElement>('[role="combobox"]');
+    list?.scrollIntoView({ block: "center" });
+    list?.focus({ preventScroll: true });
+  }, [focused, loaded]);
 
   return (
     <Stack spacing={1}>
       <TextField
+        ref={listRef}
         select
         fullWidth
         size="small"
         label="AI Model"
-        disabled={disabled || data === undefined}
+        disabled={!loaded}
         value={data === undefined ? "" : (selected ?? "")}
         helperText={
           current && !current.locked

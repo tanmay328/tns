@@ -826,6 +826,8 @@ export const useUpdateRecordingSettings = () => {
           ? "Recording settings saved. Restart TNS to apply storage directory changes."
           : "Recording settings saved",
       );
+      // Not awaited: saving must not wait for the list of models
+      queryClient.invalidateQueries({ queryKey: AI_MODELS_KEY });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["recording", "settings"] }),
         queryClient.invalidateQueries({ queryKey: ["recording", "playback"] }),
@@ -864,6 +866,8 @@ export const useUpdateCameraRecording = (cameraIdentifier: string) => {
           ? `Saved recording settings for ${data.camera.name}. Restart required to apply all changes.`
           : `Saved recording settings for ${data.camera.name}`,
       );
+      // Not awaited: saving must not wait for the list of models
+      queryClient.invalidateQueries({ queryKey: AI_MODELS_KEY });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["recording", "settings"] }),
         queryClient.invalidateQueries({ queryKey: ["recording", "playback"] }),

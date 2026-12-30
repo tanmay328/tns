@@ -10,7 +10,7 @@ Milestone v1.0-native. The stages of the plan "Close the gaps between TNS and pr
 
 **29 December, on ceoitbox:** a real hour with AI in HD and the new crossing logic: 61 crossings, all real, all pictures in HD, live view paused 0.1 % of 30 minutes (at worst 2.7 s), no gap in the recordings. Crossings that were missed only live are fixed; after that 47 of 48 of the video were counted live. Load of the AI on one camera: 30 instead of 21 % of the processor. PTZ: only channel 11 has a motor, for zoom only, and the recorder does not hand the command on. Clock of channel 15 set. The people counter still contains false crossings from 28 December; the user may reset it.
 
-TNS is off since 29 December, 15:12, for measuring, so nothing is recorded until somebody starts it.
+TNS ran on 30 December from 10:18 to 10:50 with the cameras connected, and is off since then. Before it was off since 29 December, 15:12. Do not start it while server code of another session is unfinished.
 
 Real cameras: start such a test only when the user says the PC is connected to the camera network. The user changes networks and settings.
 
@@ -21,8 +21,8 @@ Plan, approved: `can-you-make-a-swift-squirrel-of-….md` in `C:\Users\ACER\.cla
 **Only this is left, on the camera network:**
 
 1. Show the user the result table again if asked, and get the OK for the model of channel 14 (suggested: D-FINE nano).
-2. Start TNS. Channel 14 still has YOLO and goes on with it. Change the model in Settings > Recording; TNS saves a copy of `config.yaml` first. Check that line, label and counter are the same.
-3. One real hour: compare every crossing with the video, look at live view and load. If it is worse than on 29 December (61 crossings, all real), go back: put the copy of `config.yaml` back and start TNS again, because the page refuses YOLO.
+2. Make sure that no other session is working, then start TNS. Channel 14 still has YOLO. Change the model in Settings > Recording & Storage, first tab; the page of a camera leads there with "Change". TNS saves a copy of `config.yaml` first. Check that line, label and counter are the same.
+3. One real hour, only after the user's OK: compare every crossing with the video, look at live view and load. If it is worse than on 29 December (61 crossings, all real), go back: put the copy of `config.yaml` back and start TNS again, because the page refuses YOLO.
 4. Then finish step 7 of the plan (documents) and remind the user to delete the access token.
 
 Test material, with a README: `%LOCALAPPDATA%\TNS-tests\ai-models\`.

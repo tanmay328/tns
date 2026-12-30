@@ -61,7 +61,10 @@ import { Link } from "react-router-dom";
 
 import { ErrorMessage } from "components/error/ErrorMessage";
 import { Loading } from "components/loading/Loading";
-import { AiModelSelect } from "components/recording/AiModelSelect";
+import {
+  AiModelInUse,
+  AiModelSelect,
+} from "components/recording/AiModelSelect";
 import { AlertSettingsCard } from "components/recording/AlertSettingsCard";
 import AnalyticsConfigCard from "components/recording/AnalyticsConfigCard";
 import ComputeAcceleratorsPanel from "components/recording/ComputeAcceleratorsPanel";
@@ -1149,14 +1152,17 @@ function RecorderTimingCard({ recorder, onChange }: RecorderTimingCardProps) {
 interface YoloConfigCardProps {
   yolo: YoloConfig;
   motionEngine: MotionDetectorEngine;
-  showModelAndDevice?: boolean;
+  modelFocused?: boolean;
+  /** On the page of one camera: go to where the model is chosen. */
+  onChangeModel?: () => void;
   onChange: (next: YoloConfig) => void;
 }
 
 function YoloConfigCard({
   yolo,
   motionEngine,
-  showModelAndDevice = true,
+  modelFocused = false,
+  onChangeModel,
   onChange,
 }: YoloConfigCardProps) {
   return (
@@ -1198,12 +1204,19 @@ function YoloConfigCard({
           </Stack>
 
           <Grid container spacing={2}>
-            {showModelAndDevice && (
+            {onChangeModel ? (
+              <Grid size={{ xs: 12 }}>
+                <AiModelInUse
+                  saved={yolo.model_path}
+                  onChange={onChangeModel}
+                />
+              </Grid>
+            ) : (
               <>
                 <Grid size={{ xs: 12, md: 6 }}>
                   <AiModelSelect
                     value={yolo.model_path}
-                    disabled={!yolo.enabled}
+                    focused={modelFocused}
                     onChange={(model) =>
                       onChange({ ...yolo, model_path: model })
                     }
@@ -1330,6 +1343,7 @@ export default function RecordingSettings() {
   const browseNativeDirectory = useBrowseNativeDirectory();
 
   const [activeTab, setActiveTab] = useState(0);
+  const [modelFocused, setModelFocused] = useState(false);
   const [selectedCameraId, setSelectedCameraId] = useState("");
   const [applyToAllCameras, setApplyToAllCameras] = useState(false);
   const [restartRequired, setRestartRequired] = useState(false);
@@ -1811,7 +1825,10 @@ export default function RecordingSettings() {
       <Box sx={{ borderBottom: 1, borderColor: "divider", mb: 3 }}>
         <Tabs
           value={activeTab}
-          onChange={(_event, val: number) => setActiveTab(val)}
+          onChange={(_event, val: number) => {
+            setModelFocused(false);
+            setActiveTab(val);
+          }}
           variant="scrollable"
           scrollButtons="auto"
         >
@@ -2101,6 +2118,7 @@ export default function RecordingSettings() {
             {/* AI Object Detection Card */}
             <YoloConfigCard
               yolo={activeProfile.yolo}
+              modelFocused={modelFocused}
               motionEngine={activeProfile.motion_detector.engine}
               onChange={(nextYolo) => {
                 triggerWarmupIfNeeded(
@@ -3027,7 +3045,10 @@ export default function RecordingSettings() {
                 <YoloConfigCard
                   yolo={activeCameraProfile.yolo}
                   motionEngine={activeCameraProfile.motion_detector.engine}
-                  showModelAndDevice={false}
+                  onChangeModel={() => {
+                    setModelFocused(true);
+                    setActiveTab(0);
+                  }}
                   onChange={(nextYolo) => {
                     triggerWarmupIfNeeded(
                       activeCameraProfile.yolo.enabled,

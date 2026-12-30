@@ -146,6 +146,18 @@ def test_change_between_free_models(path, tmp_path) -> None:
     assert len(list(tmp_path.glob("config.yaml.before-*"))) == 1
 
 
+def test_change_while_the_ai_is_off_for_new_cameras(path) -> None:
+    """The general switch is for new cameras, the others keep their AI."""
+    before = _read(path)["yolo"]["object_detector"]["cameras"]
+    payload = {
+        "yolo": {"enabled": False, "model_path": "dfine_nano"},
+        "apply_to_all_cameras": False,
+    }
+    update_recording_settings(None, path, payload)
+    ai = _read(path)["detr"]["object_detector"]
+    assert (ai["model_path"], ai["cameras"]) == ("dfine_nano", before)
+
+
 def test_yolo_is_locked_but_goes_on_where_it_is(path) -> None:
     """Whoever has it keeps it until a free model is chosen. No way back."""
     update_camera_recording_override(

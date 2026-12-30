@@ -767,4 +767,76 @@ describe("RecordingSettings page", () => {
       await screen.findByText(/Loading the AI model/i),
     ).toBeInTheDocument();
   });
+
+  test("leads from a camera to the AI model, which can be changed while the general AI is off", async () => {
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    const putSpy = vi.spyOn(viseronAPI, "put");
+    let inUse = "dfine_nano";
+    const model = (id: string, title: string) => ({
+      id,
+      title,
+      summary: "",
+      accuracy: "Good",
+      speed: "Fast",
+      installed: true,
+      locked: false,
+      suggested: false,
+      ms: 20,
+      cameras_counting: 4,
+      cameras_smooth: 2,
+    });
+    server.use(
+      http.get(`${API_BASE_URL}/recording/ai/models`, () =>
+        HttpResponse.json({
+          models: [
+            model("dfine_nano", "D-FINE nano"),
+            model("dfine_small", "D-FINE small"),
+          ],
+          chip: "Test chip",
+          chip_untested: false,
+          measured: true,
+          measuring: false,
+          in_use: inUse,
+        }),
+      ),
+    );
+    renderWithContext(<RecordingSettings />, { user: adminUser, queryClient });
+
+    fireEvent.click(
+      await screen.findByRole("tab", { name: /Per-Camera Overrides/i }),
+    );
+    expect(await screen.findByText("D-FINE nano")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("combobox", { name: "AI Model" }),
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Change AI model" }));
+
+    const list = await screen.findByRole("combobox", { name: "AI Model" });
+    await waitFor(() => expect(list).toHaveFocus());
+    expect(scrolled).toHaveBeenCalled();
+    expect(screen.getByLabelText("AI Off")).not.toBeChecked();
+
+    fireEvent.mouseDown(list);
+    fireEvent.click(await screen.findByRole("option", { name: /small/ }));
+    inUse = "dfine_small";
+    fireEvent.click(
+      screen.getByRole("button", { name: "Save Recording Settings" }),
+    );
+    await waitFor(() =>
+      expect(putSpy).toHaveBeenCalledWith(
+        "/recording/settings",
+        expect.objectContaining({
+          apply_to_all_cameras: false,
+          yolo: expect.objectContaining({
+            enabled: false,
+            model_path: "dfine_small",
+          }),
+        }),
+      ),
+    );
+
+    fireEvent.click(screen.getByRole("tab", { name: /Per-Camera Overrides/i }));
+    expect(await screen.findByText("D-FINE small")).toBeInTheDocument();
+  });
 });

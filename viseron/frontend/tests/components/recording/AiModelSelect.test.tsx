@@ -5,7 +5,10 @@ import { server } from "tests/mocks/server";
 import { renderWithContext } from "tests/utils/renderWithContext";
 import { describe, expect, it, vi } from "vitest";
 
-import { AiModelSelect } from "components/recording/AiModelSelect";
+import {
+  AiModelInUse,
+  AiModelSelect,
+} from "components/recording/AiModelSelect";
 import type { AiModel, AiModels } from "lib/api/recording";
 
 function model(id: string, changes: Partial<AiModel> = {}): AiModel {
@@ -105,5 +108,28 @@ describe("AiModelSelect", () => {
       await screen.findByRole("button", { name: "Measuring..." }),
     ).toBeDisabled();
     expect(measured).toHaveBeenCalledOnce();
+  });
+});
+
+describe("AiModelInUse", () => {
+  it.each([
+    ["the model that runs", "dfine_nano", "rfdetr_small", "dfine_nano"],
+    ["YOLO from before by its name", "yolov8s.pt", "dfine_nano", "YOLO"],
+    [
+      "the saved model while no camera uses AI",
+      null,
+      "rfdetr_small",
+      "rfdetr_small",
+    ],
+  ])("shows %s", async (_what, inUse, saved, shown) => {
+    serve({ in_use: inUse });
+    const onChange = vi.fn();
+    renderWithContext(<AiModelInUse saved={saved} onChange={onChange} />);
+    const name = await screen.findByText(shown);
+    expect(name.parentElement).toHaveTextContent(
+      `AI model: ${shown} (same for all cameras)`,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Change AI model" }));
+    expect(onChange).toHaveBeenCalledOnce();
   });
 });

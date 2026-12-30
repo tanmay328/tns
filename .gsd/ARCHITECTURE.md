@@ -98,7 +98,7 @@ Nearly everything runs in **one Python process**. Outside it: `ffmpeg` per camer
 | Change | File(s) |
 |---|---|
 | Recording modes / tiers / schedule / analytics config | `tns/helpers/recording_config.py` |
-| AI models, their texts and limits, lock of YOLO | `tns/helpers/ai_models.py`, page: `components/recording/AiModelSelect.tsx` |
+| AI models, their texts and limits, lock of YOLO | `tns/helpers/ai_models.py`, page: `components/recording/AiModelSelect.tsx` (chosen once for the PC, the page of a camera only names it) |
 | AI fps / scan-on-motion / min-confidence | `tns/domains/object_detector/__init__.py`, `recording_config.py` |
 | Tripwire counting / crossing capture | `tns/domains/object_detector/tripwire.py`, `tripwire_capture.py`, `frontend/src/lib/tripwireGeometry.ts` |
 | Event types | `tns/domains/events/registry.py` |
