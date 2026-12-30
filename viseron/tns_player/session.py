@@ -182,6 +182,52 @@ class Session:
                 moment += gap.end - gap.start
         return moment.astimezone(self.site_zone())
 
+    def start_time(self) -> datetime.datetime | None:
+        """Return the camera's time at the first picture."""
+        return _parse_time(self.manifest.get("from"))
+
+    def end_time(self) -> datetime.datetime | None:
+        """Return the camera's time at the end of the export."""
+        return _parse_time(self.manifest.get("to"))
+
+    def gap_positions(self) -> list[tuple[int, Gap]]:
+        """Return where in the video each gap was cut out, in milliseconds."""
+        start = self.start_time()
+        if start is None:
+            return []
+        found = []
+        removed = datetime.timedelta()
+        for gap in self.gaps():
+            if gap.end <= start:
+                continue
+            cut = max(gap.start, start) - start - removed
+            found.append((max(0, int(cut.total_seconds() * 1000)), gap))
+            removed += gap.end - max(gap.start, start)
+        return found
+
+    def position_at(
+        self, moment: datetime.datetime
+    ) -> tuple[int, datetime.datetime | None]:
+        """Return the video position of a camera time.
+
+        A time inside a gap gives the place of the cut and the end of the gap,
+        where the video goes on.
+        """
+        start = self.start_time()
+        if start is None:
+            return 0, None
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=self.site_zone())
+        offset = max(datetime.timedelta(), moment - start)
+        for _cut, gap in self.gap_positions():
+            gap_start = max(gap.start, start)
+            if moment >= gap.end:
+                offset -= gap.end - gap_start
+            elif moment >= gap_start:
+                offset -= moment - gap_start
+                return int(offset.total_seconds() * 1000), gap.end
+        return int(offset.total_seconds() * 1000), None
+
     def camera_name(self) -> str:
         """Return the camera name of the export."""
         camera = self.manifest.get("camera")
@@ -219,6 +265,12 @@ class Session:
             ("Exported", when("exported_at")),
             ("Exported by", str(manifest.get("exported_by") or "not known")),
             ("Video", f"{str(video.get('codec') or 'not known').upper()}{size}"),
+            (
+                "Zoom",
+                f"enlarges the recorded {size[2:]} picture, it adds no detail"
+                if size
+                else "enlarges the recorded picture, it adds no detail",
+            ),
             (
                 "Missing",
                 f"{len(gaps)} parts, cut out of the video" if gaps else "nothing",

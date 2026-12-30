@@ -126,6 +126,47 @@ def test_camera_time_skips_cut_out_parts(tmp_path) -> None:
     )
 
 
+def test_gap_positions_and_going_to_a_time(tmp_path) -> None:
+    path, _content = _file(
+        tmp_path,
+        gaps=[
+            {"from": "2026-01-01T10:01:00+00:00", "to": "2026-01-01T10:03:00+00:00"},
+            {"from": "2026-01-01T10:05:00+00:00", "to": "2026-01-01T10:06:00+00:00"},
+        ],
+    )
+    session = Session(path)
+    utc = datetime.timezone.utc
+    cuts = [cut for cut, _gap in session.gap_positions()]
+    # 1 minute of video before the first gap, 2 more before the second
+    assert cuts == [60_000, 180_000]
+    for cut in cuts:
+        assert session.position_at(session.camera_time(cut)) == (cut, None)
+
+    def at(minute: int, second: int = 0) -> tuple[int, datetime.datetime | None]:
+        return session.position_at(
+            datetime.datetime(2026, 1, 1, 10, minute, second, tzinfo=utc)
+        )
+
+    assert at(0, 30) == (30_000, None)
+    assert at(4) == (120_000, None)
+    # Inside a gap: the place of the cut, and where the video goes on
+    assert at(2) == (60_000, datetime.datetime(2026, 1, 1, 10, 3, tzinfo=utc))
+    assert at(5, 30) == (180_000, datetime.datetime(2026, 1, 1, 10, 6, tzinfo=utc))
+    assert at(7) == (240_000, None)
+    # A time in the site zone without a zone is read in the site zone
+    assert session.position_at(datetime.datetime(2026, 1, 1, 15, 30, 30))[0] == 30_000
+    for position in (0, 59_000, 61_000, 179_000, 181_000, 300_000):
+        assert session.position_at(session.camera_time(position)) == (position, None)
+
+
+def test_without_gaps_or_start(tmp_path) -> None:
+    path, _content = _file(tmp_path)
+    session = Session(path)
+    assert session.gap_positions() == []
+    path, _content = _file(tmp_path, **{"from": None})
+    assert Session(path).position_at(datetime.datetime.now()) == (0, None)
+
+
 def test_snapshot_name_and_info(tmp_path) -> None:
     path, _content = _file(tmp_path, password=PASSWORD)
     session = Session(path)
@@ -136,6 +177,7 @@ def test_snapshot_name_and_info(tmp_path) -> None:
     assert info["Locked"] == "with a password"
     assert info["Key code"] == session.header.key
     assert "UTC+0530" in info["From"]
+    assert "1920x1080" in info["Zoom"]
 
 
 def test_missing_offset_falls_back_to_utc(tmp_path) -> None:

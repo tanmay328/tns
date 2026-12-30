@@ -18,6 +18,7 @@ SELF_TEST_SECONDS = 60
 def _self_test(app, window, path: str, result_path: str) -> None:
     from PySide6.QtCore import QElapsedTimer, QTimer  # noqa: PLC0415
     from PySide6.QtMultimedia import QMediaPlayer  # noqa: PLC0415
+    from PySide6.QtWidgets import QApplication  # noqa: PLC0415
 
     from tns_player.session import Verdict  # noqa: PLC0415
 
@@ -47,6 +48,12 @@ def _self_test(app, window, path: str, result_path: str) -> None:
             "seek_to_ms": seek.get("to"),
             "seek_position_ms": seek.get("position"),
             "seek_shown_ms": seek.get("shown"),
+            # Share of the picture shown at a zoom of 2 (1.0 is all of it)
+            "zoom_shown_share": seek.get("zoom_share"),
+            # Video time per real time at 2x, about 2
+            "speed_2x_measured": seek.get("speed"),
+            "clipboard_size": seek.get("clipboard"),
+            "picture_size": seek.get("picture"),
         }
         with open(result_path, "w", encoding="utf-8") as file:
             json.dump(result, file, indent=2)
@@ -59,12 +66,47 @@ def _self_test(app, window, path: str, result_path: str) -> None:
             finish("not_opened")
         elif session.verdict is Verdict.CHANGED:
             finish("changed")
+        elif "speed_from" in seek:
+            elapsed = clock.elapsed() - seek["speed_started"]
+            if elapsed >= 1500:
+                window.player.pause()
+                speed = (window.player.position() - seek["speed_from"]) / elapsed
+                seek["speed"] = round(speed, 2)
+                window.copy_picture()
+                copied = QApplication.clipboard().image()
+                picture = window.picture()
+                seek["clipboard"] = [copied.width(), copied.height()]
+                seek["picture"] = [picture.width(), picture.height()]
+                if not 1.4 <= speed <= 2.6:
+                    finish("wrong_speed")
+                elif copied.isNull() or seek["clipboard"] != seek["picture"]:
+                    finish("not_copying")
+                else:
+                    finish("playing")
         elif "to" in seek:
             seek["position"] = window.player.position()
             seek["shown"] = window.video.videoSink().videoFrame().startTime() // 1000
             arrived = all(abs(seek[name] - seek["to"]) < 1000 for name in ("position", "shown"))
-            if arrived or clock.elapsed() > seek["deadline"]:
-                finish("playing" if arrived else "not_seeking")
+            if arrived:
+                video = window.video
+                video.set_zoom(2.0)
+                part, whole = video.visible_part(), video.item.boundingRect()
+                share = (part.width() * part.height()) / max(
+                    1.0, whole.width() * whole.height()
+                )
+                seek["zoom_share"] = round(share, 3)
+                video.reset_zoom()
+                # Depends on the shape of the picture and the window; whole is 1.0
+                if not 0.1 <= share <= 0.6:
+                    finish("not_zooming")
+                    return
+                window.speed.setCurrentIndex(window.speed.findData(2.0))
+                window.seek(max(0, seek["to"] - 2000))
+                window.player.play()
+                seek["speed_from"] = window.player.position()
+                seek["speed_started"] = clock.elapsed()
+            elif clock.elapsed() > seek["deadline"]:
+                finish("not_seeking")
         elif (
             window.player.mediaStatus() in playing
             and window.player.duration() > 0
