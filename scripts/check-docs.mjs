@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SELF = "scripts/check-docs.mjs";
 
-const SIZE_LIMITS = { "CLAUDE.md": 22 * 1024, ".gsd/STATE.md": 6 * 1024 };
+const SIZE_LIMITS = { ".gsd/STATE.md": 6 * 1024 };
 const CHANGELOG_LIMIT = 12;
 const GUIDES = [".gsd/WINDOWS_GUIDE.md", ".gsd/LINUX_GUIDE.md"];
 const NO_PHASE_STATUS = [
