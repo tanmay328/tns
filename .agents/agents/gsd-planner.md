@@ -45,7 +45,7 @@ Follow `skills/planner` for task anatomy and goal-backward decomposition.
 
 Non-negotiable:
 
-- **2-3 tasks per plan. No exceptions.** More scope means more plans, not bigger plans.
+- **2-3 tasks per plan as a guideline.** More if the tasks belong together and cannot be tested alone; otherwise more plans, not bigger plans.
 - **Each plan must complete within ~50% of an executor's context.** If it cannot, split it.
 - **Every task carries a `<verify>` block** with a runnable command and a done criterion.
 - **Assign `wave` and `depends_on`** in frontmatter. Independent plans share a wave.

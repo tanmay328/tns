@@ -162,7 +162,7 @@ verdict: PASS | FAIL | PARTIAL
 
 ### If PASS (all must-haves verified):
 
-Set the phase's row in the **Progress** table of `.gsd/ROADMAP.md`. Then: Replace the sections of `.gsd/STATE.md` that changed. Never add a session summary or a second copy of a section; history goes to `.gsd/JOURNAL.md`. Limit: 6 KB (`npm run docs:check`).
+Set the phase's row in the **Progress** table of `.gsd/ROADMAP.md`. Then: Replace the sections of `.gsd/STATE.md` that changed. Never add a session summary or a second copy of a section; history goes to `.gsd/JOURNAL.md`. Limit: 10 KB (`npm run docs:check`).
 
 Output:
 ```

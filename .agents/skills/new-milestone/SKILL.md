@@ -93,7 +93,7 @@ If the roadmap still has phases that are not archived, add to it. Do not replace
 
 ## 5. Update STATE.md
 
-Replace the sections of `.gsd/STATE.md` that changed. Never add a session summary or a second copy of a section; history goes to `.gsd/JOURNAL.md`. Limit: 6 KB (`npm run docs:check`). **Now** names the milestone.
+Replace the sections of `.gsd/STATE.md` that changed. Never add a session summary or a second copy of a section; history goes to `.gsd/JOURNAL.md`. Limit: 10 KB (`npm run docs:check`). **Now** names the milestone.
 
 ---
 

@@ -4,7 +4,7 @@ Future work: turn TNS into a downloadable installer for Windows and Linux.
 Target: different machines, different cameras, different recording presets, different storage paths.  
 Assumption: **no Docker** — everything runs bare metal on the host.
 
-Last updated: 2026-12-16
+Last updated: 2026-12-30. Where this list speaks of one desktop app, DECISION-029 wins: a server with services, and a separate client.
 
 ---
 
@@ -13,7 +13,7 @@ Last updated: 2026-12-16
 Ship a clean product where:
 
 - Fresh install has **no** developer/NVR-specific config
-- Config and recordings live under **per-user OS defaults** (or user-chosen paths)
+- The server keeps settings in a folder of the machine, not of a user, and recordings on the drive the customer chooses
 - FFmpeg / go2rtc / models are found via install layout or PATH
 - Linux does not accidentally pick up leftover Docker path heuristics
 
@@ -135,7 +135,7 @@ Installers must provide or discover:
 
 - **FFmpeg** (and related tools as needed)
 - **go2rtc**
-- Optional AI models (e.g. `yolov8n.pt` default name only — file must exist or be downloaded)
+- The four free AI models (`scripts/fetch_ai_models.py`); nothing is downloaded on the PC of the customer
 
 Search helpers already look at env vars, PATH, config `bin`, Program Files (Windows).  
 Do **not** rely on Docker mounts or `/home/abc/bin`.
@@ -164,7 +164,7 @@ Already decided in product (keep for production docs):
 - [x] Remove or gate Docker path heuristics (`/config`, `/segments`, tier `/`)
 - [x] Replace “mount to container” user-facing errors
 - [ ] Document ports 8888 / 8555 and firewall needs (1984 and 8554 answer on this PC only)
-- [ ] Windows: Job Object / process tree cleanup already present — verify installer service vs desktop app
+- [ ] Windows: services start without a login, and end all their child processes
 - [ ] Linux: XDG dirs; no root-owned `/config` by default
 - [ ] Smoke test: fresh Win VM + fresh Linux VM, add one camera, record to custom path, restart, still finds data
 
@@ -194,7 +194,7 @@ Work items can be split as:
 
 1. Sanitize defaults + remove Docker path heuristics — **done (fresh-startup plan)**  
 2. First-run empty config + storage picker  
-3. Binary bundling (Win MSI/NSIS + Linux AppImage/deb)  
+3. Installers TNS Server and TNS Client for Windows, Ubuntu later  
 4. Port conflict docs / settings  
 5. Clean uninstall (config/data retention policy)
 

@@ -8,7 +8,7 @@ This document explains how GSD is written so future AI instances can contribute 
 
 GSD is a **meta-prompting system** where every file is both implementation and specification. Files teach the AI how to build software systematically. The system optimizes for:
 
-- **Solo developer + AI workflow** (no enterprise patterns)
+- **Solo developer + AI workflow** (no ceremony; the product itself is enterprise software and may need its patterns)
 - **Context engineering** (manage the context window deliberately)
 - **Plans as prompts** (PLAN.md files are executable, not documents to transform)
 
@@ -263,4 +263,4 @@ Which do you prefer?
 3. **STATE.md is memory** — What is true now, and nothing else
 4. **Verify before done** — No "trust me, it works"
 5. **Aggressive atomicity** — Small tasks
-6. **No enterprise theater** — Solo dev + AI workflow only
+6. **No ceremony** — solo developer + AI workflow; this is about how we work, not about the design of the product

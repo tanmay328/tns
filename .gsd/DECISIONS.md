@@ -45,6 +45,7 @@ Requires implementing a lightweight async Tornado WebSocket client-server bridge
 ## [DECISION-003] Cross-Platform Multiprocessing (`spawn` on Windows, `forkserver` on POSIX)
 **Date**: 2026-12-03
 **Status**: Accepted
+**Note (2026-12-30)**: since [DECISION-029] this holds only for the Python parts of TNS, not for the recorder in Go.
 
 ### Context
 `viseron/helpers/child_process_context.py` hardcodes `forkserver`, and `process_watchdog.py` uses `os.setsid()`, `os.getpgid()`, `os.killpg()`, and `signal.SIGKILL`, all of which fail on Windows.
@@ -81,6 +82,7 @@ Future upstream `roflcoopter/viseron` pulls will require mechanical namespace ma
 ## [DECISION-005] Native Frontend Components Page & `/api/v1/components` Registry
 **Date**: 2026-12-03
 **Status**: Accepted
+**Note (2026-12-30)**: stays. Parity with later versions of Viseron is no goal any more ([DECISION-029]).
 
 ### Context
 Upstream Viseron exposes a Components Explorer on its external documentation website (`viseron.netlify.app/components-explorer/`), whereas the actual NVR frontend (`viseron/frontend/src/`) only exposes camera/AI tuning (`Tuning.tsx`), entity states (`Entities.tsx`), and raw YAML (`Configuration.tsx`), leaving components like notifications (`discord`, `telegram`, `gotify`, `webhook`), `mqtt`, `logger`, `go2rtc`, `gstreamer`, `edgetpu`, `hailo`, `yolo`, `darknet`, `fastalpr`, `dlib`, `compreface`, `deepstack`, and `codeprojectai` invisible in a dedicated UI catalog.
@@ -170,6 +172,7 @@ All future commits (backend, frontend, tests, `.gsd/`, rules, installers) happen
 ## [DECISION-009] Post-5.9 Execution Sequence & Option C View-First Default
 **Date**: 2026-12-11
 **Status**: Accepted
+**Note (2026-12-30)**: the order of work is replaced by [DECISION-029]. The order is in `ROADMAP.md`.
 
 ### Context
 With core NVR onboarding, ONVIF discovery, and Option C View-First scalability verified through Phase 5.9, three major goals remain before shipping installable software: solving all recording pipeline issues, adding configurable per-user RBAC permissions, and packaging offline Windows & Ubuntu installers.
@@ -190,6 +193,7 @@ Recording stability precedes permission enforcement, and both must be verified a
 ## [DECISION-010] 3-Tier Base Roles + Per-User Granular Permission Checkboxes
 **Date**: 2026-12-11
 **Status**: Accepted
+**Note (2026-12-30)**: stays with [DECISION-029]. More roles may be added later.
 **Note (2026-12-27)**: Built in phase 5.11 as switches per user for single permissions (`TOGGLEABLE_PERMISSIONS` in `tns/components/webserver/permissions.py`), not as 10 checkboxes.
 
 ### Context
@@ -208,6 +212,7 @@ Gives administrators exact "who has access to what" control without over-complic
 ## [DECISION-011] Electron Desktop App + Electron-Managed Backend + 100% Offline OS Bundles
 **Date**: 2026-12-11
 **Status**: Accepted (Supersedes Inno Setup / `systemd`-only installer assumptions in `REQ-13`/`REQ-14`)
+**Note (2026-12-30)**: **replaced by [DECISION-029].** The server runs as Windows services, Electron is only the program for operators, and PyTorch and YOLO are not shipped (DECISION-025).
 
 ### Context
 The application must ship as installable desktop software on both Windows 10/11 and Ubuntu Linux with consistent WebRTC/MSE/H.264/H.265 playback, zero internet dependency after installation, and full local AI (`yolo`) support including NVIDIA CUDA fallback-to-CPU.
@@ -238,6 +243,7 @@ Remove `.gsd/POST_PHASE_5_CHANGES.md`; keep `.gsd/LINUX_GUIDE.md` and `.gsd/WIND
 ## [DECISION-013] Compute Prefs Live in Recording Settings Store (Not YAML Root)
 **Date**: 2026-12-16
 **Status**: Accepted
+**Note (2026-12-30)**: holds until the settings move to the database ([DECISION-029]).
 
 ### Context
 An early Compute & Accelerators design wrote a top-level `compute:` block into `config.yaml`. TNS treats top-level keys as component modules and attempted to import `tns.components.compute`, breaking setup / saves.
@@ -274,6 +280,7 @@ If mainstream grab fails and no clean cache exists, the UI may blank until Refre
 ## [DECISION-015] Camera Storage Folders Keep Identifiers (No Display-Name Rename)
 **Date**: 2026-12-16
 **Status**: Accepted (revert of short-lived experiment)
+**Note (2026-12-30)**: still no folders with display names. With [DECISION-029] the identifiers become unique across all servers.
 
 ### Context
 A change tried to rename on-disk recording folders to ONVIF/channel display names (e.g. `GREEN ROOM`). That conflicted with identifier-keyed go2rtc/ffmpeg/NVR wiring and risked messy migrations.
@@ -361,6 +368,7 @@ Project documents contradicted each other and the code again. The cause was not 
 ## [DECISION-019] Viewing Apps Use Only Ports 8888 and 8555
 **Date**: 2026-12-27
 **Status**: Accepted
+**Note (2026-12-30)**: with [DECISION-029] the recorder may get a port of its own for viewing apps, with login and encryption. `1984` and `8554` stay closed to other computers.
 
 ### Context
 A separate viewing app (live view with playback, or live view only) is planned. go2rtc delivers the video but knows no TNS users, so whoever reaches it directly sees every camera.
@@ -397,6 +405,7 @@ Windows work went to `win` and Linux work to `linux`. The branches drifted apart
 ## [DECISION-021] Compare with i2V, XProtect, Omnicast and Viseron Before Designing
 **Date**: 2026-12-28
 **Status**: Accepted (asked for by the user), sources and products extended by [DECISION-027]
+**Note (2026-12-30)**: the confirmation "without a background service" below is replaced by [DECISION-029]. The rule to compare stays.
 
 ### Context
 TNS inherits its ways from Viseron, a home product. Two faults that lost recorded video came from there: arrival times as time stamps, and `nobuffer`, which throws away the first seconds. Professional products had solved both.
@@ -451,6 +460,7 @@ Milestone chooses the stream by the size of the tile, Genetec too. TNS did the s
 ## [DECISION-024] The AI Looks at the HD Stream
 **Date**: 2026-12-28
 **Status**: Accepted (decided by the user)
+**Note (2026-12-30)**: "always HD" is replaced by [DECISION-029]: HD is a choice per camera. Cameras that exist keep their setting. That the picture is not searched afterwards stays.
 
 ### Context
 Viseron looks at the sub stream to save computing power, so every saved picture was small. Searching the same moment in the HD recording afterwards failed when the main stream came late: 45 of 49 tripwire pictures stayed small. Genetec asks for at least 1280x720 for counting people, Eagle Eye uses a small stream, Frigate leaves the choice to the user, Milestone and i2V do not say.
@@ -467,6 +477,7 @@ Cameras with AI are analysed in HD, also those added later. Per camera: "AI Watc
 ## [DECISION-025] Four Free AI Models, YOLO Locked
 **Date**: 2026-12-29
 **Status**: Accepted (decided by the user). The default passed its tests and one hour on the real camera on 30 December
+**Note (2026-12-30)**: [DECISION-029] opens two points: one model per PC, and NVIDIA as untested. The free models and the lock of YOLO stay.
 
 ### Context
 YOLO of Ultralytics is AGPL-3.0: selling TNS as closed software needs a paid licence, also if the installer only downloads it. First comparison, on a recorded hour of one door with 61 real crossings, on an Intel Iris Xe:
@@ -602,3 +613,80 @@ None of them documents converting recordings to H.265 to save space. When a peri
 - A PC without any encoder (Windows N, Ubuntu without a chip) still records and downloads everything as it is; only H.264 downloads and time-lapse say that they are not possible. The LGPL build brings OpenH264, so this only concerns other FFmpeg builds.
 - NVIDIA, AMD and VA-API are chosen the same way but were not tested.
 - **Patents are another matter** and stay open for the user: the H.264 licence of Via LA, and a lawyer about H.265, which TNS Player and the AI decode.
+
+---
+
+## [DECISION-029] Foundation for 300+ Cameras: a Server of Several Services
+**Date**: 2026-12-30
+**Status**: Accepted (approved by the user). Replaces [DECISION-009] and [DECISION-011], and changes the decisions that carry a note of this date
+
+### Context
+Customers will run TNS on their own strong servers with 200 to 300 cameras and more. The rules so far were made for a desktop app on one PC that stays close to Viseron. In the code:
+
+- Recording control, motion, AI and the web server share one Python process. A pause of that process stops all of it.
+- Every camera has at least one FFmpeg process, and every 5-second piece of video becomes a row in the database: about 5.2 million a day with 300 cameras. The row number has 32 bits, so it would run out after about 414 days (calculated, not tested).
+- Nothing records before somebody starts the app.
+
+How others do it: Milestone runs its management server as a service, recommends dedicated servers above 100 cameras, and calls 200 to 300 cameras per recording server the best value. Milestone, Genetec, Nx Witness, HikCentral and i2V separate recording from the program of the operator. Sources: XProtect System Architecture Document 2025 R2; Milestone storage guide 2025 R2; row 9 and 10 of the comparison sheet.
+
+### Decision
+1. **TNS is server software.** The server runs as Windows services and records without anybody signed in. Operators use a separate program (Electron) or the browser.
+2. **Separate parts:** recorder (new, in Go), management (Python), AI (Python, own process), PostgreSQL, React interface. A part that stops does not stop the others; recording has priority.
+3. **What came from Viseron may be replaced**, also recording, storage and settings. Compatibility with Viseron's `config.yaml` and database is no goal any more. Recordings and settings of existing TNS installations are moved over.
+4. **All components stay** (changed by the user on the same day). Only the pages for editing YAML and the Docker and website files of Viseron are removed. Licences are looked at before the first sale.
+5. **Go is proven before it is built:** a small recorder with 300 simulated cameras, and AI on the graphics card from a Windows service. If one of them fails, this decision is looked at again.
+6. **What is hard to change later is designed first:** recording format, IDs, API, services, security, updates, licensing. See `FOUNDATION.md`.
+7. **Windows first.** Ubuntu stays possible, but is not built and tested at every step.
+8. **AI:** HD is a choice per camera. The others use the small stream or the AI of the camera.
+
+### Rationale
+C# would mean writing again what works: camera adapters, users, evidence, AI. Go solves the part that does not scale, runs on Windows and Ubuntu, and go2rtc is an example of it for camera streams.
+
+### Consequences
+- The foundation comes before the installer. The new order is in `ROADMAP.md`.
+- The old recorder stays until the new one has recorded the same cameras next to it without losing video. Its rules hold until then.
+- On small streams fewer people are found (DECISION-024: 2.1 instead of 3.1 per picture, a small sample).
+- Unchanged: no GPL encoder and recordings as the camera sends them (DECISION-028), YOLO locked, locked video is never deleted, no hardcoded cameras, one camera never affects another.
+
+---
+
+## [DECISION-030] What Is Added After the Comparison with Eleven Products
+**Date**: 2026-12-30
+**Status**: Accepted (approved by the user), extends [DECISION-029]
+
+### Context
+The comparison with the products of the sheet showed gaps that had no phase: a second server, encrypted recordings, company login, two-factor login, a protected log, an alarm for covered cameras, maps, bookmarks, exports with several cameras, and most AI functions (4 of 52 built, 4 in part).
+
+### Decision
+1. **Designed now, because the recorder depends on it:** encrypted recordings and a second server (`FOUNDATION.md`, points 8 and 9).
+2. **One server is the normal case.** The user has no spare server. A second one is optional, is built when a customer wants it, and is tested with two recorders on one PC.
+3. **Before the first sale:** Active Directory, two-factor login, protected log, alarm for covered or moved cameras.
+4. **Right after the pilot:** AI rules that use the detection of today, maps, bookmarks, several cameras in one export.
+5. **When customers ask:** video wall, mobile app, search by clothing, traffic functions.
+
+### Consequences
+- New phases 17 to 20 in `ROADMAP.md`.
+- Named, but without a phase: approval by a second person, joystick, lower quality for old recordings.
+
+---
+
+## [DECISION-031] Settings in the Database, and Video in Files of 10 Minutes
+**Date**: 2026-12-30
+**Status**: Accepted (approved by the user), details [DECISION-029]
+
+### Context
+Settings lie in `config.yaml`, with the passwords of cameras readable in it, and about 25 files of the server read or rewrite all of it. Video lies in pieces of 5 seconds with a row each. Both come from Viseron.
+
+- **Settings elsewhere:** Milestone and Genetec use SQL databases, Nx SQLite, Axis three database files for settings, recordings and logs. Only Frigate and Viseron use a text file. Sources: Milestone help "Backing up and restoring system configuration"; Genetec Administrator Guide 5.12 to 5.14; Nx manual; Axis migration guide 5.13.
+- **Video elsewhere:** Milestone keeps the seconds before an event in memory (3 s by default, at most 15) and only stores what is triggered. Nx names a file by start and length and marks the open one with -1. MediaMTX writes fragmented MP4 in parts of 1 s. Sources: Milestone help "Pre-buffering"; Nx support; `mediamtx.yml`.
+
+### Decision
+1. **Settings** are stored in PostgreSQL and changed only on pages: checked, saved completely or not at all, with history and undo. Passwords are encrypted.
+2. **One page per camera**, like at Nx, and a menu by subject, like at Axis. A setting has one place.
+3. **Video** is written once, as fragmented MP4 with parts of 1 s, in files of up to 10 minutes, with one row per file.
+4. **An event is a mark on the time, not a copy.** During 24/7 recording nothing extra is written for it. Without 24/7 the file starts with the seconds from memory and ends with the event, so it may be short.
+5. **If an event is kept longer than the 24/7 video**, its time is cut out without converting before the file is deleted. Locked video keeps the whole file.
+
+### Consequences
+- The settings come before the recorder (phase 21 before 13).
+- The interface shows times, never files. Playback cuts parts out of the file while sending, as TNS does for its hourly files today.

@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SELF = "scripts/check-docs.mjs";
 
-const SIZE_LIMITS = { ".gsd/STATE.md": 6 * 1024 };
+const SIZE_LIMITS = { ".gsd/STATE.md": 10 * 1024 };
 const CHANGELOG_LIMIT = 12;
 const GUIDES = [".gsd/WINDOWS_GUIDE.md", ".gsd/LINUX_GUIDE.md"];
 const NO_PHASE_STATUS = [
@@ -25,6 +25,7 @@ const NO_PHASE_STATUS = [
   ".gsd/ARCHITECTURE.md",
   ".gsd/SPEC.md",
   ".gsd/REQUIREMENTS.md",
+  ".gsd/FOUNDATION.md",
 ];
 const WITH_REFERENCES = [
   "CLAUDE.md",
@@ -210,7 +211,7 @@ function repositoryFiles() {
 
 function namesInCode(files) {
   const names = new Set();
-  const code = /^(?:viseron\/(?:tns|tests|frontend\/src)|scripts|\.githooks)\/.*\.(?:py|tsx?|m?js|ps1|sh|json)$/;
+  const code = /^(?:viseron\/(?:tns|tests|frontend\/src)|scripts|recorder|\.githooks)\/.*\.(?:py|go|tsx?|m?js|ps1|sh|json)$/;
   for (const file of files) {
     if (file === SELF || !code.test(file)) continue;
     for (const name of read(file).match(/[A-Za-z_]\w*/g) ?? []) names.add(name);

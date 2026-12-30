@@ -2,45 +2,45 @@
 
 > **Status**: `FINALIZED`
 >
-> **Updated**: 2026-12-11 (Electron Desktop App & Offline Installers + Phases 5.10–5.11 scope)
+> **Updated**: 2026-12-30 (foundation for 300+ cameras, DECISION-029)
 
 ## Vision
-Transform the upstream **Viseron** NVR and AI computer vision platform (`roflcoopter/viseron`) into **TNS Surveillance** — a **100% native, zero-Docker cross-platform surveillance & AI vision suite** running directly on **Windows 10/11** and **Ubuntu Linux** with full component and domain parity, complete backend rebranding (`viseron` -> `TNS`/`tns`), full frontend rebranding (**"TNS Surveillance"** + custom TNS logo from `assets/tns-logo.png`), and turnkey OS installers for both operating systems.
+**TNS Surveillance** is commercial VMS software that customers install on their own servers. One server records and serves 300 cameras and more, day and night, without anybody signed in; the same software also runs on a single PC with a few cameras. The bar is CP Plus, Hikvision, Dahua, Axis and Milestone.
 
 ## Goals
-1. **Complete TNS Rebrand (Backend & Frontend)** — Replace `Viseron`/`viseron` with `TNS`/`tns` across the Python backend (package, CLI, core class, loggers, env vars, DB, logs, paths, services) and rebrand the entire React frontend to **"TNS Surveillance"** with the custom TNS logo (`assets/tns-logo.png`) replacing all Viseron logos and icons.
-2. **Zero-Docker Native Core** — Eliminate all hard dependencies on Docker, s6-overlay, Nginx, and POSIX-only Python APIs so TNS runs natively on Windows and Ubuntu Linux.
-3. **Full Component & AI Parity** — Preserve and natively support all **backend components** (listed in `components/registry.py`) and **domains**, plus expose component discovery, live status, and visual configuration in the Web UI.
-4. **Native Service & Web Runtime** — Replace Docker's s6 + Nginx + external service scripts with native supervision of PostgreSQL, `go2rtc`, and Tornado serving the built React UI and authenticated `/live` WebSocket stream proxy directly on port `8888`.
-5. **Electron Desktop App & Offline Native Installers** — Deliver 100% offline, self-contained **Electron** desktop installers for **Windows** (`.exe` via `electron-builder`) and **Ubuntu Linux** (`.deb` / `.AppImage`), managing the native Python/CUDA/PostgreSQL/FFmpeg/`go2rtc` backend as a tray-supervised child process branded for **TNS Surveillance**.
+1. **Recording first** — No video is lost because of TNS. Recording goes on when the AI, the web interface or the management stops.
+2. **300 cameras and more per server** — Proven with a long test, not only calculated.
+3. **Server and operator separated** — The server runs as Windows services. Operators use TNS Client or the browser, on other PCs.
+4. **Ready to sell** — Offline installers, HTTPS, encrypted camera passwords, signed updates that return to the old version if they fail, licences.
+5. **The operator never has to leave the app** — Cameras of many brands are added, set up and looked after in TNS.
+6. **Evidence** — Signed exports, locked video, activity log.
 
 ## Non-Goals (Out of Scope)
-- Dropping or rewriting Viseron's core NVR, recording, storage tier, or AI detection pipelines from scratch.
-- Requiring Docker Desktop, WSL2, or container runtimes to run TNS Surveillance.
-- Supporting deprecated Raspberry Pi 3 (`rpi3`) builds (dropped upstream in v3.7.0).
+- Compatibility with the `config.yaml` or the database of Viseron.
+- Parity with later versions of Viseron. The components TNS has today stay.
+- Docker, WSL2 or container runtimes.
+- Servers of our own that hold video of customers.
 
 ## Users
-- Self-hosted security/NVR operators and developers deploying **TNS Surveillance** natively on Windows desktops/servers or Ubuntu Linux hosts without Docker.
+- Companies with up to 300 cameras and more per server, with security staff at operator PCs.
+- Small sites with one PC that does everything.
 
 ## Constraints
-- **OS Targets:** Windows 10/11 (x64) and Ubuntu 22.04 / 24.04 LTS (x64 / arm64).
-- **Upstream Compatibility:** Maintain `config.yaml` / `secrets.yaml` component schema structure and Alembic database migration parity with upstream Viseron (`v3.7.x+`), while normalizing app/DB/config naming to `TNS` / `tns`.
-- **Code Style:** Python backend must comply with `viseron/pyproject.toml` Ruff rules; frontend must pass ESLint, Prettier, `tsc`, and `vite build`.
-- **Hardware Graceful Degradation:** Linux-only accelerators (e.g., `/dev/dri` VA-API, Hailo PCIe driver) or optional native binaries must degrade gracefully when absent on Windows.
+- **Systems:** Windows 10/11 and Windows Server (x64) first. Ubuntu 22.04 / 24.04 LTS stays possible: no design that only works on Windows without an alternative.
+- **Existing installations:** recordings and settings of TNS are moved over.
+- **Licences:** no GPL encoder (DECISION-028), YOLO stays locked (DECISION-025).
+- **Code style:** Python follows the Ruff rules in `viseron/pyproject.toml`; Go follows `gofmt` and `go vet`; the frontend passes ESLint, Prettier, `tsc` and `vite build`.
+- **Hardware:** missing graphics cards or accelerators never stop recording.
 
 ## Success Criteria
 
 > What must be true at the end. How far each phase is: Progress table in [`ROADMAP.md`](ROADMAP.md).
 
-- Backend has `viseron` replaced with `TNS`/`tns` across package, symbols, env vars, logs, DB, and services, and passes `pytest` + `ruff`.
-- `tns` starts natively on Windows and Ubuntu Linux without Docker, s6, or Nginx, serving the **TNS Surveillance** Web UI on `http://localhost:8888`.
-- Internal/local PostgreSQL (with Alembic migrations) and `go2rtc` (`1984`) launch, reload, and shut down cleanly under native supervision on both OSes.
-- All components and domains pass native verification and appear visually in the **TNS Surveillance** Web UI (`Components` page) with live status and configuration support.
-- Frontend displays **"TNS Surveillance"** and the TNS logo (`assets/tns-logo.png`) everywhere, and passes Vitest, lint, and `vite build`.
-- Recording pipeline across all 7 modes, hourly compaction, retention, and playback/timeline passes end-to-end audit (Phase 5.10).
-- Three roles with switches per user, limited to the assigned cameras, are enforced across API and UI (Phase 5.11).
-- Windows (`.exe`) and Ubuntu (`.deb` / `.AppImage`) offline Electron desktop installers install, launch/minimize-to-tray, record, and uninstall **TNS Surveillance** reliably on fresh machines (Phase 6).
-
----
-
-*Last updated: 2026-12-11*
+- One server records 300 simulated cameras for 30 days without losing video through TNS, with power cuts, full drives and network failures in between.
+- After a restart of the server recording starts again without a login.
+- Stopping the AI, the web interface or the management does not interrupt recording.
+- Cameras can be added, changed and removed while the others go on recording.
+- TNS Server and TNS Client install, update, return to the old version and uninstall on fresh machines without the internet.
+- Three roles with switches per user, limited to the assigned cameras, are enforced across API and UI.
+- Every recording can be downloaded in every way, also signed.
+- The name "TNS Surveillance" and its logo appear everywhere; Viseron only in the licence text.

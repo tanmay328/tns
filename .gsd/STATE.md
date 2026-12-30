@@ -1,10 +1,12 @@
 # Project State
 
-> Only what is true now. Replace, never add; limit 6 KB. History: [`JOURNAL.md`](JOURNAL.md), [`CHANGELOG.md`](CHANGELOG.md). Phase status: Progress table in [`ROADMAP.md`](ROADMAP.md).
+> Only what is true now. Replace, never add; limit 10 KB. History: [`JOURNAL.md`](JOURNAL.md), [`CHANGELOG.md`](CHANGELOG.md). Phase status: Progress table in [`ROADMAP.md`](ROADMAP.md).
 
 ## Now
 
-Milestone v1.0-native. The stages of the plan "Close the gaps between TNS and production VMS software" that can be built with fake cameras are built. What is open are checks on real cameras (below) and phases 6 to 10. New work gets its own phase number, no sub-phases of 5 (user, 28 December).
+**New foundation (DECISION-029 to DECISION-031, 30 December):** customers will have 200 to 300 cameras and more on their own servers. So TNS becomes a server of several Windows services with a new recorder in Go, and a separate program for operators. Rules, goals and roadmap are changed; the design is in [`FOUNDATION.md`](FOUNDATION.md). The plan with parts A to D (clean-up, proof, settings, recorder) is approved.
+
+Before that, the stages of the plan "Close the gaps between TNS and production VMS software" were built as far as fake cameras allow. Checks on real cameras are open (below).
 
 **28 December:** the plan for all open bugs and unbuilt plans is built (stages 1 to 6). Its checks on real cameras are partly done, on ceoitbox with 16 cameras: recording, live view on two devices, one camera cut off, the recorder away for 5 minutes (13 channels reported after 12 s, back 8 s after it answered), start without cameras, downloads of 10 minutes, an hour of playback of two cameras, sound switched during recording, lock and proof of normal and event recordings, tripwire IN and OUT in HD, camera times. The results are in the changelog and the bug log.
 
@@ -18,6 +20,8 @@ Real cameras: start such a test only when the user says the PC is connected to t
 
 ## Resume here
 
+**Part A (clean-up) is built and tested:** no YAML pages, no Docker and website files; restart, reload and setup errors are on the health page. **Next: part B**, the small recorder in Go (`recorder/`, needs Go on this PC), its load and power-cut tests, and the AI from a Windows service. If frames are lost or a file cannot be repaired, the user is asked before part D.
+
 **The four free AI models (DECISION-025) are done.** Channel 14 runs on D-FINE nano since 30 December, 12:10; the real hour on TNSPL_1 found 97 of 102 crossings. The settings from before are in `config.yaml.before-detr-20261230-064028`, next to `config.yaml`. Test material, with a README: `%LOCALAPPDATA%\TNS-tests\ai-models\`.
 
 Left for the user:
@@ -27,9 +31,13 @@ Left for the user:
 ## Blockers
 
 - Phase 10 needs the user's OK and a direct camera with a memory card.
+- There is no spare server. So a second server stays optional and is tested with two recorders on one PC.
+- Phase 12: the numbers that count need a server or strong PC like those of the customers.
 - The Ubuntu part of phase 6 waits for the Linux check ([`LINUX_VERIFICATION.md`](LINUX_VERIFICATION.md)).
 
 ## Owed checks
+
+They do not block phase 12. Checks of the old recorder (clean stop, converting) matter as long as it is in use.
 
 **On the camera network:**
 - Operator PTZ on a camera that turns. There is none on this site.
@@ -48,6 +56,7 @@ Left for the user:
 
 ## Open questions for the user
 
+- The user has replaced the comparison sheet on 30 December: three tabs, new RapidVMS column. Its TNS column is older than the code (passwords for exports, TNS Player, measured AI speed are missing). Ask before correcting it.
 - TNS Player ships Qt for Python and FFmpeg under the LGPL as separate libraries with a notice (`tns_player/LICENSES/NOTICE.txt`) but without the full licence texts; a lawyer should confirm this before the first sale.
 - Other licences before the first sale: one face model of `dlib` excludes commercial use; the patent licence for H.264 (Via LA, the first 100,000 copies a year are free) and a lawyer about H.265; the footer says TNS itself is MIT; models of `fast-alpr` without a stated licence; do not ship CodeProject.AI (SSPL) or YOLOv7 (GPL).
 
@@ -61,7 +70,8 @@ Left for the user:
 
 ## Next steps
 
-The user set this order on 28 December:
+The order of 28 December is replaced (DECISION-029):
 
-1. "Resume here", then the owed checks above.
-2. Then what remains: phases 6 to 10 of the roadmap. Do not start or ask about them before.
+1. "Resume here".
+2. The order of work in [`ROADMAP.md`](ROADMAP.md): 12, 21, 13, 14, 15, 17, 6, 16, 18, then 7 to 10. 19 and 20 when a customer asks.
+3. The owed checks above when the user is on the camera network.

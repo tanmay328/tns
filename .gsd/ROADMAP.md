@@ -7,14 +7,31 @@
 - Backend completely rebranded from `Viseron`/`viseron` to `TNS`/`tns` (package, CLI, symbols, env vars, logs, DB, services)
 - Frontend completely rebranded to **"TNS Surveillance"** with `assets/tns-logo.png` replacing all Viseron logos/icons
 - TNS runs natively on Windows 10/11 and Ubuntu Linux without Docker, s6-overlay, or Nginx
-- All backend components (listed in `components/registry.py`) and domains remain functional natively and appear in the **TNS Surveillance** Web UI (`Components` page)
+- The components TNS offers (listed in `components/registry.py`) and the domains work natively and appear in the **TNS Surveillance** Web UI (`Components` page)
 - Native Tornado webserver serves built React UI and authenticated `/live` WebSocket proxy to `go2rtc` on port `8888`
 - Native PostgreSQL (`55432`) & `go2rtc` (`1984`) lifecycle management works cleanly on Windows and Ubuntu
 - KVMS-grade multi-channel hardware/keyframe decode, ONVIF edge motion (`PullMessages`), tiered YOLO runtime, and all 7 recording modes, hourly compaction, retention cleanup, and playback/timeline verified end-to-end (`Phase 5.10`)
 - Granular per-user RBAC permissions enforced across API, WebSockets, and UI (`Phase 5.11`)
-- Turnkey 100% offline Electron installers built for Windows (`.exe`) and Ubuntu Linux (`.deb`/`.AppImage`) (`Phase 6`)
+- One server records 300 cameras and more as Windows services, proven for 30 days (phases 12 to 16, DECISION-029)
+- Offline installers TNS Server and TNS Client for Windows, Ubuntu later (phase 6)
 
 ---
+
+## Order of work
+
+Since 2026-12-30 (DECISION-029) the foundation comes before the installer. The numbers stay, the order is:
+
+1. **12** Design and proof
+2. **21** Settings in the database, one page per camera
+3. **13** Recorder
+4. **14** Services and move
+5. **15** Security, backup, updates, licences
+6. **17** Login of companies, protected log, covered cameras
+7. **6** Installers
+8. **16** Long test and pilot customer
+9. **18** AI rules, maps, bookmarks, exports with several cameras
+10. **7 to 10** as before, in this order
+11. **19 and 20** when a customer asks
 
 ## Phases
 
@@ -204,17 +221,18 @@
 
 ---
 
-### Phase 6: Electron Desktop App & 100% Offline Windows / Ubuntu Installers
-**Order:** Windows first. The Ubuntu installer waits for the Linux check (`.gsd/LINUX_VERIFICATION.md`).
-**Objective:** Package TNS Surveillance into an **Electron (`electron-builder`) desktop app** with system tray and Electron-managed backend supervision (`TNS_NO_SUPERVISOR=1`, graceful `SIGINT`/`SIGTERM` shutdown of FFmpeg/`go2rtc`/PostgreSQL `55432` on quit), producing **100% offline self-contained installers** for Windows (`TNS-Surveillance-Setup.exe` via NSIS) and Ubuntu Linux (`tns-surveillance.deb` / `.AppImage`) bundling portable Python 3.12, the four free AI models with their licence texts (DECISION-025; no PyTorch, no YOLO), PostgreSQL 16, FFmpeg/FFprobe without GPL parts, with their licence text (`scripts/fetch_ffmpeg.py`, DECISION-028), `go2rtc`, and rebuilt `viseron/frontend/dist/`.
-**Depends on:** Phase 5.11
-**Requirements:** REQ-13, REQ-14, DECISION-011
+### Phase 6: Installers TNS Server and TNS Client
+**Order:** After phase 15. Windows first; Ubuntu waits for the Linux check (`.gsd/LINUX_VERIFICATION.md`).
+**Objective:** Two offline installers for Windows. **TNS Server** installs the services with Python 3.12, the four free AI models with their licence texts (DECISION-025; no PyTorch, no YOLO), PostgreSQL, FFmpeg without GPL parts with its licence text (`scripts/fetch_ffmpeg.py`, DECISION-028), `go2rtc` as long as it is needed, and `viseron/frontend/dist/`. **TNS Client** is an Electron window for operator PCs, without server parts.
+**Depends on:** Phases 14 and 15
+**Requirements:** REQ-13, REQ-14, DECISION-029
 
 **Plans:**
-- [ ] Plan 6.1: Electron shell, system tray & cross-platform backend supervisor + offline runtime bundle builder (Python 3.12 + the four AI models from `scripts/fetch_ai_models.py` + PG 16 + FFmpeg from `scripts/fetch_ffmpeg.py` + `go2rtc` + `frontend/dist`)
-- [ ] Plan 6.2: Windows offline Electron installer (`installers/windows/` / `electron-builder` NSIS `.exe`) + fresh-machine verification
+- [ ] Plan 6.1: TNS Server: build of the bundle, installer, removal, fresh machine
+- [ ] Plan 6.2: TNS Client: window, choice of the server, several windows and full screen, installer, fresh machine
   - **Killer Wi-Fi software (decided by the user, 28 December):** the installer looks for the service `Killer Network Service`. If the PC has it, it stops it and sets its start to disabled, like on the development laptop. Its part `KAPS.exe` asks for a Wi-Fi scan every 5 minutes, and live view pauses (LAPTOP-JUMPS-BETWEEN-ACCESS-POINTS in the bug log). The Wi-Fi driver is separate and stays. The installer has the administrator rights this needs. It says that it did this, remembers the start type that was set before, and removing TNS puts it back. A PC without the service: nothing happens, no error. An update of the Killer software can switch it on again, so an update of TNS checks again.
-- [ ] Plan 6.3: Ubuntu Linux offline Electron installer (`installers/ubuntu/` / `electron-builder` `.deb` & `.AppImage`) + fresh-machine verification
+- [ ] Plan 6.3: Measure 16, 25, 36 and 64 live pictures in TNS Client on a usual PC. The result decides whether a native video wall is needed
+- [ ] Plan 6.4: Ubuntu installers (`.deb`), later
 
 ---
 
@@ -223,8 +241,9 @@
 **Objective:** (1) New `tns/components/camera_control/` component owning outbound camera writes via generic ONVIF `Media`/`Imaging`/`Device` services (vendor adapters stubbed): network discovery (ONVIF WS-Discovery + vendor search), **encoder config (substream GOP/FPS/bitrate/codec/resolution)** — directly fixing the long-GOP live-view "freeze on open" — time/NTP push on add + drift re-sync, image basics (brightness/contrast/WDR/day-night), OSD overlays, and a TNS-managed per-camera service user. Every write is read-back-and-verified; config is stored desired-state and re-applied on reconnect/factory-reset. Capability-probed UI (`control.encoder`, `control.image`, …) gated on `CameraAttachment.capabilities()`. Closes ~60% of reasons to open the camera web UI. (2) Extend the control plane with privacy masks, camera-side motion zones (offloading motion off the VMS CPU), PTZ presets/tours/home/idle-return, audio config + two-way talk, and alarm I/O (dry-contact inputs → relay outputs, event-to-output wiring). Vendor adapters fleshed out where generic ONVIF falls short (Hikvision ISAPI, Dahua CGI, CP Plus), always with a generic ONVIF fallback.
 **Depends on:** Phase 5.15 (`capabilities()`, lifecycle, health surface)
 
-### Phase 8: Upkeep (Backup, Restore, Firmware)
-**Objective:** Backup and restore of the TNS settings and data. Firmware inventory + vendor-approved update (config backed up first), per-camera config backup/restore (RMA replacement), drift self-heal loop (re-apply desired config when a camera drops it), and fully capability-driven UI gating so only supported controls show per model.
+### Phase 8: Upkeep (Firmware, Camera Settings)
+**Moved:** backup and restore of the TNS settings is in phase 15 since 2026-12-30.
+**Objective:** Firmware inventory + vendor-approved update (config backed up first), per-camera config backup/restore (RMA replacement), drift self-heal loop (re-apply desired config when a camera drops it), and fully capability-driven UI gating so only supported controls show per model.
 **Depends on:** Phase 7
 
 ### Phase 9: Use the Analytics of the Cameras
@@ -239,6 +258,57 @@
 **Objective:** Downloads as one signed `.tnsv` file, optionally locked with a password, that plays in TNS Player, a separate program that can go into the export (DECISION-026).
 **Order:** Built before the owed checks and phases 6 to 10 (user, 29 December).
 **Plans:** `.gsd/phases/11/PLAN.md`
+
+### Phase 12: Design and Proof for 300 Cameras
+**Objective:** The user approves `.gsd/FOUNDATION.md`. Then two small programs prove the risky parts: a recorder in Go with 300 simulated cameras, a power cut and a rebuilt index; and AI on the graphics card from a Windows service. The old recorder is measured the same way with 50, 100, 200 and 300 cameras, to compare. If a proof fails, DECISION-029 is looked at again.
+**Depends on:** A server or strong PC for the numbers that count
+**Also measured:** encrypted recording. **Also tried:** two recorders on one PC, one ended by force; no second server is needed.
+**Requirements:** REQ-22, REQ-24, REQ-25, REQ-27, REQ-32, REQ-33
+
+### Phase 13: The Recorder in Go
+**Objective:** Records, indexes, serves live view, playback and the pictures for the AI, over one connection per camera stream. Runs next to the old recorder on the same cameras until it has recorded for 30 days without losing video. What the old one does stays: locks, retention, reasons for lost video, formats, camera times.
+**Depends on:** Phase 12
+**Requirements:** REQ-23, REQ-24, REQ-25, REQ-32, REQ-33, REQ-40
+
+### Phase 14: Services and Move
+**Objective:** Management and AI become services of their own. Recordings of existing installations are moved over, with a way back (settings: phase 21).
+**Depends on:** Phase 13
+**Requirements:** REQ-26, REQ-27, REQ-28
+
+### Phase 15: Security, Backup, Updates and Licences
+**Objective:** Backup and restore of the TNS settings, also on a new server (most customers have only one). HTTPS, encrypted camera passwords, encrypted connections between the parts, signed updates with a way back, licences without the internet.
+**Depends on:** Phase 14
+**Requirements:** REQ-29, REQ-30, REQ-31, REQ-39, REQ-41
+
+### Phase 16: Long Test and Pilot Customer
+**Objective:** 300 cameras for 30 days with power cuts, full drives, network failures and restarted cameras. Then one real site, first with 16 to 50 cameras, then 100, then 300.
+**Depends on:** Phase 6
+**Requirements:** REQ-22
+
+### Phase 17: Company Login, Protected Log and Covered Cameras
+**Objective:** What large customers expect before they buy: Active Directory / LDAP, two-factor login with an app that needs no internet, an activity log that shows changes and can be copied to another computer, and an alarm when a camera is covered, moved, out of focus or black (sheet VA-02).
+**Depends on:** Phase 15
+**Requirements:** REQ-34, REQ-35, REQ-36
+
+### Phase 18: AI Rules, Maps, Bookmarks and Exports with Several Cameras
+**Objective:** Rules on top of the detection of today (sheet VA-04, VA-05, VA-12, VA-27, ITMS-06, VIDS-01, VIDS-03), each with a test on recorded video that counts right and wrong alarms. Site maps, bookmarks, and TNS Video with several cameras at the same time.
+**Depends on:** Phase 16
+**Requirements:** REQ-37, REQ-38
+
+### Phase 19: A Second Server That Takes Over
+**Objective:** A second recorder takes over cameras when the first one fails, and the timeline joins both. Optional for the customer.
+**Starts when:** a customer wants it. The user has no spare server; until then the design and the test on one PC are enough.
+**Requirements:** REQ-33
+
+### Phase 20: Large Extras
+**Objective:** Native video wall for 64 to 100 pictures, mobile app, search for people by clothing, traffic functions, connection to door systems. Each one gets its own phase when it starts.
+**Starts when:** a customer wants one of them.
+
+### Phase 21: Settings in the Database, One Page per Camera
+**Objective:** Settings move from `config.yaml` into the database, with a check at the field, history, undo, encrypted passwords, export and import. Forms replace the text editor of the components. Every camera gets one page with everything about it, and the menu is arranged by subject like at Axis and Nx.
+**Order:** After phase 12, before phase 13, because the new recorder gets its orders from these settings.
+**Depends on:** Phase 12
+**Requirements:** REQ-42, REQ-43
 
 ---
 
@@ -267,9 +337,19 @@
 | 5.22 | ✅ | 2026-12-25 | 2026-12-25 | Real-camera check owed |
 | 5.24 | ✅ | 2026-12-26 | 2026-12-26 | Real-camera check owed |
 | 5.25 | ✅ | 2026-12-28 | 2026-12-28 | Built as part of the plan for all open bugs |
-| 6 | ⬜ | — | — | Windows first; the Ubuntu part after the Linux check |
+| 6 | ⬜ | — | — | Rewritten 2026-12-30: TNS Server and TNS Client. After phase 15 |
 | 7 | ⬜ | — | — | Was 5.16 and 5.17 |
 | 8 | ⬜ | — | — | Was 5.18 |
 | 9 | ⬜ | — | — | Was 5.19 |
 | 10 | ⬜ | — | — | Was 5.23 |
 | 11 | ✅ | 2026-12-30 | 2026-12-30 | Not built on Ubuntu yet |
+| 12 | ⬜ | — | — | Next. The design waits for the user |
+| 13 | ⬜ | — | — |  |
+| 14 | ⬜ | — | — |  |
+| 15 | ⬜ | — | — |  |
+| 16 | ⬜ | — | — |  |
+| 17 | ⬜ | — | — | Before phase 6 |
+| 18 | ⬜ | — | — |  |
+| 19 | ⬜ | — | — | Only when a customer wants it |
+| 20 | ⬜ | — | — | Only when a customer wants it |
+| 21 | ⬜ | — | — | Before phase 13 |

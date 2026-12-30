@@ -9,7 +9,7 @@ Template for `.gsd/STATE.md` — project memory across sessions.
 ```markdown
 # Project State
 
-> Only what is true now. Replace, never add. Limit 6 KB. History: `JOURNAL.md`. Phase status: `ROADMAP.md`.
+> Only what is true now. Replace, never add. Limit 10 KB. History: `JOURNAL.md`. Phase status: `ROADMAP.md`.
 
 ## Now
 

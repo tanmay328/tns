@@ -21,7 +21,7 @@ Safely pause work with complete state preservation for session handoff.
 
 ## 1. Capture Current State
 
-Replace the sections of `.gsd/STATE.md` that changed. Never add a session summary or a second copy of a section; history goes to `.gsd/JOURNAL.md`. Limit: 6 KB (`npm run docs:check`).
+Replace the sections of `.gsd/STATE.md` that changed. Never add a session summary or a second copy of a section; history goes to `.gsd/JOURNAL.md`. Limit: 10 KB (`npm run docs:check`).
 
 Sections: **Now**, **Blockers**, **Owed checks**, **Open questions**, **Next steps**. Remove what is no longer true.
 

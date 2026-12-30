@@ -70,7 +70,7 @@ Create `.gsd/SPRINT.md` using the template from `.gsd/templates/sprint.md`:
 
 ### Update STATE.md
 
-**Now** names the sprint. Replace the sections of `.gsd/STATE.md` that changed. Never add a session summary or a second copy of a section; history goes to `.gsd/JOURNAL.md`. Limit: 6 KB (`npm run docs:check`).
+**Now** names the sprint. Replace the sections of `.gsd/STATE.md` that changed. Never add a session summary or a second copy of a section; history goes to `.gsd/JOURNAL.md`. Limit: 10 KB (`npm run docs:check`).
 
 ### Commit
 

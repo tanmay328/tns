@@ -76,7 +76,7 @@ PLAN.md IS the prompt. It contains:
 **The rule:** Plans should complete within ~50% context. More plans, smaller scope.
 
 ## Aggressive Atomicity
-Each plan: **2-3 tasks max**. No exceptions.
+Each plan: **2-3 tasks** as a guideline. More if the tasks belong together and cannot be tested alone.
 
 </philosophy>
 
@@ -359,7 +359,7 @@ Tests must verify real behavior, not just pass. Reject plans with tests that:
 
 ## 8. Update State
 
-Replace the sections of `.gsd/STATE.md` that changed. Never add a session summary or a second copy of a section; history goes to `.gsd/JOURNAL.md`. Limit: 6 KB (`npm run docs:check`).
+Replace the sections of `.gsd/STATE.md` that changed. Never add a session summary or a second copy of a section; history goes to `.gsd/JOURNAL.md`. Limit: 10 KB (`npm run docs:check`).
 
 - **Now**: phase {N} is planned
 - **Next steps**: `/execute {N}`

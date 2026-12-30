@@ -49,10 +49,10 @@ AI degrades when it perceives context pressure and enters "completion mode."
 
 **The rule:** Stop BEFORE quality degrades. Plans should complete within ~50% context.
 
-**Aggressive atomicity:** More plans, smaller scope, consistent quality. Each plan: 2-3 tasks max.
+**Aggressive atomicity:** More plans, smaller scope, consistent quality. Each plan: 2-3 tasks as a guideline.
 
 ### Ship Fast
-No enterprise process. No approval gates.
+No ceremony in how we work. The OK of the user ("Tell first" in `CLAUDE.md`) is needed, and the product itself may need patterns of enterprise software.
 
 Plan -> Execute -> Ship -> Learn -> Repeat
 
@@ -473,7 +473,7 @@ context:
 
 ## Checklist Before Submitting Plans
 
-- [ ] Each plan has 2-3 tasks max
+- [ ] Each plan has 2-3 tasks, or a reason for more
 - [ ] All files are specific paths, not descriptions
 - [ ] All actions include what to avoid and why
 - [ ] All verify steps are executable commands
