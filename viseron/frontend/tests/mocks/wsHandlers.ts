@@ -1,6 +1,6 @@
 import { WebSocketData, WebSocketHandlerConnection, ws } from "msw";
 import { getDayjs, getDayjsFromDateString } from "tests/mocks/clock";
-import { DEFAULT_YAML_CONFIG, MOCK_ENTITIES } from "tests/utils/const";
+import { MOCK_ENTITIES } from "tests/utils/const";
 
 import * as types from "lib/types";
 
@@ -128,7 +128,6 @@ const messageHandler = (
       case "subscribe_states":
       case "unsubscribe_states":
       case "unsubscribe_timespans":
-      case "save_config":
       case "reload_config":
       case "restart_tns":
         payload = {
@@ -180,22 +179,6 @@ const messageHandler = (
           result: {
             components: setupStatusMock.components,
           },
-        };
-        break;
-      case "get_config":
-        payload = {
-          command_id: msg.command_id,
-          type: "result",
-          success: true,
-          result: { config: DEFAULT_YAML_CONFIG },
-        };
-        break;
-      case "render_template":
-        payload = {
-          command_id: msg.command_id,
-          type: "result",
-          success: true,
-          result: { rendered: msg.template },
         };
         break;
       case "export_recording":

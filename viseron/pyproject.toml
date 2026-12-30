@@ -226,9 +226,6 @@ forced-separate = ["tests"]
     "S108",    ##  https://docs.astral.sh/ruff/rules/hardcoded-temp-file/
 ]
 
-# Generation of docs use many long lines, so we disable line length rule for scripts/gen_docs
-"scripts/gen_docs/**" = ["E501"]
-
 # Relax rules in scripts
 "scripts/**" = [
     "D",

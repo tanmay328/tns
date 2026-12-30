@@ -436,9 +436,8 @@ describe("3-Tier Roles, Access Requests, and Playback RBAC Guards", () => {
     expect(
       screen.getByRole("link", { name: "Recording & Storage" }),
     ).toHaveAttribute("href", "/settings/recording");
-    expect(
-      screen.getByRole("link", { name: "Configuration" }),
-    ).toHaveAttribute("href", "/settings/configuration");
+    expect(screen.queryByRole("link", { name: "Configuration" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Template Editor" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Settings" })).toBeNull();
   });
 

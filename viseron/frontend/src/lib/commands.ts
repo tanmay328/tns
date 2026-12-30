@@ -14,19 +14,6 @@ export const getCameras = async (
   return response;
 };
 
-export const getConfig = async (connection: Connection): Promise<string> => {
-  const response = await connection.sendMessagePromise(messages.getConfig());
-  return response.config;
-};
-
-export const saveConfig = (
-  connection: Connection,
-  config: string,
-): Promise<
-  | types.WebSocketResultResponse["result"]
-  | types.WebSocketResultErrorResponse["error"]
-> => connection.sendMessagePromise(messages.saveConfig(config));
-
 export const restartViseron = async (connection: Connection): Promise<void> => {
   await connection.sendMessagePromise(messages.restartViseron());
 };
@@ -217,12 +204,6 @@ export const renderTimelapse = async (
   errorCallback: (message: types.WebSocketSubscriptionErrorResponse) => void,
 ): Promise<SubscriptionUnsubscribe> =>
   connection.renderTimelapse(params, statusCallback, errorCallback);
-
-export const renderTemplate = async (
-  connection: Connection,
-  template: string,
-): Promise<string> =>
-  connection.sendMessagePromise(messages.renderTemplate(template));
 
 export const getSetupStatus = async (
   connection: Connection,

@@ -29,7 +29,7 @@ DEVICE_REGEXES = [
 
 
 def custom_convert(value):
-    """Convert custom validators for the script gen_docs."""
+    """Convert custom validators for the forms of the page Components."""
     if isinstance(value, DeviceValidator):
         return {
             "type": "select",

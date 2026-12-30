@@ -58,15 +58,12 @@ from .websocket_api.commands import (
     export_snapshot,
     export_timespan,
     get_cameras,
-    get_config,
     get_entities,
     get_setup_status,
     handle_reload_config,
-    handle_render_template,
     ping,
     render_timelapse,
     restart_tns,
-    save_config,
     subscribe_event,
     subscribe_states,
     subscribe_timespans,
@@ -154,8 +151,6 @@ def setup(vis: TNS, config: WebserverRoot) -> bool:
     webserver.register_websocket_command(subscribe_states)
     webserver.register_websocket_command(unsubscribe_states)
     webserver.register_websocket_command(get_cameras)
-    webserver.register_websocket_command(get_config)
-    webserver.register_websocket_command(save_config)
     webserver.register_websocket_command(restart_tns)
     webserver.register_websocket_command(handle_reload_config)
     webserver.register_websocket_command(get_entities)
@@ -165,7 +160,6 @@ def setup(vis: TNS, config: WebserverRoot) -> bool:
     webserver.register_websocket_command(export_snapshot)
     webserver.register_websocket_command(export_timespan)
     webserver.register_websocket_command(render_timelapse)
-    webserver.register_websocket_command(handle_render_template)
     webserver.register_websocket_command(get_setup_status)
 
     webserver.start()

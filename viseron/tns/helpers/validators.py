@@ -224,7 +224,7 @@ class CoerceNoneToDict:
 class Maybe(vol.Any):
     """Mimic voluptuous.Maybe but using a class instead.
 
-    This allows for special handling when generating docs with scripts/gen_docs.py.
+    This allows for special handling when a schema is described.
     """
 
     def __init__(self, *validators, **kwargs) -> None:
@@ -281,7 +281,7 @@ class StringKey:
 class Url:
     """Wrap voluptuous.Url but as a class instead.
 
-    This allows for special handling when generating docs with scripts/gen_docs.py.
+    This allows for special handling when a schema is described.
     """
 
     def __init__(
@@ -299,7 +299,7 @@ class Url:
 class PathExists:
     """Wrap voluptuous.PathExists but as a class instead.
 
-    This allows for special handling when generating docs with scripts/gen_docs.py.
+    This allows for special handling when a schema is described.
     """
 
     def __init__(

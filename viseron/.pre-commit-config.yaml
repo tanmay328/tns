@@ -96,37 +96,9 @@ repos:
         files: ^(viseron)/.+\.py$
         require_serial: true
 
-      - id: generate_docs
-        description: Check if docs needs to be regenerated
-        name: generate_docs
-        language: system
-        entry: python3 -m scripts.gen_docs -a
-        pass_filenames: false
-        always_run: true
-
-      - id: check_config_json
-        description: 'Fail if any config.json contains "description": null'
-        name: check docs config.json
-        language: system
-        entry: >
-          bash -c '
-          test=$(find ./docs/src/pages/components-explorer -iname "config.json" -type f -exec grep -Hn "\"description\": null" {} \;) &&
-          if [ -n "$test" ]; then echo "Found null description in config.json:"; echo "$test"; false; fi
-          '
-        pass_filenames: false
-        always_run: true
-
       - id: format-frontend
         name: format (frontend)
         entry: npm --prefix frontend run format
         language: system
         pass_filenames: false
         files: ^frontend/src/.+\.(js|jsx|ts|tsx|json)$
-
-      - id: format-docs
-        name: format (docs)
-        entry: npm --prefix docs run format
-        language: system
-        pass_filenames: false
-        files: ^docs/src/.+\.(js|jsx|ts|tsx|json|mdx)$
-

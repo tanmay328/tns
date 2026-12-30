@@ -12,8 +12,8 @@ const say = (passed, name, detail = "") =>
 const PAGES = [
   ..."cameras live recordings events timelapse locked-recordings check-file".split(" "),
   ..."profile entities components".split(" "),
-  ..."configuration recording stream-encoder users health".split(" ").map((name) => `settings/${name}`),
-  ..."system-events template-editor logs activity-log storage-cleanup".split(" ").map((name) => `settings/${name}`),
+  ..."recording stream-encoder users health".split(" ").map((name) => `settings/${name}`),
+  ..."system-events logs activity-log storage-cleanup".split(" ").map((name) => `settings/${name}`),
 ];
 
 const browser = await openBrowser();
@@ -40,6 +40,31 @@ for (const name of PAGES) {
   if (empty || errors.length) broken.push(`${name}: ${errors.splice(0).join(", ") || "empty"}`);
 }
 say(!broken.length, `${PAGES.length} pages open without errors`, broken.join(" | "));
+
+await page.goto(`${url}/#/live`);
+const menu = await page.locator("nav a[href], .MuiDrawer-root a[href]").evaluateAll((links) => [...new Set(links.map((link) => link.getAttribute("href")))]);
+const known = new Set(PAGES.map((name) => (name === "cameras" ? "/" : `/${name}`)));
+const lost = menu.map((address) => address.replace(/^.*#/, "")).filter((address) => !known.has(address));
+say(menu.length > 10 && !lost.length, `${menu.length} entries of the menu lead to these pages`, lost.join(", "));
+
+const strayed = [];
+for (const old of ["configuration", "template-editor"]) {
+  await page.goto(`${url}/#/settings/${old}`);
+  await page.waitForTimeout(900);
+  if (!page.url().endsWith("/#/components")) strayed.push(page.url());
+}
+say(!strayed.length, "old addresses of removed pages lead to the components", strayed.join(", "));
+
+await page.goto(`${url}/#/components?open=storage`);
+const opened = await page.getByRole("dialog").getByText("Storage").first().waitFor({ timeout: 10000 }).then(() => true, () => false);
+say(opened, "a link opens the settings of a component");
+
+await page.goto(`${url}/#/settings/health`);
+await page.getByRole("button", { name: "Reload Settings" }).click();
+const answer = page.getByText(/^The settings (are|were not) loaded/);
+await answer.waitFor({ timeout: 60000 }).catch(() => {});
+const told = (await answer.count()) ? await answer.innerText() : "no answer";
+say(told.startsWith("The settings are loaded"), "the settings are loaded again with the button", told);
 
 await page.goto(`${url}/settings/logs?from=selftest`);
 await page.waitForTimeout(1500);

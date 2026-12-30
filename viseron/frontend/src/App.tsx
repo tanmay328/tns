@@ -16,7 +16,6 @@ const CameraRecordings = lazy(
 const CameraRecordingsDaily = lazy(
   () => import("pages/recordings/CameraRecordingsDaily"),
 );
-const Configuration = lazy(() => import("pages/Configuration"));
 const Components = lazy(() => import("pages/Components"));
 const Entities = lazy(() => import("pages/Entities"));
 const Events = lazy(() => import("pages/Events"));
@@ -34,7 +33,6 @@ const StreamEncoder = lazy(() => import("pages/settings/StreamEncoder"));
 const Health = lazy(() => import("pages/settings/Health"));
 const SystemEvents = lazy(() => import("pages/settings/SystemEvents"));
 const Users = lazy(() => import("pages/settings/Users"));
-const TemplateEditor = lazy(() => import("pages/settings/TemplateEditor"));
 const Logs = lazy(() => import("pages/settings/Logs"));
 const CheckFile = lazy(() => import("pages/CheckFile"));
 const LockedRecordings = lazy(
@@ -141,7 +139,7 @@ function App() {
                 },
                 {
                   path: "/settings/configuration",
-                  element: <Configuration />,
+                  element: <Navigate to="/components" replace />,
                 },
                 {
                   path: "/settings/recording",
@@ -165,7 +163,7 @@ function App() {
                 },
                 {
                   path: "/settings/template-editor",
-                  element: <TemplateEditor />,
+                  element: <Navigate to="/components" replace />,
                 },
                 {
                   path: "/settings/logs",

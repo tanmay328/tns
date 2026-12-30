@@ -77,8 +77,8 @@ describe("Timelapse", () => {
       await screen.findByText("Timelapse is not enabled for any camera"),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("link", { name: "Open Configuration" }),
-    ).toBeInTheDocument();
+      screen.getByRole("link", { name: "Set Up Timelapse" }),
+    ).toHaveAttribute("href", "/components?open=storage");
   });
 
   test.each<{

@@ -4,6 +4,8 @@
 
 ## Changelog — archived entries
 
+- **2026-12-29 (`Cameras` — the first camera of a new installation starts at once):** Since the AI looks at HD (28 December), the first camera of an empty TNS was saved but did not start until TNS was started again. **Checked:** the self-test found it and passes again; a test with the real registry and no camera.
+
 - **2026-12-29 (`Tripwire` — people are not lost any more when pictures arrive unevenly):** During a real hour TNS counted 64 crossings, and 74 in the recorded video of the same hour. Pictures come over the network in bunches, sometimes milliseconds apart. The speed of a person was calculated from that time, became absurd, and the person was lost at the line. Now a step counts as at least 0.1 s. **Checked:** both recorded hours again with the measured arrival times: 50 of 59 and 61 crossings before, 58 of 59 and 74 now, also when the unevenness is doubled.
 
 - **2026-12-29 (`PTZ` — no arrows for cameras that can only zoom):** A recorder reports the abilities of its protocol for every PTZ camera, but the limits of each camera next to them. TNS only looked at the first, so a dome with a zoom motor got arrows that did nothing. Now the arrows are off, with a note, and a zoom command is sent without a turn. **Checked:** on a real camera behind a recorder: every command is answered with "success" and the picture does not move by a pixel, not even with zoom; the recorder does not hand it on. New tests for the server and the page.

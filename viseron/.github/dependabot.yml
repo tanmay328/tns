@@ -3,10 +3,8 @@ updates:
   - package-ecosystem: "pip"
     directory: "/"
     exclude-paths:
-      # requirements-3.9.txt pins numpy/pillow/pycoral for Python 3.9, which is
-      # required by the pycoral/EdgeTPU wheels built in docker/Dockerfile.wheels
-      # and docker/jetson-nano/Dockerfile.wheels. Newer releases drop 3.9, so the
-      # file is maintained by hand.
+      # requirements-3.9.txt pins numpy/pillow/pycoral for the EdgeTPU component,
+      # which needs Python 3.9. Newer releases drop 3.9.
       - "requirements-3.9.txt"
     schedule:
       interval: "weekly"
@@ -75,33 +73,6 @@ updates:
       - dependency-name: "@mui/lab"
         versions: [">=8"]
 
-  - package-ecosystem: "npm"
-    directory: "/docs"
-    schedule:
-      interval: "weekly"
-    cooldown:
-      default-days: 7
-    groups:
-      docs:
-        patterns:
-          - "*"
-      docs-security:
-        applies-to: security-updates
-        patterns:
-          - "*"
-    ignore:
-      # ESLint 10 is not supported by the plugin ecosystem yet:
-      # eslint-config-airbnb-extended peers eslint ^9, and eslint-plugin-import
-      # and eslint-plugin-react cap out at 9. See docs/eslint.config.cjs.
-      - dependency-name: "eslint"
-        versions: [">=10"]
-      # typescript-eslint peers typescript <6.1.0.
-      - dependency-name: "typescript"
-        versions: [">=6"]
-      # @docusaurus/theme-mermaid peers @mermaid-js/layout-elk ^0.1.9.
-      - dependency-name: "@mermaid-js/layout-elk"
-        versions: [">=0.2.0"]
-
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
@@ -116,18 +87,6 @@ updates:
         applies-to: security-updates
         patterns:
           - "*"
-
-  - package-ecosystem: "devcontainers"
-    directory: "/"
-    schedule:
-      interval: "weekly"
-    cooldown:
-      default-days: 7
-    groups:
-      devcontainers:
-        patterns:
-          - "*"
-
   - package-ecosystem: "pre-commit"
     directory: "/"
     schedule:

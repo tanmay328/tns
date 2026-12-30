@@ -348,8 +348,7 @@ for _kind, _name in (
         )
 
 WEBSOCKET_ACTIONS: Final[dict[str, Audited]] = {
-    "save_config": Audited(SETTINGS, "Saved config.yaml"),
-    "reload_config": Audited(SETTINGS, "Reloaded config.yaml"),
+    "reload_config": Audited(SETTINGS, "Reloaded the settings"),
     "restart_tns": Audited(SYSTEM, "Restarted TNS"),
 }
 

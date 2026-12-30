@@ -42,7 +42,6 @@ viseron/.tns/
 postgresql/
 pgdata/
 go2rtc.yaml
-viseron/docker/jetson-orin/input/
 viseron_old/
 
 # Accidental duplicate roots (junctions / copies of viseron/{tns,frontend,tests})

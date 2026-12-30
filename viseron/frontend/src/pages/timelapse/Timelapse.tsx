@@ -41,9 +41,9 @@ function TimelapseNotEnabled() {
         <Button
           variant="contained"
           component={Link}
-          to="/settings/configuration"
+          to="/components?open=storage"
         >
-          Open Configuration
+          Set Up Timelapse
         </Button>
       ) : null}
     </Stack>

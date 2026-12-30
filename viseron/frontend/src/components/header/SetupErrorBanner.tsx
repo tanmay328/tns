@@ -44,14 +44,12 @@ export default function SetupErrorBanner() {
         {getSummary()}{" "}
         <Typography
           component={RouterLink}
-          to="/settings/configuration"
+          to="/settings/health"
           variant="body2"
           color="inherit"
           fontWeight={700}
         >
-          {errorCount > 1
-            ? "View all errors in Configuration Editor"
-            : "View in Configuration Editor"}
+          {errorCount > 1 ? "View all errors" : "View error"}
         </Typography>
       </Typography>
     </Box>

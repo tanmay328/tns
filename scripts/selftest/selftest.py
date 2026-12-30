@@ -6,6 +6,7 @@ of its own, and removes them at the end.
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import json
 import os
@@ -551,6 +552,33 @@ def check_browser(rig: Rig, admin: Client, report: Report) -> None:
         report.check("the browser", False, result.stderr[-500:])
 
 
+def check_restart_button(rig: Rig, report: Report) -> None:
+    """The button on the health page ends TNS in order and asks for a new start."""
+    from tns.const import RESTART_EXIT_CODE  # noqa: PLC0415
+
+    before = len(rig.database_log())
+    pressed = sp.run(
+        ["node", os.path.join(HERE, "restart.mjs"), rig.url],
+        env={**os.environ, "SELFTEST_LOGIN": json.dumps(rig.login)},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=90,
+        check=False,
+        **HIDDEN,
+    )
+    code = None
+    with contextlib.suppress(sp.TimeoutExpired):
+        code = rig.tns.wait(STOP_SECONDS if not pressed.returncode else 1)
+    report.check(
+        "the button restarts TNS",
+        code == RESTART_EXIT_CODE,
+        pressed.stderr[-300:] or f"exit code {code}",
+    )
+    closed = "database system is shut down" in rig.database_log()[before:]
+    report.check("and closes the database in order", closed)
+
+
 def check_recording_again(rig: Rig, admin: Client, report: Report) -> None:
     """The cameras are still there after a restart, and record again."""
     cameras = wait_for(lambda: admin.get("/cameras"), START_SECONDS)
@@ -601,6 +629,8 @@ def main() -> int:
         check_recording_again(rig, admin, report)
         check_removal(rig, admin, report)
         check_stop(rig, report, "one camera")
+        if shutil.which("node"):
+            check_restart_button(rig, report)
         if report.failed:
             log = rig.path("config", "tns.log")
             if os.path.isfile(log):

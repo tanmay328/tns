@@ -1,7 +1,7 @@
 import Container from "@mui/material/Container";
 import { styled } from "@mui/material/styles";
 import { type ReactNode, Suspense, useRef } from "react";
-import { Navigate, Outlet, useLocation } from "react-router-dom";
+import { Navigate, Outlet, useLocation, useOutlet } from "react-router-dom";
 import { CSSTransition, SwitchTransition } from "react-transition-group";
 
 import { ScrollToTopFab } from "components/ScrollToTop";
@@ -11,8 +11,8 @@ import Header from "components/header/Header";
 import { Loading } from "components/loading/Loading";
 import { useAuthContext } from "context/AuthContext";
 import { FullscreenProvider } from "context/FullscreenContext";
-import { usePermissions } from "hooks/usePermissions";
 import { ViseronProvider } from "context/ViseronContext";
+import { usePermissions } from "hooks/usePermissions";
 import type { Permission } from "lib/permissions";
 import { sessionExpired } from "lib/tokens";
 import * as types from "lib/types";
@@ -24,6 +24,9 @@ const FullHeightContainer = styled("div")(() => ({
 function PrivateLayoutContent() {
   const nodeRef = useRef(null);
   const location = useLocation();
+  // An <Outlet /> would show the new page while the old one fades out, and build
+  // it a second time afterwards
+  const outlet = useOutlet();
 
   const { auth, user } = useAuthContext();
 
@@ -69,9 +72,7 @@ function PrivateLayoutContent() {
                 classNames="page"
                 unmountOnExit
               >
-                <div ref={nodeRef}>
-                  <Outlet />
-                </div>
+                <div ref={nodeRef}>{outlet}</div>
               </CSSTransition>
             </SwitchTransition>
           </Suspense>

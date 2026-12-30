@@ -412,13 +412,10 @@ describe("CameraCard", () => {
     expect(
       screen.getByLabelText("Recordings for Car Parking 3"),
     ).toBeInTheDocument();
-    expect(
-      screen.getByLabelText("Edit Config for Car Parking 3"),
-    ).toBeInTheDocument();
     expect(screen.getByTestId("camera-retry-button")).toBeInTheDocument();
     expect(screen.getByTestId("open-file-explorer-button")).toBeInTheDocument();
     expect(screen.getByTestId("remove-camera-button")).toBeInTheDocument();
-    expect(screen.queryByText(/Edit Config/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Edit Config/i)).not.toBeInTheDocument();
   });
 
   test("renders TNS compact card immediately with initialCamera fallback and safe 16:9 ratio when dimensions are 0x0", () => {

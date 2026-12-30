@@ -59,11 +59,10 @@ from tns.components.webserver.const import (
     WS_ERROR_INVALID_FORMAT,
     WS_ERROR_NOT_FOUND,
     WS_ERROR_RELOAD_CONFIG_FAILED,
-    WS_ERROR_SAVE_CONFIG_FAILED,
     WS_ERROR_UNKNOWN_ERROR,
 )
 from tns.components.webserver.download_token import DownloadToken
-from tns.const import CONFIG_PATH, EVENT_STATE_CHANGED, RESTART_EXIT_CODE
+from tns.const import EVENT_STATE_CHANGED, RESTART_EXIT_CODE
 from tns.domains.camera.const import DOMAIN as CAMERA_DOMAIN
 from tns.domains.camera.fragmenter import (
     Fragment,
@@ -82,8 +81,7 @@ from tns.helpers import (
 from tns.helpers.export_proof import Export, Video, write_with_proof, write_zip
 from tns.helpers.platform import move_file
 from tns.helpers.recording_files import is_sub_stream_file
-from tns.helpers.template import render_template
-from tns.helpers.validators import TIMESTAMP, jinja2_template
+from tns.helpers.validators import TIMESTAMP
 from tns.reload import reload_config
 
 from .messages import (
@@ -399,55 +397,6 @@ async def get_cameras(connection: WebSocketHandler, message) -> None:
             message["command_id"],
             connection.get_cameras(),
         ),
-    )
-
-
-@require_admin
-@websocket_command({vol.Required("type"): "get_config"})
-async def get_config(connection: WebSocketHandler, message) -> None:
-    """Return config in text format."""
-
-    def read_config() -> str:
-        with open(CONFIG_PATH, encoding="utf-8") as config_file:
-            return config_file.read()
-
-    config = await connection.run_in_executor(read_config)
-
-    await connection.async_send_message(
-        result_message(
-            message["command_id"],
-            {"config": config},
-        )
-    )
-
-
-@require_admin
-@websocket_command({vol.Required("type"): "save_config", vol.Required("config"): str})
-async def save_config(connection: WebSocketHandler, message) -> None:
-    """Save config to file."""
-
-    def _save_config():
-        with open(CONFIG_PATH, "w", encoding="utf-8") as config_file:
-            config_file.write(message["config"])
-
-    try:
-        await connection.run_in_executor(_save_config)
-    except Exception as exception:  # pylint: disable=broad-except
-        connection.add_to_audit_log("save_config", RESULT_FAILED)
-        await connection.async_send_message(
-            error_message(
-                message["command_id"],
-                WS_ERROR_SAVE_CONFIG_FAILED,
-                str(exception),
-            )
-        )
-        return
-
-    connection.add_to_audit_log("save_config")
-    await connection.async_send_message(
-        result_message(
-            message["command_id"],
-        )
     )
 
 
@@ -1176,34 +1125,6 @@ async def render_timelapse(connection: WebSocketHandler, message) -> None:
     task = asyncio.create_task(_finish())
     _RENDER_TASKS.add(task)
     task.add_done_callback(_RENDER_TASKS.discard)
-
-
-@require_admin
-@websocket_command(
-    {
-        vol.Required("type"): "render_template",
-        vol.Required("template"): str,
-    }
-)
-async def handle_render_template(connection: WebSocketHandler, message) -> None:
-    """Render a Jinja2 template."""
-    template = message["template"]
-    try:
-        jinja2_template(template)
-        rendered = await connection.run_in_executor(
-            render_template, connection.vis, template
-        )
-    except Exception as exception:  # pylint: disable=broad-except
-        LOGGER.debug("Failed to render template: %s", exception)
-        await connection.async_send_message(
-            error_message(
-                message["command_id"],
-                WS_ERROR_NOT_FOUND,
-                f"Failed to render template: {exception}",
-            )
-        )
-        return
-    await connection.async_send_message(result_message(message["command_id"], rendered))
 
 
 @websocket_command({vol.Required("type"): "get_setup_status"})

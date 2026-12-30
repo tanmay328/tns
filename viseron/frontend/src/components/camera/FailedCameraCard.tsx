@@ -4,7 +4,6 @@ import {
   Error,
   FolderOpen,
   Renew,
-  SettingsAdjust,
 } from "@carbon/icons-react";
 import Box from "@mui/material/Box";
 import Card from "@mui/material/Card";
@@ -261,19 +260,6 @@ export function FailedCameraCard({
                 cameraIdentifier={failedCamera.identifier}
                 cameraName={failedCamera.name}
               />
-              {canManageCameras && (
-                <Tooltip title="Edit Config">
-                  <IconButton
-                    size="small"
-                    sx={compactIconButtonSx}
-                    component={Link}
-                    to="/settings/configuration"
-                    aria-label={`Edit Config for ${failedCamera.name}`}
-                  >
-                    <SettingsAdjust style={actionIconStyle} />
-                  </IconButton>
-                </Tooltip>
-              )}
               <MoveBackButton
                 cameraIdentifier={failedCamera.identifier}
                 cameraName={failedCamera.name}

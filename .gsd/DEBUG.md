@@ -4,6 +4,22 @@
 >
 > Form: `# Debug Session: SHORT-NAME (YYYY-MM-DD)`, then Symptom, Cause, Resolution, and "Still open" if something is.
 
+# Debug Session: EVERY-PAGE-WAS-BUILT-TWICE (2026-12-31)
+
+## Symptom
+- In the self-test the new button "Reload Settings" got its answer from the server, but the page never showed it. With half a second of waiting before the click it worked.
+
+## Cause
+- `PrivateLayout.tsx` fades the old page out and then the new one in, but had an `<Outlet />` inside. That always shows the page of the current address, so the new page was built inside the old frame, thrown away 0.2 s later, and built again. What a page had asked or remembered in that time was lost, and every page asked the server twice.
+
+## Resolution
+- `useOutlet()` keeps the old page until it has faded out. `tests/layouts/PrivateLayout.test.tsx` fails with the old way.
+
+## Lessons
+- Unit tests of a page do not see its layout. The self-test clicks right after a change of page on purpose.
+
+---
+
 # Debug Session: DATABASE-CUT-OFF-AT-SHUTDOWN (2026-12-30)
 
 ## Symptom
@@ -162,20 +178,6 @@
 
 ## Resolution
 - `LEAST_STEP_SEC` in `tripwire.py`. Replays have to use real arrival times.
-
----
-
-# Debug Session: DELETED-VIDEO-STAYS-ON-THE-DRIVE (2026-12-29)
-
-## Symptom
-- After a start on a full drive: "Error processing command: delete_file ... WinError 32", and the pieces stayed on the drive without an entry in the database.
-
-## Cause
-- TNS joined the pieces of an hour while it deleted the oldest ones. Windows does not delete a file that is read. The entry was removed first, so nothing tried again.
-- `OrphanedFilesCleanup` removes such files, but only at midnight, when a desktop PC is often off. It also deleted files that had no entry yet because they were new.
-
-## Resolution
-- `delete_file` in `check_tier.py` tries three times, `CleanupManager.run_all` runs 30 minutes after a start, files younger than `NEW_FILE_SECONDS` stay.
 
 ---
 

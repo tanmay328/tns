@@ -47,21 +47,6 @@ export default defineConfig(({ mode }) => {
     ],
     resolve: {
       dedupe: ["react", "react-dom"],
-      alias: {
-        // monaco-editor 0.56 remapped its `exports` so the legacy
-        // `monaco-editor/esm/vs/*` paths no longer resolve. monaco-worker-manager
-        // (a transitive dependency of monaco-yaml) is unmaintained and still
-        // imports the old path, so map it to the current one.
-        "monaco-editor/esm/vs/editor/editor.worker.js":
-          "monaco-editor/editor/editor.worker.js",
-      },
-    },
-    optimizeDeps: {
-      // Preload monaco to avoid full page reloads during tests
-      include: [
-        "monaco-yaml/yaml.worker.js",
-        "monaco-editor/editor/editor.worker.js",
-      ],
     },
     legacy: {
       // Vite 8 switched to Node-style CJS interop, so a default import of a

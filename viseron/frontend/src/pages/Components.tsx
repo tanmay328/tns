@@ -9,6 +9,7 @@ import Stack from "@mui/material/Stack";
 import Switch from "@mui/material/Switch";
 import Typography from "@mui/material/Typography";
 import { useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 
 import SearchField from "components/SearchField";
 import ComponentCard from "components/components/ComponentCard";
@@ -54,9 +55,10 @@ export default function Components() {
   const [searchResetKey, setSearchResetKey] = useState(0);
   const [selectedState, setSelectedState] = useState<StateFilter>("all");
   const [selectedTag, setSelectedTag] = useState<string>("all");
-  const [selectedComponent, setSelectedComponent] = useState<string | null>(
-    null,
-  );
+  const [searchParams, setSearchParams] = useSearchParams();
+  const selectedComponent = searchParams.get("open");
+  const setSelectedComponent = (name: string | null) =>
+    setSearchParams(name ? { open: name } : {}, { replace: true });
 
   const { data, isPending, isError, error, isFetching, refetch } =
     useComponents(includeInternal);

@@ -33,6 +33,8 @@ import { alpha, useTheme } from "@mui/material/styles";
 import { useState } from "react";
 
 import { VideoLossAlert } from "components/camera/VideoLossBanner";
+import { SetupErrors } from "components/system/SetupErrors";
+import { SystemControls } from "components/system/SystemControls";
 import { useAuthContext } from "context/AuthContext";
 import { useTitle } from "hooks/UseTitle";
 import {
@@ -422,6 +424,9 @@ export default function Health() {
           </Button>
         </Stack>
       </Stack>
+
+      <SystemControls />
+      <SetupErrors />
 
       {isLoading && (
         <Box sx={{ display: "flex", justifyContent: "center", py: 8 }}>

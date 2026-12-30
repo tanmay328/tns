@@ -13,18 +13,6 @@
       "subProcess": true
     },
     {
-      "name": "Generate Docs",
-      "type": "debugpy",
-      "request": "launch",
-      "module": "scripts.gen_docs",
-      "args": ["-c", "${input:component}"],
-      "justMyCode": true,
-      "autoReload": {
-        "enable": true
-      },
-      "subProcess": true
-    },
-    {
       "type": "chrome",
       "request": "launch",
       "name": "Frontend: Debug",
@@ -44,11 +32,5 @@
       "localRoot": "${workspaceRoot}/frontend"
     }
   ],
-  "inputs": [
-    {
-      "id": "component",
-      "type": "promptString",
-      "description": "The component to generate docs for",
-    },
-  ]
+  "inputs": []
 }

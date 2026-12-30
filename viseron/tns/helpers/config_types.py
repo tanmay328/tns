@@ -61,7 +61,7 @@ class OneOf:
 
     @property
     def docs(self) -> dict[str, Any]:
-        """Return the docs fragment read by scripts/gen_docs."""
+        """Return the description of the type."""
         return {
             "type": "select",
             "options": [

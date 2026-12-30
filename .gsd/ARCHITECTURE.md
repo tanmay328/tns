@@ -2,15 +2,16 @@
 
 > How TNS works, and where to change what. No phase status here (see [`ROADMAP.md`](ROADMAP.md)). Correct the matching section in the same change that alters how something works.
 
+This is what runs today. The design for 300+ cameras, with services and a new recorder, is in [`FOUNDATION.md`](FOUNDATION.md).
+
 ## Overview
 
 **TNS Surveillance** runs natively on **Windows 10/11** and **Ubuntu Linux** with zero Docker, s6-overlay, or Nginx. Tornado serves the built React UI (`viseron/frontend/dist/`), REST APIs, WebSocket commands, and authenticated `/live` WebSocket proxy directly on port `8888`, while supervising managed PostgreSQL 16 (`55432`) and `go2rtc` (`1984`).
 
 ```text
-NATIVE ARCHITECTURE (Windows & Ubuntu). The Electron shell is planned (Phase 6); today `npm run dev` or `python -m tns` starts the process:
-  Electron Desktop Shell + Tray (planned)
-    ├─► Embedded Chromium Window -> http://127.0.0.1:8888
-    └─► Managed Child Process (`python -m tns`, TNS_NO_SUPERVISOR=1)
+NATIVE ARCHITECTURE (Windows & Ubuntu), started with `npm run dev` or `python -m tns`:
+  Browser -> http://<server>:8888
+    └─► TNS process (`python -m tns`)
           ├─► Tornado Webserver (:8888)
           │     ├─► /, /assets (built viseron/frontend/dist)
           │     ├─► /api/v1/*, /websocket, /files*, /mjpeg*
@@ -47,7 +48,7 @@ NATIVE ARCHITECTURE (Windows & Ubuntu). The Electron shell is planned (Phase 6);
 
 ### 2. Frontend Web UI (`viseron/frontend/`)
 - **Framework:** React 19 + TypeScript + Vite 8 (single `react-vendor` chunk) + MUI v7 + Zustand + TanStack Query v5.
-- **Key Pages (`src/pages/`):** `Cameras.tsx`, `Live.tsx` (numeric matrix grid `4…1024`, `NUMERIC_GRID_TIERS`), `Events.tsx`, `Recordings` (`Recordings.tsx`, `CameraRecordings.tsx` + Clips/Snapshots analytics filters), `Components.tsx`, `Configuration.tsx`, `Tuning.tsx`, `Entities.tsx`, `Settings` (`RecordingSettings.tsx` tabs include Analytics + Compute & Accelerators; `/settings` redirects here; also `Users.tsx`, `Health.tsx`, `Logs.tsx`, `StorageCleanup.tsx`, `SystemEvents.tsx`, `TemplateEditor.tsx`, `StreamEncoder.tsx`), `Profile.tsx`, `Login.tsx`, `Onboarding.tsx`.
+- **Key Pages (`src/pages/`):** `Cameras.tsx`, `Live.tsx` (numeric matrix grid `4…1024`, `NUMERIC_GRID_TIERS`), `Events.tsx`, `Recordings` (`Recordings.tsx`, `CameraRecordings.tsx` + Clips/Snapshots analytics filters), `Components.tsx`, `Tuning.tsx`, `Entities.tsx`, `Settings` (`RecordingSettings.tsx` tabs include Analytics + Compute & Accelerators; `/settings` redirects here; also `Users.tsx`, `Health.tsx` (with restart, reload of the settings and setup errors, `components/system/`), `Logs.tsx`, `StorageCleanup.tsx`, `SystemEvents.tsx`, `StreamEncoder.tsx`), `Profile.tsx`, `Login.tsx`, `Onboarding.tsx`.
 - **Recording UI pieces (`src/components/recording/`):** `AnalyticsConfigCard.tsx`, `ComputeAcceleratorsPanel.tsx`, `ClipsSnapshotsToggle.tsx`, `AnalyticsSnapshotGrid.tsx`, `RecordingTypeFilter.tsx`.
 - **State & data (`src/stores/`, `src/lib/api/`):** Zustand stores (e.g. `RecordingTypeFilterStore.ts` — direction/scope filters incl. `matchesDirectionFilter`/`matchesAnalyticsSnapshotScope`); TanStack Query hooks in `lib/api/` (`recordings.ts`, `recording.ts`, `health.ts`, …) wrap `viseronAPI` axios calls and own cache invalidation.
 

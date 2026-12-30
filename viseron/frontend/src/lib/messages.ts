@@ -14,11 +14,6 @@ export type SubscribeStatesMessage =
       entity_ids?: string[];
     };
 
-export type SaveConfigMessage = {
-  type: "save_config";
-  config: string;
-};
-
 export type SubscribeTimespansMessage = {
   type: "subscribe_timespans";
   camera_identifiers: string[];
@@ -117,21 +112,6 @@ export function getCameras() {
   };
 }
 
-export function getConfig() {
-  return {
-    type: "get_config",
-  };
-}
-
-export function saveConfig(config: string) {
-  const message: SaveConfigMessage = {
-    type: "save_config",
-    config,
-  };
-
-  return message;
-}
-
 export function restartViseron() {
   return {
     type: "restart_tns",
@@ -226,13 +206,6 @@ export function renderTimelapse(params: RenderTimelapseParams) {
     ...params,
   };
   return message;
-}
-
-export function renderTemplate(template: string) {
-  return {
-    type: "render_template",
-    template,
-  };
 }
 
 export function getSetupStatus() {

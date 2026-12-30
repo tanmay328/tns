@@ -645,7 +645,7 @@ def validate_tiers(config: dict[str, Any]) -> dict[str, Any]:
 
 
 def custom_convert(value) -> dict[str, str] | object:
-    """Convert custom validators for the script gen_docs."""
+    """Convert custom validators for the forms of the page Components."""
     if isinstance(value, CoerceEndsWithSlash):
         return {
             "type": "string",

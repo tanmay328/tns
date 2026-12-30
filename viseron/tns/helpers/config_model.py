@@ -20,7 +20,7 @@ LOGGER = logging.getLogger(__name__)
 
 
 class Docs:
-    """Docs fragment for a config option, read by scripts/gen_docs.
+    """Description of a config option, for people who read or show it.
 
     Put it in the metadata of an Annotated type. The keyword arguments are merged
     into the generated docs entry of every config option that uses the type.
@@ -32,7 +32,7 @@ class Docs:
 
 @dataclass(frozen=True)
 class MapKey:
-    """Docs for the key of a map with user defined keys, read by scripts/gen_docs.
+    """Description of the key of a map with user defined keys.
 
     Put it in the metadata of the Annotated key type.
     flag is added to the docs entry as "<flag>: true", for example "required".
