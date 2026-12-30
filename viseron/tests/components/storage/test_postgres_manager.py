@@ -387,7 +387,7 @@ class TestPostgresManagerLifecycle:
             "fast",
             "-w",
             "-t",
-            "15",
+            "120",
             "stop",
         ]
 
@@ -656,7 +656,7 @@ class TestStorageLifecycleAndAlembic:
     def test_shutdown_disposes_engine_before_stopping_postgres(
         self, vis: MockTNS
     ) -> None:
-        """Storage._shutdown() disposes SQLAlchemy engine before pg_ctl stop."""
+        """The database is closed by its own last step, connections first."""
         call_order: list[str] = []
         mock_pg = MagicMock(spec=PostgresManager)
         mock_pg.stop.side_effect = lambda: call_order.append("pg_stop")
@@ -675,8 +675,15 @@ class TestStorageLifecycleAndAlembic:
 
         storage.engine = mock_engine
         storage._shutdown()
+        assert call_order == []
 
+        storage.close_database()
         assert call_order == ["engine_dispose", "pg_stop"]
+
+        mock_engine.dispose.side_effect = OSError("connection")
+        with pytest.raises(OSError, match="connection"):
+            storage.close_database()
+        assert call_order[-2:] == ["pg_stop", "pg_stop"]
 
     @pytest.mark.parametrize(
         ("current_rev", "expected_action"),

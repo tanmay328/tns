@@ -477,6 +477,7 @@ class Storage:
             TNS_SIGNAL_LAST_WRITE, self._stop_timelapse
         )
         self._vis.register_signal_handler(TNS_SIGNAL_STOPPING, self._shutdown)
+        self._vis.register_last_shutdown_step(self.close_database)
         self._schedule_hourly_compaction()
 
     def _schedule_hourly_compaction(self) -> None:
@@ -997,7 +998,7 @@ class Storage:
         self.tier_check_worker.send_command(item, callback)
 
     def _stop_timelapse(self) -> None:
-        """Stop timelapse executors before final database shutdown."""
+        """Stop timelapse executors before the database is closed."""
         self._timelapse_render_manager.stop()
         self._timelapse_segment_encoder.stop()
 
@@ -1024,11 +1025,16 @@ class Storage:
             self._get_session_expire, "remove"
         ):
             self._get_session_expire.remove()
-        if self.engine:
-            self.engine.dispose()
-        dispose_engines()
-        if self._postgres_manager:
-            self._postgres_manager.stop()
+
+    def close_database(self) -> None:
+        """Close all connections and stop the database, after everything else."""
+        try:
+            if self.engine:
+                self.engine.dispose()
+            dispose_engines()
+        finally:
+            if self._postgres_manager:
+                self._postgres_manager.stop()
 
 
 def _get_tiers(

@@ -310,6 +310,7 @@ class TNS:
         self.shutdown_stage: Literal["shutdown", "last_write", "stopping"] | None = None
         self.initialized_event = threading.Event()
         self.shutdown_event = threading.Event()
+        self._last_shutdown_steps: list[Callable[[], None]] = []
 
         # Store the current config for diffing during reload
         self._config: dict[str, Any] = {}
@@ -613,10 +614,35 @@ class TNS:
             if stopped_ev is not None and not stopped_ev.is_set():
                 camera.stop_camera()
 
+    def register_last_shutdown_step(self, step: Callable[[], None]) -> None:
+        """Register what has to end after everything else, like the database.
+
+        The stages of the shutdown give up on a part after a few seconds. These steps
+        are waited for until they are done, and run even if another part failed.
+        """
+        self._last_shutdown_steps.append(step)
+
+    def _run_last_shutdown_steps(self) -> None:
+        """Run the last steps in reverse order, each one no matter what."""
+        while self._last_shutdown_steps:
+            step = self._last_shutdown_steps.pop()
+            try:
+                step()
+            except Exception:  # pylint: disable=broad-except
+                LOGGER.exception("A last step of the shutdown failed")
+
     def shutdown(self) -> None:
         """Shut down TNS."""
         start = timer()
         LOGGER.info("Initiating shutdown")
+        try:
+            self._stop_everything()
+        finally:
+            self._run_last_shutdown_steps()
+        LOGGER.info("Shutdown complete in %.1f seconds", timer() - start)
+
+    def _stop_everything(self) -> None:
+        """Stop all parts of TNS, stage by stage."""
         self.shutdown_event.set()
         self.domain_registry.cancel_all_retries()
         if not self.initialized_event.is_set():
@@ -656,8 +682,6 @@ class TNS:
             data_stream.remove_all_subscriptions()
             data_stream.stop()
             data_stream.join()
-
-        LOGGER.info("Shutdown complete in %.1f seconds", timer() - start)
 
     @overload
     def add_entity(self, component: str, entity: Entity) -> Entity: ...

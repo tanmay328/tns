@@ -4,6 +4,8 @@
 
 ## Changelog — archived entries
 
+- **2026-12-29 (`Tripwire` — people are not lost any more when pictures arrive unevenly):** During a real hour TNS counted 64 crossings, and 74 in the recorded video of the same hour. Pictures come over the network in bunches, sometimes milliseconds apart. The speed of a person was calculated from that time, became absurd, and the person was lost at the line. Now a step counts as at least 0.1 s. **Checked:** both recorded hours again with the measured arrival times: 50 of 59 and 61 crossings before, 58 of 59 and 74 now, also when the unevenness is doubled.
+
 - **2026-12-29 (`PTZ` — no arrows for cameras that can only zoom):** A recorder reports the abilities of its protocol for every PTZ camera, but the limits of each camera next to them. TNS only looked at the first, so a dome with a zoom motor got arrows that did nothing. Now the arrows are off, with a note, and a zoom command is sent without a turn. **Checked:** on a real camera behind a recorder: every command is answered with "success" and the picture does not move by a pixel, not even with zoom; the recorder does not hand it on. New tests for the server and the page.
 
 - **2026-12-29 (`Storage` — clean-up also on PCs that are off at midnight):** The clean-up jobs only ran at midnight. They now also run once, 30 minutes after a start. Files younger than an hour are left alone, because a new recording exists a moment before its entry in the database and could be deleted. **Windows:** a file that is being read cannot be deleted; TNS tries again for 3 s and leaves the rest to the clean-up, before it stayed until midnight. **Linux:** the last point does not apply. **Checked:** new tests for all three; found on the real cameras.

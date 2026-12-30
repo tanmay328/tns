@@ -165,6 +165,13 @@ def _next_analytics_snapshot_seq() -> int:
         return _ANALYTICS_SNAPSHOT_SEQ
 
 
+def _mark_thumbnail_thread() -> None:
+    """Let the shutdown wait for these threads only once they are told to stop."""
+    threading.current_thread().__stage__ = (  # type: ignore[attr-defined]
+        TNS_SIGNAL_LAST_WRITE
+    )
+
+
 def _get_thumbnail_executor() -> ThreadPoolExecutor:
     """Return the lazily initialized shared thumbnail ThreadPoolExecutor."""
     global _THUMBNAIL_EXECUTOR  # noqa: PLW0603
@@ -174,6 +181,7 @@ def _get_thumbnail_executor() -> ThreadPoolExecutor:
                 _THUMBNAIL_EXECUTOR = ThreadPoolExecutor(
                     max_workers=THUMBNAIL_EXECUTOR_MAX_WORKERS,
                     thread_name_prefix="tns_thumbnail",
+                    initializer=_mark_thumbnail_thread,
                 )
     return _THUMBNAIL_EXECUTOR
 

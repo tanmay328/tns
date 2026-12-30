@@ -10,7 +10,7 @@ Milestone v1.0-native. The stages of the plan "Close the gaps between TNS and pr
 
 **29 December, on ceoitbox:** a real hour with AI in HD and the new crossing logic: 61 crossings, all real, all pictures in HD, live view paused 0.1 % of 30 minutes (at worst 2.7 s), no gap in the recordings. Crossings that were missed only live are fixed; after that 47 of 48 of the video were counted live. Load of the AI on one camera: 30 instead of 21 % of the processor. PTZ: only channel 11 has a motor, for zoom only, and the recorder does not hand the command on. Clock of channel 15 set. The people counter still contains false crossings from 28 December; the user may reset it.
 
-TNS runs since 30 December, 17:45, with 16 cameras on TNSPL_1 and the code of that day. All older recordings and snapshots were deleted for the user, except one locked hour of channel 14 (16:10 to 17:10, for tests). Copies of the crossing counts and of material that was once locked for the police: `%LOCALAPPDATA%\TNS-tests\before-delete-20261230\`. Do not start it again while server code of another session is unfinished.
+TNS is off since 30 December, 17:52, at the wish of the user; it ran with 16 cameras on TNSPL_1. All older recordings and snapshots were deleted for the user, except one locked hour of channel 14 (16:10 to 17:10, for tests). Copies of the crossing counts and of material that was once locked for the police: `%LOCALAPPDATA%\TNS-tests\before-delete-20261230\`. Do not start it again while server code of another session is unfinished.
 
 **30 December:** own file type TNS Video (`.tnsv`) and TNS Player, phase 11 (DECISION-026), checked on the running TNS with real recordings of channels 1 and 11, also signed in. Owed: a build of the player on Ubuntu.
 
@@ -41,6 +41,8 @@ Left for the user:
 **Direct cameras (5.20):** change of password (channel 15, its old one was in the git history; the user skipped it on 29 December) and IP; clocks of channels 14 and 16 (46 s off, with a US summer time rule); adding over ONVIF; first setup of one factory-new camera per brand (stays Beta until then).
 
 **Converting without GPL parts (DECISION-028):** a PC with NVIDIA and one with AMD; MJPEG or H.265 on a real camera; the download menu on the running TNS.
+
+**Clean stop:** after the next stop of the TNS with 16 cameras, `postgres.log` must end with "database system is shut down".
 
 **Ubuntu:** the full Linux check, also `npm run selftest -- --formats`; keeping the PC awake (`helpers/power.py`) has only unit tests there.
 

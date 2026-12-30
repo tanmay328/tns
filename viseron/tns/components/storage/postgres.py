@@ -29,7 +29,8 @@ LOGGER = logging.getLogger(__name__)
 _REQUIRED_PG_BINARIES = ("pg_ctl", "initdb", "psql", "pg_isready")
 _PREFERRED_PG_MAJOR = 16
 _PG_CTL_START_TIMEOUT = 30
-_PG_CTL_STOP_TIMEOUT = 15
+# Cut off, it has to repair itself at the next start, so it may take its time
+_PG_CTL_STOP_TIMEOUT = 120
 
 
 def is_external_database() -> bool:
@@ -238,6 +239,7 @@ def _cleanup_stale_postmaster_pid(pgdata: str) -> None:
         return
 
     LOGGER.warning(
+        "The database was not closed in order last time and repairs itself now. "
         "Removing stale postmaster.pid (pid=%s) at %s",
         first_line or "<empty>",
         pid_path,
@@ -558,11 +560,16 @@ class PostgresManager:
             )
             if stop_res.returncode != 0:
                 LOGGER.warning(
-                    "pg_ctl stop exited with %s: %s",
+                    "The database could not be closed in order, it will repair itself "
+                    "at the next start. pg_ctl stop exited with %s: %s",
                     stop_res.returncode,
                     stop_res.stderr.strip() or stop_res.stdout.strip(),
                 )
         except (sp.TimeoutExpired, OSError) as err:
-            LOGGER.warning("Error stopping local PostgreSQL server: %s", err)
+            LOGGER.warning(
+                "The database could not be closed in order, it will repair itself "
+                "at the next start: %s",
+                err,
+            )
         finally:
             self._started_by_us = False

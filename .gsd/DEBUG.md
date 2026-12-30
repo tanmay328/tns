@@ -4,6 +4,22 @@
 >
 > Form: `# Debug Session: SHORT-NAME (YYYY-MM-DD)`, then Symptom, Cause, Resolution, and "Still open" if something is.
 
+# Debug Session: DATABASE-CUT-OFF-AT-SHUTDOWN (2026-12-30)
+
+## Symptom
+- After Ctrl+C the log ended with "Storage._shutdown did not exit in time" and `RuntimeError: can't create new thread at interpreter shutdown`. `postmaster.pid` stayed behind, and the next start said "not properly shut down". `postgres.log` had 108 such starts, 25 clean ones and none of these after 21 December. Without cameras the close was clean.
+
+## Cause
+- Each part gets 5 s per stage. `pg_ctl stop` was the last line of `Storage._shutdown`, behind the file watchers, which were stopped one after another. On Windows telling one to stop already takes up to a second, and three cameras have nine. Python was exiting by the time the database had its turn.
+- The two thumbnail threads had no `__stage__`, so the first stage waited 5 s for threads that are told to stop only in the second.
+
+## Resolution
+- `TNS.register_last_shutdown_step`: steps after all stages, without a time limit, each one no matter what failed. `Storage.close_database` is the only one.
+- `TierObserverManager.stop_all` stops the watchers at the same time; the thumbnail threads carry their stage.
+- A program that a shell starts in the background (`&` in Git Bash) ignores Ctrl+C, and its children too. The self-test switches it on again before it starts TNS.
+
+---
+
 # Debug Session: CHIP-REFUSES-PARTS-WITH-DIFFERENT-RATES (2026-12-30)
 
 ## Symptom
@@ -160,23 +176,6 @@
 
 ## Resolution
 - `delete_file` in `check_tier.py` tries three times, `CleanupManager.run_all` runs 30 minutes after a start, files younger than `NEW_FILE_SECONDS` stay.
-
----
-
-# Debug Session: FALSE-CROSSINGS-AND-SMALL-PICTURES (2026-12-28)
-
-## Symptom
-- Tripwire marked "IN" on people who sat or stood far from the line, about 25 times in a busy hour. 45 of 49 tripwire pictures stayed small although HD was built the day before.
-
-## Cause
-- The tracker allowed a distance that grew with the time since the last picture, without a limit, and half a body height at any time. So a person was followed as somebody else next to them or, after a slow moment, metres away. If the line was in between, that counted.
-- Somebody half hidden has a short box whose lower edge is not where the feet are. Two special rules for that also lost real crossings.
-- HD was searched in the recording around the same time. The main stream came 9 s late after a disturbance, so the moment was not there.
-
-## Resolution
-- Overlap and same height (`tripwire.py`), the AI looks at HD (DECISION-024).
-- The load test found a bug in the new code: above 1920 pixels FFmpeg still made pictures 640 wide while TNS read 1920, so nine were glued to one. `test_what_is_analysed` compares both now.
-- Known limit: when legs only come into sight behind the line, nobody can tell where they were before. That is not counted. Things that the AI takes for a person, such as balloons, can count when their box sways over the line (seen once).
 
 ---
 

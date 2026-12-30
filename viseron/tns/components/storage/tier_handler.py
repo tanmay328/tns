@@ -9,6 +9,7 @@ import re
 import threading
 import time
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import timedelta
@@ -346,8 +347,17 @@ class TierObserverManager:
             buckets = list(self._buckets.values())
             self._buckets.clear()
             self._handler_keys.clear()
-        for bucket in buckets:
-            _stop_and_join_observer(bucket.observer)
+        if not buckets:
+            return
+        # Each one needs up to a second, on Windows already to be told to stop
+        with ThreadPoolExecutor(
+            max_workers=len(buckets), thread_name_prefix="stop_observer"
+        ) as executor:
+            list(
+                executor.map(
+                    _stop_and_join_observer, [bucket.observer for bucket in buckets]
+                )
+            )
 
 
 class TierHandler(FileSystemEventHandler):

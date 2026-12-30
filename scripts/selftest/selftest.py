@@ -6,10 +6,12 @@ of its own, and removes them at the end.
 
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import secrets
 import shutil
+import signal
 import socket
 import stat
 import subprocess as sp
@@ -30,6 +32,20 @@ VISERON = os.path.abspath(os.path.join(HERE, "..", "..", "viseron"))
 HIDDEN = {"creationflags": getattr(sp, "CREATE_NO_WINDOW", 0)}
 START_SECONDS = 120
 CAMERA_SECONDS = 60
+STOP_SECONDS = 60
+
+# Windows sends Ctrl+C only within a console, so a helper joins the one of TNS
+PRESS_CTRL_C = """
+import ctypes, sys, time
+kernel = ctypes.windll.kernel32
+kernel.FreeConsole()
+if not kernel.AttachConsole(int(sys.argv[1])):
+    sys.exit(1)
+kernel.SetConsoleCtrlHandler(None, True)
+sent = kernel.GenerateConsoleCtrlEvent(0, 0)
+time.sleep(1)
+sys.exit(not sent)
+"""
 
 
 def free_ports(count: int) -> list[int]:
@@ -188,13 +204,41 @@ class Rig:
 
         if model := find_model(MODELS[0]):
             environment["TNS_MODELS_DIR"] = os.path.dirname(os.path.dirname(model))
-        with open(self.path("config", "config.yaml"), "w", encoding="utf-8") as file:
-            yaml.safe_dump(
-                {"go2rtc": {"webrtc": {"listen": f"127.0.0.1:{self.webrtc}"}}}, file
-            )
+        settings = self.path("config", "config.yaml")
+        if not os.path.isfile(settings):
+            with open(settings, "w", encoding="utf-8") as file:
+                yaml.safe_dump(
+                    {"go2rtc": {"webrtc": {"listen": f"127.0.0.1:{self.webrtc}"}}}, file
+                )
+        if sys.platform == "win32":
+            # A shell may have switched Ctrl+C off, and programs inherit that
+            ctypes.windll.kernel32.SetConsoleCtrlHandler(None, False)
         self.tns = self.start(
             "tns", [sys.executable, "-m", "tns"], cwd=VISERON, env=environment
         )
+
+    def press_ctrl_c(self) -> bool:
+        """Stop TNS the way a person does, and return if it ended by itself."""
+        if sys.platform == "win32":
+            command = [sys.executable, "-c", PRESS_CTRL_C, str(self.tns.pid)]
+            sp.run(command, check=True, timeout=30, **HIDDEN)
+        else:
+            self.tns.send_signal(signal.SIGINT)
+        try:
+            return self.tns.wait(STOP_SECONDS) == 0
+        except sp.TimeoutExpired:
+            return False
+
+    def database_lock(self) -> str:
+        """Return the file that is there while the database runs."""
+        return self.path("config", "postgresql", "postmaster.pid")
+
+    def database_log(self) -> str:
+        """Return what the database wrote so far."""
+        with open(
+            self.path("config", "postgres.log"), encoding="utf-8", errors="replace"
+        ) as file:
+            return file.read()
 
     def programs(self) -> list[psutil.Process]:
         """Return everything that belongs to this run, also what lost its parent."""
@@ -304,6 +348,28 @@ def check_first_start(rig: Rig, report: Report) -> Client:
     again = guest.ask("POST", "/onboarding", json=second)
     report.check("only once", again.status_code == 403, again.status_code)
     return admin
+
+
+def check_stop(rig: Rig, report: Report, cameras: str) -> None:
+    """Ctrl+C closes the database in order, and the next start has no repair to do."""
+    before = len(rig.database_log())
+    started = time.monotonic()
+    ended = rig.press_ctrl_c()
+    seconds = time.monotonic() - started
+    report.check(f"Ctrl+C ends TNS with {cameras}", ended, f"in {seconds:.1f} s")
+    closed = "database system is shut down" in rig.database_log()[before:]
+    report.check("the database is closed in order", closed)
+    left = wait_for(lambda: not os.path.isfile(rig.database_lock()), 2)
+    report.check("and left no lock behind", left)
+    before = len(rig.database_log())
+    rig.start_tns()
+    guest = Client(rig.url)
+    report.check(
+        "TNS starts again", wait_for(lambda: guest.get("/auth/enabled"), START_SECONDS)
+    )
+    log = rig.database_log()[before:]
+    clean = "was shut down at" in log and "not properly shut down" not in log
+    report.check("without a repair of the database", clean)
 
 
 def check_cameras(rig: Rig, admin: Client, report: Report) -> None:
@@ -485,6 +551,16 @@ def check_browser(rig: Rig, admin: Client, report: Report) -> None:
         report.check("the browser", False, result.stderr[-500:])
 
 
+def check_recording_again(rig: Rig, admin: Client, report: Report) -> None:
+    """The cameras are still there after a restart, and record again."""
+    cameras = wait_for(lambda: admin.get("/cameras"), START_SECONDS)
+    report.check("the cameras are still there", "site_ch1" in (cameras or {}))
+    folder = rig.path("data", "segments", "site_ch1", ".chunks")
+    before = set(os.listdir(folder))
+    new = wait_for(lambda: set(os.listdir(folder)) - before, CAMERA_SECONDS)
+    report.check("and record again", new)
+
+
 def check_removal(rig: Rig, admin: Client, report: Report) -> None:
     """A removed camera leaves nothing running, and the others go on."""
     removed = admin.ask("DELETE", "/cameras/remove?identifiers=site_ch2,dead")
@@ -514,13 +590,17 @@ def main() -> int:
         rig.start_cameras()
         rig.start_tns()
         admin = check_first_start(rig, report)
+        check_stop(rig, report, "no camera")
         check_cameras(rig, admin, report)
         check_ai(rig, admin, report)
         check_download(rig, admin, report)
         check_roles(rig, admin, report)
         if shutil.which("node"):
             check_browser(rig, admin, report)
+        check_stop(rig, report, "three cameras")
+        check_recording_again(rig, admin, report)
         check_removal(rig, admin, report)
+        check_stop(rig, report, "one camera")
         if report.failed:
             log = rig.path("config", "tns.log")
             if os.path.isfile(log):

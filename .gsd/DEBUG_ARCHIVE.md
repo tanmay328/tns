@@ -1,5 +1,22 @@
 # Archived debug sessions
 
+# Debug Session: FALSE-CROSSINGS-AND-SMALL-PICTURES (2026-12-28)
+
+## Symptom
+- Tripwire marked "IN" on people who sat or stood far from the line, about 25 times in a busy hour. 45 of 49 tripwire pictures stayed small although HD was built the day before.
+
+## Cause
+- The tracker allowed a distance that grew with the time since the last picture, without a limit, and half a body height at any time. So a person was followed as somebody else next to them or, after a slow moment, metres away. If the line was in between, that counted.
+- Somebody half hidden has a short box whose lower edge is not where the feet are. Two special rules for that also lost real crossings.
+- HD was searched in the recording around the same time. The main stream came 9 s late after a disturbance, so the moment was not there.
+
+## Resolution
+- Overlap and same height (`tripwire.py`), the AI looks at HD (DECISION-024).
+- The load test found a bug in the new code: above 1920 pixels FFmpeg still made pictures 640 wide while TNS read 1920, so nine were glued to one. `test_what_is_analysed` compares both now.
+- Known limit: when legs only come into sight behind the line, nobody can tell where they were before. That is not counted. Things that the AI takes for a person, such as balloons, can count when their box sways over the line (seen once).
+
+---
+
 # Debug Session: RECORDINGS-PAGE-STAYS-OLD-AND-SMALL (2026-12-28)
 
 ## Symptom
