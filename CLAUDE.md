@@ -38,8 +38,9 @@ Every task, feature, bug fix, API, config schema, migration, UI screen, test, an
    3. **If the research has no answer, tell the user and search yourself**, vendor manuals first. Still nothing: "not documented", never a guess.
    4. **Write back** new facts, corrections and open questions, each with its source, into the sheet.
    5. **Show the user the comparison**, short and with sources, whenever it affects a decision; if it speaks against an earlier decision, ask. Never copy code, texts or design. Small repairs need none of this.
+   6. **Test against the best:** list every control and behaviour the compared products have for this screen or feature. Each one TNS has gets an automatic test that uses it like a person: click, keys, and the picture or value the person sees, not only an internal value. Each one TNS lacks is built or named to the user. "It opens" or "it starts" is never the whole test (example: `tests/tns_player/test_player_features.py`).
 
-**Pre-completion self-check (every task):** before reporting done, confirm (1) no hardcoded camera/vendor/IP/path/count assumptions, (2) works for 0/1/N cameras and hot add/remove, (3) one failing camera can't affect others, (4) no conflict with existing or future user-enabled components, (5) degrades cleanly on fresh installs / missing optional hardware, (6) design choices compared and the user told.
+**Pre-completion self-check (every task):** before reporting done, confirm (1) no hardcoded camera/vendor/IP/path/count assumptions, (2) works for 0/1/N cameras and hot add/remove, (3) one failing camera can't affect others, (4) no conflict with existing or future user-enabled components, (5) degrades cleanly on fresh installs / missing optional hardware, (6) design choices compared and the user told, (7) every feature the best products have is tested like a person uses it, or named as missing.
 
 ## Hard conventions
 
